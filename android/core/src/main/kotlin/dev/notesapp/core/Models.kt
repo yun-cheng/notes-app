@@ -28,6 +28,8 @@ data class TelegramSpaceLink(
 @Serializable
 data class VaultChatSettings(
     val description: String? = null,
+    /** Optional custom emoji/icon badge for the space (shown in sidebar and header). */
+    val icon: String? = null,
     /** Which layout opens first when opening this space (`null` or `"list"` means List). */
     val defaultLayout: String? = null,
     val onlyAdminsPost: Boolean? = null,
@@ -46,6 +48,7 @@ data class VaultChatSettings(
 
     fun normalized(): VaultChatSettings? {
         val desc = description?.trim()?.take(280)?.takeIf { it.isNotEmpty() }
+        val ic = icon?.trim()?.take(16)?.takeIf { it.isNotEmpty() }
         val layout = defaultLayout?.takeIf { it != "list" && it.isNotEmpty() }
         val post = onlyAdminsPost?.takeIf { it }
         val pin = onlyAdminsPin?.takeIf { it }
@@ -53,8 +56,8 @@ data class VaultChatSettings(
         val archive = archiveDoneDays?.takeIf { it > 0 }
         val places = sharePlaces?.takeIf { it }
         val tg = telegram?.takeIf { it.chat.isNotBlank() }
-        return if (desc == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null && tg == null) null
-        else VaultChatSettings(desc, layout, post, pin, slow, archive, places, tg)
+        return if (desc == null && ic == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null && tg == null) null
+        else VaultChatSettings(desc, ic, layout, post, pin, slow, archive, places, tg)
     }
 
     companion object {
@@ -90,6 +93,15 @@ data class VaultChatSettings(
     }
 }
 
+/** In a 2-member shared space, the other member's display identity (or anonymous alias) for sidebar/header avatars. */
+@Serializable
+data class VaultPeer(
+    val id: String,
+    val name: String,
+    val picture: String? = null,
+    val anonymous: Boolean? = null,
+)
+
 @Serializable
 data class Vault(
     val id: String,
@@ -118,6 +130,12 @@ data class Vault(
     val chat: VaultChatSettings? = null,
     /** Epoch ms when this account pinned this vault to the top of its vault list, or null if unpinned. */
     val pinned_at: Long? = null,
+    /** When this account joined the space anonymously, the random alias shown to other members. */
+    val my_alias: String? = null,
+    /** Space-scoped pseudonymous author ID (`anon:<uuid>`) paired with `my_alias`. */
+    val my_alias_id: String? = null,
+    /** In a 2-member shared space, the other member's display identity for sidebar/header avatars. */
+    val peer: VaultPeer? = null,
 ) {
     val isPrivate get() = lock == "pin"
     val isEncrypted get() = !encryption.isNull

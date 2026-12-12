@@ -69,7 +69,17 @@ object UrlConnectionTransport : Transport {
     }
 }
 
-@Serializable data class VaultMember(val user_id: String, val name: String, val email: String, val role: String, val locked: Boolean = false, val key: MemberKey? = null)
+@Serializable data class VaultMember(
+    val user_id: String,
+    val name: String,
+    val email: String,
+    val role: String,
+    val locked: Boolean = false,
+    val key: MemberKey? = null,
+    val picture: String? = null,
+    val anonymous: Boolean? = null,
+    val is_you: Boolean? = null,
+)
 @Serializable data class MemberKey(val public: String, val given: Boolean)
 @Serializable data class VaultInvite(val email: String, val role: String)
 @Serializable data class VaultPeople(val members: List<VaultMember>, val invites: List<VaultInvite>)
@@ -110,6 +120,41 @@ object UrlConnectionTransport : Transport {
 
 @Serializable data class AiAppsInfo(val apps: List<ConnectedApp>, val default_access: String? = null, val settings: Boolean? = null)
 @Serializable data class AiSettingsUpdate(val default_access: String, val vaults: List<Vault>)
+
+/** Account-level reciprocal chat privacy settings and custom avatar state. */
+@Serializable data class ChatPrivacy(
+    val shareOnline: Boolean = true,
+    val shareRead: Boolean = true,
+    val avatar: String? = null,
+    val googlePicture: String? = null,
+)
+
+/** Per-member live presence & read-receipt state inside a shared space. */
+@Serializable data class SpaceMemberPresence(
+    val id: String,
+    val name: String,
+    val picture: String? = null,
+    val anonymous: Boolean? = null,
+    val isYou: Boolean? = null,
+    val online: Boolean? = null,
+    val lastSeenAt: Long? = null,
+    val readAt: Long? = null,
+)
+
+@Serializable data class TypingMember(val id: String, val name: String)
+
+/** Live presence, typing indicators, and read receipts for a shared space. */
+@Serializable data class SpacePresenceResponse(
+    val shareOnline: Boolean = true,
+    val shareRead: Boolean = true,
+    val members: List<SpaceMemberPresence> = emptyList(),
+    val typing: List<TypingMember> = emptyList(),
+)
+
+@Serializable data class OnlineSpacesResponse(
+    val onlineVaultIds: List<String> = emptyList(),
+    val shareOnline: Boolean = true,
+)
 
 /**
  * What a vault's settings change: its name, this account's PIN, whether it's hidden, AI access, encryption. A field
@@ -582,6 +627,27 @@ class ServerApi(
     suspend fun reportShot(id: String): ByteArray = ok(send("/reports/shots/" + part(id))).body
 
     suspend fun accountSummary() = json(AccountSummary.serializer(), "/account/summary")
+
+    // Chat presence, avatars, read receipts, typing indicators
+
+    suspend fun chatPrivacy() = json(ChatPrivacy.serializer(), "/account/privacy")
+    suspend fun updateChatPrivacy(shareOnline: Boolean? = null, shareRead: Boolean? = null): ChatPrivacy {
+        val fields = mutableMapOf<String, JsonElement>()
+        if (shareOnline != null) fields["shareOnline"] = j(shareOnline)
+        if (shareRead != null) fields["shareRead"] = j(shareRead)
+        return json(ChatPrivacy.serializer(), "/account/privacy", "PUT", JsonObject(fields))
+    }
+    suspend fun updateAccountAvatar(avatar: String?) =
+        json(ChatPrivacy.serializer(), "/account/avatar", "PUT", jobj("avatar" to (avatar?.let(::j) ?: JsonNull)))
+    suspend fun pingPresence() { ok(send("/presence/ping", "POST", jobj())) }
+    suspend fun onlineSpaces() = json(OnlineSpacesResponse.serializer(), "/presence/online")
+    suspend fun spacePresence(vaultId: String) = json(SpacePresenceResponse.serializer(), vault(vaultId) + "/presence")
+    suspend fun reportVaultRead(vaultId: String, at: Long) {
+        ok(send(vault(vaultId) + "/read", "POST", jobj("at" to j(at))))
+    }
+    suspend fun sendVaultTyping(vaultId: String, typing: Boolean) {
+        ok(send(vault(vaultId) + "/typing", "POST", jobj("typing" to j(typing))))
+    }
 
     /** Deletes this account and everything it owns. Throws a sentence saying what went wrong. */
     suspend fun deleteAccount(email: String) {

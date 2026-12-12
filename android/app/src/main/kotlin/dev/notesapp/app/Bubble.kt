@@ -34,8 +34,10 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.FileCopy
@@ -136,6 +138,10 @@ import androidx.compose.foundation.layout.widthIn
 
 /** Set in a 1-on-1 chat (DM / 2-person space) where sender names are omitted over entries. */
 val LocalOneOnOne = androidx.compose.runtime.compositionLocalOf { false }
+/** Live presence, typing, and read-receipt state for the currently open shared space. */
+val LocalSpacePresence = androidx.compose.runtime.compositionLocalOf<dev.notesapp.core.SpacePresenceResponse?> { null }
+/** Live presence and read-receipt state for the currently open linked Telegram chat. */
+val LocalTelegramPresence = androidx.compose.runtime.compositionLocalOf<dev.notesapp.core.TelegramChatPresence?> { null }
 
 private fun bubbleCornerShape(mine: Boolean, grouped: Boolean, groupedNext: Boolean) = RoundedCornerShape(
     topStart = if (!mine && grouped) 6.dp else 16.dp,
@@ -627,8 +633,10 @@ fun MediaBatchBubbleView(
 /** Compact sender avatar + name shown on another member's entry, tinted in the sender's deterministic chat color. */
 @Composable
 private fun SenderHeader(author: CardAuthor) {
-    val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, author.picture) {
-        value = author.picture?.let { WebImages.load(it) }
+    val pic = author.picture
+    val isImg = dev.notesapp.core.SpacePresence.isImageAvatar(pic)
+    val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, pic) {
+        value = if (isImg) WebImages.load(pic!!) else null
     }
     val tint = Theme.sender(author.id)
     Row(
@@ -637,16 +645,20 @@ private fun SenderHeader(author: CardAuthor) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val bmp = image
-        if (bmp != null) {
-            androidx.compose.foundation.Image(
+        when {
+            bmp != null -> androidx.compose.foundation.Image(
                 bmp, null,
                 Modifier.size(18.dp).clip(CircleShape),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             )
-        } else {
-            val letter = author.name.trim().firstOrNull()?.uppercase() ?: "?"
-            Box(Modifier.size(18.dp).clip(CircleShape).background(tint.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
-                Text(letter, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = tint)
+            pic != null && !isImg -> Box(Modifier.size(18.dp).clip(CircleShape).background(Theme.sunken), contentAlignment = Alignment.Center) {
+                Text(pic, fontSize = 11.sp)
+            }
+            else -> {
+                val letter = author.name.trim().firstOrNull()?.uppercase() ?: "?"
+                Box(Modifier.size(18.dp).clip(CircleShape).background(tint.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
+                    Text(letter, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = tint)
+                }
             }
         }
         Text(author.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1365,7 +1377,53 @@ private fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolde
                 Modifier.padding(start = 4.dp).clip(RoundedCornerShape(999.dp)).background(Theme.text.copy(alpha = 0.08f)).padding(horizontal = 6.dp)
             } else Modifier.padding(start = 4.dp)
             Text(formatMillis(card.createdAt, date = null), timeMod)
+            ReadReceiptMark(card)
         }
+    }
+}
+
+/** Sent (`✓`) or read (`✓✓`) mark on one's own messages in a shared space or linked Telegram chat. */
+@Composable
+private fun ReadReceiptMark(card: Card) {
+    if (card.isService || card.seq == 0L) return
+    val model = LocalModel.current
+    val vault = model.vault(card.vaultId)
+    val spacePresence = LocalSpacePresence.current
+    if (spacePresence != null && spacePresence.shareRead) {
+        if (!dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, vault)) return
+        val readers = dev.notesapp.core.SpacePresence.seenByForEntry(card.createdAt, spacePresence.members)
+        if (readers.isNotEmpty()) {
+            val label = dev.notesapp.core.SpacePresence.formatSeenBy(readers)
+            Icon(
+                Icons.Outlined.DoneAll,
+                contentDescription = label,
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .size(14.dp)
+                    .clickable { model.say(label) },
+                tint = Theme.accent,
+            )
+        } else {
+            Icon(
+                Icons.Outlined.Check,
+                contentDescription = "Sent",
+                modifier = Modifier.padding(start = 2.dp).size(12.dp),
+                tint = Theme.muted,
+            )
+        }
+        return
+    }
+    val tgPresence = LocalTelegramPresence.current
+    val tg = card.telegram
+    if (tgPresence != null && tg != null && vault?.isSavedMessages != true) {
+        if (card.author != null && card.author?.id != model.accountId) return
+        val seen = tg.id > 0L && tgPresence.readOutboxMaxId > 0 && tg.id <= tgPresence.readOutboxMaxId.toLong()
+        Icon(
+            if (seen) Icons.Outlined.DoneAll else Icons.Outlined.Check,
+            contentDescription = if (seen) "Read" else "Sent",
+            modifier = Modifier.padding(start = 2.dp).size(if (seen) 14.dp else 12.dp),
+            tint = if (seen) Theme.accent else Theme.muted,
+        )
     }
 }
 

@@ -8,17 +8,25 @@ import android.os.Build
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -131,7 +139,7 @@ fun SettingsPage(
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             model.account?.let { account -> AccountSwitcher(account) }
             FormSection {
-                OpenRow("Account and sync", Icons.Outlined.Settings, "Sync now, storage, sign out") { route = SettingsRoute.Account }
+                OpenRow("Account and sync", Icons.Outlined.Settings, "Profile photo, sync now, storage, sign out") { route = SettingsRoute.Account }
                 FormDivider()
                 OpenRow("Spaces and folders", Icons.Outlined.Layers, "Who can see a note, locks, people; the folder tabs and their order") { model.page = Page.Vaults }
                 FormDivider()
@@ -143,7 +151,7 @@ fun SettingsPage(
                 FormDivider()
                 OpenRow("Writing", Icons.Outlined.Edit, "Copy as, paste as, location") { route = SettingsRoute.Writing }
                 FormDivider()
-                OpenRow("Privacy and security", Icons.Outlined.Lock, "When private spaces lock, hidden spaces, AI apps") { route = SettingsRoute.Privacy }
+                OpenRow("Privacy and security", Icons.Outlined.Lock, "Online & read status, locks, hidden spaces, AI apps") { route = SettingsRoute.Privacy }
                 FormDivider()
                 OpenRow("Your data", Icons.Outlined.Archive, "Backup, restore, export, import, Google Drive") { route = SettingsRoute.Data }
             }
@@ -157,6 +165,155 @@ fun SettingsPage(
         }
     }
     if (deleting) DeleteAccountSheet({ deleting = false }, ::exportMarkdown)
+}
+
+private val PROFILE_EMOJIS = listOf("🦊", "🐻", "🦉", "🌿", "🚀", "✨", "🎨", "☕", "🌊", "🎵")
+
+/** Center-crops an image stream to a 128×128 JPEG data URL under 64 KB for `/api/account/avatar`. */
+private suspend fun resizeAvatarUri(context: android.content.Context, uri: Uri): String = withContext(Dispatchers.IO) {
+    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        ?: throw IllegalStateException("Could not read that image.")
+    val src = Attachments.decodeScaled(raw, 512, software = true)
+        ?: throw IllegalStateException("Could not decode that image.")
+    val side = minOf(src.width, src.height)
+    val sx = (src.width - side) / 2
+    val sy = (src.height - side) / 2
+    val cropped = android.graphics.Bitmap.createBitmap(src, sx, sy, side, side)
+    val scaled = android.graphics.Bitmap.createScaledBitmap(cropped, 128, 128, true)
+    try {
+        for (q in listOf(82, 68, 52)) {
+            val out = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, out)
+            val b64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+            val url = "data:image/jpeg;base64,$b64"
+            if (url.length <= 65_536) return@withContext url
+        }
+        throw IllegalStateException("Choose a smaller image under 64 KB.")
+    } finally {
+        if (scaled !== cropped && !scaled.isRecycled) scaled.recycle()
+        if (cropped !== src && !cropped.isRecycled) cropped.recycle()
+        if (!src.isRecycled) src.recycle()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProfileAvatarSection() {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    val account = model.account ?: return
+    var saving by remember { mutableStateOf(false) }
+
+    fun saveAvatar(next: String?) {
+        if (saving) return
+        saving = true
+        model.scope.launch {
+            try {
+                val res = model.api.updateAccountAvatar(next)
+                model.updateProfilePicture(res.avatar ?: res.googlePicture)
+                model.say(if (next != null) "Profile icon updated" else "Profile icon reset")
+            } catch (_: Exception) {
+                model.say("Couldn't update profile icon.")
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null || saving) return@rememberLauncherForActivityResult
+        saving = true
+        model.scope.launch {
+            try {
+                val dataUrl = resizeAvatarUri(context, uri)
+                val res = model.api.updateAccountAvatar(dataUrl)
+                model.updateProfilePicture(res.avatar ?: res.googlePicture)
+                model.say("Profile photo updated")
+            } catch (e: Exception) {
+                model.say(e.message ?: "Couldn't update profile photo.")
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    FormSection("Profile photo & icon", "Shown next to your messages and in shared spaces. Spaces you join anonymously always show a random alias instead.") {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Avatar(account, 52.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    enabled = !saving,
+                ) { Text("Upload photo") }
+                if (!account.picture.isNullOrBlank()) {
+                    TextButton(onClick = { saveAvatar(null) }, enabled = !saving) { Text("Reset") }
+                }
+            }
+        }
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (em in PROFILE_EMOJIS) {
+                val active = account.picture == em
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (active) Theme.accentSoft else Theme.sunken)
+                        .border(1.dp, if (active) Theme.accent else Theme.line, CircleShape)
+                        .clickable(enabled = !saving) { saveAvatar(em) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(em, fontSize = 18.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatPrivacySection() {
+    val model = LocalModel.current
+    var privacy by remember { mutableStateOf<dev.notesapp.core.ChatPrivacy?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(model.accountId) {
+        runCatching { model.api.chatPrivacy() }.onSuccess { privacy = it }
+    }
+
+    fun toggle(shareOnline: Boolean? = null, shareRead: Boolean? = null) {
+        val prev = privacy ?: return
+        if (saving) return
+        privacy = prev.copy(
+            shareOnline = shareOnline ?: prev.shareOnline,
+            shareRead = shareRead ?: prev.shareRead,
+        )
+        saving = true
+        model.scope.launch {
+            try {
+                privacy = model.api.updateChatPrivacy(shareOnline = shareOnline, shareRead = shareRead)
+            } catch (_: Exception) {
+                privacy = prev
+                model.say("Connect to the internet to change chat privacy.")
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    FormSection("Shared spaces activity") {
+        SwitchRow("Share online status", privacy?.shareOnline ?: true) { on -> toggle(shareOnline = on) }
+        FormText("Show when you’re online or last seen in shared spaces. Turning this off also hides others’ online status from you.")
+        FormDivider()
+        SwitchRow("Share read status", privacy?.shareRead ?: true) { on -> toggle(shareRead = on) }
+        FormText("Show double checks (✓✓) when you’ve read messages in shared spaces. Turning this off also hides whether others have read your messages.")
+    }
 }
 
 @Composable
@@ -219,6 +376,7 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Account and sync", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            ProfileAvatarSection()
             FormSection("Account") {
                 model.account?.let { account ->
                     val synced = model.sync?.let { val s = model.syncStatus; " " + s.summary + (s.lastSyncedAt?.let { ", last synced at " + formatMillis(it, date = null) } ?: "") + "." } ?: ""
@@ -557,6 +715,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Privacy and security", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            ChatPrivacySection()
             FormSection("Private spaces", "How long a private space stays open on this device with nothing done. It always locks when you leave the app or the screen turns off.") {
                 val options = listOf("1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
                 ChoiceRow("Lock after", options.firstOrNull { it.first == Settings.lockAfter }?.second ?: "5 minutes") { close ->

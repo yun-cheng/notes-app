@@ -76,6 +76,8 @@ import dev.notesapp.core.DateKey
 import dev.notesapp.core.MediaEntry
 import dev.notesapp.core.MediaEntry.StreamUnit
 import dev.notesapp.core.SpaceEvents
+import dev.notesapp.core.SpacePresence
+import dev.notesapp.core.SpacePresenceResponse
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.StreamItem
@@ -176,6 +178,21 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     }
     LaunchedEffect(filter) { model.replyingTo = null }
     val openReadableVault = openVault?.takeIf { it.id !in model.lockedVaults && !it.isWithheld }
+    val isSharedOpen = openReadableVault != null && (openReadableVault.members ?: 1) > 1
+    val isTgOpen = openReadableVault != null && openReadableVault.chat?.telegram != null && !openReadableVault.isSavedMessages
+    var spacePresence by remember(openReadableVault?.id, isSharedOpen) { mutableStateOf<SpacePresenceResponse?>(null) }
+    LaunchedEffect(openReadableVault?.id, isSharedOpen, model.liveActive) {
+        val vid = openReadableVault?.id
+        if (!isSharedOpen || vid == null || !model.liveActive) {
+            spacePresence = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            runCatching { model.api.spacePresence(vid) }.onSuccess { spacePresence = it }
+            kotlinx.coroutines.delay(2_500L)
+        }
+    }
+    val tgPresence = if (isTgOpen) openReadableVault?.id?.let { TelegramLiveService.presenceByVault[it] } else null
     val trackRead = openReadableVault != null && ((openReadableVault.members ?: 1) > 1 || (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages))
     // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
     val unreadScopeKey = if (trackRead && !filter.isNarrowed && filter.sort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
@@ -204,7 +221,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     // Mark a shared/Telegram chat space (or any space manually marked unread) read on open, and advance as new messages arrive
     // without wiping a manual "Mark as unread" flag set while the space is already open.
     val seenSpaceRef = remember { arrayOf<Any?>("", 0L) }
-    LaunchedEffect(openReadableVault?.id, trackRead, all.size, all.lastOrNull()?.card?.createdAt) {
+    val reportedReadRef = remember { arrayOf<Any?>("", 0L) }
+    LaunchedEffect(openReadableVault?.id, isSharedOpen, isTgOpen, trackRead, all.size, all.lastOrNull()?.card?.createdAt) {
         val vid = openReadableVault?.id
         if (vid == null) {
             seenSpaceRef[0] = ""
@@ -225,14 +243,31 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         } else if (grew && trackRead && !manual) {
             model.markVaultSeen(vid, latestAt)
         }
+        if (isSharedOpen && latestAt > 0L) {
+            if (reportedReadRef[0] != vid || latestAt > (reportedReadRef[1] as Long)) {
+                reportedReadRef[0] = vid
+                reportedReadRef[1] = latestAt
+                model.reportVaultRead(vid, latestAt)
+            }
+        }
+        if (isTgOpen) {
+            val maxTgId = all.mapNotNull { it.card.telegram?.id?.toInt() }.maxOrNull() ?: 0
+            if (maxTgId > 0) TelegramLiveService.markRead(model, vid, maxTgId)
+        }
     }
     val visible = if (chat) all.takeLast(shown) else all.take(shown)
     val locked = filter.vaultId?.takeIf { it in model.lockedVaults }?.let { model.vault(it) }
 
-    val memberLabel = liveSharedVault?.members?.let { "$it members" }
+    val (presenceLabel, presenceOnline) = remember(liveSharedVault, spacePresence, isTgOpen, tgPresence) {
+        when {
+            liveSharedVault != null -> SpacePresence.headerPresence(liveSharedVault, spacePresence)
+            isTgOpen -> SpacePresence.telegramPresenceLabel(tgPresence)
+            else -> "" to false
+        }
+    }
     val subtitle = when {
         picked.isNotEmpty() -> if (openDrawer == null && !partial) "of ${all.size}" else null
-        memberLabel != null -> if (openDrawer == null && !partial) "$memberLabel · ${all.size}" else memberLabel
+        presenceLabel.isNotEmpty() -> if (openDrawer == null && !partial) "$presenceLabel · ${all.size}" else presenceLabel
         openDrawer == null && !partial -> "${all.size}"
         else -> null
     }
@@ -240,7 +275,21 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         val inSpaceId = if (!filter.across) filter.vaultId else null
         val compact = openDrawer != null
-        // The count sits beside the title on a wide screen, as on the web; a phone's bar shows member count for shared vaults.
+        val headerAvatar: (@Composable () -> Unit)? = if (picked.isEmpty() && !filter.archived && !filter.template && openVault != null &&
+            (openVault.chat?.icon != null || openVault.peer != null || !tgPresence?.avatarUrl.isNullOrBlank())
+        ) {
+            {
+                SpaceAvatar(
+                    vault = openVault,
+                    fallbackIcon = Icons.Outlined.ChatBubbleOutline,
+                    size = 26.dp,
+                    online = presenceOnline,
+                    telegramAvatar = tgPresence?.avatarUrl,
+                    locked = openVault.id in model.lockedVaults,
+                )
+            }
+        } else null
+        // The count sits beside the title on a wide screen, as on the web; a phone's bar shows member/presence status.
         TopBar(
             title, openDrawer, status = false, subtitle = subtitle, filters = false,
             back = when {
@@ -249,6 +298,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 else -> null
             },
             search = if (searching) TopBarSearch(query, "Search $title", { query = it }) { searching = false; query = "" } else null,
+            leading = headerAvatar,
+            subtitleColor = if (presenceOnline && picked.isEmpty()) OnlineGreen else null,
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             if (picked.isNotEmpty()) {
@@ -575,7 +626,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                 val groupedNext = chat && next != null && !service && !next.card.isService &&
                                     next.card.author?.id == tail.card.author?.id &&
                                     abs(next.at - tail.at) <= BUBBLE_GROUP_WINDOW_MS
-                                androidx.compose.runtime.CompositionLocalProvider(LocalOneOnOne provides oneOnOne) {
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    LocalOneOnOne provides oneOnOne,
+                                    LocalSpacePresence provides spacePresence,
+                                    LocalTelegramPresence provides tgPresence,
+                                ) {
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
@@ -583,8 +638,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                         horizontalAlignment = if (service) Alignment.CenterHorizontally else if (mine) Alignment.End else Alignment.Start,
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        if (isUnreadStart && activeUnreadDivider != null) {
-                                            UnreadDividerBar(activeUnreadDivider.label)
+                                        if (isUnreadStart) {
+                                            UnreadDividerBar(activeUnreadDivider!!.label)
                                         }
                                         when (unit) {
                                             is StreamUnit.Single -> {
@@ -675,6 +730,22 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         listScope.launch { if (chat) list.scrollToFoot(rows) else list.scrollToItem(0) }
                     }
                 }
+                val typingText = remember(spacePresence, tgPresence) {
+                    val sharedTyping = spacePresence?.typing?.takeIf { it.isNotEmpty() }?.let { SpacePresence.formatTyping(it) }.orEmpty()
+                    if (sharedTyping.isNotEmpty()) sharedTyping
+                    else tgPresence?.typing?.takeIf { it.isNotEmpty() }?.let { SpacePresence.formatTelegramTyping(it) }.orEmpty()
+                }
+                if (picked.isEmpty() && !model.viewOnly && typingText.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(typingText, fontSize = 12.sp, color = Theme.muted, fontWeight = FontWeight.Medium)
+                    }
+                }
                 when {
                     picked.isNotEmpty() -> BatchBar(picked, all.map { it.card.id }) { picked = it }
                     model.viewOnly -> ViewOnlyBar()
@@ -690,7 +761,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             )
                         }
                     }
-                    else -> JournalBox(filter, onSent = { unreadDismissed = unreadSnapVisit })
+                    else -> JournalBox(
+                        filter,
+                        onSent = { unreadDismissed = unreadSnapVisit },
+                        typingVaultId = if (isSharedOpen) openReadableVault?.id else null,
+                        telegramTypingVaultId = if (isTgOpen) openReadableVault?.id else null,
+                    )
                 }
             }
         }

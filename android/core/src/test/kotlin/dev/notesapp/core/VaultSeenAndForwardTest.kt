@@ -1,9 +1,9 @@
 package dev.notesapp.core
 
 import kotlinx.serialization.json.JsonObject
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class VaultSeenAndForwardTest {
     private fun card(

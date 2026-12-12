@@ -409,6 +409,10 @@ data class TelegramLiveChat(
     val lastAt: Long?,
     val preview: String,
     val unread: Int,
+    val readOutboxMaxId: Int = 0,
+    val status: TelegramOnlineStatus? = null,
+    val lastOnlineAt: Long? = null,
+    val nextOfflineAt: Long? = null,
 )
 
 // ---------------------------------------------------------------------------
@@ -1060,11 +1064,19 @@ class TelegramMtProtoClient(
                 val preview = last?.str("message")?.take(80)?.takeIf { it.isNotBlank() }
                     ?: if (last?.obj("media") != null) "Media" else ""
                 val unread = d.int("unread_count") ?: 0
+                val readOutboxMaxId = d.int("read_outbox_max_id") ?: 0
+                var userStatus: TelegramOnlineStatus? = null
+                var lastOnlineAt: Long? = null
+                var nextOfflineAt: Long? = null
                 val (pType, pId, hash, title, chatType) = when (peer.name) {
                     "peerUser" -> {
                         val uid = peer.long("user_id") ?: continue
                         val u = users[uid] ?: continue
                         val t = TelegramLiveMapper.exportChatType("user", uid, selfId, isBot = u.bool("bot"))
+                        val (st, lastOn, nextOff) = SpacePresence.parseTelegramUserStatus(u.obj("status"), isBot = u.bool("bot"))
+                        userStatus = st
+                        lastOnlineAt = lastOn
+                        nextOfflineAt = nextOff
                         val n = if (t == "saved_messages") "Saved Messages"
                         else listOfNotNull(u.str("first_name"), u.str("last_name")).filter { it.isNotBlank() }.joinToString(" ").ifEmpty { "Deleted Account" }
                         DialogPeer("user", uid, u.long("access_hash") ?: 0L, n, t)
@@ -1089,7 +1101,7 @@ class TelegramMtProtoClient(
                 }
                 val expId = pId.toString()
                 if (!seen.add(expId)) continue
-                out.add(TelegramLiveChat(TelegramChat(expId, title, chatType, emptyList()), pType, pId, hash, lastAt, preview, unread))
+                out.add(TelegramLiveChat(TelegramChat(expId, title, chatType, emptyList()), pType, pId, hash, lastAt, preview, unread, readOutboxMaxId, userStatus, lastOnlineAt, nextOfflineAt))
             }
             val lastDlg = dialogs.lastOrNull() ?: break
             val lastTop = lastDlg.int("top_message") ?: 0
@@ -1271,5 +1283,22 @@ class TelegramMtProtoClient(
         } else {
             invoke(scope, TlObject("messages.deleteMessages", mapOf("revoke" to revoke, "id" to ids)))
         }
+    }
+
+    /** Marks incoming messages in a Telegram dialog as read up to `maxId`. */
+    suspend fun readHistory(scope: CoroutineScope, peerType: String, peerId: Long, accessHash: Long, maxId: Int) {
+        if (maxId <= 0) return
+        if (peerType == "channel") {
+            val channel = TlObject("inputChannel", mapOf("channel_id" to peerId, "access_hash" to accessHash))
+            invoke(scope, TlObject("channels.readHistory", mapOf("channel" to channel, "max_id" to maxId)))
+        } else {
+            invoke(scope, TlObject("messages.readHistory", mapOf("peer" to inputPeer(peerType, peerId, accessHash), "max_id" to maxId)))
+        }
+    }
+
+    /** Sends or cancels a typing action in a Telegram chat. */
+    suspend fun setTyping(scope: CoroutineScope, peerType: String, peerId: Long, accessHash: Long, typing: Boolean) {
+        val action = TlObject(if (typing) "sendMessageTypingAction" else "sendMessageCancelAction")
+        invoke(scope, TlObject("messages.setTyping", mapOf("peer" to inputPeer(peerType, peerId, accessHash), "action" to action)))
     }
 }

@@ -123,7 +123,12 @@ private data class BoxPaste(val clip: PastedClip, val style: PasteStyle, val sty
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun JournalBox(filter: StreamFilter, onSent: () -> Unit = {}) {
+fun JournalBox(
+    filter: StreamFilter,
+    onSent: () -> Unit = {},
+    typingVaultId: String? = null,
+    telegramTypingVaultId: String? = null,
+) {
     val model = LocalModel.current
     // The web's name for this view's draft, so the box's draft follows the account to its other devices.
     val draftKey = filter.copy(sort = StreamFilter.Sort.Written).journalPath
@@ -199,6 +204,42 @@ fun JournalBox(filter: StreamFilter, onSent: () -> Unit = {}) {
         return target to target?.let { CardReply.of(it.card, it.quote) }
     }
 
+    var typingActive by remember(typingVaultId, telegramTypingVaultId) { mutableStateOf(false) }
+    var lastTypingSentAt by remember(typingVaultId, telegramTypingVaultId) { mutableStateOf(0L) }
+    var typingClearJob by remember(typingVaultId, telegramTypingVaultId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    fun stopTyping() {
+        typingClearJob?.cancel()
+        typingClearJob = null
+        if (!typingActive) return
+        typingActive = false
+        typingVaultId?.let { model.sendVaultTyping(it, false) }
+        telegramTypingVaultId?.let { TelegramLiveService.setTyping(model, it, false) }
+    }
+
+    fun noteTyping(hasText: Boolean) {
+        if ((typingVaultId == null && telegramTypingVaultId == null) || !hasText) {
+            stopTyping()
+            return
+        }
+        typingClearJob?.cancel()
+        typingClearJob = model.scope.launch {
+            kotlinx.coroutines.delay(4_500L)
+            stopTyping()
+        }
+        val now = System.currentTimeMillis()
+        if (!typingActive || now - lastTypingSentAt >= 3_500L) {
+            typingActive = true
+            lastTypingSentAt = now
+            typingVaultId?.let { model.sendVaultTyping(it, true) }
+            telegramTypingVaultId?.let { TelegramLiveService.setTyping(model, it, true) }
+        }
+    }
+
+    DisposableEffect(typingVaultId, telegramTypingVaultId) {
+        onDispose { stopTyping() }
+    }
+
     fun clearDraftAfterSend(
         expectedText: String?,
         sentLocation: CardLocation?,
@@ -216,6 +257,7 @@ fun JournalBox(filter: StreamFilter, onSent: () -> Unit = {}) {
         if (sentAttachmentIds.isNotEmpty()) {
             attached.removeAll { it["attrs"]["id"].str in sentAttachmentIds }
         }
+        stopTyping()
         onSent()
     }
 
@@ -326,6 +368,7 @@ fun JournalBox(filter: StreamFilter, onSent: () -> Unit = {}) {
             }
             previousText = text
             Drafts.set("journal", draftKey, Drafts.doc(text), onlyHere = encrypted)
+            noteTyping(!TodoLines.isBlank(text))
         }
     }
 

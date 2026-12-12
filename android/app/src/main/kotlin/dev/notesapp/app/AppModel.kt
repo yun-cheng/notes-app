@@ -285,6 +285,9 @@ class AppModel(private val context: Context, val site: String) {
 
     fun unreadCount(vault: Vault): Int = unreadCounts()[vault.id] ?: 0
     var accounts by mutableStateOf<List<Account>>(emptyList()); private set
+    /** Shared vault IDs where at least one other member is currently online (for sidebar green dots). */
+    var onlineSpaces by mutableStateOf<Set<String>>(emptySet()); private set
+    private var onlinePollJob: Job? = null
     var vaults by mutableStateOf<List<Vault>>(emptyList()); private set
     var chatFolders by mutableStateOf<List<dev.notesapp.core.ChatFolder>>(emptyList()); private set
     var notifyDefault by mutableStateOf("all"); private set
@@ -639,7 +642,7 @@ class AppModel(private val context: Context, val site: String) {
     internal var pinBlockedUntil = 0L
     var sync by mutableStateOf<SyncEngine?>(null); private set
     private var live: dev.notesapp.core.LiveSync? = null
-    private var liveActive = true
+    var liveActive by mutableStateOf(true); private set
 
     fun setLiveActive(active: Boolean) {
         liveActive = active
@@ -746,6 +749,38 @@ class AppModel(private val context: Context, val site: String) {
 
     private fun saveAccounts(list: List<Account>) { accounts = list; tokens.accounts = list }
 
+    fun updateProfilePicture(picture: String?) {
+        val cur = account ?: return
+        val updated = cur.copy(picture = picture)
+        account = updated
+        saveAccounts(accounts.map { if (it.id == cur.id) updated else it })
+    }
+
+    fun reportVaultRead(vaultId: String, at: Long) {
+        if (at <= 0L || api.token == null) return
+        scope.launch { runCatching { api.reportVaultRead(vaultId, at) } }
+    }
+
+    fun sendVaultTyping(vaultId: String, typing: Boolean) {
+        if (api.token == null) return
+        scope.launch { runCatching { api.sendVaultTyping(vaultId, typing) } }
+    }
+
+    private fun startOnlinePolling() {
+        onlinePollJob?.cancel()
+        onlinePollJob = scope.launch {
+            while (isActive) {
+                if (liveActive && phase == Phase.signedIn && api.token != null && vaults.any { (it.members ?: 1) > 1 }) {
+                    runCatching { api.pingPresence() }
+                    runCatching { api.onlineSpaces() }.onSuccess { res ->
+                        onlineSpaces = res.onlineVaultIds.toSet()
+                    }
+                }
+                delay(30_000L)
+            }
+        }
+    }
+
     private suspend fun start() {
         val (savedAccounts, account, token) = withContext(Dispatchers.IO) {
             val list = tokens.accounts
@@ -790,6 +825,9 @@ class AppModel(private val context: Context, val site: String) {
         trail = emptyList()
         Drafts.onRemoteChange = null
         vaultSeen = emptyMap()
+        onlinePollJob?.cancel()
+        onlinePollJob = null
+        onlineSpaces = emptySet()
         knownCardIds.clear()
         knownCardsSeeded = false
         lastChatNotifiedAt.clear()
@@ -889,6 +927,7 @@ class AppModel(private val context: Context, val site: String) {
         }
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
         if (engine.status.value.state != SyncEngine.State.signedOut && liveActive) liveClient.start()
+        startOnlinePolling()
     }
 
     /**

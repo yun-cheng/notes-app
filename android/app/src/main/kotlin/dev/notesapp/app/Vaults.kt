@@ -5,7 +5,11 @@ import android.Manifest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -727,6 +731,9 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         if (admin) {
                             FormField(name, { name = it }, "Space name")
                             FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
+                            SpaceIconPicker(chat.icon) { nextIcon ->
+                                saveChat(chat.copy(icon = nextIcon), if (nextIcon != null) "Space icon updated" else "Space icon cleared")
+                            }
                             val layoutId = chat.defaultLayout ?: "list"
                             val layoutLabel = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == layoutId }?.second ?: "List"
                             ChoiceRow("Default layout", layoutLabel) { close ->
@@ -1203,7 +1210,26 @@ private fun VaultPeopleSection(vault: Vault) {
         if (offline) FormText("Connect to the internet to see who can see this space.")
         for (m in people?.members.orEmpty()) {
             val canManage = m.user_id != model.accountId && m.role != "owner" && (vault.isOwner || (vault.isAdmin && m.role != "admin"))
-            FormRow(m.name + if (m.user_id == model.accountId) " (you)" else "", detail(m)) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PersonAvatar(
+                    id = m.user_id,
+                    name = m.name,
+                    picture = if (m.anonymous == true) null else m.picture,
+                    size = 32.dp,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        m.name + if (m.user_id == model.accountId || m.is_you == true) " (you)" else "",
+                        color = Theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(detail(m), color = Theme.muted, fontSize = 13.sp)
+                }
                 if (vault.isOwner && m.key?.given == false) TextButton(onClick = { letting = m }) { Text("Let in…") }
                 if (canManage) {
                     var menuOpen by remember(m.user_id) { mutableStateOf(false) }
@@ -1281,6 +1307,41 @@ private fun LetInSheet(vault: Vault, person: VaultMember, dismiss: () -> Unit, d
                         }
                     }
                 }) { Text("Let in") }
+            }
+        }
+    }
+}
+
+private val SPACE_ICON_PICKS = listOf("🏡", "💼", "✈️", "📚", "🎉", "💡", "🍳", "🏃", "🎵", "🌱")
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpaceIconPicker(current: String?, onPick: (String?) -> Unit) {
+    var custom by remember(current) { mutableStateOf(current.orEmpty()) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Space icon", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.muted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (emoji in SPACE_ICON_PICKS) {
+                val active = current == emoji
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (active) Theme.accentSoft else Theme.sunken)
+                        .border(1.dp, if (active) Theme.accent else Theme.line, CircleShape)
+                        .clickable { onPick(if (active) null else emoji) },
+                    contentAlignment = Alignment.Center,
+                ) { Text(emoji, fontSize = 17.sp) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) { FormField(custom, { custom = it.take(12) }, "Custom emoji") }
+            TextButton(
+                onClick = { onPick(custom.trim().ifEmpty { null }) },
+                enabled = custom.trim() != current.orEmpty(),
+            ) { Text("Set") }
+            if (!current.isNullOrBlank()) {
+                TextButton(onClick = { onPick(null) }) { Text("Clear") }
             }
         }
     }

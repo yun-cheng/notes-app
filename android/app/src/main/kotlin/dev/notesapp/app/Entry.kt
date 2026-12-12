@@ -539,6 +539,19 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             return@DropdownMenu
         }
         // In the web's order: what opens it; what it is; its color; what's done with it; where it goes.
+        val presence = LocalSpacePresence.current
+        val vaultForCard = model.vault(card.vaultId)
+        val seenByLabel = if (presence != null && presence.shareRead && dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, vaultForCard)) {
+            dev.notesapp.core.SpacePresence.formatSeenBy(dev.notesapp.core.SpacePresence.seenByForEntry(card.createdAt, presence.members))
+        } else ""
+        if (seenByLabel.isNotEmpty()) {
+            DropdownMenuItem(
+                text = { Text(seenByLabel, fontSize = 12.sp, color = Theme.muted) },
+                onClick = {},
+                enabled = false,
+            )
+            HorizontalDivider()
+        }
         if (!inSheet) item(if (edit) "Edit" else "Open") { model.openEntry = card.id }()
         if (!model.viewOnly && !card.archived) {
             item("Reply") {

@@ -446,12 +446,15 @@ private fun Sidebar(
     val spaceItems: androidx.compose.foundation.lazy.LazyListScope.(String) -> Unit = { folderId ->
         items(spacesIn(folderId), key = { "v:${it.id}" }) { vault ->
             val selected = model.page.place == "space:${vault.id}"
+            val tgOnline = TelegramLiveService.presenceByVault[vault.id]?.isOnlineAt() == true
             ChatVaultRow(
                 vault,
                 previews[vault.id],
                 selected,
                 model.unreadCount(vault),
                 vault.id in model.lockedVaults,
+                online = vault.id in model.onlineSpaces || tgOnline,
+                telegramAvatar = TelegramLiveService.presenceByVault[vault.id]?.avatarUrl,
                 onPinToggle = {
                     val pinned = (vault.pinned_at ?: 0L) > 0L
                     model.scope.launch {
@@ -641,6 +644,8 @@ private fun ChatVaultRow(
     selected: Boolean,
     badge: Int,
     locked: Boolean,
+    online: Boolean = false,
+    telegramAvatar: String? = null,
     onPinToggle: () -> Unit,
     onMarkRead: () -> Unit,
     onMarkUnread: (() -> Unit)?,
@@ -678,7 +683,15 @@ private fun ChatVaultRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Icon(icon, null, Modifier.padding(top = 2.dp).size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+            SpaceAvatar(
+                vault = vault,
+                fallbackIcon = icon,
+                size = 28.dp,
+                selected = selected,
+                online = online && !locked,
+                telegramAvatar = if (locked) null else telegramAvatar,
+                locked = locked,
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -832,6 +845,20 @@ object WebImages {
     }
 
     suspend fun load(url: String): ImageBitmap? {
+        if (url.startsWith("data:image/")) {
+            cache.get(url)?.let { return it }
+            val decoded = withContext(Dispatchers.Default) {
+                runCatching {
+                    val b64 = url.substringAfter("base64,", "")
+                    if (b64.isEmpty()) return@runCatching null
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+                    bmp.asImageBitmap()
+                }.getOrNull()
+            }
+            if (decoded != null) cache.put(url, decoded)
+            return decoded
+        }
         if (!isAllowedUrl(url)) return null
         cache.get(url)?.let { return it }
         val (deferred, isLoader) = synchronized(lock) {
@@ -877,14 +904,123 @@ object WebImages {
     }
 }
 
-/** An account's Google photo, or its first letter. */
+/** An account's photo, custom emoji icon, or its first letter. */
 @Composable
 fun Avatar(account: Account, size: Dp) {
-    val image by produceState<ImageBitmap?>(null, account.picture) { value = account.picture?.let { WebImages.load(it) } }
-    Box(Modifier.size(size).clip(CircleShape).background(Color(0xFFED8C73)), contentAlignment = Alignment.Center) {
+    val pic = account.picture
+    val isImg = dev.notesapp.core.SpacePresence.isImageAvatar(pic)
+    val image by produceState<ImageBitmap?>(null, pic) { value = if (isImg) WebImages.load(pic!!) else null }
+    Box(
+        Modifier.size(size).clip(CircleShape).background(if (pic != null && !isImg) Theme.sunken else Color(0xFFED8C73)),
+        contentAlignment = Alignment.Center,
+    ) {
         val i = image
-        if (i != null) Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text(account.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.45f).sp)
+        when {
+            i != null -> Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            pic != null && !isImg -> Text(pic, fontSize = (size.value * 0.58f).sp)
+            else -> Text(account.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.45f).sp)
+        }
+    }
+}
+
+val OnlineGreen = Color(0xFF22C55E)
+
+/** Any person's avatar (member, anonymous alias, or 1-on-1 peer): photo, emoji, or colored initial + optional green online dot. */
+@Composable
+fun PersonAvatar(id: String, name: String, picture: String? = null, size: Dp = 28.dp, online: Boolean = false) {
+    val isImg = dev.notesapp.core.SpacePresence.isImageAvatar(picture)
+    val image by produceState<ImageBitmap?>(null, picture) { value = if (isImg) WebImages.load(picture!!) else null }
+    val tint = Theme.sender(id)
+    Box(Modifier.size(size)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(if (picture != null && !isImg) Theme.sunken else tint.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = image
+            when {
+                bmp != null -> Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                picture != null && !isImg -> Text(picture, fontSize = (size.value * 0.58f).sp)
+                else -> Text(
+                    name.trim().firstOrNull()?.uppercase() ?: "?",
+                    fontSize = (size.value * 0.45f).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = tint,
+                )
+            }
+        }
+        if (online) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size((size.value * 0.34f).coerceIn(7f, 11f).dp)
+                    .clip(CircleShape)
+                    .background(Theme.bg)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(OnlineGreen),
+            )
+        }
+    }
+}
+
+/** A space's avatar in the sidebar or header: custom emoji icon, Telegram chat photo, 1-on-1 peer avatar, or fallback icon, plus optional green online dot. */
+@Composable
+fun SpaceAvatar(
+    vault: Vault,
+    fallbackIcon: ImageVector,
+    size: Dp = 28.dp,
+    selected: Boolean = false,
+    online: Boolean = false,
+    telegramAvatar: String? = null,
+    locked: Boolean = false,
+) {
+    val customIcon = if (locked) null else vault.chat?.icon?.takeIf { it.isNotBlank() }
+    if (customIcon != null) {
+        Box(Modifier.size(size)) {
+            Box(Modifier.fillMaxSize().clip(CircleShape).background(Theme.sunken), contentAlignment = Alignment.Center) {
+                Text(customIcon, fontSize = (size.value * 0.56f).sp)
+            }
+            if (online) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(Theme.bg)
+                        .padding(1.5.dp)
+                        .clip(CircleShape)
+                        .background(OnlineGreen),
+                )
+            }
+        }
+        return
+    }
+    if (!locked && !telegramAvatar.isNullOrBlank()) {
+        PersonAvatar(vault.id, vault.name, telegramAvatar, size = size, online = online)
+        return
+    }
+    val peer = if (locked) null else vault.peer
+    if (peer != null) {
+        PersonAvatar(peer.id, peer.name, peer.picture, size = size, online = online)
+        return
+    }
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Icon(fallbackIcon, null, Modifier.size(19.dp), tint = if (selected) Theme.accent else Theme.muted)
+        if (online) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(Theme.bg)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(OnlineGreen),
+            )
+        }
     }
 }
 
@@ -982,6 +1118,8 @@ fun TopBar(
     /** A way back before the title, as a space's back to the list of spaces on a phone. */
     back: (() -> Unit)? = null,
     search: TopBarSearch? = null,
+    leading: (@Composable () -> Unit)? = null,
+    subtitleColor: Color? = null,
     actions: @Composable () -> Unit = {},
 ) {
     val model = LocalModel.current
@@ -1014,14 +1152,17 @@ fun TopBar(
             }
             return@Row
         }
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            if (leading != null) {
+                Box(Modifier.padding(end = 8.dp)) { leading() }
+            }
             // The name first, the count or members in the room left after it.
             PageTitle(title)
             if (subtitle != null) {
                 Text(
                     subtitle,
-                    Modifier.weight(1f, fill = false).padding(start = 10.dp, bottom = 3.dp),
-                    fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Modifier.weight(1f, fill = false).padding(start = 10.dp, top = 2.dp),
+                    fontSize = 14.sp, fontWeight = FontWeight.Medium, color = subtitleColor ?: Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }

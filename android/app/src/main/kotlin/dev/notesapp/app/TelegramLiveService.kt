@@ -185,6 +185,10 @@ object TelegramLiveService {
         private set
     val scrollState = mutableStateMapOf<String, TelegramScrollStatus>()
     val comingCounts = mutableStateMapOf<String, Int>()
+    /** Live Telegram presence, read receipts (`readOutboxMaxId`), and typing state per vault ID. */
+    val presenceByVault = mutableStateMapOf<String, dev.notesapp.core.TelegramChatPresence>()
+    private val lastMarkedRead = mutableMapOf<String, Int>()
+    private val knownUserNames = mutableMapOf<Long, String>()
 
     private var client: TelegramMtProtoClient? = null
     private var connectJob: Job? = null
@@ -309,6 +313,9 @@ object TelegramLiveService {
         boundModel = null
         scrollState.clear()
         comingCounts.clear()
+        presenceByVault.clear()
+        lastMarkedRead.clear()
+        knownUserNames.clear()
         justSent.clear()
         retryAt.clear()
         updateBridge()
@@ -848,6 +855,7 @@ object TelegramLiveService {
             publishScrollStates(model.repo)
             updateComing(model.repo) {} // populate comingCounts
             catchUpLinkedChats(model, c, user)
+            syncDialogsPresence(model, c, user)
         }
 
         // 2. Background coming-media downloader (4 concurrent workers, on-screen first)
@@ -1061,7 +1069,111 @@ object TelegramLiveService {
                     }
                     model.refresh()
                 }
+                "updateReadHistoryOutbox" -> {
+                    val peer = update.obj("peer") ?: continue
+                    val cid = peerChatId(peer) ?: continue
+                    val maxId = update.int("max_id") ?: continue
+                    val link = links[cid] ?: continue
+                    updatePresence(link.vaultId) { cur ->
+                        cur.copy(peerId = cid.toLongOrNull() ?: cur.peerId, readOutboxMaxId = maxOf(cur.readOutboxMaxId, maxId))
+                    }
+                }
+                "updateReadChannelOutbox" -> {
+                    val cid = update.long("channel_id")?.toString() ?: continue
+                    val maxId = update.int("max_id") ?: continue
+                    val link = links[cid] ?: continue
+                    updatePresence(link.vaultId) { cur ->
+                        cur.copy(peerId = cid.toLongOrNull() ?: cur.peerId, readOutboxMaxId = maxOf(cur.readOutboxMaxId, maxId))
+                    }
+                }
+                "updateUserStatus" -> {
+                    val uid = update.long("user_id") ?: continue
+                    val link = links[uid.toString()] ?: continue
+                    val (st, lastOn, nextOff) = dev.notesapp.core.SpacePresence.parseTelegramUserStatus(update.obj("status"))
+                    updatePresence(link.vaultId) { cur ->
+                        cur.copy(peerId = uid, status = st, lastOnlineAt = lastOn, nextOfflineAt = nextOff)
+                    }
+                }
+                "updateUserTyping", "updateChatUserTyping", "updateChannelUserTyping" -> {
+                    val action = update.obj("action") ?: continue
+                    val uid = update.long("user_id") ?: update.obj("from_id")?.long("user_id") ?: continue
+                    if (uid == user.id) continue
+                    val cid = when (update.name) {
+                        "updateUserTyping" -> uid.toString()
+                        "updateChatUserTyping" -> update.long("chat_id")?.toString()
+                        "updateChannelUserTyping" -> update.long("channel_id")?.toString()
+                        else -> null
+                    } ?: continue
+                    val link = links[cid] ?: continue
+                    val vault = model.vault(link.vaultId)
+                    val actName = action.name
+                    val now = System.currentTimeMillis()
+                    if (actName == "sendMessageCancelAction") {
+                        updatePresence(link.vaultId) { cur -> cur.copy(typing = cur.typing.filter { it.id != uid.toString() && it.until > now }) }
+                    } else {
+                        val kind = when {
+                            actName.contains("Record", ignoreCase = true) -> dev.notesapp.core.TelegramTypingAction.recording
+                            actName.contains("Upload", ignoreCase = true) -> dev.notesapp.core.TelegramTypingAction.uploading
+                            else -> dev.notesapp.core.TelegramTypingAction.typing
+                        }
+                        val who = users[uid] ?: knownUserNames[uid] ?: (if (cid == uid.toString()) vault?.name else null) ?: "Someone"
+                        val entry = dev.notesapp.core.TelegramTypingEntry(uid.toString(), who, kind, now + 6_000L)
+                        updatePresence(link.vaultId) { cur ->
+                            cur.copy(typing = cur.typing.filter { it.id != entry.id && it.until > now } + entry)
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    private fun updatePresence(vaultId: String, transform: (dev.notesapp.core.TelegramChatPresence) -> dev.notesapp.core.TelegramChatPresence) {
+        val cur = presenceByVault[vaultId] ?: dev.notesapp.core.TelegramChatPresence()
+        presenceByVault[vaultId] = transform(cur)
+    }
+
+    private suspend fun syncDialogsPresence(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser) {
+        val links = TelegramLocalLinks.all(model.repo)
+        if (links.isEmpty()) return
+        val dialogs = runCatching { c.getDialogs(model.scope, user.id) }.getOrNull() ?: return
+        for (d in dialogs) {
+            if (d.peerType == "user") knownUserNames[d.peerId] = d.chat.name
+            val link = links[d.chat.id] ?: continue
+            updatePresence(link.vaultId) { cur ->
+                cur.copy(
+                    peerId = d.peerId,
+                    readOutboxMaxId = maxOf(cur.readOutboxMaxId, d.readOutboxMaxId),
+                    status = d.status ?: cur.status,
+                    lastOnlineAt = d.lastOnlineAt ?: cur.lastOnlineAt,
+                    nextOfflineAt = d.nextOfflineAt ?: cur.nextOfflineAt,
+                )
+            }
+        }
+    }
+
+    /** Marks incoming messages in a linked Telegram chat read up to `maxId`. */
+    fun markRead(model: AppModel, vaultId: String, maxId: Int) {
+        val c = client ?: return
+        val u = currentUser ?: return
+        if (maxId <= 0 || (lastMarkedRead[vaultId] ?: 0) >= maxId) return
+        model.scope.launch {
+            val link = TelegramLocalLinks.all(model.repo).values.firstOrNull { it.vaultId == vaultId } ?: return@launch
+            val pid = link.chatId.toLongOrNull() ?: return@launch
+            if (link.peerType == "user" && pid == u.id) return@launch
+            lastMarkedRead[vaultId] = maxId
+            runCatching { c.readHistory(model.scope, link.peerType ?: "user", pid, link.accessHash ?: 0L, maxId) }
+        }
+    }
+
+    /** Sends or cancels a typing action in a linked Telegram chat. */
+    fun setTyping(model: AppModel, vaultId: String, typing: Boolean) {
+        val c = client ?: return
+        val u = currentUser ?: return
+        model.scope.launch {
+            val link = TelegramLocalLinks.all(model.repo).values.firstOrNull { it.vaultId == vaultId } ?: return@launch
+            val pid = link.chatId.toLongOrNull() ?: return@launch
+            if (link.peerType == "user" && pid == u.id) return@launch
+            runCatching { c.setTyping(model.scope, link.peerType ?: "user", pid, link.accessHash ?: 0L, typing) }
         }
     }
 

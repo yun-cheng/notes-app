@@ -44,6 +44,11 @@ export interface VaultChatSettings {
    * for a person or bot, false for a group; missing on chats linked before 2026-12-10). Shows as a chat even alone.
    */
   telegram?: { chat: string; me?: string; saved?: true; personal?: boolean };
+  /**
+   * Set on a space a WhatsApp chat was imported into (since 2026-12-12): a stable key for re-import deduplication,
+   * which sender name is this account (`me`), and whether it's a 1-on-1 chat (`personal`). Shows as a chat even alone.
+   */
+  whatsapp?: { chat: string; me?: string; personal?: boolean };
 }
 
 /** How long a done todo is left before it's archived, as a space's settings offer it. */
@@ -141,6 +146,15 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     out.telegram = { chat: t.chat, ...(t.me ? { me: t.me as string } : {}), ...(t.saved ? { saved: true as const } : {}), ...(typeof t.personal === 'boolean' ? { personal: t.personal } : {}) };
   }
 
+  if (obj.whatsapp !== undefined && obj.whatsapp !== null) {
+    if (typeof obj.whatsapp !== 'object' || Array.isArray(obj.whatsapp)) return undefined;
+    const w = obj.whatsapp as Record<string, unknown>;
+    if (typeof w.chat !== 'string' || !w.chat || w.chat.length > 120) return undefined;
+    if (w.me !== undefined && (typeof w.me !== 'string' || w.me.length > 120)) return undefined;
+    if (w.personal !== undefined && typeof w.personal !== 'boolean') return undefined;
+    out.whatsapp = { chat: w.chat, ...(w.me ? { me: w.me } : {}), ...(typeof w.personal === 'boolean' ? { personal: w.personal } : {}) };
+  }
+
   return Object.keys(out).length ? out : null;
 }
 
@@ -154,17 +168,17 @@ export const isSavedMessages = (v: { chat?: VaultChatSettings | null }): boolean
   return !!t && (!!t.saved || t.me === `user${t.chat}`);
 };
 
-/** Whether a space shows as a chat: shared with others, or a Telegram chat imported into it. */
-export const isChatSpace = (v: { members?: number; chat?: VaultChatSettings | null }): boolean => (v.members ?? 1) > 1 || !!v.chat?.telegram;
+/** Whether a space shows as a chat: shared with others, or a Telegram/WhatsApp chat imported into it. */
+export const isChatSpace = (v: { members?: number; chat?: VaultChatSettings | null }): boolean => (v.members ?? 1) > 1 || !!v.chat?.telegram || !!v.chat?.whatsapp;
 
 /**
  * Whether a chat is with one other person, so its entries needn't say who wrote them, as Telegram and WhatsApp leave
- * names out of a chat with one person: a Telegram chat with a person (as Telegram says, else, for one linked before
- * that was kept, by at most one other having written in it, `others`), or a space shared by two.
+ * names out of a chat with one person: a Telegram/WhatsApp chat with a person (as recorded, else by at most one other
+ * having written in it, `others`), or a space shared by two.
  */
 export function isOneOnOne(v: { members?: number; chat?: VaultChatSettings | null }, others: number): boolean {
   if (!isChatSpace(v) || isSavedMessages(v)) return false;
-  const personal = v.chat?.telegram?.personal;
+  const personal = v.chat?.telegram?.personal ?? v.chat?.whatsapp?.personal;
   if (personal !== undefined) return personal;
   return (v.members ?? 1) <= 2 && others <= 1;
 }

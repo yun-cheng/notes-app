@@ -111,7 +111,150 @@ function moment(value: string | undefined, now: number): number | undefined {
   return Number.isFinite(at) && at > 0 ? Math.min(at, now) : undefined;
 }
 
-const baseName = (path: string) => path.split('/').pop()!.replace(IMPORTABLE, '');
+/** Strips Notion's trailing 32-hex-character page ID from exported filenames/titles (e.g. `Roadmap 1a2b...3f4e` → `Roadmap`). */
+export function stripNotionUuid(name: string): string {
+  return name.replace(/\s+[0-9a-f]{32}$/i, '').trim() || name;
+}
+
+/** Whether a path looks like a Notion Markdown export (contains a 32-hex-character UUID suffix on a file or folder). */
+export function hasNotionUuid(path: string): boolean {
+  return path
+    .replace(/\\/g, '/')
+    .split('/')
+    .some((seg) => /\s+[0-9a-f]{32}(?:\.[^.]+)?$/i.test(seg));
+}
+
+const baseName = (path: string) => stripNotionUuid(path.split('/').pop()!.replace(IMPORTABLE, ''));
+
+/** Strips an optional Markdown image title (`"caption"` or `'caption'`) from a `![alt](target "title")` inner string. */
+function stripMdTitle(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('<')) {
+    const close = trimmed.indexOf('>');
+    if (close > 0) return trimmed.slice(1, close).trim();
+  }
+  const titleMatch = /^(.*?)\s+(?:"[^"]*"|'[^']*')\s*$/.exec(trimmed);
+  return (titleMatch ? titleMatch[1] : trimmed).trim();
+}
+
+/** Replaces `![alt](target)` with balanced parentheses (handles filenames like `Screenshot (1).png`). */
+function replaceMdEmbeds(segment: string, onMatch: (whole: string, target: string) => string): string {
+  let out = '';
+  let i = 0;
+  while (i < segment.length) {
+    const start = segment.indexOf('![', i);
+    if (start < 0) {
+      out += segment.slice(i);
+      break;
+    }
+    const altEnd = segment.indexOf('](', start + 2);
+    if (altEnd < 0) {
+      out += segment.slice(i);
+      break;
+    }
+    // Scan balanced parentheses for the target.
+    let depth = 1;
+    let j = altEnd + 2;
+    while (j < segment.length && depth > 0) {
+      const ch = segment[j];
+      if (ch === '\\' && j + 1 < segment.length) {
+        j += 2;
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      j++;
+    }
+    if (depth !== 0) {
+      out += segment.slice(i, altEnd + 2);
+      i = altEnd + 2;
+      continue;
+    }
+    out += segment.slice(i, start);
+    const whole = segment.slice(start, j);
+    const target = stripMdTitle(segment.slice(altEnd + 2, j - 1));
+    out += onMatch(whole, target);
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * Extracts local image/file embeds (`![alt](path)` and Obsidian `![[file.png]]`) relative to `filePath`.
+ * Skips fenced/inline code blocks and URI schemes (including `attachment:` from this app's own Markdown export).
+ */
+export function extractLocalMediaRefs(
+  markdown: string,
+  filePath: string,
+  hasFile?: (ref: { resolved: string; basename: string }) => boolean,
+): { cleaned: string; refs: { raw: string; resolved: string; basename: string }[] } {
+  const dir = filePath.includes('/') ? filePath.slice(0, filePath.lastIndexOf('/')) : '';
+  const refs: { raw: string; resolved: string; basename: string }[] = [];
+  const resolveRef = (rawTarget: string) => {
+    let decoded = rawTarget.trim().replace(/^<|>$/g, '');
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      // Keep raw string if percent-encoding is malformed.
+    }
+    decoded = decoded.split('#')[0].split('?')[0].replace(/\\/g, '/').replace(/^\.\//, '');
+    // Skip any URI scheme (http:, https:, data:, attachment:, mailto:, dayone-moment:, etc.).
+    if (!decoded || /^[a-z][a-z0-9+.-]*:/i.test(decoded)) return null;
+    const joined = dir ? `${dir}/${decoded}` : decoded;
+    const stack: string[] = [];
+    for (const part of joined.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') stack.pop();
+      else stack.push(part);
+    }
+    const resolved = stack.join('/');
+    const basename = stack.at(-1) ?? decoded;
+    return { raw: rawTarget, resolved, basename };
+  };
+
+  const WIKI_EMBED = /!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g;
+  const processProse = (segment: string) => {
+    let s = replaceMdEmbeds(segment, (whole, target) => {
+      const found = resolveRef(target);
+      if (!found || (hasFile && !hasFile(found))) return whole;
+      refs.push(found);
+      return '';
+    });
+    s = s.replace(WIKI_EMBED, (whole, target: string) => {
+      if (!/\.[a-z0-9]{2,6}$/i.test(target.trim()) || IMPORTABLE.test(target.trim())) return whole;
+      const found = resolveRef(target);
+      if (!found || (hasFile && !hasFile(found))) return whole;
+      refs.push(found);
+      return '';
+    });
+    return s;
+  };
+
+  // Preserve fenced code blocks (` ``` ` / `~~~`) and inline code spans (`` `...` ``).
+  const lines = markdown.split('\n');
+  let fence: string | null = null;
+  const outLines = lines.map((line) => {
+    const trimmed = line.trimStart();
+    if (!fence) {
+      const open = /^(```+|~~~+)/.exec(trimmed);
+      if (open) {
+        fence = open[1][0].repeat(open[1].length);
+        return line;
+      }
+    } else {
+      if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === '') {
+        fence = null;
+      }
+      return line;
+    }
+    // Split line by inline backtick spans so code inside backticks stays intact.
+    return line.replace(/(`+[^`]*`+)|([^`]+)/g, (part, code: string | undefined, prose: string | undefined) =>
+      code ? part : prose ? processProse(prose) : part,
+    );
+  });
+
+  return { cleaned: outLines.join('\n'), refs };
+}
 
 /** The file's lines, with a first `# Heading` taken off when it's the title. */
 function withoutTitleHeading(body: string): { heading: string | undefined; rest: string } {
@@ -140,7 +283,7 @@ function splitPages(body: string): string[] {
 /** What `readImport` made of the files. */
 export interface ImportPlan {
   /** One entry per file, in the order given, each with the ID it'll be saved under. */
-  entries: (Entry & { id: string })[];
+  entries: (Entry & { id: string; mediaRefs?: { raw: string; resolved: string; basename: string }[] })[];
   /** Files exported from this app whose card is already here. */
   already: number;
   /** Files with nothing in them, and tag files from this app's export. */
@@ -153,7 +296,13 @@ export interface ImportPlan {
  * `date`) and, on a todo (`type: todo`), `status`, `due`, `time`, `start` and `repeat`, as this app's Markdown
  * export writes them; `[[links]]` reach the other files by title or name, then cards already here by title.
  */
-export function readImport(files: TextFile[], index: CardIndex, newId: () => string, now = Date.now()): ImportPlan {
+export function readImport(
+  files: TextFile[],
+  index: CardIndex,
+  newId: () => string,
+  now = Date.now(),
+  hasFile?: (ref: { resolved: string; basename: string }) => boolean,
+): ImportPlan {
   const plan: ImportPlan = { entries: [], already: 0, skipped: 0 };
   const parsed = files.map((file) => {
     const { fields, body } = splitFrontMatter(file.text);
@@ -176,8 +325,8 @@ export function readImport(files: TextFile[], index: CardIndex, newId: () => str
     if (key && !existing.has(key)) existing.set(key, { id: card.id, label: card.title });
   }
   const resolve: LinkResolver = (raw) => {
-    // Obsidian's `[[Note|shown as]]` and `[[Note#Heading]]` go to the note.
-    const key = raw.split('|')[0].split('#')[0].trim().toLowerCase();
+    // Obsidian's `[[Note|shown as]]`, `[[Note#Heading]]`, and Notion UUID suffixes go to the note.
+    const key = stripNotionUuid(raw.split('|')[0].split('#')[0].trim()).toLowerCase();
     return byName.get(key) ?? existing.get(key) ?? null;
   };
 
@@ -194,21 +343,23 @@ export function readImport(files: TextFile[], index: CardIndex, newId: () => str
     }
     // A stack's list of its entries, from this app's export, is left out: its links are to copies of them.
     const own = exportedId ? text.replace(/\n## In this stack\n[\s\S]*$/, '') : text;
-    const [front, ...rest] = splitPages(own);
+    const { cleaned: ownCleaned, refs: mediaRefs } = extractLocalMediaRefs(own, file.path, hasFile);
+    const [front, ...rest] = splitPages(ownCleaned);
     const content = fromMarkdown(front, resolve);
     const pages = rest.map((page) => fromMarkdown(page, resolve)).filter((page) => !isEmptyDoc(page));
-    // A file with nothing in it but its name is nothing to bring in.
-    if (!named?.trim() && isEmptyDoc(content) && !pages.length) {
+    // A file with nothing in it but its name (and no local media embeds) is nothing to bring in.
+    if (!named?.trim() && isEmptyDoc(content) && !pages.length && !mediaRefs.length) {
       plan.skipped++;
       continue;
     }
 
-    const entry: Entry & { id: string } = {
+    const entry: Entry & { id: string; mediaRefs?: { raw: string; resolved: string; basename: string }[] } = {
       id,
       kind: type === 'todo' ? 'todo' : 'note',
       title: title.trim(),
       content,
       ...(pages.length ? { pages } : {}),
+      ...(mediaRefs.length ? { mediaRefs } : {}),
       tags: [...new Set(many(fields.tags).map(tagName).filter(Boolean))],
       due: null,
     };

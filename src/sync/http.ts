@@ -603,3 +603,110 @@ export const fetchReport = (id: string) => reportRequest<FullReport>(`/${encodeU
 export const answerReport = (id: number, message: { body: string; shots?: NewShot[] }) => reportRequest<FullReport>(`/${id}/messages`, 'POST', message);
 export const deleteReport = (id: number) => reportRequest<unknown>(`/${id}`, 'DELETE');
 export const reportShotUrl = (id: string) => `/api/reports/shots/${encodeURIComponent(id)}${requestAccount ? `?account=${encodeURIComponent(requestAccount)}` : ''}`;
+
+// ── External integrations: Notion API sync & Google Photos Picker ──────────
+
+export interface NotionStatus {
+  connected: boolean;
+  workspaceName: string | null;
+  oauthEnabled: boolean;
+}
+export interface NotionSearchResult {
+  id: string;
+  type: 'page' | 'database';
+  title: string;
+  url: string;
+  editedAt: number;
+  icon?: string | null;
+}
+export interface PulledNotionResponse {
+  pages: {
+    id: string;
+    title: string;
+    url: string;
+    createdAt: number;
+    editedAt: number;
+    tags: string[];
+    blocks: import('../domain/notionBlocks').NotionBlock[];
+  }[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+async function integrationRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const res = await rawRequest(`/integrations${path}`, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (res.ok) return (await res.json()) as T;
+  const error = ((await res.json().catch(() => ({}))) as { error?: string }).error;
+  throw new SyncHttpError(res.status, error ?? 'That request failed.');
+}
+
+export const fetchNotionStatus = () => integrationRequest<NotionStatus>('/notion/status');
+export const connectNotionToken = (token: string) =>
+  integrationRequest<{ connected: boolean; workspaceName: string }>('/notion/connect', 'POST', { token });
+export const startNotionOAuth = () => integrationRequest<{ url: string }>('/notion/oauth/start', 'POST', {});
+export const disconnectNotion = () => integrationRequest<{ ok: true }>('/notion', 'DELETE');
+export const searchNotion = async (query = '') =>
+  (await integrationRequest<{ items: NotionSearchResult[] }>(`/notion/search${query ? `?q=${encodeURIComponent(query)}` : ''}`)).items;
+export const pullNotionTarget = (
+  targetId: string,
+  targetType: 'page' | 'database',
+  since?: number,
+  startCursor?: string,
+) =>
+  integrationRequest<PulledNotionResponse>('/notion/pull', 'POST', {
+    targetId,
+    targetType,
+    ...(since ? { since } : {}),
+    ...(startCursor ? { startCursor } : {}),
+  });
+export async function fetchNotionMediaBlob(url: string): Promise<Blob | null> {
+  const res = await rawRequest('/integrations/notion/media', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url }),
+  }).catch(() => null);
+  return res?.ok ? res.blob() : null;
+}
+
+export interface GooglePhotosStatus {
+  connected: boolean;
+  email: string | null;
+  configured: boolean;
+}
+export interface GooglePhotosSession {
+  id: string;
+  pickerUri: string;
+  pollingIntervalMs: number;
+}
+export interface GooglePickedMediaItem {
+  id: string;
+  baseUrl: string;
+  mimeType: string;
+  filename: string;
+  createTime: string | null;
+  width: number | null;
+  height: number | null;
+  type: 'PHOTO' | 'VIDEO';
+}
+
+export const fetchGooglePhotosStatus = () => integrationRequest<GooglePhotosStatus>('/google-photos/status');
+export const startGooglePhotosConnect = () => integrationRequest<{ url: string }>('/google-photos/connect', 'POST', {});
+export const disconnectGooglePhotos = () => integrationRequest<{ ok: true }>('/google-photos', 'DELETE');
+export const createGooglePhotosSession = () => integrationRequest<GooglePhotosSession>('/google-photos/session', 'POST', {});
+export const pollGooglePhotosSession = (sessionId: string, pageToken?: string) =>
+  integrationRequest<{ ready: boolean; items: GooglePickedMediaItem[]; nextPageToken: string | null }>(
+    `/google-photos/session/${encodeURIComponent(sessionId)}${pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ''}`,
+  );
+export const closeGooglePhotosSession = (sessionId: string) =>
+  integrationRequest<{ ok: true }>(`/google-photos/session/${encodeURIComponent(sessionId)}`, 'DELETE');
+export async function downloadGooglePickedBlob(baseUrl: string, type: 'PHOTO' | 'VIDEO'): Promise<Blob | null> {
+  const res = await rawRequest('/integrations/google-photos/download', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ baseUrl, type }),
+  }).catch(() => null);
+  return res?.ok ? res.blob() : null;
+}

@@ -69,6 +69,7 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
     members: 1,
     encryption,
     members_need_pin: !!(pin && !encryption && changes.members_need_pin),
+    ...(changes.chat ? { chat: changes.chat } : {}),
   };
 }
 

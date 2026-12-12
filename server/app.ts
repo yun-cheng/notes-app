@@ -24,6 +24,8 @@ import { photoVisionRoutes } from './photoVision';
 import { commentRoutes } from './comments';
 import { memberRoutes } from './members';
 import { inviteLinkPublicRoutes, inviteLinkSessionRoutes } from './inviteLinks';
+import { notionPublicRoutes, notionSessionRoutes } from './notion';
+import { googlePhotosPublicRoutes, googlePhotosSessionRoutes } from './googlePhotos';
 import { presenceRoutes } from './presence';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
 import { publicRoutes, shareRoutes } from './shares';
@@ -164,6 +166,8 @@ export function createApp({
   // AI apps authenticate with their own bearer tokens, not the session cookie.
   aiPublicRoutes(app, now, sendPush, googleFetch);
   drivePublicRoutes(app, googleFetch, now);
+  notionPublicRoutes(app, googleFetch, now);
+  googlePhotosPublicRoutes(app, googleFetch, now);
   publicRoutes(app, googleFetch, now);
   callPublicRoutes(app, now, webFetch);
   inviteLinkPublicRoutes(app, now);
@@ -226,6 +230,8 @@ export function createApp({
   transcribeRoutes(app, now);
   memberRoutes(app, now);
   inviteLinkSessionRoutes(app, now);
+  notionSessionRoutes(app, googleFetch, now);
+  googlePhotosSessionRoutes(app, googleFetch, now);
   presenceRoutes(app, now);
   shareRoutes(app, now);
   commentRoutes(app, now, sendPush);

@@ -122,6 +122,50 @@ describe('readImport', () => {
     expect(entry.pages).toBeUndefined();
     expect(plainText(entry.content)).toContain('Page 3');
   });
+
+  it('strips Notion 32-char UUID suffixes from titles and extracts local Markdown & Obsidian media embeds', () => {
+    const [entry] = readImport(
+      [
+        {
+          path: 'Workspace/Product Spec 1a2b3c4d5e6f7890abcdef1234567890.md',
+          text: 'Overview\n\n![diagram](Product%20Spec%201a2b3c4d5e6f7890abcdef1234567890/arch.png)\n![[sketch.jpg|300]]\n![remote](https://example.com/a.png)',
+        },
+      ],
+      empty,
+      ids(),
+      NOW,
+    ).entries;
+    expect(entry.title).toBe('Product Spec');
+    expect(entry.mediaRefs?.map((r) => r.basename)).toEqual(['arch.png', 'sketch.jpg']);
+    expect(plainText(entry.content)).toContain('Overview');
+  });
+
+  it('preserves attachment: photos, fenced/inline code, and balanced-paren filenames in local media extraction', () => {
+    const plan = readImport(
+      [
+        {
+          path: 'notes/Guide.md',
+          text: [
+            '# Guide',
+            '',
+            '![kept](attachment:att-12345678)',
+            '![shot](Screenshot (1).png "caption")',
+            '`![inline](fake.png)`',
+            '```md',
+            '![fenced](fake2.png)',
+            '```',
+          ].join('\n'),
+        },
+      ],
+      empty,
+      () => 'id-1',
+    );
+    const entry = plan.entries[0];
+    expect(entry.mediaRefs?.map((r) => r.basename)).toEqual(['Screenshot (1).png']);
+    expect(entry.content.content?.some((n) => n.type === 'photo' && n.attrs?.id === 'att-12345678')).toBe(true);
+    expect(plainText(entry.content)).toContain('![inline](fake.png)');
+    expect(plainText(entry.content)).toContain('![fenced](fake2.png)');
+  });
 });
 
 describe('filesFromZip', () => {

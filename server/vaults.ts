@@ -466,13 +466,18 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
 }
 
 /**
- * A space's settings as changed, still marked as the Telegram chat it was imported from: an app that doesn't know the
- * mark (the native apps, until they have the import) sends the settings without it, and would turn the chat back into
- * an ordinary space.
+ * Preserves imported chat markers (Telegram / WhatsApp) on partial settings updates from clients that do not carry
+ * them, so editing a space's name or icon never turns an imported chat back into an ordinary space.
  */
 function keepTelegram(next: VaultChatSettings | null, current: VaultChatSettings | null | undefined): VaultChatSettings | null {
-  if (!current?.telegram || next?.telegram) return next;
-  return { ...(next ?? {}), telegram: current.telegram };
+  const keepTg = current?.telegram && !next?.telegram;
+  const keepWa = current?.whatsapp && !next?.whatsapp;
+  if (!keepTg && !keepWa) return next;
+  return {
+    ...(next ?? {}),
+    ...(keepTg ? { telegram: current.telegram } : {}),
+    ...(keepWa ? { whatsapp: current.whatsapp } : {}),
+  };
 }
 
 /** The spaces every account has from the start, which the app relies on being there: never deleted. */

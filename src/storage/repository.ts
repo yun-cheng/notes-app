@@ -69,12 +69,13 @@ interface EntryExtras {
   telegram?: TelegramSource | null;
   forwardedFrom?: string | null;
   editedAt?: number | null;
+  archived?: boolean;
   service?: boolean | 'pinned';
   call?: import('../domain/calls').CallInfo | null;
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
-const extras = ({ color, preview, template, location, author, replyTo, pinnedAt, reactions, telegram, forwardedFrom, editedAt, service, call }: EntryExtras) => ({
+const extras = ({ color, preview, template, location, author, replyTo, pinnedAt, reactions, telegram, forwardedFrom, editedAt, archived, service, call }: EntryExtras) => ({
   ...(color ? { color } : {}),
   ...(preview ? { preview } : {}),
   ...(template ? { template: true } : {}),
@@ -86,6 +87,7 @@ const extras = ({ color, preview, template, location, author, replyTo, pinnedAt,
   ...(telegram ? { telegram } : {}),
   ...(forwardedFrom ? { forwardedFrom } : {}),
   ...(editedAt ? { editedAt } : {}),
+  ...(archived ? { archived: true } : {}),
   ...(service ? { service } : {}),
   ...(call ? { call } : {}),
 });

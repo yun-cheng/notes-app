@@ -35,6 +35,9 @@ export interface Bindings {
   TURN_API_TOKEN?: string;
   /** Optional JSON array of RTCIceServer entries for custom STUN/TURN deployments. */
   ICE_SERVERS_JSON?: string;
+  /** Optional Notion OAuth credentials (personal integration tokens work without these). */
+  NOTION_CLIENT_ID?: string;
+  NOTION_CLIENT_SECRET?: string;
 }
 
 /** Hono's environment for every route: D1 and settings, plus the signed-in user once known. */

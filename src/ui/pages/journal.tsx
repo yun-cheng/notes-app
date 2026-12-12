@@ -44,6 +44,13 @@ import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMemb
 import { SpaceAvatar } from '../Avatar';
 import { reportVaultRead } from '../../sync/http';
 import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
+import {
+  formatTelegramStatus,
+  formatTelegramTyping,
+  markTelegramChatRead,
+  refreshTelegramChatPresence,
+  useTelegramChatPresence,
+} from '../../telegram/presence';
 import { isEventLine, withEvents } from '../../domain/spaceEvents';
 import { useSpaceEvents } from '../useSpaceEvents';
 
@@ -230,8 +237,13 @@ function JournalStream() {
   }, [vault, index, accountId]);
   const openReadableVaultId = vault && !vaultLocked && !vault.withheld ? vault.id : null;
   const isSharedOpen = !!openReadableVaultId && (vault!.members ?? 1) > 1;
+  const isTelegramOpen = !!openReadableVaultId && !!vault?.chat?.telegram && !isSavedMessages(vault!);
   const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
   const spacePresence = useSpacePresence(openReadableVaultId, isSharedOpen);
+  const tgPresence = useTelegramChatPresence(accountId, isTelegramOpen ? openReadableVaultId : null);
+  useEffect(() => {
+    if (isTelegramOpen && openReadableVaultId) refreshTelegramChatPresence(accountId, openReadableVaultId);
+  }, [accountId, isTelegramOpen, openReadableVaultId]);
   // Always show sender aliases when any member in the space is anonymous (even in a 2-member space) so people know who to @mention.
   const hasAnonymousMember = spaceMembers.some((m) => m.anonymous);
   const effectiveOneOnOne = oneOnOne && !hasAnonymousMember;
@@ -289,7 +301,15 @@ function JournalStream() {
         void reportVaultRead(openReadableVaultId, latestAt).catch(() => undefined);
       }
     }
-  }, [openReadableVaultId, isSharedOpen, trackRead, listed, accountId]);
+    if (isTelegramOpen) {
+      let maxTgId = 0;
+      for (const item of listed) {
+        const tid = item.card.telegram?.id;
+        if (tid && tid > maxTgId) maxTgId = tid;
+      }
+      if (maxTgId > 0) markTelegramChatRead(accountId, openReadableVaultId, maxTgId);
+    }
+  }, [openReadableVaultId, isSharedOpen, isTelegramOpen, trackRead, listed, accountId]);
   // The space open here, for the journal to open at next time (`SpaceOrSpaces`).
   const openSpace = location.pathname === '/journal' ? vault?.id : undefined;
   useEffect(() => {
@@ -381,20 +401,34 @@ function JournalStream() {
     </>
   );
 
-  const { presenceLabel, presenceOnline } = useMemo(() => {
-    if (!vault || (vault.members ?? 1) <= 1) return { presenceLabel: '', presenceOnline: false };
-    const total = vault.members ?? 1;
-    const others = spacePresence ? spacePresence.members.filter((m) => !m.isYou) : [];
-    if (total === 2 && others.length === 1) {
-      const peer = others[0];
-      if (peer.online === true) return { presenceLabel: 'Online', presenceOnline: true };
-      const last = formatLastSeen(peer.lastSeenAt);
-      if (last) return { presenceLabel: last, presenceOnline: false };
+  const { presenceLabel, presenceOnline, showPresenceLink } = useMemo(() => {
+    if (!vault) return { presenceLabel: '', presenceOnline: false, showPresenceLink: false };
+    if ((vault.members ?? 1) > 1) {
+      const total = vault.members ?? 1;
+      const others = spacePresence ? spacePresence.members.filter((m) => !m.isYou) : [];
+      if (total === 2 && others.length === 1) {
+        const peer = others[0];
+        if (peer.online === true) return { presenceLabel: 'Online', presenceOnline: true, showPresenceLink: true };
+        const last = formatLastSeen(peer.lastSeenAt);
+        if (last) return { presenceLabel: last, presenceOnline: false, showPresenceLink: true };
+      }
+      const onlineCount = others.filter((m) => m.online === true).length;
+      if (onlineCount > 0) return { presenceLabel: `${onlineCount} online · ${total} members`, presenceOnline: true, showPresenceLink: true };
+      return { presenceLabel: `${total} members`, presenceOnline: false, showPresenceLink: true };
     }
-    const onlineCount = others.filter((m) => m.online === true).length;
-    if (onlineCount > 0) return { presenceLabel: `${onlineCount} online · ${total} members`, presenceOnline: true };
-    return { presenceLabel: `${total} members`, presenceOnline: false };
-  }, [vault, spacePresence]);
+    if (isTelegramOpen && tgPresence?.status) {
+      const formatted = formatTelegramStatus(tgPresence);
+      if (formatted.label) return { presenceLabel: formatted.label, presenceOnline: formatted.online, showPresenceLink: false };
+    }
+    return { presenceLabel: '', presenceOnline: false, showPresenceLink: false };
+  }, [vault, spacePresence, isTelegramOpen, tgPresence]);
+
+  const typingText =
+    spacePresence && spacePresence.typing.length > 0
+      ? formatTyping(spacePresence.typing)
+      : tgPresence && tgPresence.typing.length > 0
+        ? formatTelegramTyping(tgPresence.typing)
+        : '';
 
   return (
     <SelectionProvider value={selection}>
@@ -405,9 +439,9 @@ function JournalStream() {
         back={filter.archived ? spaceBack : undefined}
         title={
           <>
-            {!selecting && !filter.archived && !filter.template && vault && (vault.chat?.icon || vault.peer) && (
+            {!selecting && !filter.archived && !filter.template && vault && (vault.chat?.icon || vault.peer || tgPresence?.avatarUrl) && (
               <span className="page__title-avatar">
-                <SpaceAvatar vault={vault} fallbackIcon="comment" size={26} online={presenceOnline} />
+                <SpaceAvatar vault={vault} avatarUrl={tgPresence?.avatarUrl} fallbackIcon="comment" size={26} online={presenceOnline} />
               </span>
             )}
             {selecting
@@ -427,15 +461,21 @@ function JournalStream() {
                           ? whenLabel(filter.when, today)
                           : 'Journal'}
             {count}
-            {!selecting && vault && !filter.archived && (vault.members ?? 1) > 1 && (
-              <Link
-                className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
-                to={`/vault/${encodeURIComponent(vault.id)}`}
-                state={{ fromSpace: true }}
-                title="Shared space · Manage people & notifications"
-              >
-                {presenceLabel}
-              </Link>
+            {!selecting && vault && !filter.archived && presenceLabel && (
+              showPresenceLink ? (
+                <Link
+                  className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
+                  to={`/vault/${encodeURIComponent(vault.id)}`}
+                  state={{ fromSpace: true }}
+                  title="Shared space · Manage people & notifications"
+                >
+                  {presenceLabel}
+                </Link>
+              ) : (
+                <span className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}>
+                  {presenceLabel}
+                </span>
+              )
             )}
           </>
         }
@@ -519,14 +559,14 @@ function JournalStream() {
               </>
             ) : (
               <div className="journal-dock">
-                {!selecting && !viewOnly && spacePresence && spacePresence.typing.length > 0 && (
+                {!selecting && !viewOnly && typingText && (
                   <div className="composer__typing" role="status" aria-live="polite">
                     <span className="typing-dots" aria-hidden="true">
                       <i />
                       <i />
                       <i />
                     </span>
-                    <span>{formatTyping(spacePresence.typing)}</span>
+                    <span>{typingText}</span>
                   </div>
                 )}
                 {selecting && <BatchBar selection={selection} />}
@@ -548,6 +588,7 @@ function JournalStream() {
                     members={spaceMembers}
                     vaultAlias={vault?.my_alias}
                     typingVaultId={isSharedOpen ? openReadableVaultId : null}
+                    telegramTypingVaultId={isTelegramOpen ? openReadableVaultId : null}
                   />
                 </div>
               </div>

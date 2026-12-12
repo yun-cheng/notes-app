@@ -53,6 +53,8 @@ import { senderColor } from '../domain/senderColor';
 import { isOwnAuthor, useSpaceMentionMap, type SpaceMemberItem } from './spaceMembers';
 import { isImageAvatar } from './Avatar';
 import { formatSeenBy, seenByForEntry, useSpacePresenceContext } from './spacePresence';
+import { useTelegramChatPresence, useTelegramSenderAvatar } from '../telegram/presence';
+import { isSavedMessages } from '../domain/chatSettings';
 
 /** The circle at the right of an entry (or grouped media batch) that picks it: shown while picking. */
 export function PickCircle({ id }: { id: string | string[] }) {
@@ -99,17 +101,20 @@ export const OneOnOneProvider = OneOnOneContext.Provider;
 
 /** Compact sender avatar + name shown on another member's entry in a shared vault or unified stream. */
 function SenderHeader({ author }: { author: CardAuthor }) {
+  const { accountId } = useServices();
+  const tgPic = useTelegramSenderAvatar(accountId, !author.picture && author.id.startsWith('user') ? author.id : undefined);
+  const picture = author.picture || tgPic;
   const [broken, setBroken] = useState<string | null>(null);
   const initial = (author.name.trim()[0] || '?').toUpperCase();
-  const isImg = isImageAvatar(author.picture) && broken !== author.picture;
-  const isEmoji = !!author.picture && !isImageAvatar(author.picture);
+  const isImg = isImageAvatar(picture) && broken !== picture;
+  const isEmoji = !!picture && !isImageAvatar(picture);
   return (
     <span className={`bubble__sender sender--${senderColor(author.id)}`}>
       {isImg ? (
-        <img className="bubble__avatar" src={author.picture!} alt="" referrerPolicy="no-referrer" onError={() => setBroken(author.picture!)} />
+        <img className="bubble__avatar" src={picture!} alt="" referrerPolicy="no-referrer" onError={() => setBroken(picture!)} />
       ) : isEmoji ? (
         <span className="bubble__avatar bubble__avatar--emoji" aria-hidden="true">
-          {author.picture}
+          {picture}
         </span>
       ) : (
         <span className="bubble__avatar" aria-hidden="true">
@@ -250,16 +255,37 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
 }
 
 /**
- * Sent (`✓`) or read (`✓✓`) mark on one's own messages in a shared space when read receipts are enabled.
- * Hovering `✓✓` reveals who has seen the message (using aliases for anonymous members).
+ * Sent (`✓`) or read (`✓✓`) mark on one's own messages in a shared space or linked Telegram chat.
+ * In shared spaces, hovering `✓✓` reveals who has seen the message (using aliases for anonymous members).
  */
 function ReadReceiptMark({ card }: { card: NoteCard | TodoCard }) {
   const presence = useSpacePresenceContext();
   const unsynced = useIsUnsynced(card.id);
   const { accountId } = useServices();
-  const myAliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
-  if (!presence || !presence.shareRead || unsynced || card.service) return null;
-  if (!isOwnAuthor(card.author?.id, accountId, myAliasId ? { my_alias_id: myAliasId } : undefined)) return null;
+  const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const tgPresence = useTelegramChatPresence(accountId, card.telegram && vault?.chat?.telegram && !isSavedMessages(vault) ? card.vaultId : null);
+
+  if (unsynced || card.service) return null;
+  if (!isOwnAuthor(card.author?.id, accountId, vault?.my_alias_id ? { my_alias_id: vault.my_alias_id } : undefined)) return null;
+
+  // Linked Telegram chat read receipts (`readOutboxMaxId`).
+  if (card.telegram && tgPresence) {
+    if (tgPresence.readOutboxMaxId >= card.telegram.id) {
+      return (
+        <span className="read-mark read-mark--seen" role="img" aria-label="Read" title="Read">
+          <Icon name="checkDouble" size={14} />
+        </span>
+      );
+    }
+    return (
+      <span className="read-mark" role="img" aria-label="Sent" title="Sent">
+        <Icon name="check" size={12} />
+      </span>
+    );
+  }
+
+  // Native shared-space read receipts.
+  if (!presence || !presence.shareRead) return null;
   const readers = seenByForEntry(card.createdAt, presence.members);
   if (readers.length > 0) {
     const label = formatSeenBy(readers);

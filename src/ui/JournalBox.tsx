@@ -52,6 +52,7 @@ import { journalPath } from './paths';
 import { tagsFor } from '../domain/tagScope';
 import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
+import { sendTelegramTyping } from '../telegram/presence';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -144,6 +145,7 @@ export function JournalBox({
   members = [],
   vaultAlias,
   typingVaultId,
+  telegramTypingVaultId,
 }: {
   filter: StreamFilter;
   replyTo?: ReplyTarget | null;
@@ -152,6 +154,7 @@ export function JournalBox({
   members?: readonly SpaceMemberItem[];
   vaultAlias?: string | null;
   typingVaultId?: string | null;
+  telegramTypingVaultId?: string | null;
 }) {
   const { index, vaults, accountId, locked, drafts, sharedInto, photos } = useCards();
   const today = useToday();
@@ -219,32 +222,40 @@ export function JournalBox({
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId });
-  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId };
+  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId });
+  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId };
 
-  // Throttled typing indicator in shared spaces: fires at most once per 3.5s while typing, and clears on send/blur/idle.
-  const typingRef = useRef<{ vaultId: string | null; active: boolean; lastSent: number; timer: number | undefined }>({
+  // Throttled typing indicator in shared spaces and linked Telegram chats: fires at most once per 3.5s while typing, and clears on send/blur/idle.
+  const typingRef = useRef<{ vaultId: string | null; mode: 'shared' | 'telegram' | null; active: boolean; lastSent: number; timer: number | undefined }>({
     vaultId: null,
+    mode: null,
     active: false,
     lastSent: 0,
     timer: undefined,
   });
+  const sendTypingSignal = (vaultId: string, mode: 'shared' | 'telegram', active: boolean) => {
+    if (mode === 'telegram') sendTelegramTyping(accountId, vaultId, active);
+    else void sendVaultTyping(vaultId, active).catch(() => undefined);
+  };
   const stopTyping = () => {
     const st = typingRef.current;
     if (st.timer !== undefined) {
       window.clearTimeout(st.timer);
       st.timer = undefined;
     }
-    if (st.active && st.vaultId) {
+    if (st.active && st.vaultId && st.mode) {
       const id = st.vaultId;
+      const mode = st.mode;
       st.active = false;
       st.vaultId = null;
-      void sendVaultTyping(id, false).catch(() => undefined);
+      st.mode = null;
+      sendTypingSignal(id, mode, false);
     }
   };
   const noteTyping = (hasText: boolean) => {
-    const target = latest.current.typingVaultId ?? null;
-    if (!target || !hasText) {
+    const target = latest.current.typingVaultId ?? latest.current.telegramTypingVaultId ?? null;
+    const mode: 'shared' | 'telegram' | null = latest.current.typingVaultId ? 'shared' : latest.current.telegramTypingVaultId ? 'telegram' : null;
+    if (!target || !mode || !hasText) {
       stopTyping();
       return;
     }
@@ -252,17 +263,18 @@ export function JournalBox({
     if (st.timer !== undefined) window.clearTimeout(st.timer);
     st.timer = window.setTimeout(() => stopTyping(), 4_500);
     const now = Date.now();
-    if (!st.active || st.vaultId !== target || now - st.lastSent >= 3_500) {
-      if (st.active && st.vaultId && st.vaultId !== target) {
-        void sendVaultTyping(st.vaultId, false).catch(() => undefined);
+    if (!st.active || st.vaultId !== target || st.mode !== mode || now - st.lastSent >= 3_500) {
+      if (st.active && st.vaultId && st.mode && (st.vaultId !== target || st.mode !== mode)) {
+        sendTypingSignal(st.vaultId, st.mode, false);
       }
       st.vaultId = target;
+      st.mode = mode;
       st.active = true;
       st.lastSent = now;
-      void sendVaultTyping(target, true).catch(() => undefined);
+      sendTypingSignal(target, mode, true);
     }
   };
-  useEffect(() => () => stopTyping(), [typingVaultId]);
+  useEffect(() => () => stopTyping(), [typingVaultId, telegramTypingVaultId]);
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });

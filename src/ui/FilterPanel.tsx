@@ -12,7 +12,7 @@ import {
   type VaultActivity,
 } from '../domain/chatFolders';
 import { quickNotesId } from '../domain/access';
-import { isChatSpace } from '../domain/chatSettings';
+import { isChatSpace, isSavedMessages } from '../domain/chatSettings';
 import { sortVaults } from '../domain/locks';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
@@ -50,6 +50,7 @@ import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
 import { SpaceAvatar } from './Avatar';
 import { useOnlineSpaces } from './spacePresence';
+import { isTelegramOnline, useTelegramPresenceMap } from '../telegram/presence';
 import { lastBoard } from './pages/board';
 import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, mapShownIn, PHOTOS_PATH, rememberSpace, spacePath, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
 import { hasPlace, type Bounds } from '../domain/mapPoints';
@@ -1120,6 +1121,7 @@ export const FilterPanel = memo(function FilterPanel({
   const notifyDefault = useNotifyDefault();
   const hasSharedSpaces = shownVaults.some((v) => (v.members ?? 1) > 1);
   const onlineSpaces = useOnlineSpaces(hasSharedSpaces);
+  const tgPresenceMap = useTelegramPresenceMap(accountId);
   const now = Date.now();
   const tz = deviceTimeZone();
 
@@ -1201,12 +1203,18 @@ export const FilterPanel = memo(function FilterPanel({
                     {...hold(v)}
                   >
                     <i className="nav-item__icon">
-                      <SpaceAvatar
-                        vault={v}
-                        fallbackIcon={icon}
-                        size={30}
-                        online={shared && !locked.has(v.id) && onlineSpaces.has(v.id)}
-                      />
+                      {(() => {
+                        const tg = v.chat?.telegram && !isSavedMessages(v) && !locked.has(v.id) ? tgPresenceMap.get(v.id) : undefined;
+                        return (
+                          <SpaceAvatar
+                            vault={v}
+                            avatarUrl={tg?.avatarUrl}
+                            fallbackIcon={icon}
+                            size={30}
+                            online={(shared && !locked.has(v.id) && onlineSpaces.has(v.id)) || isTelegramOnline(tg)}
+                          />
+                        );
+                      })()}
                     </i>
                     <span className="nav-chat__body">
                       <span className="nav-chat__top">

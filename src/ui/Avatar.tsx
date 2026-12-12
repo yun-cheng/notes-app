@@ -82,11 +82,13 @@ export function PersonAvatar({
 export function SpaceAvatar({
   vault,
   fallbackIcon,
+  avatarUrl,
   size = 30,
   online = false,
 }: {
   vault: Pick<Vault, 'id' | 'name' | 'chat' | 'peer' | 'members'>;
   fallbackIcon: IconName;
+  avatarUrl?: string | null;
   size?: number;
   online?: boolean;
 }) {
@@ -108,6 +110,9 @@ export function SpaceAvatar({
   }
   if (vault.peer) {
     return <PersonAvatar id={vault.peer.id} name={vault.peer.name} picture={vault.peer.picture} size={size} online={online} />;
+  }
+  if (avatarUrl) {
+    return <PersonAvatar id={vault.id} name={vault.name} picture={avatarUrl} size={size} online={online} />;
   }
   if (!online) return <Icon name={fallbackIcon} />;
   return (

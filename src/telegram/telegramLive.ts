@@ -1,11 +1,28 @@
-import { TelegramClient, type DeleteMessageUpdate, type Message, type User } from '@mtcute/web';
+import {
+  TelegramClient,
+  type ChatPhotoSize,
+  type DeleteMessageUpdate,
+  type HistoryReadUpdate,
+  type Message,
+  type User,
+  type UserStatusUpdate,
+  type UserTypingUpdate,
+} from '@mtcute/web';
 import { canBringIn, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
 import type { Card, CardAuthor, JSONNode, Vault } from '../domain/types';
 import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
 import { LINKED_KEY } from './deleting';
-import { exportChat, exportChatId, exportMessage, type LiveFile } from './fromLive';
+import { exportChat, exportChatId, exportMessage, exportPeerId, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
+import {
+  clearTelegramPresence,
+  registerTelegramPresenceActions,
+  setTelegramChatPresence,
+  setTelegramSenderAvatar,
+  setTelegramTyping,
+  type TelegramTypingAction,
+} from './presence';
 import { chatSpace, fillFile, saveMessage, savePin, type Saving, type TelegramFiles } from './saveMessages';
 import { linksChanged, onLinkAsked, onLinksChanged, type LinkAnswer } from './spaceLink';
 import { DOWNLOADS_AT_ONCE, fileKey, nextFiles } from './fileOrder';
@@ -149,7 +166,24 @@ export async function signOut(client: TelegramClient, accountId: string, repo: C
   await repo.setMeta(LINKED_KEY, {});
   // Those still to come can't be had without a sign-in: their entries keep saying they're in Telegram.
   await repo.setMeta(COMING_KEY, {});
+  await repo.setMeta(AVATARS_KEY, {});
+  clearTelegramPresence(accountId, false);
   void import('./stickers').then((m) => m.clearTelegramStickerCache(accountId)).catch(() => undefined);
+}
+
+const AVATARS_KEY = 'telegram:avatars';
+type AvatarCache = Record<string, { fileId: string; url: string }>;
+
+function bytesToJpegDataUrl(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return `data:image/jpeg;base64,${btoa(bin)}`;
+}
+
+function typingActionOf(status: string): TelegramTypingAction {
+  if (status === 'record_voice' || status === 'record_round' || status === 'record_video') return 'recording';
+  if (status.startsWith('upload_')) return 'uploading';
+  return 'typing';
 }
 
 /** A chat in the person's list, with what it shows there. */
@@ -437,7 +471,14 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       // One sent from here comes back too: once it's sent, it's known for the entry it is.
       if (m.isOutgoing) await writing?.settled();
       const found = await linkedFor(m.chat.id);
-      if (found) await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, { action: { current: '' }, auto: true });
+      if (found) {
+        await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, { action: { current: '' }, auto: true });
+        if (m.sender?.type === 'user' && !m.sender.isSelf && m.sender.photo?.small) {
+          void ensureAvatar(`sender:${exportPeerId(m.sender)}`, m.sender.photo.small, (url) => {
+            setTelegramSenderAvatar(deps.accountId, exportPeerId(m.sender), url);
+          });
+        }
+      }
     });
 
   /** Takes a message as Telegram has it now into its entry: its words, reactions and when it was edited. */
@@ -492,10 +533,180 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     void client.getMessages(peer, update.msgId).then(([m]) => m && onEdit(m), onError);
   };
 
+  // Live Telegram read receipts (`readOutboxMaxId`), online/last-seen status, typing indicators, and cached chat/user photos.
+  let avatarCache: AvatarCache = {};
+  const avatarInFlight = new Set<string>();
+  const userNames = new Map<number, string>();
+  const lastMarkedRead = new Map<string, number>();
+
+  const persistAvatars = () => {
+    const entries = Object.entries(avatarCache);
+    if (entries.length > 200) avatarCache = Object.fromEntries(entries.slice(-200));
+    void deps.repo.setMeta(AVATARS_KEY, avatarCache).catch(() => undefined);
+  };
+
+  const ensureAvatar = async (cacheKey: string, size: ChatPhotoSize, apply: (url: string) => void) => {
+    const fileId = size.uniqueFileId;
+    const hit = avatarCache[cacheKey];
+    if (hit && hit.fileId === fileId) {
+      apply(hit.url);
+      return;
+    }
+    if (avatarInFlight.has(cacheKey) || stopped) return;
+    avatarInFlight.add(cacheKey);
+    try {
+      const buf = await client.downloadAsBuffer(size);
+      if (stopped || !buf.length) return;
+      const url = bytesToJpegDataUrl(buf);
+      avatarCache[cacheKey] = { fileId, url };
+      apply(url);
+      persistAvatars();
+    } catch {
+      // Profile photo unavailable or offline; keep fallback initial/icon.
+    } finally {
+      avatarInFlight.delete(cacheKey);
+    }
+  };
+
+  const syncDialogsPresence = async (onlyVaultId?: string) => {
+    if (stopped) return;
+    const linked = await linkedChats(deps.repo);
+    const targets = Object.entries(linked).filter(([, l]) => (!onlyVaultId || l.vault === onlyVaultId) && l.peer !== me.id);
+    if (!targets.length) return;
+    for (let i = 0; i < targets.length; i += 50) {
+      if (stopped) return;
+      const chunk = targets.slice(i, i + 50);
+      try {
+        const dialogs = await client.getPeerDialogs(chunk.map(([, l]) => l.peer));
+        for (let j = 0; j < chunk.length; j++) {
+          const dialog = dialogs[j];
+          const [, link] = chunk[j];
+          if (!dialog) continue;
+          const peer = dialog.peer;
+          const userPatch =
+            peer.type === 'user' && !peer.isSelf
+              ? {
+                  status: peer.status,
+                  lastOnlineAt: peer.lastOnline?.getTime() ?? null,
+                  nextOfflineAt: peer.nextOffline?.getTime() ?? null,
+                }
+              : {};
+          setTelegramChatPresence(deps.accountId, link.vault, {
+            peer: link.peer,
+            readOutboxMaxId: dialog.lastReadOutgoing,
+            ...userPatch,
+          });
+          if (peer.type === 'user' && peer.displayName) userNames.set(peer.id, peer.displayName);
+          if (peer.photo?.small) {
+            void ensureAvatar(`vault:${link.vault}`, peer.photo.small, (url) => {
+              setTelegramChatPresence(deps.accountId, link.vault, { avatarUrl: url });
+            });
+          }
+        }
+      } catch {
+        // Ignore transient Telegram RPC errors; next open/event will refresh.
+      }
+    }
+  };
+
+  // Hydrate cached Telegram avatars immediately before Telegram finishes syncing dialogs.
+  void deps.repo
+    .getMeta(AVATARS_KEY)
+    .then((raw) => {
+      if (stopped || !raw || typeof raw !== 'object') return;
+      avatarCache = { ...(raw as AvatarCache) };
+      for (const [key, item] of Object.entries(avatarCache)) {
+        if (!item?.url) continue;
+        if (key.startsWith('vault:')) setTelegramChatPresence(deps.accountId, key.slice(6), { avatarUrl: item.url });
+        else if (key.startsWith('sender:')) setTelegramSenderAvatar(deps.accountId, key.slice(7), item.url);
+      }
+    })
+    .catch(() => undefined);
+
+  const onHistoryRead = (upd: HistoryReadUpdate) => {
+    if (!upd.isOutbox || stopped) return;
+    void linkedFor(upd.chatId).then((found) => {
+      if (!found || stopped) return;
+      setTelegramChatPresence(deps.accountId, found.vault.id, {
+        peer: found.link.peer,
+        readOutboxMaxId: upd.maxReadId,
+      });
+    });
+  };
+
+  const onUserStatus = (upd: UserStatusUpdate) => {
+    if (stopped) return;
+    void linkedChats(deps.repo).then((linked) => {
+      if (stopped) return;
+      for (const link of Object.values(linked)) {
+        if (link.peer === upd.userId) {
+          setTelegramChatPresence(deps.accountId, link.vault, {
+            peer: link.peer,
+            status: upd.status,
+            lastOnlineAt: upd.lastOnline?.getTime() ?? null,
+            nextOfflineAt: upd.nextOffline?.getTime() ?? null,
+          });
+        }
+      }
+    });
+  };
+
+  const onUserTyping = (upd: UserTypingUpdate) => {
+    if (stopped || upd.userId === me.id) return;
+    void linkedFor(upd.chatId).then(async (found) => {
+      if (!found || stopped) return;
+      if (upd.status === 'cancel') {
+        setTelegramTyping(deps.accountId, found.vault.id, { id: String(upd.userId), cancel: true });
+        return;
+      }
+      let name = upd.chatId === upd.userId ? found.link.name : userNames.get(upd.userId);
+      if (!name) {
+        const [u] = await client.getUsers(upd.userId).catch(() => [null]);
+        name = u?.displayName || 'Someone';
+        userNames.set(upd.userId, name);
+      }
+      setTelegramTyping(deps.accountId, found.vault.id, {
+        id: String(upd.userId),
+        name,
+        action: typingActionOf(upd.status),
+        until: Date.now() + 6_000,
+      });
+    });
+  };
+
+  const unregisterPresenceActions = registerTelegramPresenceActions(deps.accountId, {
+    markRead: (vaultId, maxId) => {
+      if (stopped) return;
+      void linkedChats(deps.repo).then((linked) => {
+        const link = Object.values(linked).find((l) => l.vault === vaultId);
+        if (!link || link.peer === me.id) return;
+        const targetId = maxId || link.last || 0;
+        if (targetId <= 0 || (lastMarkedRead.get(vaultId) ?? 0) >= targetId) return;
+        lastMarkedRead.set(vaultId, targetId);
+        void client.readHistory(link.peer, { maxId: targetId }).catch(() => undefined);
+      });
+    },
+    setTyping: (vaultId, typing) => {
+      if (stopped) return;
+      void linkedChats(deps.repo).then((linked) => {
+        const link = Object.values(linked).find((l) => l.vault === vaultId);
+        if (!link || link.peer === me.id) return;
+        void client.sendTyping(link.peer, typing ? 'typing' : 'cancel').catch(() => undefined);
+      });
+    },
+    refresh: (vaultId) => {
+      void syncDialogsPresence(vaultId);
+    },
+  });
+
   client.onNewMessage.add(onNew);
   client.onEditMessage.add(onEdit);
   client.onDeleteMessage.add(onDelete);
+  client.onHistoryRead.add(onHistoryRead);
+  client.onUserStatusUpdate.add(onUserStatus);
+  client.onUserTyping.add(onUserTyping);
   client.onRawUpdate.add(onRaw as never);
+  void syncDialogsPresence();
 
   // What came while the app was closed, then live.
   later(async () => {
@@ -577,7 +788,10 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       return { type: 'failed', chat: ask.chat, message: err instanceof Error && err.message === 'CHAT_KIND_LATER' ? 'This kind of chat can’t be linked yet.' : 'Telegram didn’t answer. Try again in a moment.' };
     }
   });
-  const unhearChanges = onLinksChanged(() => void publish());
+  const unhearChanges = onLinksChanged(() => {
+    void publish();
+    void syncDialogsPresence();
+  });
   void publish();
   const filling = new AbortController();
   void fillFiles(client, me, deps, filling.signal, onError);
@@ -587,6 +801,8 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     filling.abort();
     writing?.stop();
     writing = null;
+    unregisterPresenceActions();
+    clearTelegramPresence(deps.accountId, true);
     unhearEarlier();
     unhearWanted();
     unhearLinks();
@@ -595,6 +811,9 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     client.onNewMessage.remove(onNew);
     client.onEditMessage.remove(onEdit);
     client.onDeleteMessage.remove(onDelete);
+    client.onHistoryRead.remove(onHistoryRead);
+    client.onUserStatusUpdate.remove(onUserStatus);
+    client.onUserTyping.remove(onUserTyping);
     client.onRawUpdate.remove(onRaw as never);
     void client.stopUpdatesLoop().catch(() => undefined);
   };

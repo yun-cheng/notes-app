@@ -95,13 +95,26 @@ jobs:
       - name: Generate Xcode project
         working-directory: apple
         run: xcodegen -q
-      - name: Build iOS Simulator
+      - name: Build and test on iOS Simulator
         working-directory: apple
         run: |
-          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          for runtime in sorted(d.keys(), reverse=True):
+              if "iOS" not in runtime: continue
+              for dev in d[runtime]:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      print(dev["udid"]); sys.exit(0)
+          sys.exit("No available iPhone simulator found")
+          ')
+          echo "Using iOS Simulator UDID: $SIM_ID"
+          xcrun simctl boot "$SIM_ID" || true
+          xcodebuild test -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
             -derivedDataPath /tmp/dd-ios \
             -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" \
-            build
+            -only-testing:NotesTests \
+            -only-testing:NotesUITests

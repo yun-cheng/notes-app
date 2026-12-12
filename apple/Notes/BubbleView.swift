@@ -28,6 +28,7 @@ private enum StreamMediaSizing {
 /// press picks it, as the web's.
 struct BubbleView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @AppStorage("photoStyle") private var devicePhotoStyle = PhotoPreviewStyle.large.rawValue
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -128,13 +129,13 @@ struct BubbleView: View {
             ))
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-        .onChange(of: model.turnPage?.n) {
-            guard let turn = model.turnPage, turn.id == card.id, pages.count > 1 else { return }
+        .onChange(of: window.turnPage?.n) {
+            guard let turn = window.turnPage, turn.id == card.id, pages.count > 1 else { return }
             withAnimation(.easeOut(duration: 0.2)) { page = (page + turn.by + pages.count) % pages.count }
         }
         .accessibilityElement(children: .combine)
         // Opening is what pressing it does, as on the web; ticking a todo is one of its named actions.
-        .accessibilityAction { model.openEntry = card.id }
+        .accessibilityAction { window.openEntry = card.id }
         .accessibilityAction(named: card.isDone ? "Mark not done" : "Mark done") { if card.type == .todo, model.canEdit(card) { model.setDone(card, !card.isDone) } }
     }
 
@@ -184,7 +185,7 @@ struct BubbleView: View {
         if !BubbleMemo.value(model, card, "textEmpty\(shown)", { Doc.previewParts(doc).isEmpty }) {
             BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
         }
-        if card.isStack && !model.openStacks.contains(card.id) {
+        if card.isStack && !window.openStacks.contains(card.id) {
             StackPreview(stack: card)
         }
     }
@@ -200,7 +201,7 @@ struct BubbleView: View {
         }
         if !media.isEmpty && style == .off {
             Button {
-                model.viewer = ViewerRequest(media: media, start: media[0].id, vaultId: card.vaultId)
+                window.viewer = ViewerRequest(media: media, start: media[0].id, vaultId: card.vaultId)
             } label: {
                 let allVideos = media.allSatisfy { if case .video = $0 { true } else { false } }
                 Label(EntryAttachments.mediaCount(media), systemImage: allVideos ? "video" : "photo")
@@ -227,7 +228,7 @@ struct BubbleView: View {
 }
 
 private struct BubbleEmbeddedMedia: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
     let media: [Doc.Media]
     let facts: [String: PhotoFacts]
@@ -253,7 +254,7 @@ private struct BubbleEmbeddedMedia: View {
                 .clipped()
                 .contentShape(Rectangle())
                 .onMediaTap(picking: picking, onPick: onPick) {
-                    model.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId, entries: entryMap)
+                    window.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId, entries: entryMap)
                 }
                 .contextMenu {
                     PhotoMenu(id: m.id, card: card)
@@ -269,7 +270,7 @@ private struct BubbleEmbeddedMedia: View {
                 maxWidth: maxW,
                 onTap: { tile in
                     if picking { onPick() }
-                    else { model.viewer = ViewerRequest(media: media, start: tile.media.id, vaultId: card.vaultId, entries: entryMap) }
+                    else { window.viewer = ViewerRequest(media: media, start: tile.media.id, vaultId: card.vaultId, entries: entryMap) }
                 },
                 onPick: { _ in onPick() }
             )
@@ -375,7 +376,7 @@ private struct MacHover: ViewModifier {
 #endif
 
 private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
     let picked: Bool
     let picking: Bool
@@ -395,7 +396,7 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
             .streamPlace(card.id, part: "bubble")
         #if os(macOS)
         placed
-            .modifier(MacOpenOnDoubleTap(enabled: opensEntry, picking: picking) { model.openEntry = card.id })
+            .modifier(MacOpenOnDoubleTap(enabled: opensEntry, picking: picking) { window.openEntry = card.id })
             .onTapGesture { if picking { onPick() } }
             // Bind Cmd/Shift to high-priority gestures: a plain tap waits for double-click, by when modifiers may be up.
             .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
@@ -413,7 +414,7 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
         if opensEntry {
             placed
                 // A tap opens it on a phone, with no wait for a second tap.
-                .onTapGesture { if picking { onPick() } else { model.openEntry = card.id } }
+                .onTapGesture { if picking { onPick() } else { window.openEntry = card.id } }
                 .modifier(PickOnCommandClick(onPick: onPick))
         } else {
             placed
@@ -505,7 +506,7 @@ struct BubbleLook: ViewModifier {
 
 /// A pure photo, video, voice, or file entry in the stream (whole photos, round videos, looping GIFs, and frameless stickers).
 struct MediaBubbleView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
     var mine = false
     var grouped = false
@@ -703,7 +704,7 @@ struct MediaBubbleView: View {
     }
 
     private func openViewer(_ media: Doc.Media) {
-        model.viewer = ViewerRequest(
+        window.viewer = ViewerRequest(
             media: [media], start: media.id, vaultId: card.vaultId,
             entries: [media.id: (card.id, Stream.entryDay(card))]
         )
@@ -817,7 +818,7 @@ private struct CompactPillMeta: View {
 /// Multiple pure photo/video entries sent together in one batch, rendered as a balanced aspect-ratio album
 /// bubble in the stream while each photo stays its own independent entry.
 struct MediaBatchBubbleView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let items: [StreamItem]
     var mine = false
     var grouped = false
@@ -921,7 +922,7 @@ struct MediaBatchBubbleView: View {
     }
 
     private func openViewer(allMedia: [Doc.Media], start: String, vaultId: String, entryMap: [String: (card: String, day: String)]) {
-        model.viewer = ViewerRequest(media: allMedia, start: start, vaultId: vaultId, entries: entryMap)
+        window.viewer = ViewerRequest(media: allMedia, start: start, vaultId: vaultId, entries: entryMap)
     }
 
     private func pickBatch(shift: Bool, lead: String) {
@@ -978,6 +979,7 @@ extension View {
 /// Quoted message header on a reply bubble; tinted in the quoted sender's color, tapping scrolls to the original entry.
 private struct ReplyQuoteView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let reply: CardReply
 
     var body: some View {
@@ -992,7 +994,7 @@ private struct ReplyQuoteView: View {
         }()
         let snippet = live?.displayTitle ?? reply.preview ?? "Original message"
         Button {
-            model.jump(to: reply.id)
+            window.jump(to: reply.id)
         } label: {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -1424,6 +1426,7 @@ private struct StackDragModifier: ViewModifier {
 /// In a stack's entry sheet: all of its entries in order, each opening in its own sheet, as the web's `StackList`.
 struct StackList: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let stack: Card
 
     var body: some View {
@@ -1436,7 +1439,7 @@ struct StackList: View {
                     .foregroundStyle(Theme.muted)
             } else {
                 ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                    Button { model.openEntry = entry.id } label: {
+                    Button { window.openEntry = entry.id } label: {
                         HStack(spacing: 8) {
                             Text("\(index + 1).").font(.caption).monospacedDigit().foregroundStyle(Theme.muted).frame(minWidth: 18, alignment: .trailing)
                             Image(systemName: entry.type == .todo ? (entry.isDone ? "checkmark.square" : "square") : "doc.text").imageScale(.small).foregroundStyle(Theme.muted)
@@ -1571,13 +1574,14 @@ struct TagChip: View {
 /// On a template's bottom row: Use, which starts an entry from it, or Template where nothing can be changed.
 struct UseTemplateButton: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
 
     var body: some View {
         if model.viewOnly || card.deleted {
             Label("Template", systemImage: "doc.on.doc").labelStyle(.titleAndIcon).foregroundStyle(Theme.accent).help("A template")
         } else {
-            Button { model.startFrom(card) } label: { Label("Use", systemImage: "doc.on.doc").labelStyle(.titleAndIcon) }
+            Button { model.startFrom(card, window: window) } label: { Label("Use", systemImage: "doc.on.doc").labelStyle(.titleAndIcon) }
                 .buttonStyle(.plain).foregroundStyle(Theme.accent).fontWeight(.semibold)
                 .help("Start a new entry from this template")
         }
@@ -1596,6 +1600,7 @@ struct WaitingMark: View {
 /// was written.
 struct BubbleMeta: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
     let page: Int
     let pages: Int
@@ -1605,8 +1610,8 @@ struct BubbleMeta: View {
         FlowLayout(spacing: 6, fills: true) {
             if card.isStack {
                 let count = model.index.stackEntries(card).count
-                let expanded = model.openStacks.contains(card.id)
-                Button { model.toggleStack(card.id) } label: {
+                let expanded = window.openStacks.contains(card.id)
+                Button { window.toggleStack(card.id) } label: {
                     Label("\(count) \(count == 1 ? "card" : "cards")", systemImage: expanded ? "chevron.up" : "chevron.down").labelStyle(.titleAndIcon)
                 }
                 .buttonStyle(.plain)
@@ -1619,7 +1624,7 @@ struct BubbleMeta: View {
             // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet (one
             // that has some shows their count instead).
             if !card.deleted, model.canComment(card), (model.commentCounts[card.id] ?? 0) == 0 {
-                Button { model.openEntry = card.id } label: { Image(systemName: "bubble.left").font(.system(size: 12)) }
+                Button { window.openEntry = card.id } label: { Image(systemName: "bubble.left").font(.system(size: 12)) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.muted)
                     .help("Comment")
@@ -1627,8 +1632,8 @@ struct BubbleMeta: View {
             }
             if !card.deleted && !card.archived && !model.viewOnly {
                 Button {
-                    model.replyingTo = card
-                    model.focusBox += 1
+                    window.replyingTo = card
+                    window.focusBox += 1
                 } label: { Image(systemName: "arrowshape.turn.up.left").font(.system(size: 11)) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.muted.opacity(0.7))
@@ -1646,7 +1651,7 @@ struct BubbleMeta: View {
                     .help("\(progress.done) of \(progress.total) checklist items done")
             }
             if let comments = model.commentCounts[card.id], comments > 0 {
-                Button { model.openEntry = card.id } label: { Label("\(comments)", systemImage: "bubble.left").labelStyle(.titleAndIcon) }
+                Button { window.openEntry = card.id } label: { Label("\(comments)", systemImage: "bubble.left").labelStyle(.titleAndIcon) }
                     .buttonStyle(.plain)
                     .help(comments == 1 ? "1 open comment: show" : "\(comments) open comments: show")
             }
@@ -1711,6 +1716,7 @@ struct SyncMark: View {
 /// journal already shows its one vault. An entry shared with this account alone says so.
 struct VaultLabel: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
 
     var body: some View {
@@ -1718,7 +1724,7 @@ struct VaultLabel: View {
         let vaults = ids.compactMap { model.vault($0) }
         if vaults.isEmpty {
             if model.vault(card.vaultId) == nil { Label("Shared with you", systemImage: "square.and.arrow.up").labelStyle(.titleAndIcon).help("Shared with you from someone else's space") }
-        } else if model.vaults.count > 1, !(model.page.filter?.vaultId != nil && vaults.count < 2) {
+        } else if model.vaults.count > 1, !(window.page.filter?.vaultId != nil && vaults.count < 2) {
             HStack(spacing: 3) {
                 ForEach(Array(vaults.enumerated()), id: \.element.id) { i, v in
                     if v.isPrivate { Image(systemName: "lock").imageScale(.small) }

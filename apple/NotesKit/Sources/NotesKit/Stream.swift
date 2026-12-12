@@ -11,15 +11,15 @@ public struct StreamItem: Sendable, Hashable, Identifiable {
     public var id: String { card.id }
 }
 
-public struct StreamFilter: Sendable, Hashable {
+public struct StreamFilter: Codable, Sendable, Hashable {
     /// Notes (stacks left out), todos, or stacks.
-    public enum EntryType: String, Sendable, CaseIterable { case note, todo, stack }
+    public enum EntryType: String, Codable, Sendable, CaseIterable { case note, todo, stack }
     /// Open or done, or open and due by today, after today, or with no date, or waiting.
-    public enum TodoStatus: String, Sendable, CaseIterable { case open, done, today, upcoming, undated, waiting }
+    public enum TodoStatus: String, Codable, Sendable, CaseIterable { case open, done, today, upcoming, undated, waiting }
     /// Entries holding something besides plain text, matching the web's `Contains`.
-    public enum Contains: String, Sendable, CaseIterable { case link, photo, video, audio, file, checklist, code, entry, location, hidden }
+    public enum Contains: String, Codable, Sendable, CaseIterable { case link, photo, video, audio, file, checklist, code, entry, location, hidden }
     /// Oldest first like a chat (the default), newest first, recently edited, by due date, or by an ordered tag group.
-    public enum Sort: Sendable, Hashable {
+    public enum Sort: Codable, Sendable, Hashable {
         case written, newest, edited, due
         case group(String)
     }

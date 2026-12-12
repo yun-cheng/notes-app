@@ -14,13 +14,20 @@ struct MapFocus: Equatable {
     static let zoom = 14.0
 }
 
-extension AppModel {
+extension WindowState {
     /// Opens the Map at a place, over whatever was open.
     func showOnMap(_ place: PhotoPlace, cardId: String? = nil, photoId: String? = nil) {
         openEntry = nil
         viewer = nil
         mapFocus = MapFocus(place: place, cardId: cardId, photoId: photoId)
         page = .map()
+    }
+}
+
+extension AppModel {
+    /// Opens the Map at a place in the active window, over whatever was open.
+    func showOnMap(_ place: PhotoPlace, cardId: String? = nil, photoId: String? = nil) {
+        activeWindow?.showOnMap(place, cardId: cardId, photoId: photoId)
     }
 
     /// Where an entry goes on the Map: where it was written, else where its first photo with a place was taken.
@@ -49,7 +56,7 @@ extension AppModel {
 
 /// Show on map and Open in Google Maps, for an entry, a photo or a video that has a place.
 struct LocationItems: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Environment(\.openURL) private var openURL
     let place: PhotoPlace
     var cardId: String?
@@ -57,7 +64,7 @@ struct LocationItems: View {
 
     var body: some View {
         Section {
-            Button { model.showOnMap(place, cardId: cardId, photoId: photoId) } label: { Label("Show on map", systemImage: "map") }
+            Button { window.showOnMap(place, cardId: cardId, photoId: photoId) } label: { Label("Show on map", systemImage: "map") }
             if let url = place.googleMapsURL {
                 Button { openURL(url) } label: { Label("Open in Google Maps", systemImage: "arrow.up.forward.square") }
             }
@@ -186,6 +193,7 @@ final class MapShelf {
 /// day, or the Photos page's grid for photos alone.
 struct MapPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Environment(\.colorScheme) private var scheme
     @AppStorage("mapPins") private var pins = true
     @State private var filter: StreamFilter
@@ -221,7 +229,7 @@ struct MapPage: View {
         let _ = model.textSearchHits(q)
         let _ = model.index
         let _ = shelf.update(MapShelf.Key(
-            index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, show: show, query: q,
+            index: model.indexVersion, filter: window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto, show: show, query: q,
             search: q.isEmpty ? 0 : model.searchVersion, places: model.photoPlaces
         ), view: view, model: model)
         let shown = shelf.shown
@@ -260,10 +268,10 @@ struct MapPage: View {
         }
         .placesPhoneTail()
         .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
-        .onChange(of: model.mapFocus, initial: true) { _, next in
+        .onChange(of: window.mapFocus, initial: true) { _, next in
             // Only the Map across spaces is opened at a place.
             guard let next, filter.across || filter.vaultId == nil else { return }
-            model.mapFocus = nil
+            window.mapFocus = nil
             focus = next
             pickedPlace = nil
             send(.place(next.place, zoom: MapFocus.zoom))
@@ -429,7 +437,7 @@ struct MapPage: View {
     /// apart open as their photos, or, with none, as the list under the map.
     private func open(_ cluster: MapCluster) {
         let first = cluster.points[0]
-        if cluster.count == 1, first.kind == .entry { model.openEntry = first.cardId; return }
+        if cluster.count == 1, first.kind == .entry { window.openEntry = first.cardId; return }
         if let photo = cluster.points.first(where: { $0.kind == .photo }) {
             openPhoto(photo.id, among: cluster.count == 1 ? shelf.shown.points : cluster.points)
         } else {
@@ -441,7 +449,7 @@ struct MapPage: View {
         let held = MapShelf.items(points, model)
         guard let start = held.items.first(where: { $0.id == id }) else { return }
         let entries = Dictionary(zip(held.items, held.days).map { ($0.id, (card: $0.card.id, day: $1)) }) { a, _ in a }
-        model.viewer = ViewerRequest(media: held.items.map(\.media), start: id, vaultId: start.card.vaultId, entries: entries)
+        window.viewer = ViewerRequest(media: held.items.map(\.media), start: id, vaultId: start.card.vaultId, entries: entries)
     }
 
     // MARK: What's in view of it
@@ -491,7 +499,7 @@ struct MapPage: View {
                         } else {
                             BubbleView(card: card)
                         }
-                        if card.isStack, model.openStacks.contains(card.id) { StackCardsView(stack: card) }
+                        if card.isStack, window.openStacks.contains(card.id) { StackCardsView(stack: card) }
                     }
                     .onHover { over in point(over ? shelf.shown.points.filter { $0.cardId == card.id } : nil) }
                     .id(card.id)

@@ -47,6 +47,7 @@ struct FilterPickItem: Identifiable {
 /// with `Any…` first and a checkmark, `In <folder> ×` when folder-scoped, and `Clear all` once any filter is on.
 struct FilterRow<Lead: View, End: View>: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Binding var filter: StreamFilter
     @Binding var pickDates: Bool
     var mode: FilterRowMode = .journal
@@ -259,12 +260,12 @@ struct FilterRow<Lead: View, End: View>: View {
 
     private func buildTagItems() -> [FilterPickItem] {
         let byPhotoDay = mode == .photos
-        var restFilter = model.scoped(filter)
+        var restFilter = window.scoped(filter, in: model)
         restFilter.tagId = nil
         if byPhotoDay || mode == .map { restFilter.when = nil }
         let range = byPhotoDay ? filter.when.map { Stream.whenRange($0, today: model.today) } : nil
         let rest = Stream.matcher(restFilter, today: model.today, sharedInto: model.sharedInto)
-        let inView = inView?(model.scoped(filter).with { $0.tagId = nil })
+        let inView = inView?(window.scoped(filter, in: model).with { $0.tagId = nil })
         let source = mode == .trash ? model.index.trash : model.index.live
         var uses: [String: Int] = [:]
         for c in source {
@@ -327,7 +328,7 @@ struct FilterRow<Lead: View, End: View>: View {
     }
 
     private func buildSpaceItems() -> [FilterPickItem] {
-        let scope = model.folderScope
+        let scope = window.folderScope(in: model)
         let locked = model.lockedVaults
         let vaults = model.vaults.filter { v in
             !(v.hidden && locked.contains(v.id)) && (scope == nil || scope!.ids.contains(v.id) || v.id == filter.vaultId)
@@ -629,11 +630,12 @@ private struct PickMenuContent: View {
 /// an × to show every space, as the web's "In Personal ×".
 struct FolderChip: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let filter: StreamFilter
 
     var body: some View {
-        if filter.vaultId == nil, let scope = model.folderScope {
-            SetChip(label: "In \(scope.folder.label)", icon: "square.stack.3d.up") { model.pickedFolderId = FolderTab.all }
+        if filter.vaultId == nil, let scope = window.folderScope(in: model) {
+            SetChip(label: "In \(scope.folder.label)", icon: "square.stack.3d.up") { window.pickedFolderId = FolderTab.all }
                 .help("Show every space, not only \(scope.folder.label)")
         }
     }
@@ -1167,6 +1169,7 @@ struct SortOrColumnsMenu: View {
 /// Layout switcher at the filter row's right: List, Board, Calendar, Timeline, Map, then under What they hold: Photos, Links, Files.
 struct LayoutMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let current: SpaceLayout
     let filter: StreamFilter
     /// Cross-space lists (Today, a tag, Archive, Templates) offer List and Board only.
@@ -1196,23 +1199,23 @@ struct LayoutMenu: View {
         guard layout != current else { return }
         switch layout {
         case .list:
-            model.page = .journal(filter.with { $0.board = nil })
+            window.page = .journal(filter.with { $0.board = nil })
         case .board:
-            model.page = .journal(filter.with { $0.board = filter.board ?? Board.state })
+            window.page = .journal(filter.with { $0.board = filter.board ?? Board.state })
         case .calendar:
             let dated = StreamFilter(status: (filter.status == .today || filter.status == .upcoming) ? nil : filter.status, tagId: filter.tagId, vaultId: filter.vaultId, across: false)
-            model.page = .calendar(dated)
+            window.page = .calendar(dated)
         case .timeline:
             let dated = StreamFilter(status: (filter.status == .today || filter.status == .upcoming) ? nil : filter.status, tagId: filter.tagId, vaultId: filter.vaultId, across: false)
-            model.page = .timeline(dated)
+            window.page = .timeline(dated)
         case .map:
-            model.page = .map(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
+            window.page = .map(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
         case .photos:
-            model.page = .photos(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
+            window.page = .photos(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
         case .links:
-            model.page = .links(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
+            window.page = .links(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
         case .files:
-            model.page = .files(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
+            window.page = .files(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
         }
     }
 }
@@ -1220,6 +1223,7 @@ struct LayoutMenu: View {
 /// A space's `⋯` button in its title bar: Archive, Trash, History, and Space settings, each scoped to that space.
 struct SpaceMenuButton: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let vaultId: String
     var here: SpacePlace? = nil
 
@@ -1249,16 +1253,16 @@ struct SpaceMenuButton: View {
     private func menuItems(vault: Vault) -> [FilterPickItem] {
         [
             FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", checked: here == .archive) {
-                if here != .archive { model.page = .journal(StreamFilter(vaultId: vault.id, archived: true, across: false)) }
+                if here != .archive { window.page = .journal(StreamFilter(vaultId: vault.id, archived: true, across: false)) }
             },
             FilterPickItem(id: "trash", label: "Trash", icon: "trash", checked: here == .trash) {
-                if here != .trash { model.page = .trash(StreamFilter(vaultId: vault.id, across: false)) }
+                if here != .trash { window.page = .trash(StreamFilter(vaultId: vault.id, across: false)) }
             },
             FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", checked: here == .history) {
-                if here != .history { model.page = .history(StreamFilter(vaultId: vault.id, across: false)) }
+                if here != .history { window.page = .history(StreamFilter(vaultId: vault.id, across: false)) }
             },
             FilterPickItem(id: "settings", label: "Space settings", icon: "slider.horizontal.3", headingId: "settings", headingTitle: "Settings", checked: here == .settings) {
-                if here != .settings { model.page = .spaceSettings(vault.id) }
+                if here != .settings { window.page = .spaceSettings(vault.id) }
             },
         ]
     }
@@ -1267,16 +1271,17 @@ struct SpaceMenuButton: View {
 /// On macOS, a back arrow button before the title of a space's Archive, Trash, History, or Settings, returning to the space.
 struct SpaceBackButton: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let vaultId: String
 
     var body: some View {
         #if os(macOS)
         let name = model.vault(vaultId)?.name ?? "space"
         Button {
-            if let last = model.trail.last, last.place == "space:\(vaultId)" {
-                model.back()
+            if let last = window.trail.last, last.place == "space:\(vaultId)" {
+                window.back()
             } else {
-                model.page = .journal(StreamFilter(vaultId: vaultId))
+                window.page = .journal(StreamFilter(vaultId: vaultId))
             }
         } label: {
             Label("Back to \(name)", systemImage: "chevron.left")

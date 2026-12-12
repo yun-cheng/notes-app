@@ -310,8 +310,6 @@ final class AppModel {
     let people = PhotoPeopleService()
     /// Live Telegram MTProto sync, media downloads, and write-back.
     let telegram = TelegramLiveService()
-    /// When a person chip is tapped in Photo Details, PhotosPage consumes this to filter by that person.
-    var pendingPhotosPersonId: String? = nil
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
 
@@ -323,10 +321,6 @@ final class AppModel {
         var unavailable = false
     }
     private(set) var visionProgress = VisionScanProgress()
-    /// When a recognized label chip is tapped in Photo Details, PhotosPage consumes this to open search for that label.
-    var pendingPhotosQuery: String? = nil
-    /// Where Show on map goes: the Map takes it as it opens, or while it's open.
-    var mapFocus: MapFocus?
 
     private struct PendingPhotoPlace: Codable, Hashable {
         var photoId: String
@@ -335,34 +329,7 @@ final class AppModel {
         var deleted: Bool
     }
 
-    /// The folder picked above the list of spaces, kept on this device, as the web's: besides narrowing the list, it
-    /// keeps the views across spaces (Today, a tag, the calendar, Photos, Search) to its spaces.
-    var pickedFolderId = UserDefaults.standard.string(forKey: "chatFolderTab") ?? FolderTab.all {
-        didSet { UserDefaults.standard.set(pickedFolderId, forKey: "chatFolderTab") }
-    }
     var folderTabs: [FolderTab] { FolderTab.tabs(shownVaults, chatFolders) }
-    /// The folder picked, while it's still one there is (another device may have deleted it), else All.
-    var pickedFolder: FolderTab {
-        let tabs = folderTabs
-        return tabs.first { $0.id == pickedFolderId } ?? tabs[0]
-    }
-    /// The folder picked and its spaces, or nil for All: what a view across spaces keeps to.
-    var folderScope: (folder: FolderTab, ids: Set<String>)? {
-        let folder = pickedFolder
-        guard folder.id != FolderTab.all else { return nil }
-        return (folder, Set(FolderTab.spaces(in: folder.id, shownVaults, chatFolders).map(\.id)))
-    }
-    /// Whether a card is in the folder picked: in one of its spaces, or shared into one. Every card is, with All.
-    func inFolder(_ card: Card) -> Bool {
-        guard let ids = folderScope?.ids else { return true }
-        return ids.contains(card.vaultId) || (sharedInto[card.id] ?? []).contains(where: ids.contains)
-    }
-
-    /// A view across spaces kept to the folder picked; one space picked stays as it is.
-    func scoped(_ filter: StreamFilter) -> StreamFilter {
-        guard filter.vaultId == nil, let scope = folderScope else { return filter }
-        return filter.with { $0.vaultIds = scope.ids }
-    }
 
     func saveChatFolders(_ folders: [ChatFolder]) {
         Task {
@@ -401,11 +368,7 @@ final class AppModel {
         }
         telegram.unlinkVault(vault.id)
         await refresh()
-        if case .spaceSettings(let vid) = page, vid == vault.id {
-            page = .vaults
-        } else if page.filter?.vaultId == vault.id {
-            page = .vaults
-        }
+        pruneDeletedVaultInWindows(vault.id)
         return deletedLocally
     }
 
@@ -572,40 +535,71 @@ final class AppModel {
     /// What a toast says, with an action to undo, for a moment.
     var toast: Toast?
     var uploads = UploadState()
-    /// Settings is to open at Your data.
-    var openYourData = false
-    /// The page shown, and the entry open over it.
-    var page: Page = .journal(StreamFilter()) {
-        didSet {
-            // The space open, for the journal to open at next time (`homeSpace`).
-            if let id = page.filter?.vaultId, account != nil { UserDefaults.standard.set(id, forKey: "lastSpace:\(accountId)") }
-            if !goingBack { trail = Self.trail(trail, from: oldValue, to: page) }
+
+    // MARK: - Open Windows Registry
+
+    private struct WeakWindow {
+        weak var value: WindowState?
+    }
+    @ObservationIgnored private var openWindows: [WeakWindow] = []
+    @ObservationIgnored private weak var lastActiveWindow: WindowState?
+    @ObservationIgnored private var appServicesStarted = false
+    @ObservationIgnored private var periodicSyncTask: Task<Void, Never>?
+
+    var activeWindow: WindowState? {
+        if let last = lastActiveWindow { return last }
+        openWindows.removeAll { $0.value == nil }
+        return openWindows.first?.value
+    }
+
+    func registerWindow(_ window: WindowState) {
+        openWindows.removeAll { $0.value == nil || $0.value === window }
+        openWindows.append(WeakWindow(value: window))
+        if lastActiveWindow == nil { lastActiveWindow = window }
+    }
+
+    func unregisterWindow(_ window: WindowState) {
+        openWindows.removeAll { $0.value == nil || $0.value === window }
+        if lastActiveWindow === window {
+            lastActiveWindow = openWindows.last?.value
         }
     }
-    /// The pages a phone's page was opened from, under it, as back goes to each in turn before the list of spaces.
-    private(set) var trail: [Page] = []
-    private var goingBack = false
 
-    /// The pages under the one shown, after going from `old` to `new`: going somewhere puts `old` under it; a change
-    /// where it is (a filter, the order, the board) doesn't, as the web's back steps between places only.
-    static func trail(_ trail: [Page], from old: Page, to new: Page) -> [Page] {
-        if new.isList || old.isList { return [] }
-        if old.place == new.place { return trail }
-        return Array((trail + [old]).suffix(20))
+    func markWindowActive(_ window: WindowState) {
+        lastActiveWindow = window
     }
 
-    /// Back on a phone: to the page this one was opened from, or the list of spaces.
-    func back() {
-        goingBack = true
-        defer { goingBack = false }
-        if let under = trail.popLast() { page = under } else { page = .journal(StreamFilter(sort: page.filter?.sort ?? .written)) }
+    func syncAllWindows() {
+        openWindows.removeAll { $0.value == nil }
+        for entry in openWindows {
+            entry.value?.syncAccount(model: self)
+        }
     }
-    var openEntry: String?
-    /// Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`.
-    var openStacks: Set<String> = []
 
-    func toggleStack(_ id: String) {
-        if openStacks.contains(id) { openStacks.remove(id) } else { openStacks.insert(id) }
+    func pruneDeletedVaultInWindows(_ vaultId: String) {
+        openWindows.removeAll { $0.value == nil }
+        for entry in openWindows {
+            entry.value?.pruneDeletedVault(vaultId)
+        }
+    }
+
+    func startAppServicesIfNeeded(_ setup: () -> Void) {
+        guard !appServicesStarted else { return }
+        appServicesStarted = true
+        setup()
+    }
+
+    func startPeriodicSyncIfNeeded() {
+        guard periodicSyncTask == nil else { return }
+        periodicSyncTask = Task { [weak self] in
+            guard let self else { return }
+            await self.syncPeriodically()
+        }
+    }
+
+    func consumeLaunchPage() -> Page? {
+        defer { launchPage = nil }
+        return launchPage
     }
 
     /// `target` is the place among every entry shown, the moved one included, where the drop line was drawn: above
@@ -619,32 +613,6 @@ final class AppModel {
         guard next != list else { return }
         update(stack.id) { $0.stack = next }
     }
-    /// A panel an entry's menu opened: its tags, due date, vaults or sharing.
-    var panel: EntryPanel?
-    /// A file opened to look at, on a phone.
-    var preview: URL?
-    /// The photo viewer, over the whole window.
-    var viewer: ViewerRequest?
-    /// The entry the journal box saved last, to scroll to.
-    var lastSaved: String?
-    /// Set by the Mac's New Note command and the sidebar's button: the journal box takes focus.
-    var focusBox = 0
-    /// Entry currently being replied to in the journal box.
-    var replyingTo: Card?
-    /// Entry to scroll to and briefly highlight in the journal stream (e.g., tapping a quoted reply).
-    var jumpToEntry: (id: String, n: Int)?
-
-    func jump(to id: String) {
-        jumpToEntry = (id: id, n: (jumpToEntry?.n ?? 0) + 1)
-    }
-    /// Text pasted in the journal outside a text field, for the writing box to take as if pasted there, as the web's.
-    var pastedToBox: String?
-    /// Bumped when Cmd+V on Mac pastes a picture, file or picture URL into the journal writing box.
-    var pastePictureToBox = 0
-    /// Turns the focused entry's pages: the entry, and which way, counted so each press is seen.
-    var turnPage: (id: String, by: Int, n: Int)?
-    /// The search over everything (Cmd+K).
-    var showPalette = false
     /// View only, for reading without changing anything by mistake.
     var viewOnly = false
     private(set) var today = DateKey.today() {
@@ -737,7 +705,7 @@ final class AppModel {
         knownCardsSeeded = false
         lastChatNotifiedAt = [:]
         openVaults = []
-        openStacks = []
+        loaded = false
         spaceEventsByVault = [:]
         authorNamesMemo = nil
         forgetPhotoCardIndex()
@@ -762,8 +730,6 @@ final class AppModel {
             Task { @MainActor in self?.changed() }
         }
         UserDefaults.standard.set(account.id, forKey: Self.currentKey)
-        page = launchPage ?? .journal(StreamFilter())
-        launchPage = nil
         await begin(account: account, token: token)
     }
 
@@ -862,7 +828,7 @@ final class AppModel {
         indexed = ([], [])
         vaults = []
         openVaults = []
-        openStacks = []
+        loaded = false
         spaceEventsByVault = [:]
         authorNamesMemo = nil
         forgetPhotoCardIndex()
@@ -878,7 +844,7 @@ final class AppModel {
         visionQueryCache = [:]
         visionStopRequested = true
         visionProgress = VisionScanProgress()
-        page = .journal(StreamFilter())
+        syncAllWindows()
         // Its todos remind no more; the next account's are scheduled once it opens.
         Reminders.reschedule(index)
         Attachments.shared.forgetThumbnails()
@@ -897,6 +863,7 @@ final class AppModel {
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)
                 Feedback.shared.forget(account: leaving.id)
+                WindowState.forgetSavedTabs(accountId: leaving.id)
                 people.forget(accountId: leaving.id)
                 telegram.forget(accountId: leaving.id)
                 // SQLite's write-ahead log and its index go with it.
@@ -985,6 +952,7 @@ final class AppModel {
         let locked = lockedVaults
         guard marks != indexed.marks || locked != indexed.locked else {
             loaded = true
+            syncAllWindows()
             autoArchiveIfDue()
             return
         }
@@ -999,6 +967,7 @@ final class AppModel {
         cards = all
         self.index = index
         loaded = true
+        syncAllWindows()
         if !knownCardsSeeded {
             knownCardIds = Set(all.map(\.id))
             knownCardsSeeded = true
@@ -1020,16 +989,23 @@ final class AppModel {
         let now = Date()
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
-        let activeVaultId: String? = {
-            guard liveActive, case .journal(let f) = page else { return nil }
-            return f.vaultId
+        let activeVaultIds: Set<String> = {
+            guard liveActive else { return [] }
+            openWindows.removeAll { $0.value == nil }
+            var ids: Set<String> = []
+            for entry in openWindows {
+                if let w = entry.value, case .journal(let f) = w.page, let vid = f.vaultId {
+                    ids.insert(vid)
+                }
+            }
+            return ids
         }()
         // Coalesce per vault if several messages arrive in one sync batch.
         var byVault: [String: [(sender: String?, body: String, isReplyToMe: Bool)]] = [:]
         for card in arrived {
             guard !card.deleted, !unsynced.contains(card.id) else { continue }
             guard let vault = vaultById[card.vaultId], (vault.members ?? 1) > 1 else { continue }
-            guard vault.id != activeVaultId else { continue }
+            guard !activeVaultIds.contains(vault.id) else { continue }
             if card.sealed {
                 guard nowMs - card.updatedAt <= 10 * 60_000 else { continue }
                 byVault[vault.id, default: []].append((nil, "New encrypted message", false))
@@ -1130,12 +1106,6 @@ final class AppModel {
         let locked = lockedVaults
         if let last, let open = vaults.first(where: { $0.id == last && !($0.hidden && locked.contains($0.id)) }) { return open.id }
         return quickNotesVault?.id
-    }
-
-    /// New note: the writing box of the space being looked at, else of Quick notes, with the cursor in it.
-    func newNote() {
-        page = .journal(StreamFilter(vaultId: page.filter?.vaultId ?? quickNotesVault?.id))
-        focusBox += 1
     }
 
     /// Makes the account's Quick notes when it hasn't one, as the web's `useQuickNotes`: the server makes it at sign-in,
@@ -1503,7 +1473,7 @@ final class AppModel {
             else { label = "\(toastPrefix) \(ids.count == 1 ? "1 file" : "\(ids.count) files")" }
             say(label, undoable: true)
             await caughtUp()
-            lastSaved = ids.last
+            activeWindow?.lastSaved = ids.last
         }
         return ids
     }
@@ -1578,7 +1548,7 @@ enum SpacePlace: String, Hashable {
 }
 
 /// What the main column shows.
-enum Page: Hashable {
+enum Page: Codable, Hashable, Sendable {
     case journal(StreamFilter)
     case trash(StreamFilter = StreamFilter(across: true))
     case history(StreamFilter = StreamFilter(across: true))

@@ -37,9 +37,10 @@ extension AppModel {
     }
 
     /// Todos the calendar and the timeline show: the journal's filter for them, if it has one.
-    func datedTodos(_ filter: StreamFilter?) -> [Card] {
+    func datedTodos(_ filter: StreamFilter?, in window: WindowState? = nil) -> [Card] {
         let f = filter ?? StreamFilter()
-        let match = Stream.matcher(scoped(f).with { $0.type = .todo }, today: today, sharedInto: sharedInto)
+        let scopedFilter = (window ?? activeWindow)?.scoped(f, in: self) ?? f
+        let match = Stream.matcher(scopedFilter.with { $0.type = .todo }, today: today, sharedInto: sharedInto)
         return index.todos.filter { $0.span != nil && match($0, nil) }
     }
 }
@@ -120,6 +121,7 @@ struct DateNav: View {
 /// On a phone, where a day is too narrow for names, a day shows how many it has.
 struct CalendarPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -147,7 +149,7 @@ struct CalendarPage: View {
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
-        let todos = model.datedTodos(filter).filter { hits == nil || hits!.contains($0.id) }
+        let todos = model.datedTodos(filter, in: window).filter { hits == nil || hits!.contains($0.id) }
         let all = Span.of(todos)
         let weekStart = DisplayPrefs.shared.firstWeekday
         let grid = DateKey.monthGrid(month, weekStart: weekStart)
@@ -197,6 +199,7 @@ struct CalendarPage: View {
 /// One week of the month: its days, and its todos' bars laid across them in rows.
 struct MonthWeek: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let week: [String]
     let month: String
     let all: [Span]
@@ -261,8 +264,8 @@ struct MonthWeek: View {
         .contentShape(Rectangle())
         .onTapGesture { pick(d) }
         .contextMenu {
-            Button("Written this day") { model.page = .journal(StreamFilter(when: d)) }
-            if let diary = model.diaryVault { Button("Diary for this day") { model.page = .journal(StreamFilter(when: d, vaultId: diary.id)) } }
+            Button("Written this day") { window.page = .journal(StreamFilter(when: d)) }
+            if let diary = model.diaryVault { Button("Diary for this day") { window.page = .journal(StreamFilter(when: d, vaultId: diary.id)) } }
         }
         .dropDestination(for: String.self) { items, _ in
             guard let parts = items.first?.split(separator: "|"), parts.count == 2 else { return false }
@@ -288,7 +291,7 @@ struct MonthWeek: View {
         .background(UnevenRoundedRectangle(topLeadingRadius: starts ? 6 : 0, bottomLeadingRadius: starts ? 6 : 0, bottomTrailingRadius: ends ? 6 : 0, topTrailingRadius: ends ? 6 : 0).fill(span.fill))
         .opacity(span.card.isDone ? 0.7 : 1)
         .contentShape(Rectangle())
-        .onTapGesture { model.openEntry = span.card.id }
+        .onTapGesture { window.openEntry = span.card.id }
         .draggable("\(span.card.id)|\(max(span.from, week[0]))")
         .help(span.card.displayTitle + (span.from != span.to ? " (\(DateKey.formatDay(span.from)) – \(DateKey.formatDay(span.to)))" : ""))
     }
@@ -297,6 +300,7 @@ struct MonthWeek: View {
 /// The picked day under the month: its todos, ticked or opened from here, and a box to add one due that day.
 struct DayAgenda: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let day: String
     let all: [Span]
     @State private var text = ""
@@ -307,14 +311,14 @@ struct DayAgenda: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(DateKey.relativeDay(day, today: model.today)).font(.system(size: 18, weight: .semibold, design: .serif))
                 Spacer()
-                Button("Written this day") { model.page = .journal(StreamFilter(when: day)) }.buttonStyle(.plain).font(.footnote.weight(.medium)).foregroundStyle(Theme.accent)
+                Button("Written this day") { window.page = .journal(StreamFilter(when: day)) }.buttonStyle(.plain).font(.footnote.weight(.medium)).foregroundStyle(Theme.accent)
             }
             .padding(.bottom, 6)
             if items.isEmpty { Text("Nothing due or under way.").foregroundStyle(Theme.muted).padding(.vertical, 4) }
             ForEach(items) { span in
                 HStack(spacing: 8) {
                     TodoCheck(card: span.card)
-                    Button { model.openEntry = span.card.id } label: {
+                    Button { window.openEntry = span.card.id } label: {
                         Text(span.card.displayTitle).foregroundStyle(span.card.isDone ? Theme.muted : Theme.text).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
@@ -371,6 +375,7 @@ struct FilterChipsForDated: View {
 /// end to change one. The arrows move two weeks at a time.
 struct TimelinePage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -409,7 +414,7 @@ struct TimelinePage: View {
         let days = (0..<Self.length).map { DateKey.adding($0, to: start) }
         let q = query.trimmingCharacters(in: .whitespaces)
         let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
-        let todos = model.datedTodos(filter).filter { hits == nil || hits!.contains($0.id) }
+        let todos = model.datedTodos(filter, in: window).filter { hits == nil || hits!.contains($0.id) }
         let rows = Span.of(todos).compactMap { s in s.place(in: days).map { (span: s, at: $0.at, length: $0.length) } }
         let label = "\(DateKey.formatDay(days[0])) – \(DateKey.formatDay(days[days.count - 1]))"
         let title = inSpace.flatMap { model.vault($0)?.name } ?? "Timeline"
@@ -426,7 +431,7 @@ struct TimelinePage: View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 46)
                             ForEach(rows, id: \.span.id) { row in
-                                Button { model.openEntry = row.span.card.id } label: {
+                                Button { window.openEntry = row.span.card.id } label: {
                                     Text(row.span.card.displayTitle).font(.system(size: 14)).lineLimit(1)
                                         .foregroundStyle(row.span.card.isDone ? Theme.muted : Theme.text)
                                         .padding(.horizontal, 10)
@@ -520,6 +525,7 @@ struct TimelineHead: View {
 
 struct TimelineBar: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let span: Span
     let at: Int
     let length: Int
@@ -548,7 +554,7 @@ struct TimelineBar: View {
             model.shift(span.card.id, by: Self.days(v.translation.width))
             drag = 0
         } : nil)
-        .onTapGesture { model.openEntry = span.card.id }
+        .onTapGesture { window.openEntry = span.card.id }
         .help(span.from == span.to ? DateKey.formatDay(span.to) : "\(DateKey.formatDay(span.from)) – \(DateKey.formatDay(span.to))")
     }
 

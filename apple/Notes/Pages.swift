@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// Trashed tags are listed after the entries.
 struct TrashPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @State private var filter: StreamFilter
     @State private var picked: Set<String> = []
     @State private var rail = RailPlace()
@@ -22,7 +23,7 @@ struct TrashPage: View {
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
     private var items: [Card] {
-        let match = Stream.matcher(model.scoped(filter), today: model.today, sharedInto: model.sharedInto)
+        let match = Stream.matcher(window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto)
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         return model.index.trash.filter { c in
             guard c.isEntry && match(c, nil) else { return false }
@@ -116,7 +117,7 @@ struct TrashPage: View {
     private func trashedEntry(_ card: Card) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             BubbleView(card: card, picked: picked.contains(card.id), onPick: { toggle(card.id) }, picking: true)
-            if card.isStack, model.openStacks.contains(card.id) {
+            if card.isStack, window.openStacks.contains(card.id) {
                 StackCardsView(stack: card)
             }
         }
@@ -168,6 +169,7 @@ struct TrashPage: View {
 /// under it, pressed to open the entry, as the web's `HeldList`; a count over it, and its own search.
 struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == String {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let title: String
     let noun: (String, String)
     let days: [HeldDay<T>]
@@ -223,7 +225,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                             ForEach(day.items, id: \.item.id) { pair in
                                 VStack(alignment: .leading, spacing: 4) {
                                     row(pair.item, pair.card)
-                                    Button { model.openEntry = pair.card.id } label: {
+                                    Button { window.openEntry = pair.card.id } label: {
                                         HStack(spacing: 2) {
                                             Text(pair.card.displayTitle.isEmpty ? "Untitled" : pair.card.displayTitle).lineLimit(1)
                                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
@@ -236,8 +238,8 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                                 }
                                 .padding(.bottom, 10)
                                 .contextMenu {
-                                    Button("Open entry") { model.openEntry = pair.card.id }
-                                    Button("Show in journal") { model.page = .journal(StreamFilter()); model.lastSaved = pair.card.id }
+                                    Button("Open entry") { window.openEntry = pair.card.id }
+                                    Button("Show in journal") { window.page = .journal(StreamFilter()); window.lastSaved = pair.card.id }
                                 }
                                 .id(pair.item.id)
                                 .railRow(pair.item.id, rail)
@@ -288,6 +290,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
 /// and the page's title and picture when it can be previewed (not in an encrypted vault).
 struct LinksPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @State private var filter: StreamFilter
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) {
@@ -297,7 +300,7 @@ struct LinksPage: View {
     struct Link: Identifiable { let id: String }
 
     var body: some View {
-        let days = HeldDay<Link>.of(model, filter, once: false) { card in
+        let days = HeldDay<Link>.of(model, window, filter, once: false) { card in
             ([card.content] + card.morePages).flatMap { Doc.linkUrls($0) }.map(Link.init)
         }
         HeldList(title: "Links", noun: ("link", "links"), days: days, filter: $filter, filtered: filter.isNarrowed, text: { $0.id },
@@ -314,6 +317,7 @@ struct LinksPage: View {
 /// plays in its entry, with its transcript; videos are on the Photos page. A switch shows one kind alone.
 struct FilesPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @State private var filter: StreamFilter
     @State private var kind: FileKind?
     @State private var addingFiles = false
@@ -329,7 +333,7 @@ struct FilesPage: View {
     }
 
     var body: some View {
-        let every = HeldDay<Doc.FileInfo>.of(model, filter, once: true) { card in
+        let every = HeldDay<Doc.FileInfo>.of(model, window, filter, once: true) { card in
             ([card.content] + card.morePages).flatMap(Doc.files).filter { !$0.isVideo }
         }
         let held = Set(every.flatMap { $0.items.map { FileKind.of($0.item) } })
@@ -443,25 +447,26 @@ enum FileKind: String, CaseIterable, Hashable {
 /// What words find, for Search and, on a phone, the search field under the list of spaces.
 struct SearchResults: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let query: String
 
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         // Kept to the folder picked above the list of spaces, as the other views across spaces are.
-        let scope = model.folderScope
-        let hits = q.isEmpty ? [] : model.searchHits(q).filter { model.inFolder($0.card) }
+        let scope = window.folderScope(in: model)
+        let hits = q.isEmpty ? [] : model.searchHits(q).filter { window.inFolder($0.card, in: model) }
         List {
             if let scope {
                 HStack(spacing: 4) {
                     Text("In \(scope.folder.label) only.").foregroundStyle(Theme.muted)
-                    Button("Search every space") { model.pickedFolderId = FolderTab.all }.buttonStyle(.borderless)
+                    Button("Search every space") { window.pickedFolderId = FolderTab.all }.buttonStyle(.borderless)
                 }
                 .font(.subheadline)
                 .listRowBackground(Color.clear)
             }
             ForEach(hits, id: \.card.id) { hit in
                 Button {
-                    if hit.card.type == .tag { model.page = .journal(StreamFilter(tagId: hit.card.id)) } else { model.openEntry = hit.card.id }
+                    if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
                 } label: {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: hit.card.type == .tag ? "tag" : hit.card.type == .todo ? "checkmark.square" : "doc.text").foregroundStyle(Theme.muted).frame(width: 20)
@@ -486,6 +491,10 @@ struct SearchResults: View {
 /// Cmd+K: any page or action, and any entry, from the keyboard.
 struct CommandPalette: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var focused: Bool
@@ -497,11 +506,33 @@ struct CommandPalette: View {
     }
 
     private var commands: [Command] {
-        var list = Page.destinations.map { d in Command(id: d.title, icon: d.icon) { model.page = d.page } }
+        var list = Page.destinations.map { d in Command(id: d.title, icon: d.icon) { window.page = d.page } }
         #if os(macOS)
-        list.append(Command(id: DisplayPrefs.shared.sidebarHidden ? "Show sidebar" : "Hide sidebar", icon: "sidebar.left") {
-            DisplayPrefs.shared.sidebarHidden.toggle()
+        list.append(Command(id: window.sidebarHidden ? "Show sidebar" : "Hide sidebar", icon: "sidebar.left") {
+            window.sidebarHidden.toggle()
         })
+        list.append(Command(id: "New tab", icon: "plus.rectangle.on.rectangle") {
+            _ = window.openNewTab(in: model)
+        })
+        list.append(Command(id: "New window", icon: "macwindow.badge.plus") {
+            openWindow(value: WindowRequest())
+        })
+        if window.canReopenClosedTab {
+            list.append(Command(id: "Reopen closed tab", icon: "arrow.uturn.backward.square") {
+                _ = window.reopenClosedTab()
+            })
+        }
+        if window.tabs.count > 1 {
+            list.append(Command(id: "Next tab", icon: "arrow.right.square") {
+                window.selectRelativeTab(1)
+            })
+            list.append(Command(id: "Previous tab", icon: "arrow.left.square") {
+                window.selectRelativeTab(-1)
+            })
+            list.append(Command(id: "Close tab", icon: "xmark.square") {
+                _ = window.closeTab(window.activeTabId)
+            })
+        }
         #endif
         return list + [
             Command(id: "Undo", icon: "arrow.uturn.backward") { model.undo() },
@@ -510,7 +541,7 @@ struct CommandPalette: View {
             // Once the palette is gone from the picture.
             Command(id: "Report a problem", icon: "exclamationmark.bubble") { Task { try? await Task.sleep(for: .milliseconds(500)); Feedback.shared.here(model) } },
             Command(id: "Suggest something", icon: "star") { Feedback.shared.ask(.init(kind: .idea), model: model) },
-            Command(id: "Help and feedback", icon: "questionmark.circle") { Feedback.shared.openPage = true; model.page = .settings },
+            Command(id: "Help and feedback", icon: "questionmark.circle") { Feedback.shared.openPage = true; window.page = .settings },
         ]
     }
 
@@ -523,7 +554,7 @@ struct CommandPalette: View {
     private func saveTyped() {
         let entries = EntryParser.parseEntries(query, today: model.today)
         guard !entries.isEmpty else { return }
-        let filter = model.page.filter ?? StreamFilter()
+        let filter = window.page.filter ?? StreamFilter()
         Task {
             if case .saved(let ids, _) = await model.save(entries, SaveOptions(journal: filter, today: model.today)) {
                 model.say("Saved \(ids.count == 1 ? "it" : "\(ids.count) entries")", undoable: true)
@@ -543,7 +574,7 @@ struct CommandPalette: View {
                 .padding(14)
                 .focused($focused)
                 .onSubmit {
-                    if marked { saveTyped() } else if let first = matching.first { first.run(); dismiss() } else if let hit = hits.first { model.openEntry = hit.card.id; dismiss() } else if !q.isEmpty { saveTyped() }
+                    if marked { saveTyped() } else if let first = matching.first { first.run(); dismiss() } else if let hit = hits.first { window.openEntry = hit.card.id; dismiss() } else if !q.isEmpty { saveTyped() }
                 }
             Divider()
             List {
@@ -561,7 +592,7 @@ struct CommandPalette: View {
                     Section("Entries") {
                         ForEach(Array(hits), id: \.card.id) { hit in
                             Button {
-                                if hit.card.type == .tag { model.page = .journal(StreamFilter(tagId: hit.card.id)) } else { model.openEntry = hit.card.id }
+                                if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
                                 dismiss()
                             } label: {
                                 VStack(alignment: .leading) {

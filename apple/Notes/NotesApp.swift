@@ -14,107 +14,277 @@ struct NotesApp: App {
     @State private var model = AppModel(site: AppBuild.site)
     @Environment(\.scenePhase) private var scenePhase
 
-    init() { Crashes.watch() }
+    init() {
+        Crashes.watch()
+        #if os(macOS)
+        // Custom SwiftUI tab bar inside each window; turn off AppKit's automatic window tabbing to avoid a double tab bar.
+        NSWindow.allowsAutomaticWindowTabbing = false
+        #endif
+    }
 
     var body: some Scene {
-        WindowGroup {
-            RootView()
-                .environment(model)
-                .preferredColorScheme(DisplayPrefs.shared.colorScheme)
-                .task {
-                    DisplayPrefs.shared.applyMacAppearance()
-                    #if os(macOS)
-                    Updates.shared?.start()
-                    #endif
-                    UNUserNotificationCenter.current().delegate = ReminderDelegate.shared
-                    ReminderDelegate.shared.open = { id in model.openEntry = id }
-                    ReminderDelegate.shared.openVault = { vaultId in model.page = .journal(StreamFilter(vaultId: vaultId)) }
-                    // From launch too: an app that opens already active never sees the phase change to it below.
-                    VaultActivity.watch(model)
-                }
-                .onOpenURL { _ in Task { await model.sync?.sync() } }
+        #if os(macOS)
+        WindowGroup(for: WindowRequest.self) { $request in
+            WindowHost(model: model, request: request)
+        } defaultValue: {
+            WindowRequest(isPrimary: true)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                model.newDay()
-                model.setLiveActive(true)
-                Task { await model.sync?.sync() }
-                VaultActivity.watch(model)
-                Task { await Feedback.shared.look(model) }
-            }
-            // Gone to the background, every private vault locks, as the web's do when the page is hidden.
-            if phase == .background {
-                model.setLiveActive(false)
-                model.lockAll()
-            }
-            #if os(iOS)
-            if phase == .background { BackgroundSync.plan() }
-            #endif
+            handleScenePhase(phase)
         }
-        #if os(iOS)
+        .defaultSize(width: 1100, height: 740)
+        .commands {
+            NotesCommands(model: model)
+        }
+        #else
+        WindowGroup {
+            WindowHost(model: model, request: WindowRequest(isPrimary: true))
+        }
+        .onChange(of: scenePhase) { _, phase in
+            handleScenePhase(phase)
+        }
         .backgroundTask(.appRefresh(BackgroundSync.id)) { [model] in
             BackgroundSync.plan()
             await model.syncInBackground()
         }
         #endif
-        #if os(macOS)
-        .defaultSize(width: 1100, height: 740)
-        .commands {
-            CommandGroup(after: .appInfo) {
-                if let updates = Updates.shared { CheckForUpdatesButton(updates: updates) }
-            }
-            CommandGroup(replacing: .newItem) {
-                Button("New Note") { model.newNote() }
-                .keyboardShortcut("n")
-            }
-            // Cmd+Z undoes the last change anywhere in the app, as on the web, except while typing in a text field,
-            // which keeps its own undo.
-            CommandGroup(replacing: .undoRedo) {
-                Button("Undo") {
-                    if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable { text.undoManager?.undo() } else { model.undo() }
-                }
-                .keyboardShortcut("z")
-                Button("Redo") {
-                    if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable { text.undoManager?.redo() } else { model.redo() }
-                }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
-            }
-            // Cmd+V in a text field pastes there; elsewhere in the journal what's pasted goes to the writing box to look
-            // over before saving, as on the web (entries copied from the journal come back whole there).
-            CommandGroup(replacing: .pasteboard) {
-                Button("Cut") { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) }.keyboardShortcut("x")
-                Button("Copy") { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) }.keyboardShortcut("c")
-                Button("Paste") {
-                    if Feedback.shared.pastePicture() { return }
-                    if case .journal = model.page, model.openEntry == nil, JournalBox.clipboardHasPictureOrFile() {
-                        model.pastePictureToBox += 1
-                    } else if (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true {
-                        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-                    } else if case .journal = model.page, model.openEntry == nil, let text = NSPasteboard.general.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        model.pastedToBox = text
-                    } else {
-                        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-                    }
-                }
-                .keyboardShortcut("v")
-                Button("Select All") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }.keyboardShortcut("a")
-            }
-            CommandGroup(replacing: .help) {
-                Button("Send Feedback…") { Feedback.shared.here(model) }.disabled(model.phase != .signedIn)
-            }
-            CommandGroup(after: .textEditing) {
-                Button("Search…") { model.showPalette = true }.keyboardShortcut("k")
-            }
-            CommandGroup(after: .sidebar) {
-                Button(DisplayPrefs.shared.sidebarHidden ? "Show Sidebar" : "Hide Sidebar") {
-                    DisplayPrefs.shared.sidebarHidden.toggle()
-                }
-                .keyboardShortcut("\\", modifiers: .command)
-            }
+    }
+
+    private func handleScenePhase(_ phase: ScenePhase) {
+        if phase == .active {
+            model.newDay()
+            model.setLiveActive(true)
+            Task { await model.sync?.sync() }
+            VaultActivity.watch(model)
+            Task { await Feedback.shared.look(model) }
         }
+        // Gone to the background, every private vault locks, as the web's do when the page is hidden.
+        if phase == .background {
+            model.setLiveActive(false)
+            model.lockAll()
+        }
+        #if os(iOS)
+        if phase == .background { BackgroundSync.plan() }
         #endif
     }
 }
+
+/// Owns per-window navigation, tab strip, and overlay state while sharing one `AppModel` across all windows.
+private struct WindowHost: View {
+    let model: AppModel
+    @State private var window: WindowState
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var activeState
+    #endif
+
+    init(model: AppModel, request: WindowRequest) {
+        self.model = model
+        _window = State(initialValue: WindowState(initialPage: request.page, persistsTabs: request.isPrimary))
+    }
+
+    var body: some View {
+        RootView()
+            .environment(model)
+            .environment(window)
+            .focusedSceneValue(\.windowState, window)
+            .preferredColorScheme(DisplayPrefs.shared.colorScheme)
+            .onAppear {
+                window.attach(to: model)
+                model.markWindowActive(window)
+            }
+            .onDisappear {
+                window.detach()
+            }
+            .onChange(of: model.accountId) { _, _ in
+                window.syncAccount(model: model)
+            }
+            .onChange(of: model.loaded) { _, _ in
+                window.syncAccount(model: model)
+            }
+            #if os(macOS)
+            .onChange(of: activeState) { _, state in
+                if state == .key {
+                    model.markWindowActive(window)
+                }
+            }
+            #endif
+            .task {
+                model.startAppServicesIfNeeded {
+                    DisplayPrefs.shared.applyMacAppearance()
+                    #if os(macOS)
+                    Updates.shared?.start()
+                    #endif
+                    UNUserNotificationCenter.current().delegate = ReminderDelegate.shared
+                    ReminderDelegate.shared.open = { [weak model] id in
+                        model?.activeWindow?.openEntry = id
+                    }
+                    ReminderDelegate.shared.openVault = { [weak model] vaultId in
+                        model?.activeWindow?.page = .journal(StreamFilter(vaultId: vaultId))
+                    }
+                    // From launch too: an app that opens already active never sees the phase change to it below.
+                    VaultActivity.watch(model)
+                }
+            }
+            .onOpenURL { _ in Task { await model.sync?.sync() } }
+    }
+}
+
+#if os(macOS)
+private struct NotesCommands: Commands {
+    let model: AppModel
+    @FocusedValue(\.windowState) private var focusedWindow
+    @Environment(\.openWindow) private var openWindow
+
+    private var target: WindowState? { focusedWindow ?? model.activeWindow }
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if let updates = Updates.shared { CheckForUpdatesButton(updates: updates) }
+        }
+        CommandGroup(replacing: .newItem) {
+            Button("New Note") {
+                target?.newNote(in: model)
+            }
+            .keyboardShortcut("n")
+            .disabled(model.phase != .signedIn)
+
+            Button("New Tab") {
+                _ = target?.openNewTab(in: model)
+            }
+            .keyboardShortcut("t")
+            .disabled(model.phase != .signedIn)
+
+            Button("Reopen Closed Tab") {
+                _ = target?.reopenClosedTab()
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(model.phase != .signedIn || !(target?.canReopenClosedTab ?? false))
+
+            Divider()
+
+            Button("New Window") {
+                openWindow(value: WindowRequest())
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+        CommandGroup(replacing: .saveItem) {
+            let hasMultipleTabs = (target?.tabs.count ?? 0) > 1
+            Button(hasMultipleTabs ? "Close Tab" : "Close Window") {
+                if let w = target, NSApp.keyWindow?.sheetParent == nil, w.tabs.count > 1 {
+                    _ = w.closeTab(w.activeTabId)
+                } else {
+                    NSApp.keyWindow?.performClose(nil)
+                }
+            }
+            .keyboardShortcut("w")
+
+            Button("Close Window") {
+                NSApp.keyWindow?.performClose(nil)
+            }
+            .keyboardShortcut("w", modifiers: [.command, .shift])
+        }
+        // Cmd+Z undoes the last change anywhere in the app, as on the web, except while typing in a text field,
+        // which keeps its own undo.
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") {
+                if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable { text.undoManager?.undo() } else { model.undo() }
+            }
+            .keyboardShortcut("z")
+            Button("Redo") {
+                if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable { text.undoManager?.redo() } else { model.redo() }
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+        // Cmd+V in a text field pastes there; elsewhere in the journal what's pasted goes to the writing box to look
+        // over before saving, as on the web (entries copied from the journal come back whole there).
+        CommandGroup(replacing: .pasteboard) {
+            Button("Cut") { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) }.keyboardShortcut("x")
+            Button("Copy") { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) }.keyboardShortcut("c")
+            Button("Paste") {
+                if Feedback.shared.pastePicture() { return }
+                guard let w = target else {
+                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                    return
+                }
+                if case .journal = w.page, w.openEntry == nil, JournalBox.clipboardHasPictureOrFile() {
+                    w.pastePictureToBox += 1
+                } else if (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true {
+                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                } else if case .journal = w.page, w.openEntry == nil, let text = NSPasteboard.general.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    w.pastedToBox = text
+                } else {
+                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                }
+            }
+            .keyboardShortcut("v")
+            Button("Select All") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }.keyboardShortcut("a")
+        }
+        CommandGroup(replacing: .help) {
+            Button("Send Feedback…") { Feedback.shared.here(model) }.disabled(model.phase != .signedIn)
+        }
+        CommandGroup(after: .textEditing) {
+            Button("Search…") { target?.showPalette = true }
+                .keyboardShortcut("k")
+                .disabled(model.phase != .signedIn)
+        }
+        CommandGroup(after: .sidebar) {
+            Button((target?.sidebarHidden ?? DisplayPrefs.shared.sidebarHidden) ? "Show Sidebar" : "Hide Sidebar") {
+                if let w = target {
+                    w.sidebarHidden.toggle()
+                } else {
+                    DisplayPrefs.shared.sidebarHidden.toggle()
+                }
+            }
+            .keyboardShortcut("\\", modifiers: .command)
+        }
+        CommandGroup(after: .windowList) {
+            let multipleTabs = (target?.tabs.count ?? 0) > 1
+            Button("Show Previous Tab") {
+                target?.selectRelativeTab(-1)
+            }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .disabled(!multipleTabs)
+
+            Button("Show Next Tab") {
+                target?.selectRelativeTab(1)
+            }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .disabled(!multipleTabs)
+
+            Divider()
+
+            Button("Duplicate Tab") {
+                if let w = target { _ = w.duplicateTab(w.activeTabId) }
+            }
+            .disabled(model.phase != .signedIn || target == nil)
+
+            Button("Move Tab to New Window") {
+                if let w = target {
+                    let moved = w.page
+                    openWindow(value: WindowRequest(page: moved))
+                    _ = w.closeTab(w.activeTabId)
+                }
+            }
+            .disabled(!multipleTabs)
+
+            Button("Close Other Tabs") {
+                if let w = target { w.closeOtherTabs(keeping: w.activeTabId) }
+            }
+            .disabled(!multipleTabs)
+
+            Menu("Select Tab") {
+                ForEach(1...9, id: \.self) { n in
+                    Button(n == 9 ? "Last Tab" : "Tab \(n)") {
+                        target?.selectTabShortcut(n)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: .command)
+                    .disabled(!multipleTabs)
+                }
+            }
+        }
+    }
+}
+#endif
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
@@ -123,7 +293,9 @@ struct RootView: View {
         switch model.phase {
         case .loading: ProgressView()
         case .signedOut: SignInView()
-        case .signedIn: MainView().task { await model.syncPeriodically() }
+        case .signedIn:
+            MainView()
+                .onAppear { model.startPeriodicSyncIfNeeded() }
         }
     }
 }

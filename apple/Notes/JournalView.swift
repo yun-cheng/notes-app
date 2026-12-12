@@ -5,6 +5,7 @@ import SwiftUI
 /// as the web app's `journal.tsx`. A filter row narrows it; the sidebar narrows it to a tag or a vault.
 struct JournalView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.phoneHeader) private var phoneHeader
@@ -110,7 +111,7 @@ struct JournalView: View {
     }
 
     private var items: [StreamItem] {
-        var items = Stream.items(model.index, model.scoped(filter), today: model.today, sharedInto: model.sharedInto)
+        var items = Stream.items(model.index, window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto)
         let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
         if activeSearch {
             let hits = Set(model.searchHits(query).map(\.card.id))
@@ -221,7 +222,7 @@ struct JournalView: View {
         let preview = (!hideSender ? current.author.map { "\($0.name): \(current.displayTitle)" } : nil) ?? current.displayTitle
         HStack(spacing: 8) {
             Button {
-                model.jumpToEntry = (current.id, (model.jumpToEntry?.n ?? 0) + 1)
+                window.jumpToEntry = (current.id, (window.jumpToEntry?.n ?? 0) + 1)
                 if pinned.count > 1 { pinnedIndex = (safeIdx + 1) % pinned.count }
             } label: {
                 HStack(spacing: 8) {
@@ -479,14 +480,14 @@ struct JournalView: View {
                             scrollSoon(proxy, to: scrollTarget(for: anchor, batchLead: batchLead), anchor: .top)
                         }
                     }
-                    .onChange(of: model.lastSaved) { _, id in
+                    .onChange(of: window.lastSaved) { _, id in
                         if let id {
                             let target = scrollTarget(for: id, batchLead: batchLead)
                             withAnimation(nil) { proxy.scrollTo(target, anchor: .bottom) }
                         }
                     }
-                    .onChange(of: model.jumpToEntry?.n) { _, _ in
-                        guard let id = model.jumpToEntry?.id else { return }
+                    .onChange(of: window.jumpToEntry?.n) { _, _ in
+                        guard let id = window.jumpToEntry?.id else { return }
                         if let at = all.firstIndex(where: { $0.card.id == id }) {
                             let need = chat ? all.count - at : at + 1
                             if need > shown { shown = min(all.count, need + 20) }
@@ -500,7 +501,7 @@ struct JournalView: View {
                                 if highlightedEntry == id { highlightedEntry = nil }
                             }
                         } else if model.card(id) != nil {
-                            model.openEntry = id
+                            window.openEntry = id
                         }
                     }
                     .onChange(of: filter) { _, _ in
@@ -508,7 +509,7 @@ struct JournalView: View {
                         earlierScrollTask = nil
                         deferredScrollTask?.cancel()
                         deferredScrollTask = nil
-                        model.replyingTo = nil
+                        window.replyingTo = nil
                     }
                     .onDisappear {
                         earlierScrollTask?.cancel()
@@ -542,7 +543,7 @@ struct JournalView: View {
         .navigationTitle(title)
         .toolbar { toolbar(all: pickableAllIds) }
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
-        .onChange(of: model.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
+        .onChange(of: window.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
         #if os(iOS)
         .preference(key: PlacesPhoneHeader.self, value: phoneHeader != nil)
         .preference(key: PlacesPageStatus.self, value: phoneHeader != nil)
@@ -573,7 +574,7 @@ struct JournalView: View {
                         HStack {
                             Button {
                                 showAllPinned = false
-                                model.jumpToEntry = (entry.id, (model.jumpToEntry?.n ?? 0) + 1)
+                                window.jumpToEntry = (entry.id, (window.jumpToEntry?.n ?? 0) + 1)
                             } label: {
                                 Text((!hideSender ? entry.author.map { "\($0.name): \(entry.displayTitle)" } : nil) ?? entry.displayTitle)
                                     .lineLimit(2)
@@ -602,7 +603,7 @@ struct JournalView: View {
         }
         .onChange(of: filter) { _, f in
             shown = Self.pageSize
-            model.page = .journal(f)
+            window.page = .journal(f)
         }
         .task(id: "\(liveSharedVault?.id ?? "")|\(liveSharedVault?.members ?? 0)|\(liveSharedVault?.name ?? "")") {
             guard let vault = liveSharedVault else { return }
@@ -730,7 +731,7 @@ struct JournalView: View {
                         hideSender: hideSender,
                         pickableVisibleIds: pickableVisibleIds
                     )
-                    if card.isStack, model.openStacks.contains(card.id) {
+                    if card.isStack, window.openStacks.contains(card.id) {
                         StackCardsView(stack: card).streamPlace(card.id, part: "stack")
                     }
                 }
@@ -846,7 +847,7 @@ struct JournalView: View {
     /// The journal's keys, as the web app's `useEntryShortcuts`.
     private func keys(_ press: KeyPress, _ ids: [String], all: [String], proxy: ScrollViewProxy) -> KeyPress.Result {
         // An open entry over the journal has the keys; none of these act on the journal behind it.
-        guard model.openEntry == nil else { return .ignored }
+        guard window.openEntry == nil else { return .ignored }
         let command = press.modifiers.contains(.command)
         func move(_ by: Int) {
             guard !ids.isEmpty else { return }
@@ -873,7 +874,7 @@ struct JournalView: View {
         case .leftArrow, .rightArrow:
             // The focused entry's previous or next page, round from the last to the first, as the web's.
             guard let f = focusedEntry else { return .ignored }
-            model.turnPage = (f, press.key == .leftArrow ? -1 : 1, (model.turnPage?.n ?? 0) + 1)
+            window.turnPage = (f, press.key == .leftArrow ? -1 : 1, (window.turnPage?.n ?? 0) + 1)
         case .downArrow: move(1)
         case .upArrow: move(-1)
         case .home: move(-ids.count)
@@ -881,7 +882,7 @@ struct JournalView: View {
         case .space:
             if let f = focusedEntry { togglePick(f) } else { move(0) }
         case .return:
-            if let f = focusedEntry, model.card(f)?.isService != true { model.openEntry = f } else { return .ignored }
+            if let f = focusedEntry, model.card(f)?.isService != true { window.openEntry = f } else { return .ignored }
         case .delete, .deleteForward:
             let ids = picked.isEmpty ? focusedEntry.map { [$0] } ?? [] : Array(picked)
             guard !ids.isEmpty else { return .ignored }
@@ -906,7 +907,7 @@ struct JournalView: View {
                 guard let text = UIPasteboard.general.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .ignored }
                 #endif
                 picked = []
-                model.pastedToBox = text
+                window.pastedToBox = text
             } else if press.characters == "?" {
                 showShortcuts = true
             } else {

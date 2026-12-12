@@ -425,7 +425,7 @@ struct DocPart: Identifiable {
 /// photo or a video whole, opening full screen; a voice message's player; a file's chip. Its menu has Remove where the
 /// entry can be changed.
 struct InlineAttachment: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let node: JSONValue
     let card: Card
     /// Every photo and video on the page, to page through full screen.
@@ -437,7 +437,7 @@ struct InlineAttachment: View {
         Group {
             if let m = Doc.media(one).first {
                 ShapedThumb(media: m, vaultId: card.vaultId, alone: true)
-                    .onTapGesture { model.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId) }
+                    .onTapGesture { window.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId) }
                     .contextMenu {
                         PhotoMenu(id: m.id, card: card)
                         PublicLinkMenu(id: m.id, vaultId: card.vaultId)

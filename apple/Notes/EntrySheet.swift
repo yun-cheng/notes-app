@@ -5,7 +5,7 @@ import SwiftUI
 /// An open entry on a Mac, as the web's dialog: the page dimmed behind it, the entry in the middle, at most 660 points
 /// wide and as tall as what's in it, closed by a click outside it or Esc.
 struct EntryOverlay: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let id: String
     /// The open entry takes the keys from the page under it, so Esc reaches it: before 2026-11-25 the journal kept them,
     /// and Esc never closed an entry opened with a double-click.
@@ -18,7 +18,7 @@ struct EntryOverlay: View {
                     .fill(Color.black.opacity(0.35))
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
-                    .onTapGesture { model.openEntry = nil }
+                    .onTapGesture { window.openEntry = nil }
                     .accessibilityLabel("Close")
                     .accessibilityAddTraits(.isButton)
                 EntrySheet(id: id)
@@ -33,7 +33,7 @@ struct EntryOverlay: View {
                     .focusEffectDisabled()
                     .focused($focused)
                     .onKeyPress(.escape) {
-                        model.openEntry = nil
+                        window.openEntry = nil
                         return .handled
                     }
             }
@@ -48,6 +48,7 @@ struct EntryOverlay: View {
 /// a todo's title and checkbox, the text, its pages, tags, due date and vaults, and its links.
 struct EntrySheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
     let id: String
     @State private var page = 0
@@ -94,14 +95,14 @@ struct EntrySheet: View {
         #if os(iOS)
         dismiss()
         #endif
-        model.openEntry = nil
+        window.openEntry = nil
     }
 
     @ViewBuilder
     private func content(_ card: Card) -> some View {
         let edit = model.canEdit(card)
         // Read here, in the body, so its panel opening shows: a binding's own closures aren't watched.
-        let panel = model.panel
+        let panel = window.panel
         // Its pages, and a blank one being added: kept only once something is written on it.
         let stored = [card.content] + card.morePages
         let pages = stored + Array(repeating: Doc.empty, count: max(0, page + 1 - stored.count))
@@ -184,7 +185,7 @@ struct EntrySheet: View {
         .onExitCommand { close() }
         #endif
         #if os(iOS)
-        .sheet(item: Binding(get: { panel }, set: { model.panel = $0 })) { panel in EntryPanelView(panel: panel) }
+        .sheet(item: Binding(get: { panel }, set: { window.panel = $0 })) { panel in EntryPanelView(panel: panel) }
         #endif
     }
 
@@ -225,6 +226,7 @@ struct EntrySheet: View {
 /// What links here, as the web's: "Linked from (2)", each entry named with a line of its text, opening it.
 struct Backlinks: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
     @State private var open = true
 
@@ -234,7 +236,7 @@ struct Backlinks: View {
             DisclosureGroup(isExpanded: $open) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(links.prefix(30), id: \.from.id) { link in
-                        Button { model.openEntry = link.from.id } label: {
+                        Button { window.openEntry = link.from.id } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(link.from.displayTitle).fontWeight(.semibold).foregroundStyle(Theme.text).lineLimit(1)
                                 let preview = Doc.previewLines(link.from.content, hidden: .mask).joined(separator: " ")
@@ -260,6 +262,7 @@ struct Backlinks: View {
 /// Over a template's text: that it is one, and a button that starts an entry from it.
 struct TemplateNote: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
 
     var body: some View {
@@ -267,7 +270,7 @@ struct TemplateNote: View {
             Image(systemName: "doc.on.doc").foregroundStyle(Theme.accent)
             Text("Template: entries started from it get a copy, its checklists unticked and {date} filled in.").font(.callout).foregroundStyle(Theme.muted)
             Spacer(minLength: 8)
-            if !model.viewOnly { Button("Use it") { model.startFrom(card) }.buttonStyle(.borderedProminent) }
+            if !model.viewOnly { Button("Use it") { model.startFrom(card, window: window) }.buttonStyle(.borderedProminent) }
         }
     }
 }
@@ -388,6 +391,7 @@ struct GroupChipMenu<ChipLabel: View>: View {
 /// it was edited (its history), Undo and Redo, and Discard, which puts it back as it was when opened, and closes.
 struct SheetBar: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
     let edit: Bool
     @Binding var tools: Bool
@@ -425,7 +429,7 @@ struct SheetBar: View {
             }
         }
         if card.type == .todo && edit {
-            Button { model.panel = .due(card.id) } label: {
+            Button { window.panel = .due(card.id) } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "calendar")
                     let text = DueLabel.text(card, today: model.today, short: true)
@@ -442,12 +446,12 @@ struct SheetBar: View {
                     .background(RoundedRectangle(cornerRadius: 7).fill(tools ? Theme.accentSoft : .clear))
             }
             .help("Formatting")
-            icon("tag", "Tags") { model.panel = .tags(card.id) }
+            icon("tag", "Tags") { window.panel = .tags(card.id) }
             if behind == 0 { icon("book.pages", "Add a second page", action: addPage) }
             if !showTitle {
                 Button { titled = true } label: { Text("T").font(.system(size: 15, weight: .semibold)).frame(minWidth: 34, minHeight: 32) }.help("Add title")
             }
-            icon("mappin.and.ellipse", card.location == nil ? "Add location" : "Location", on: card.location != nil) { model.panel = .place(card.id) }
+            icon("mappin.and.ellipse", card.location == nil ? "Add location" : "Location", on: card.location != nil) { window.panel = .place(card.id) }
             StyleMenu(card: card)
         }
         if model.canWrite(card) && !model.viewOnly {
@@ -467,7 +471,7 @@ struct SheetBar: View {
         }
         icon("square.on.square", "Copy") { Clipboard.copyEntry(card, model: model) }
         if model.canManage(card) {
-            icon("square.and.arrow.up", "Share") { model.panel = .share(card.id) }
+            icon("square.and.arrow.up", "Share") { window.panel = .share(card.id) }
             icon("archivebox", card.archived ? "Unarchive: back to the journal" : "Archive: out of the journal, still in search") {
                 model.archive([card.id], !card.archived)
                 close()
@@ -476,7 +480,7 @@ struct SheetBar: View {
                 model.trash([card.id])
                 close()
             }
-            Button { model.panel = .vaults(card.id) } label: {
+            Button { window.panel = .vaults(card.id) } label: {
                 HStack(spacing: 3) {
                     Text(model.vaultNames(card).joined(separator: ", ")).font(.footnote).lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down").font(.caption2)
@@ -490,7 +494,7 @@ struct SheetBar: View {
     }
 
     private var edited: some View {
-        Button { model.panel = .history(card.id) } label: { Text(Self.edited(card)).font(.footnote).frame(height: 32) }.help("See every version")
+        Button { window.panel = .history(card.id) } label: { Text(Self.edited(card)).font(.footnote).frame(height: 32) }.help("See every version")
     }
 
     @ViewBuilder
@@ -800,13 +804,14 @@ struct VaultPicker: View {
 /// an × to take it off.
 private struct SheetLocationChip: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
     let loc: CardLocation
     let canEdit: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            Button { if canEdit { model.panel = .place(card.id) } else { show() } } label: {
+            Button { if canEdit { window.panel = .place(card.id) } else { show() } } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "mappin.and.ellipse").font(.system(size: 12))
                     Text(PlaceNames.shared.name(loc)).font(.system(size: 13)).lineLimit(1)

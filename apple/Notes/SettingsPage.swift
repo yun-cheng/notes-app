@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// page of its own, with Delete account apart at the end. A phone's Account tab is the same.
 struct SettingsPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     /// As the phone's Account tab: titled "Account" instead of "Settings".
     var switcher = false
     @State private var route: Route?
@@ -81,10 +82,10 @@ struct SettingsPage: View {
         }
         .formStyle(.grouped)
         .navigationTitle(switcher ? "Account" : "Settings")
-        .onChange(of: model.openYourData, initial: true) { _, open in
+        .onChange(of: window.openYourData, initial: true) { _, open in
             // The phone's Account tab may be there behind it: only the page itself goes on.
             guard open, !switcher else { return }
-            model.openYourData = false
+            window.openYourData = false
             route = .data
         }
         .onChange(of: Feedback.shared.openPage, initial: true) { _, open in

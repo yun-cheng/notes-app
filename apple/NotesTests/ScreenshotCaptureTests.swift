@@ -59,14 +59,10 @@ final class ScreenshotCaptureTests: XCTestCase {
                     .background(Theme.surface)
                     .frame(width: 248)
                 Divider()
-                VStack(spacing: 0) {
-                    MacTabBar()
-                    NavigationStack {
-                        PageView(page: window.page)
-                            .id(window.activeTabId)
-                    }
-                    .sessionBanner()
+                NavigationStack {
+                    PageView(page: window.page, tabId: window.activeTabId)
                 }
+                .sessionBanner()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .id(model.accountId)
@@ -338,7 +334,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                 // Pop any previous Settings subpage cleanly before pushing the next one.
                 if step.settingsRoute != nil && windowState.settingsRoute != nil {
                     windowState.settingsRoute = nil
-                    await pumpRunLoop(milliseconds: 280)
+                    await pumpRunLoop(milliseconds: 450)
                 }
                 m.toast = nil
                 step.navigate()
@@ -362,7 +358,9 @@ final class ScreenshotCaptureTests: XCTestCase {
 
             let journalBytes = try Data(contentsOf: variantDir.appendingPathComponent("journal.png"))
             let settingsBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings.png"))
+            let accountBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-account.png"))
             let appearanceBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-appearance.png"))
+            let privacyBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-privacy.png"))
             XCTAssertNotEqual(
                 journalBytes,
                 settingsBytes,
@@ -372,6 +370,16 @@ final class ScreenshotCaptureTests: XCTestCase {
                 settingsBytes,
                 appearanceBytes,
                 "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings.png vs settings-appearance.png"
+            )
+            XCTAssertNotEqual(
+                accountBytes,
+                appearanceBytes,
+                "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings-account.png vs settings-appearance.png"
+            )
+            XCTAssertNotEqual(
+                appearanceBytes,
+                privacyBytes,
+                "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings-appearance.png vs settings-privacy.png"
             )
         }
 
@@ -564,6 +572,9 @@ final class ScreenshotCaptureTests: XCTestCase {
             throw NSError(domain: "ScreenshotCaptureTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "No active UIWindowScene"])
         }
 
+        let wasAnimationsEnabled = UIView.areAnimationsEnabled
+        UIView.setAnimationsEnabled(false)
+
         let hostWindow = UIWindow(windowScene: scene)
         hostWindow.frame = scene.coordinateSpace.bounds
         hostWindow.windowLevel = .normal + 10
@@ -678,7 +689,8 @@ final class ScreenshotCaptureTests: XCTestCase {
 
                     // Newly revealed scroll slices.
                     var cursorY = visBottom
-                    let leftClip = svFrame.minX > 8 ? svFrame.minX : 0
+                    let isPad = UIDevice.current.userInterfaceIdiom == .pad
+                    let leftClip = isPad ? max(svFrame.minX, sv.safeAreaInsets.left, sv.adjustedContentInset.left) : 0
                     for (sliceImg, deltaPt) in slices {
                         let srcTop = max(visTop, visBottom - deltaPt)
                         let sliceH = visBottom - srcTop
@@ -689,11 +701,11 @@ final class ScreenshotCaptureTests: XCTestCase {
                         cursorY += sliceH
                     }
 
-                    // Bottom chrome (if any below visBottom).
-                    if bottomFooterH > 0 {
+                    // Bottom safe-area strip (from the last scrolled frame so top-of-page rows never repeat).
+                    if bottomFooterH > 0, let lastImg = slices.last?.image {
                         ctx.cgContext.saveGState()
-                        ctx.cgContext.clip(to: CGRect(x: 0, y: cursorY, width: bounds.width, height: bottomFooterH))
-                        firstImage.draw(at: CGPoint(x: 0, y: cursorY - visBottom))
+                        ctx.cgContext.clip(to: CGRect(x: leftClip, y: cursorY, width: bounds.width - leftClip, height: bottomFooterH))
+                        lastImg.draw(at: CGPoint(x: 0, y: cursorY - visBottom))
                         ctx.cgContext.restoreGState()
                     }
                 }
@@ -706,6 +718,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             tearDown: {
                 hostWindow.isHidden = true
                 hostWindow.rootViewController = nil
+                UIView.setAnimationsEnabled(wasAnimationsEnabled)
             }
         )
         #else

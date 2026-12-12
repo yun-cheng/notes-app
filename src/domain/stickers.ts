@@ -12,6 +12,10 @@ import type { Card } from './types';
 export const FAVORITE_STICKERS_KEY = 'stickers:favorites';
 export const STICKER_LABELS_KEY = 'stickers:labels';
 export const STICKER_COLLECTIONS_KEY = 'stickers:collections';
+export const TELEGRAM_STICKERS_EVERYWHERE_KEY = 'stickers:tgEverywhere';
+
+/** Normalizes the opt-in setting allowing connected Telegram sticker packs in non-Telegram spaces (off by default). */
+export const readTelegramStickersEverywhere = (raw: unknown): boolean => raw === true;
 const MAX_FAVORITES = 120;
 const MAX_COLLECTIONS = 30;
 const MAX_COLLECTION_STICKERS = 120;

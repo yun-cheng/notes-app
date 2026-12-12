@@ -1,21 +1,31 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import { quickNotesVault } from '../domain/access';
 import {
   FAVORITE_STICKERS_KEY,
   readFavoriteStickers,
   readStickerLabels,
+  readTelegramStickersEverywhere,
   STICKER_LABELS_KEY,
+  TELEGRAM_STICKERS_EVERYWHERE_KEY,
   toggleFavoriteSticker,
   withStickerLabel,
   type FavoriteSticker,
 } from '../domain/stickers';
 import { useCards } from '../state/CardsContext';
-import { saveStickerFavorites, saveStickerLabels } from '../state/stickerSync';
+import { saveStickerFavorites, saveStickerLabels, saveTelegramStickersEverywhere } from '../state/stickerSync';
+import { useTelegramStatus } from '../telegram/status';
+import { Choice } from './DisplaySection';
 import { Icon } from './Icon';
 import { StickerMaker, type MadeSticker } from './StickerMaker';
 import { useToast } from './Toast';
 import { Section } from './components';
 import { usePhotoUrl } from './editor/photo';
+
+const TG_STICKER_SCOPE: Record<'off' | 'on', string> = {
+  off: 'Linked chats only',
+  on: 'All spaces',
+};
 
 function SavedStickerThumb({
   sticker,
@@ -55,18 +65,25 @@ function SavedStickerThumb({
 export function StickersSettingsSection() {
   const { vaults, accountId, locked, photos, repo, drafts } = useCards();
   const toast = useToast();
+  const tgStatus = useTelegramStatus(accountId);
   const [making, setMaking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [favorites, setFavorites] = useState<FavoriteSticker[]>([]);
   const [labels, setLabels] = useState<Record<string, string>>({});
+  const [tgEverywhere, setTgEverywhere] = useState(false);
 
   useEffect(() => {
     let alive = true;
     const load = () =>
-      void Promise.all([repo.getMeta(FAVORITE_STICKERS_KEY), repo.getMeta(STICKER_LABELS_KEY)]).then(([rawFavs, rawLabels]) => {
+      void Promise.all([
+        repo.getMeta(FAVORITE_STICKERS_KEY),
+        repo.getMeta(STICKER_LABELS_KEY),
+        repo.getMeta(TELEGRAM_STICKERS_EVERYWHERE_KEY),
+      ]).then(([rawFavs, rawLabels, rawTgEverywhere]) => {
         if (!alive) return;
         setFavorites(readFavoriteStickers(rawFavs));
         setLabels(readStickerLabels(rawLabels));
+        setTgEverywhere(readTelegramStickersEverywhere(rawTgEverywhere));
       });
     load();
     const unsubMeta = repo.subscribeMeta(load);
@@ -79,6 +96,12 @@ export function StickersSettingsSection() {
       unsubDrafts();
     };
   }, [repo, drafts]);
+
+  const setTgScope = async (value: 'off' | 'on') => {
+    const enabled = value === 'on';
+    setTgEverywhere(enabled);
+    await saveTelegramStickersEverywhere(repo, drafts, enabled);
+  };
 
   const localFavorites = favorites.filter((s) => !s.tgPackId);
 
@@ -119,8 +142,30 @@ export function StickersSettingsSection() {
     await saveStickerFavorites(repo, drafts, list);
   };
 
+  const tgConnected = tgStatus.kind === 'on' || tgStatus.kind === 'starting';
+
   return (
     <>
+      <Section title="Telegram stickers">
+        <Choice
+          label="Use Telegram stickers in all spaces"
+          options={TG_STICKER_SCOPE}
+          value={tgEverywhere ? 'on' : 'off'}
+          onPick={(v) => void setTgScope(v)}
+        />
+        <p className="prose-note">
+          {!tgEverywhere ? (
+            'Your Telegram sticker packs appear only in linked Telegram chats. Turn on All spaces to also send them from your connected Telegram account in your own notes and shared spaces.'
+          ) : tgConnected ? (
+            'Your installed Telegram sticker packs and saved Telegram stickers are available in every space on this device. Others see sent stickers normally without needing Telegram.'
+          ) : (
+            <>
+              Enabled — connect your Telegram account in <Link to="/settings/data">Your data</Link> to load your sticker packs on this device.
+            </>
+          )}
+        </p>
+      </Section>
+
       <Section title="Make a sticker">
         <p className="prose-note">
           Turn any photo into a transparent sticker on this device — with edge cutout, die-cut outline, caption text, and a search label. New stickers save straight to your Favorites so you can send them in any space.

@@ -3,6 +3,7 @@ import {
   FAVORITE_STICKERS_KEY,
   STICKER_COLLECTIONS_KEY,
   STICKER_LABELS_KEY,
+  TELEGRAM_STICKERS_EVERYWHERE_KEY,
 } from '../domain/stickers';
 import type { DraftChange, ServerDraft } from '../sync/protocol';
 import { Drafts, type DraftStorage } from './drafts';
@@ -11,6 +12,7 @@ import {
   saveStickerCollections,
   saveStickerFavorites,
   saveStickerLabels,
+  saveTelegramStickersEverywhere,
 } from './stickerSync';
 
 function memoryStorage(): DraftStorage {
@@ -62,6 +64,7 @@ describe('stickerSync across devices', () => {
       { id: 'c1', name: 'Cats', createdAt: 20, stickers: [{ id: 'st-1', emoji: '🚀', addedAt: 20 }] },
     ]);
     await saveStickerLabels(phoneRepo, phoneDrafts, { 'st-1': 'ship it' });
+    await saveTelegramStickersEverywhere(phoneRepo, phoneDrafts, true);
 
     await phoneDrafts.send();
     await laptopDrafts.sync();
@@ -73,6 +76,7 @@ describe('stickerSync across devices', () => {
       { id: 'c1', name: 'Cats', createdAt: 20, stickers: [{ id: 'st-1', emoji: '🚀', addedAt: 20 }] },
     ]);
     expect(await laptopRepo.getMeta(STICKER_LABELS_KEY)).toEqual({ 'st-1': 'ship it' });
+    expect(await laptopRepo.getMeta(TELEGRAM_STICKERS_EVERYWHERE_KEY)).toBe(true);
 
     stopPhone();
     stopLaptop();

@@ -3,8 +3,10 @@ import {
   readFavoriteStickers,
   readStickerCollections,
   readStickerLabels,
+  readTelegramStickersEverywhere,
   STICKER_COLLECTIONS_KEY,
   STICKER_LABELS_KEY,
+  TELEGRAM_STICKERS_EVERYWHERE_KEY,
   type FavoriteSticker,
   type StickerCollection,
 } from '../domain/stickers';
@@ -22,6 +24,7 @@ const SYNC_KEYS = {
   favorites: FAVORITE_STICKERS_KEY,
   collections: STICKER_COLLECTIONS_KEY,
   labels: STICKER_LABELS_KEY,
+  tgEverywhere: TELEGRAM_STICKERS_EVERYWHERE_KEY,
 } as const;
 
 type StickerSyncKey = keyof typeof SYNC_KEYS;
@@ -29,10 +32,12 @@ type StickerSyncKey = keyof typeof SYNC_KEYS;
 function normalize(key: StickerSyncKey, raw: unknown): unknown {
   if (key === 'favorites') return readFavoriteStickers(raw);
   if (key === 'collections') return readStickerCollections(raw);
+  if (key === 'tgEverywhere') return readTelegramStickersEverywhere(raw);
   return readStickerLabels(raw);
 }
 
 function isEmpty(key: StickerSyncKey, value: unknown): boolean {
+  if (key === 'tgEverywhere') return value !== true;
   if (key === 'labels') return !value || Object.keys(value as Record<string, string>).length === 0;
   return !Array.isArray(value) || value.length === 0;
 }
@@ -53,6 +58,12 @@ export async function saveStickerCollections(repo: MetaStore, drafts: Drafts, li
 export async function saveStickerLabels(repo: MetaStore, drafts: Drafts, labels: Record<string, string>): Promise<void> {
   await repo.setMeta(STICKER_LABELS_KEY, labels);
   drafts.set('stickers', 'labels', labels);
+}
+
+/** Saves the opt-in preference for using connected Telegram sticker packs in non-Telegram spaces, synced across devices. */
+export async function saveTelegramStickersEverywhere(repo: MetaStore, drafts: Drafts, enabled: boolean): Promise<void> {
+  await repo.setMeta(TELEGRAM_STICKERS_EVERYWHERE_KEY, enabled);
+  drafts.set('stickers', 'tgEverywhere', enabled);
 }
 
 /**
@@ -91,9 +102,8 @@ export function bindStickerMetaDrafts(repo: MetaStore, drafts: Drafts): () => vo
   })().catch(() => undefined);
 
   const unsub = drafts.subscribe((kind, key) => {
-    if (kind !== 'stickers') return;
-    if (key !== 'favorites' && key !== 'collections' && key !== 'labels') return;
-    void applyRemote(key, drafts.get('stickers', key)).catch(() => undefined);
+    if (kind !== 'stickers' || !(key in SYNC_KEYS)) return;
+    void applyRemote(key as StickerSyncKey, drafts.get('stickers', key)).catch(() => undefined);
   });
 
   return () => {

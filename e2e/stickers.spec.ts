@@ -35,8 +35,18 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
   const createdIds: string[] = [];
 
   try {
-    // 1. Make a sticker from Settings -> Stickers (saved directly to Favorites; no Make button in the composer dialog).
+    // 1. Settings -> Stickers: verify opt-in Telegram stickers toggle persists across reload, and make a custom sticker.
     await page.goto('/settings/stickers');
+    const tgScope = page.getByRole('group', { name: 'Use Telegram stickers in all spaces' });
+    await expect(tgScope.getByRole('button', { name: 'Linked chats only' })).toHaveAttribute('aria-pressed', 'true');
+    await tgScope.getByRole('button', { name: 'All spaces' }).click();
+    await expect(tgScope.getByRole('button', { name: 'All spaces' })).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
+    await expect(page.getByRole('group', { name: 'Use Telegram stickers in all spaces' }).getByRole('button', { name: 'All spaces' })).toHaveAttribute('aria-pressed', 'true');
+    // Reset back to Linked chats only so non-Telegram assertions below stay clean.
+    await page.getByRole('group', { name: 'Use Telegram stickers in all spaces' }).getByRole('button', { name: 'Linked chats only' }).click();
+    await expect(page.getByRole('group', { name: 'Use Telegram stickers in all spaces' }).getByRole('button', { name: 'Linked chats only' })).toHaveAttribute('aria-pressed', 'true');
+
     await page.getByRole('button', { name: 'Make a sticker' }).click();
     const maker = page.getByRole('dialog', { name: 'Make a sticker' });
     await expect(maker).toBeVisible();

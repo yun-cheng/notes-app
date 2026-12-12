@@ -92,6 +92,34 @@ private val CallRed = Color(0xFFEF4444)
 private val CallStageBg = Color(0xFF0F1115)
 private val CallTileBg = Color(0xFF1A1E26)
 
+/** Requests `RECORD_AUDIO` (and `CAMERA` for video calls) before running a call start/join/answer action. */
+@Composable
+private fun rememberCallPermissionRunner(): (wantVideo: Boolean, action: () -> Unit) -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val run = pending ?: return@rememberLauncherForActivityResult
+        pending = null
+        run()
+    }
+    return { wantVideo, action ->
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (wantVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.CAMERA)
+            }
+        }
+        if (needed.isNotEmpty()) {
+            pending = action
+            launcher.launch(needed.toTypedArray())
+        } else {
+            action()
+        }
+    }
+}
+
 /** Structured call log bubble in the chat stream (both live app calls and imported Telegram calls). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -166,16 +194,19 @@ fun CallBubble(
                 )
             }
             if (canCallBack) {
+                val runWithPerms = rememberCallPermissionRunner()
                 val busy = model.calls.busy || model.calls.currentCall != null || model.calls.guestCall != null
                 IconButton(
                     enabled = !busy,
                     onClick = {
-                        model.calls.startCall(
-                            vaultId = card.vaultId,
-                            kind = call.kind,
-                            invite = !isShared,
-                            postInviteToChat = isTelegram && !isShared,
-                        )
+                        runWithPerms(call.kind == "video") {
+                            model.calls.startCall(
+                                vaultId = card.vaultId,
+                                kind = call.kind,
+                                invite = !isShared,
+                                postInviteToChat = isTelegram && !isShared,
+                            )
+                        }
                     },
                     modifier = Modifier.size(34.dp),
                 ) {
@@ -202,41 +233,19 @@ fun SpaceCallButtons(vault: Vault) {
     val active = calls.activeCallForVault(vault.id)
     val inThisCall = active != null && calls.currentCall?.id == active.id
     val inOtherCall = (calls.currentCall != null && !inThisCall) || calls.guestCall != null
-    val context = LocalContext.current
-    var pendingKind by remember { mutableStateOf<String?>(null) }
+    val runWithPerms = rememberCallPermissionRunner()
 
-    fun fire(kind: String) {
+    fun trigger(kind: String) {
         if (inThisCall) {
             calls.minimized = false
             return
         }
-        if (active != null) {
-            calls.joinCall(active.id, withVideo = kind == "video")
-            return
-        }
-        calls.startCall(vault.id, kind, invite = !shared, postInviteToChat = telegram && !shared)
-    }
-
-    val reqPerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        val kind = pendingKind ?: return@rememberLauncherForActivityResult
-        pendingKind = null
-        fire(kind)
-    }
-
-    fun trigger(kind: String) {
-        val needed = buildList {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.RECORD_AUDIO)
+        runWithPerms(kind == "video") {
+            if (active != null) {
+                calls.joinCall(active.id, withVideo = kind == "video")
+            } else {
+                calls.startCall(vault.id, kind, invite = !shared, postInviteToChat = telegram && !shared)
             }
-            if (kind == "video" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.CAMERA)
-            }
-        }
-        if (needed.isNotEmpty() && !inThisCall) {
-            pendingKind = kind
-            reqPerms.launch(needed.toTypedArray())
-        } else {
-            fire(kind)
         }
     }
 
@@ -292,122 +301,46 @@ fun SpaceCallBanner(vaultId: String) {
         if (inThisCall) {
             TextButton(onClick = { calls.minimized = false }) { Text("Return", fontWeight = FontWeight.SemiBold) }
         } else {
+            val runWithPerms = rememberCallPermissionRunner()
             val busy = calls.busy || calls.currentCall != null || calls.guestCall != null
-            TextButton(enabled = !busy, onClick = { calls.joinCall(active.id, withVideo = active.kind == "video") }) {
+            TextButton(enabled = !busy, onClick = {
+                val wantVideo = active.kind == "video"
+                runWithPerms(wantVideo) { calls.joinCall(active.id, withVideo = wantVideo) }
+            }) {
                 Text("Join", fontWeight = FontWeight.SemiBold, color = CallGreen)
             }
         }
     }
 }
 
-/** Root-level call UI host mounted in `Root()`: incoming ring banner, minimized PiP bar, full call stage, and guest lobby. */
+/** Root-level call UI host mounted in `Root()`: incoming ring banner, guest lobby, minimized PiP bar, and full call stage. */
 @Composable
 fun CallOverlayHost() {
     val model = LocalModel.current
     val calls = model.calls
+    val runWithPerms = rememberCallPermissionRunner()
 
-    // 1. Incoming ringing call card (when not already in a call)
     calls.incomingCall?.let { incoming ->
-        Box(Modifier.fillMaxSize().padding(top = statusBarTop() + 8.dp, start = 12.dp, end = 12.dp), contentAlignment = Alignment.TopCenter) {
-            Row(
-                Modifier
-                    .widthIn(max = 460.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Theme.raised)
-                    .border(1.dp, CallGreen.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PersonAvatar(incoming.createdBy.ifEmpty { incoming.id }, incoming.creatorName, incoming.creatorPicture, 40.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        incoming.creatorName.ifBlank { incoming.vaultName },
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        color = Theme.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "Incoming ${incoming.kind} call · ${incoming.vaultName}",
-                        fontSize = 12.5.sp,
-                        color = Theme.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Box(
-                    Modifier.size(38.dp).clip(CircleShape).background(CallRed).clickable { calls.declineCall(incoming.id) },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Outlined.CallEnd, "Decline", Modifier.size(20.dp), tint = Color.White) }
-                Box(
-                    Modifier.size(38.dp).clip(CircleShape).background(CallGreen).clickable { calls.joinCall(incoming.id, withVideo = false) },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Outlined.Call, "Answer with audio", Modifier.size(20.dp), tint = Color.White) }
-                if (incoming.kind == "video") {
-                    Box(
-                        Modifier.size(38.dp).clip(CircleShape).background(Theme.accent).clickable { calls.joinCall(incoming.id, withVideo = true) },
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Outlined.Videocam, "Answer with video", Modifier.size(20.dp), tint = Theme.onAccent) }
-                }
-            }
-        }
-    }
-
-    // 2. Guest invite lobby dialog (/call/:token)
-    if (calls.guestToken != null && calls.guestCall == null) {
-        val lobby = calls.guestLobby
-        var guestName by remember(calls.guestToken) { mutableStateOf(model.account?.name ?: "") }
-        AlertDialog(
-            onDismissRequest = { calls.dismissGuestLobby() },
-            title = {
-                Text(
-                    if (lobby != null) "${lobby.hostName}’s ${lobby.kind} call" else "Opening call…",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                if (calls.guestLoading || lobby == null) {
-                    Text("Connecting to call invite…", color = Theme.muted, fontSize = 14.sp)
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val count = lobby.participants.count { it.state == "joined" }
-                        Text(
-                            if (count > 0) "$count ${if (count == 1) "person" else "people"} in the call right now."
-                            else "Ready to join this call.",
-                            fontSize = 13.5.sp,
-                            color = Theme.muted,
-                        )
-                        OutlinedTextField(
-                            value = guestName,
-                            onValueChange = { guestName = it.take(40) },
-                            label = { Text("Your name") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                if (lobby != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled = !calls.busy, onClick = { calls.joinGuestCall(guestName, withVideo = false) }) {
-                            Text("Audio")
-                        }
-                        Button(enabled = !calls.busy, onClick = { calls.joinGuestCall(guestName, withVideo = true) }) {
-                            Text("Join video")
-                        }
-                    }
-                }
-            },
-            dismissButton = { TextButton(onClick = { calls.dismissGuestLobby() }) { Text("Cancel") } },
+        IncomingCallBanner(
+            incoming = incoming,
+            onDecline = { calls.declineCall(incoming.id) },
+            onAnswerAudio = { runWithPerms(false) { calls.joinCall(incoming.id, withVideo = false) } },
+            onAnswerVideo = { runWithPerms(true) { calls.joinCall(incoming.id, withVideo = true) } },
         )
     }
 
-    // 3. Active call (either signed-in space call or joined guest call)
+    if (calls.guestToken != null && calls.guestCall == null) {
+        GuestCallLobbyDialog(
+            token = calls.guestToken!!,
+            lobby = calls.guestLobby,
+            loading = calls.guestLoading,
+            busy = calls.busy,
+            defaultName = model.account?.name ?: "",
+            onDismiss = { calls.dismissGuestLobby() },
+            onJoin = { name, withVideo -> runWithPerms(withVideo) { calls.joinGuestCall(name, withVideo = withVideo) } },
+        )
+    }
+
     val memberCall = calls.currentCall
     val pubCall = calls.guestCall
     if (memberCall == null && pubCall == null) return
@@ -453,33 +386,14 @@ fun CallOverlayHost() {
     val onLeave = { if (memberCall != null) calls.leaveCall() else calls.leaveGuestCall() }
 
     if (calls.minimized) {
-        Box(Modifier.fillMaxSize().padding(bottom = 84.dp, start = 14.dp, end = 14.dp), contentAlignment = Alignment.BottomCenter) {
-            Row(
-                Modifier
-                    .widthIn(max = 420.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(CallStageBg)
-                    .border(1.dp, CallGreen.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                    .clickable { calls.minimized = false }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(CallGreen))
-                Column(Modifier.weight(1f)) {
-                    Text(title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("$statusLine · ${stagePeers.size} in call", color = Color.White.copy(alpha = 0.72f), fontSize = 11.5.sp)
-                }
-                IconButton(onClick = { calls.toggleMute() }, Modifier.size(34.dp)) {
-                    Icon(if (calls.media.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, "Toggle mute", tint = Color.White)
-                }
-                Box(
-                    Modifier.size(34.dp).clip(CircleShape).background(CallRed).clickable(onClick = onLeave),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Outlined.CallEnd, "End call", Modifier.size(18.dp), tint = Color.White) }
-            }
-        }
+        MinimizedCallBar(
+            title = title,
+            subtitle = "$statusLine · ${stagePeers.size} in call",
+            muted = calls.media.muted,
+            onExpand = { calls.minimized = false },
+            onToggleMute = { calls.toggleMute() },
+            onLeave = onLeave,
+        )
         return
     }
 
@@ -665,10 +579,10 @@ private fun CallControlCircle(icon: ImageVector, label: String, active: Boolean,
     }
 }
 
-/** Wraps WebRTC `SurfaceViewRenderer` safely inside Compose and detaches on disposal. */
+/** Wraps WebRTC `SurfaceViewRenderer` safely inside Compose; separates track sink rebinding from renderer release. */
 @Composable
 private fun CallVideoSurface(track: VideoTrack, eglContext: EglBase.Context, mirror: Boolean) {
-    var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var rendererRef by remember(eglContext) { mutableStateOf<SurfaceViewRenderer?>(null) }
     AndroidView(
         factory = { ctx ->
             SurfaceViewRenderer(ctx).apply {
@@ -676,20 +590,168 @@ private fun CallVideoSurface(track: VideoTrack, eglContext: EglBase.Context, mir
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                 setEnableHardwareScaler(true)
                 setMirror(mirror)
-                track.addSink(this)
                 rendererRef = this
             }
         },
         update = { view -> view.setMirror(mirror) },
+        onRelease = { view ->
+            runCatching { view.release() }
+            if (rendererRef === view) rendererRef = null
+        },
         modifier = Modifier.fillMaxSize(),
     )
     DisposableEffect(track, rendererRef) {
+        val r = rendererRef
+        if (r != null) runCatching { track.addSink(r) }
         onDispose {
-            rendererRef?.let { r ->
-                runCatching { track.removeSink(r) }
-                runCatching { r.release() }
+            if (r != null) runCatching { track.removeSink(r) }
+        }
+    }
+}
+
+@Composable
+private fun IncomingCallBanner(
+    incoming: dev.notesapp.core.CallSession,
+    onDecline: () -> Unit,
+    onAnswerAudio: () -> Unit,
+    onAnswerVideo: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().padding(top = statusBarTop() + 8.dp, start = 12.dp, end = 12.dp), contentAlignment = Alignment.TopCenter) {
+        Row(
+            Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Theme.raised)
+                .border(1.dp, CallGreen.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PersonAvatar(incoming.createdBy.ifEmpty { incoming.id }, incoming.creatorName, incoming.creatorPicture, 40.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    incoming.creatorName.ifBlank { incoming.vaultName },
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    color = Theme.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "Incoming ${incoming.kind} call · ${incoming.vaultName}",
+                    fontSize = 12.5.sp,
+                    color = Theme.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            rendererRef = null
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(CallRed).clickable(onClick = onDecline),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Outlined.CallEnd, "Decline", Modifier.size(20.dp), tint = Color.White) }
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(CallGreen).clickable(onClick = onAnswerAudio),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Outlined.Call, "Answer with audio", Modifier.size(20.dp), tint = Color.White) }
+            if (incoming.kind == "video") {
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(Theme.accent).clickable(onClick = onAnswerVideo),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Outlined.Videocam, "Answer with video", Modifier.size(20.dp), tint = Theme.onAccent) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestCallLobbyDialog(
+    token: String,
+    lobby: dev.notesapp.core.PublicCallSession?,
+    loading: Boolean,
+    busy: Boolean,
+    defaultName: String,
+    onDismiss: () -> Unit,
+    onJoin: (name: String, withVideo: Boolean) -> Unit,
+) {
+    var guestName by remember(token) { mutableStateOf(defaultName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (lobby != null) "${lobby.hostName}’s ${lobby.kind} call" else "Opening call…",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            if (loading || lobby == null) {
+                Text("Connecting to call invite…", color = Theme.muted, fontSize = 14.sp)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val count = lobby.participants.count { it.state == "joined" }
+                    Text(
+                        if (count > 0) "$count ${if (count == 1) "person" else "people"} in the call right now."
+                        else "Ready to join this call.",
+                        fontSize = 13.5.sp,
+                        color = Theme.muted,
+                    )
+                    OutlinedTextField(
+                        value = guestName,
+                        onValueChange = { guestName = it.take(40) },
+                        label = { Text("Your name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (lobby != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = !busy, onClick = { onJoin(guestName, false) }) { Text("Audio") }
+                    Button(enabled = !busy, onClick = { onJoin(guestName, true) }) { Text("Join video") }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun MinimizedCallBar(
+    title: String,
+    subtitle: String,
+    muted: Boolean,
+    onExpand: () -> Unit,
+    onToggleMute: () -> Unit,
+    onLeave: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().padding(bottom = 84.dp, start = 14.dp, end = 14.dp), contentAlignment = Alignment.BottomCenter) {
+        Row(
+            Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(999.dp))
+                .background(CallStageBg)
+                .border(1.dp, CallGreen.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                .clickable(onClick = onExpand)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(CallGreen))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = Color.White.copy(alpha = 0.72f), fontSize = 11.5.sp)
+            }
+            IconButton(onClick = onToggleMute, Modifier.size(34.dp)) {
+                Icon(if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, "Toggle mute", tint = Color.White)
+            }
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).background(CallRed).clickable(onClick = onLeave),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Outlined.CallEnd, "End call", Modifier.size(18.dp), tint = Color.White) }
         }
     }
 }

@@ -92,6 +92,9 @@ object Drafts {
         return read().entries[k]?.value?.takeIf { !it.isNull }
     }
 
+    /** Whether this device has completed at least one server fetch of drafts for the active account. */
+    fun hasFetched(): Boolean = read().fetched > 0L
+
     /** All stored entries of `kind` (`key -> value`), for hydrating synced read watermarks on startup. */
     fun list(kind: String): Map<String, JsonElement> {
         val prefix = "$kind:"

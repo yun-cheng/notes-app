@@ -32,6 +32,7 @@ import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultSeen
+import dev.notesapp.core.bool
 import dev.notesapp.core.complete
 import dev.notesapp.core.parseJson
 import dev.notesapp.core.reopen
@@ -240,9 +241,12 @@ class AppModel(private val context: Context, val site: String) {
     private fun applyRemoteVaultSeen(vaultId: String, raw: kotlinx.serialization.json.JsonElement?) {
         val accId = account?.id ?: return
         val remote = SeenEntry.parse(raw) ?: return
-        val merged = VaultSeen.mergeRemote(vaultSeen[vaultId], remote) ?: return
-        vaultSeen = vaultSeen + (vaultId to merged)
-        saveVaultSeenPref(accId, vaultId, merged)
+        scope.launch(Dispatchers.Main) {
+            if (account?.id != accId) return@launch
+            val merged = VaultSeen.mergeRemote(vaultSeen[vaultId], remote) ?: return@launch
+            vaultSeen = vaultSeen + (vaultId to merged)
+            saveVaultSeenPref(accId, vaultId, merged)
+        }
     }
 
     fun getVaultSeen(vaultId: String): Long = vaultSeen[vaultId]?.at ?: 0L
@@ -788,18 +792,20 @@ class AppModel(private val context: Context, val site: String) {
         val favs = remote["favorites"]?.let { dev.notesapp.core.Stickers.parseFavorites(it) } ?: localFavs
         val cols = remote["collections"]?.let { dev.notesapp.core.Stickers.parseCollections(it) } ?: localCols
         val labels = remote["labels"]?.let { dev.notesapp.core.Stickers.parseLabels(it) } ?: localLabels
-        val tgAll = remote["tgEverywhere"]?.let { dev.notesapp.core.json.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), it) == "true" } ?: localTgAll
+        val tgAll = remote["tgEverywhere"]?.let { it.bool == true } ?: localTgAll
 
         favoriteStickers = favs
         stickerCollections = cols
         stickerLabels = labels
         tgStickersEverywhere = tgAll
 
-        // Seed remote sync once if local has data and remote doesn't yet.
-        if ("favorites" !in remote && favs.isNotEmpty()) Drafts.set("stickers", "favorites", json.encodeToJsonElement(dev.notesapp.core.Stickers.favoritesSer, favs))
-        if ("collections" !in remote && cols.isNotEmpty()) Drafts.set("stickers", "collections", json.encodeToJsonElement(dev.notesapp.core.Stickers.collectionsSer, cols))
-        if ("labels" !in remote && labels.isNotEmpty()) Drafts.set("stickers", "labels", json.encodeToJsonElement(dev.notesapp.core.Stickers.labelsSer, labels))
-        if ("tgEverywhere" !in remote && tgAll) Drafts.set("stickers", "tgEverywhere", j(true))
+        // Only seed remote sync after at least one server fetch so cold-start local state never clobbers newer remote stickers.
+        if (Drafts.hasFetched()) {
+            if ("favorites" !in remote && favs.isNotEmpty()) Drafts.set("stickers", "favorites", json.encodeToJsonElement(dev.notesapp.core.Stickers.favoritesSer, favs))
+            if ("collections" !in remote && cols.isNotEmpty()) Drafts.set("stickers", "collections", json.encodeToJsonElement(dev.notesapp.core.Stickers.collectionsSer, cols))
+            if ("labels" !in remote && labels.isNotEmpty()) Drafts.set("stickers", "labels", json.encodeToJsonElement(dev.notesapp.core.Stickers.labelsSer, labels))
+            if ("tgEverywhere" !in remote && tgAll) Drafts.set("stickers", "tgEverywhere", j(true))
+        }
     }
 
     private fun applyRemoteStickerMeta(key: String, raw: kotlinx.serialization.json.JsonElement?) {
@@ -822,7 +828,7 @@ class AppModel(private val context: Context, val site: String) {
                     repo.setMetaString(dev.notesapp.core.Stickers.LABELS_KEY, json.encodeToString(dev.notesapp.core.Stickers.labelsSer, next))
                 }
                 "tgEverywhere" -> {
-                    val next = raw.toString() == "true"
+                    val next = raw.bool == true
                     tgStickersEverywhere = next
                     repo.setMetaString(dev.notesapp.core.Stickers.TG_EVERYWHERE_KEY, if (next) "true" else "false")
                 }
@@ -902,6 +908,8 @@ class AppModel(private val context: Context, val site: String) {
                 if (ids.isNotEmpty()) onDone()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Attachments.AddError) {
+                say(e.message ?: "Couldn’t send that sticker.")
             } catch (_: Exception) {
                 say("Couldn’t send that sticker.")
             }

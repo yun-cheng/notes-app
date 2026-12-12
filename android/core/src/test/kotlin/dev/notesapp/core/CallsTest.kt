@@ -107,4 +107,46 @@ class CallsTest {
         assertEquals(63, info.duration)
         assertEquals(listOf("Alice", "Bob"), info.participants)
     }
+
+    @Test
+    fun `TelegramImport maps phone_call and group_call service events into structured CallInfo`() {
+        val chat = TelegramChat(
+            id = "c1",
+            name = "Bob",
+            type = "personal_chat",
+            messages = listOf(
+                jobj(
+                    "id" to j(1L),
+                    "type" to j("service"),
+                    "date_unixtime" to j(1_700_000_000L),
+                    "actor" to j("Bob"),
+                    "actor_id" to j("user2"),
+                    "action" to j("phone_call"),
+                    "video" to j(true),
+                    "duration_seconds" to j(45L),
+                ),
+                jobj(
+                    "id" to j(2L),
+                    "type" to j("service"),
+                    "date_unixtime" to j(1_700_000_100L),
+                    "actor" to j("Bob"),
+                    "actor_id" to j("user2"),
+                    "action" to j("group_call"),
+                    "duration" to j(120L),
+                ),
+            ),
+        )
+        val msgs = TelegramImport.messages(chat, me = "user1", account = CardAuthor("u1", "Me"))
+        assertEquals(2, msgs.size)
+        assertFalse(msgs[0].service)
+        assertEquals(CallInfo(kind = "video", outcome = "answered", duration = 45), msgs[0].call)
+        assertFalse(msgs[1].service)
+        assertEquals(CallInfo(kind = "video", outcome = "answered", group = true, duration = 120), msgs[1].call)
+    }
+
+    @Test
+    fun `Trail plainRequest redacts call invite tokens`() {
+        assertEquals("/public/calls/[token]/events", Trail.plainRequest("/public/calls/secret_tok_98765/events?peer=p1"))
+        assertEquals("/call/[token]", Trail.plainRequest("/call/secret_tok_98765"))
+    }
 }

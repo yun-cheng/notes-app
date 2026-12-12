@@ -84,6 +84,7 @@ class WebRtcCallEngine(
         val pendingIce: MutableList<IceCandidate> = mutableListOf(),
         var audioSender: RtpSender? = null,
         var videoSender: RtpSender? = null,
+        var videoTransceiver: RtpTransceiver? = null,
         @Volatile var remoteVideo: VideoTrack? = null,
         @Volatile var connState: String = "new",
     )
@@ -377,7 +378,7 @@ class WebRtcCallEngine(
         if (cam != null) {
             slot.videoSender = pc.addTrack(cam, listOf("notes-local"))
         } else {
-            pc.addTransceiver(
+            slot.videoTransceiver = pc.addTransceiver(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
                 RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
             )
@@ -534,10 +535,15 @@ class WebRtcCallEngine(
                 video = true
                 for (slot in peers.values) {
                     val sender = slot.videoSender
-                    if (sender != null) {
-                        runCatching { sender.setTrack(cam, false) }
-                    } else {
-                        slot.videoSender = runCatching { slot.pc.addTrack(cam, listOf("notes-local")) }.getOrNull()
+                    val transceiver = slot.videoTransceiver
+                    when {
+                        sender != null -> runCatching { sender.setTrack(cam, false) }
+                        transceiver != null -> runCatching {
+                            transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                            transceiver.sender.setTrack(cam, false)
+                            slot.videoSender = transceiver.sender
+                        }
+                        else -> slot.videoSender = runCatching { slot.pc.addTrack(cam, listOf("notes-local")) }.getOrNull()
                     }
                 }
             }

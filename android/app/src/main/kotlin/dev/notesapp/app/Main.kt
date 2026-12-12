@@ -858,8 +858,8 @@ object WebImages {
                     val b64 = url.substringAfter("base64,", "")
                     if (b64.isEmpty()) return@runCatching null
                     val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
-                    bmp.asImageBitmap()
+                    if (bytes.size > MAX_BYTES) return@runCatching null
+                    Attachments.decodeScaled(bytes, EDGE)?.asImageBitmap()
                 }.getOrNull()
             }
             if (decoded != null) cache.put(url, decoded)

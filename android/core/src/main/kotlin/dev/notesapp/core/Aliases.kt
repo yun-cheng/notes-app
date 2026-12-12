@@ -25,6 +25,8 @@ object Aliases {
 
     private val HANDLE_STRIP = Regex("[^\\p{L}\\p{N}_-]")
     private val WHITESPACE = Regex("\\s+")
+    private val JOIN_PATH_RX = Regex("""/join/([A-Za-z0-9_-]{8,128})""")
+    private val JOIN_RAW_RX = Regex("""^[A-Za-z0-9_-]{8,128}$""")
 
     /** Matches `@Handle` tokens preceded by start-of-string or whitespace/punctuation (never email addresses like a@b.com). */
     val MENTION_TOKEN = Regex("""(^|[\s(\[{"'“])@([\p{L}\p{N}_-]{2,32})""")
@@ -82,8 +84,8 @@ object Aliases {
     fun parseJoinToken(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        val fromPath = Regex("""/join/([A-Za-z0-9_-]{8,128})""").find(trimmed)?.groupValues?.get(1)
+        val fromPath = JOIN_PATH_RX.find(trimmed)?.groupValues?.get(1)
         if (fromPath != null) return fromPath
-        return if (Regex("""^[A-Za-z0-9_-]{8,128}$""").matches(trimmed)) trimmed else null
+        return if (JOIN_RAW_RX.matches(trimmed)) trimmed else null
     }
 }

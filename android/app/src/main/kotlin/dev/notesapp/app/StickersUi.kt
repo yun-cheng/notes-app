@@ -60,6 +60,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,7 +84,10 @@ import dev.notesapp.core.FavoriteSticker
 import dev.notesapp.core.StickerCollection
 import dev.notesapp.core.Stickers
 import dev.notesapp.core.StreamFilter
+import dev.notesapp.core.get
+import dev.notesapp.core.str
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -94,6 +98,15 @@ enum class StickerCutoutMode(val label: String) {
     Rounded("Rounded"),
     Circle("Circle"),
     Original("Original"),
+}
+
+/** Bounded in-memory thumbnail cache so switching sticker tabs or scrolling never re-decodes disk blobs. */
+private object StickerThumbCache {
+    private val cache = object : android.util.LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+    }
+    fun get(id: String): ImageBitmap? = cache.get(id)
+    fun put(id: String, bmp: ImageBitmap) { cache.put(id, bmp) }
 }
 
 /**
@@ -236,7 +249,7 @@ internal fun renderStickerBitmap(
 fun StickerMakerDialog(
     submitLabel: String = "Save sticker",
     onDismiss: () -> Unit,
-    onCreated: (pngBytes: ByteArray, emoji: String?, label: String?) -> Unit,
+    onCreated: suspend (pngBytes: ByteArray, emoji: String?, label: String?) -> Unit,
 ) {
     val context = LocalContext.current
     val model = LocalModel.current
@@ -256,15 +269,30 @@ fun StickerMakerDialog(
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
                 Attachments.decodeScaled(bytes, 768, software = true)
             }
-            if (bmp != null) sourceBmp = bmp else model.say("Couldn’t read that photo.")
+            if (bmp != null) {
+                val prev = sourceBmp
+                sourceBmp = bmp
+                if (prev != null && prev !== bmp && !prev.isRecycled) prev.recycle()
+            } else {
+                model.say("Couldn’t read that photo.")
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val s = sourceBmp
+            sourceBmp = null
+            if (s != null && !s.isRecycled) s.recycle()
         }
     }
 
     val previewBmp by produceState<Bitmap?>(null, sourceBmp, mode, tolerance, whiteBorder, caption) {
         val src = sourceBmp ?: run { value = null; return@produceState }
-        value = withContext(Dispatchers.Default) {
-            renderStickerBitmap(src, mode, tolerance.toInt(), whiteBorder, caption)
+        if (value != null) delay(60L)
+        val rendered = withContext(Dispatchers.Default) {
+            if (src.isRecycled) null else renderStickerBitmap(src, mode, tolerance.toInt(), whiteBorder, caption)
         }
+        value = rendered
     }
 
     AlertDialog(
@@ -378,9 +406,15 @@ private fun StickerThumbTile(
     val model = LocalModel.current
     val poster = sticker.poster
     val thumbId = if (sticker.isVideo == true && !poster.isNullOrBlank()) poster else sticker.id
-    val bmp by produceState<ImageBitmap?>(null, thumbId) {
+    val cached = remember(thumbId) { StickerThumbCache.get(thumbId) }
+    val bmp by produceState<ImageBitmap?>(cached, thumbId) {
+        if (value != null) return@produceState
         val bytes = Attachments.data(thumbId, model) ?: return@produceState
-        value = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 180)?.asImageBitmap() }
+        val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 180)?.asImageBitmap() }
+        if (img != null) {
+            StickerThumbCache.put(thumbId, img)
+            value = img
+        }
     }
     Column(
         Modifier
@@ -655,19 +689,9 @@ fun EmojiStickerTray(
             submitLabel = "Save & send",
             onDismiss = { making = false },
             onCreated = { pngBytes, em, lbl ->
-                val targetVault = model.quickNotesVault?.id ?: model.vaults.firstOrNull { it.id !in model.lockedVaults }?.id ?: return@StickerMakerDialog
-                model.scope.launch {
-                    runCatching {
-                        val node = Attachments.addPhoto(pngBytes, targetVault, model, keepOriginal = false)
-                        val attId = (node as kotlinx.serialization.json.JsonObject)["attrs"]?.let { (it as kotlinx.serialization.json.JsonObject)["id"]?.toString()?.trim('"') } ?: return@launch
-                        val st = FavoriteSticker(id = attId, emoji = em, addedAt = System.currentTimeMillis())
-                        val (nextFavs, _) = Stickers.toggleFavorite(model.favoriteStickers, st)
-                        model.saveFavoriteStickers(nextFavs)
-                        if (!lbl.isNullOrBlank()) model.saveStickerLabels(Stickers.withLabel(model.stickerLabels, attId, lbl))
-                        making = false
-                        onPickSticker(st)
-                    }.onFailure { model.say("Couldn’t save that sticker.") }
-                }
+                val st = saveMadeSticker(model, pngBytes, em, lbl) ?: return@StickerMakerDialog
+                making = false
+                onPickSticker(st)
             },
         )
     }
@@ -871,24 +895,35 @@ fun SettingsStickersPage(back: () -> Unit) {
             submitLabel = "Save sticker",
             onDismiss = { making = false },
             onCreated = { pngBytes, em, lbl ->
-                val targetVault = model.quickNotesVault?.id ?: model.vaults.firstOrNull { it.id !in model.lockedVaults }?.id
-                if (targetVault == null) {
-                    model.say("Unlock a space before saving a sticker.")
-                    return@StickerMakerDialog
-                }
-                model.scope.launch {
-                    runCatching {
-                        val node = Attachments.addPhoto(pngBytes, targetVault, model, keepOriginal = false)
-                        val attId = (node as kotlinx.serialization.json.JsonObject)["attrs"]?.let { (it as kotlinx.serialization.json.JsonObject)["id"]?.toString()?.trim('"') } ?: return@launch
-                        val st = FavoriteSticker(id = attId, emoji = em, addedAt = System.currentTimeMillis())
-                        val (nextFavs, _) = Stickers.toggleFavorite(model.favoriteStickers, st)
-                        model.saveFavoriteStickers(nextFavs)
-                        if (!lbl.isNullOrBlank()) model.saveStickerLabels(Stickers.withLabel(model.stickerLabels, attId, lbl))
-                        making = false
-                        model.say("Saved sticker to Favorites")
-                    }.onFailure { model.say("Couldn’t save that sticker.") }
+                if (saveMadeSticker(model, pngBytes, em, lbl) != null) {
+                    making = false
+                    model.say("Saved sticker to Favorites")
                 }
             },
         )
     }
+}
+
+private suspend fun saveMadeSticker(
+    model: AppModel,
+    pngBytes: ByteArray,
+    emoji: String?,
+    label: String?,
+): FavoriteSticker? {
+    val targetVault = model.quickNotesVault?.id ?: model.vaults.firstOrNull { it.id !in model.lockedVaults }?.id
+    if (targetVault == null) {
+        model.say("Unlock a space before saving a sticker.")
+        return null
+    }
+    return runCatching {
+        val node = Attachments.addPhoto(pngBytes, targetVault, model, keepOriginal = false)
+        val attId = node["attrs"]["id"].str ?: return null
+        val st = FavoriteSticker(id = attId, emoji = emoji, addedAt = System.currentTimeMillis())
+        val (nextFavs, _) = Stickers.toggleFavorite(model.favoriteStickers, st)
+        model.saveFavoriteStickers(nextFavs)
+        if (!label.isNullOrBlank()) model.saveStickerLabels(Stickers.withLabel(model.stickerLabels, attId, label))
+        st
+    }.onFailure {
+        model.say("Couldn’t save that sticker.")
+    }.getOrNull()
 }

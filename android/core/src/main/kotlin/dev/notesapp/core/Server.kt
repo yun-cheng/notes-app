@@ -843,6 +843,12 @@ class ServerApi(
             json(CallSessionResponse.serializer(), "/calls/${part(callId)}/leave", "POST", jobj("peer_id" to j(peerId))).call
         }.getOrNull()
 
+    private fun callStateBody(peerId: String, muted: Boolean?, video: Boolean?, screen: Boolean?): JsonObject =
+        jobj("peer_id" to j(peerId), "muted" to muted?.let(::j), "video" to video?.let(::j), "screen" to screen?.let(::j))
+
+    private fun callSignalBody(fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): JsonObject =
+        jobj("from_peer" to j(fromPeer), "to_peer" to toPeer?.takeIf { it.isNotBlank() }?.let(::j), "kind" to j(kind), "payload" to payload)
+
     suspend fun updateCallMediaState(
         callId: String,
         peerId: String,
@@ -850,22 +856,11 @@ class ServerApi(
         video: Boolean? = null,
         screen: Boolean? = null,
     ) {
-        val fields = mutableMapOf<String, JsonElement>("peer_id" to j(peerId))
-        if (muted != null) fields["muted"] = j(muted)
-        if (video != null) fields["video"] = j(video)
-        if (screen != null) fields["screen"] = j(screen)
-        ok(send("/calls/${part(callId)}/state", "POST", JsonObject(fields)))
+        ok(send("/calls/${part(callId)}/state", "POST", callStateBody(peerId, muted, video, screen)))
     }
 
-    suspend fun postCallSignal(callId: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long {
-        val fields = mutableMapOf<String, JsonElement>(
-            "from_peer" to j(fromPeer),
-            "kind" to j(kind),
-            "payload" to payload,
-        )
-        if (!toPeer.isNullOrBlank()) fields["to_peer"] = j(toPeer)
-        return json(CallSignalPostResponse.serializer(), "/calls/${part(callId)}/signal", "POST", JsonObject(fields)).id
-    }
+    suspend fun postCallSignal(callId: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long =
+        json(CallSignalPostResponse.serializer(), "/calls/${part(callId)}/signal", "POST", callSignalBody(fromPeer, toPeer, kind, payload)).id
 
     suspend fun publicCall(token: String): Pair<PublicCallSession, List<IceServerEntry>> {
         val res = jsonPublic(PublicCallGetResponse.serializer(), "/public/calls/${part(token)}")
@@ -892,22 +887,11 @@ class ServerApi(
         video: Boolean? = null,
         screen: Boolean? = null,
     ) {
-        val fields = mutableMapOf<String, JsonElement>("peer_id" to j(peerId))
-        if (muted != null) fields["muted"] = j(muted)
-        if (video != null) fields["video"] = j(video)
-        if (screen != null) fields["screen"] = j(screen)
-        sendPublic("/public/calls/${part(token)}/state", "POST", JsonObject(fields))
+        sendPublic("/public/calls/${part(token)}/state", "POST", callStateBody(peerId, muted, video, screen))
     }
 
-    suspend fun postPublicCallSignal(token: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long {
-        val fields = mutableMapOf<String, JsonElement>(
-            "from_peer" to j(fromPeer),
-            "kind" to j(kind),
-            "payload" to payload,
-        )
-        if (!toPeer.isNullOrBlank()) fields["to_peer"] = j(toPeer)
-        return jsonPublic(CallSignalPostResponse.serializer(), "/public/calls/${part(token)}/signal", "POST", JsonObject(fields)).id
-    }
+    suspend fun postPublicCallSignal(token: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long =
+        jsonPublic(CallSignalPostResponse.serializer(), "/public/calls/${part(token)}/signal", "POST", callSignalBody(fromPeer, toPeer, kind, payload)).id
 
     /** Deletes this account and everything it owns. Throws a sentence saying what went wrong. */
     suspend fun deleteAccount(email: String) {

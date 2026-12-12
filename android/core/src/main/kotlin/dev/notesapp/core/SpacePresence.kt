@@ -47,6 +47,8 @@ data class TelegramChatPresence(
  * (both native shared spaces and linked Telegram chats), matching the web's `spacePresence.ts` and `telegram/presence.ts`.
  */
 object SpacePresence {
+    private val LAST_SEEN_FMT = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
     /** Whether `src` is an image URL or inline data URL rather than a short emoji/icon string. */
     fun isImageAvatar(src: String?): Boolean =
         !src.isNullOrBlank() && (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("data:image/"))
@@ -69,8 +71,7 @@ object SpacePresence {
         val thenDate = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
         val curDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         if (thenDate == curDate.minusDays(1)) return "Last seen yesterday"
-        val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-        return "Last seen ${thenDate.format(fmt)}"
+        return "Last seen ${thenDate.format(LAST_SEEN_FMT)}"
     }
 
     /** Non-self space members who have read up to or past `createdAt`. */

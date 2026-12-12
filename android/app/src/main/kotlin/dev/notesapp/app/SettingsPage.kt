@@ -1017,7 +1017,7 @@ private fun AiActivityFeed(
                                 }
                                 when {
                                     isUndone -> Text("Undone", fontSize = 12.sp, color = Theme.muted)
-                                    canUndoCard && change != null -> TextButton(
+                                    canUndoCard -> TextButton(
                                         enabled = busyId != item.id,
                                         onClick = {
                                             busyId = item.id

@@ -53,6 +53,7 @@ class CallController(private val model: AppModel, private val context: Context) 
     private var heartbeatJob: Job? = null
     private var pollJob: Job? = null
     private var ringJob: Job? = null
+    private var ringMode: String? = null
 
     val myPeerId: String get() = peerId
 
@@ -119,16 +120,21 @@ class CallController(private val model: AppModel, private val context: Context) 
             stopRingtone()
             return
         }
-        if (ringJob?.isActive == true) return
+        if (ringJob?.isActive == true && ringMode == mode) return
+        stopRingtone()
+        ringMode = mode
         ringJob = model.scope.launch(Dispatchers.Default) {
             val periodMs = if (mode == "incoming") 2_200L else 3_200L
             val vol = if (mode == "incoming") 55 else 25
             while (isActive) {
-                runCatching {
-                    val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, vol)
-                    tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 500)
-                    delay(550L)
-                    tg.release()
+                val tg = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, vol) }.getOrNull()
+                if (tg != null) {
+                    try {
+                        runCatching { tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 500) }
+                        delay(550L)
+                    } finally {
+                        runCatching { tg.release() }
+                    }
                 }
                 delay(periodMs - 550L)
             }
@@ -138,6 +144,7 @@ class CallController(private val model: AppModel, private val context: Context) 
     private fun stopRingtone() {
         ringJob?.cancel()
         ringJob = null
+        ringMode = null
     }
 
     private fun teardownMedia() {
@@ -464,8 +471,11 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun toggleVideo() {
         val rtc = engine ?: return
-        val next = rtc.setVideo(!rtc.snapshot().video)
-        syncMediaPatch(video = next)
+        val want = !rtc.snapshot().video
+        model.scope.launch {
+            val actual = withContext(Dispatchers.Default) { rtc.setVideo(want) }
+            syncMediaPatch(video = actual)
+        }
     }
 
     fun toggleSpeaker() {

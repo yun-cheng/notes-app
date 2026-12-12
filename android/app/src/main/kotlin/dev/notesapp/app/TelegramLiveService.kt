@@ -1248,6 +1248,28 @@ object TelegramLiveService {
     private fun cardHasMedia(card: Card): Boolean =
         card.media != null || (listOf(card.content) + card.turnPages).any { Doc.photoIds(it).isNotEmpty() || Doc.fileIds(it).isNotEmpty() }
 
+    /** Ensures static sticker bytes are WebP before uploading to Telegram as `image/webp`. */
+    private fun ensureWebpSticker(raw: ByteArray): ByteArray {
+        val isWebp = raw.size >= 12 &&
+            raw[0] == 'R'.code.toByte() && raw[1] == 'I'.code.toByte() && raw[2] == 'F'.code.toByte() && raw[3] == 'F'.code.toByte() &&
+            raw[8] == 'W'.code.toByte() && raw[9] == 'E'.code.toByte() && raw[10] == 'B'.code.toByte() && raw[11] == 'P'.code.toByte()
+        if (isWebp) return raw
+        val bmp = Attachments.decodeScaled(raw, 512, software = true) ?: return raw
+        return try {
+            val out = java.io.ByteArrayOutputStream()
+            val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Bitmap.CompressFormat.WEBP_LOSSLESS
+            } else {
+                @Suppress("DEPRECATION")
+                android.graphics.Bitmap.CompressFormat.WEBP
+            }
+            bmp.compress(fmt, 92, out)
+            out.toByteArray().takeIf { it.isNotEmpty() } ?: raw
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
     private suspend fun writeBackPass(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser): Long {
         val rawLinks = TelegramLocalLinks.all(model.repo)
         if (rawLinks.isEmpty()) return TG_WRITE_IDLE_MS
@@ -1328,7 +1350,10 @@ object TelegramLiveService {
                     val (bytes, fileName, mime) = when {
                         animId != null -> Triple(Attachments.data(animId, model) ?: return null, "sticker.tgs", dev.notesapp.core.StickerFile.MIME)
                         item.isVideo -> Triple(Attachments.data(item.id, model) ?: return null, item.name ?: "sticker.webm", item.mime ?: "video/webm")
-                        else -> Triple(Attachments.data(item.id, model) ?: return null, "sticker.webp", "image/webp")
+                        else -> {
+                            val raw = Attachments.data(item.id, model) ?: return null
+                            Triple(ensureWebpSticker(raw), "sticker.webp", "image/webp")
+                        }
                     }
                     val file = c.uploadFile(model.scope, bytes, fileName)
                     val attrs = mutableListOf<TlObject>(
@@ -1437,6 +1462,7 @@ object TelegramLiveService {
                 for (chunk in group.chunked(dev.notesapp.core.TelegramMediaOut.MAX_ALBUM_ITEMS)) {
                     try {
                         val uploaded = mutableListOf<Triple<Card, TlObject, TelegramText>>()
+                        val overflowCaptions = mutableListOf<Pair<Card, TelegramText>>()
                         var missingBlob = false
                         for (cItem in chunk) {
                             val m = dev.notesapp.core.TelegramMediaOut.extract(cItem).firstOrNull()
@@ -1445,8 +1471,12 @@ object TelegramLiveService {
                             if (rawInput == null) { missingBlob = true; break }
                             val serverMedia = c.uploadMediaForAlbum(model.scope, peerType, peerId, accessHash, rawInput)
                             if (serverMedia == null) { missingBlob = true; break }
-                            val caption = TelegramToText.fromCard(cItem).let {
-                                if (it.text.length <= dev.notesapp.core.TelegramMediaOut.MAX_TELEGRAM_CAPTION) it else TelegramText("", emptyList())
+                            val fullCap = TelegramToText.fromCard(cItem)
+                            val caption = if (fullCap.text.length <= dev.notesapp.core.TelegramMediaOut.MAX_TELEGRAM_CAPTION) {
+                                fullCap
+                            } else {
+                                overflowCaptions.add(cItem to fullCap)
+                                TelegramText("", emptyList())
                             }
                             uploaded.add(Triple(cItem, serverMedia, caption))
                         }
@@ -1458,14 +1488,19 @@ object TelegramLiveService {
                         val replyMsgId = chunk[0].replyTo?.id?.let { allCards[it] }?.telegram?.takeIf { it.chat == link.chatId }?.id?.toInt()
                         val multiItems = uploaded.map { (cItem, sm, cap) -> Triple(sm, cap, TelegramToText.randomIdLong(cItem.id)) }
                         val sentMap = c.sendMultiMedia(model.scope, peerType, peerId, accessHash, multiItems, replyMsgId)
+                        var firstSentId: Int? = null
                         for ((idx, triple) in uploaded.withIndex()) {
                             val cItem = triple.first
                             val rid = multiItems[idx].third
                             val sentId = sentMap[rid] ?: continue
+                            if (firstSentId == null) firstSentId = sentId.toInt()
                             justSent["${cItem.vaultId}:${link.chatId}:$sentId"] = cItem.id
                             model.repo.rewrite(cItem.id) { cur -> if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur }
                             knownUpdates[cItem.id] = KnownSentState(TelegramToText.textKey(TelegramToText.fromCard(cItem)), "")
                             needsRefresh = true
+                        }
+                        for ((cItem, fullCap) in overflowCaptions) {
+                            c.sendMessage(model.scope, peerType, peerId, accessHash, fullCap, firstSentId, TelegramToText.randomIdLong("${cItem.id}:cap"))
                         }
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {

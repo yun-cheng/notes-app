@@ -442,9 +442,7 @@ extension AppModel {
         switch c.field {
         case "notify_default":
             guard let raw = c.before?.stringValue, let mode = NotifyMode(rawValue: raw) else { throw APIError.status(400) }
-            try await api.updateNotifyDefault(mode)
-            notifyDefault = mode
-            try? await repo.putNotifyDefault(mode)
+            try await applyNotifyDefault(mode)
         case "ai_default":
             guard let raw = c.before?.stringValue, let access = Vault.AIAccess(rawValue: raw) else { throw APIError.status(400) }
             _ = try await repo.setAiDefaultLocal(ownerId: accountId, access: access)

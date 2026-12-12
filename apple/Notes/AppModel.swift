@@ -440,6 +440,13 @@ final class AppModel {
         return link.unlinked ? nil : link
     }
 
+    /// Updates this account's default notification mode on the server and locally, propagating network errors.
+    func applyNotifyDefault(_ mode: NotifyMode) async throws {
+        try await api.updateNotifyDefault(mode)
+        notifyDefault = mode
+        try? await repo.putNotifyDefault(mode)
+    }
+
     /// Updates this account's default notification mode for shared spaces, optimistically locally and on the server.
     func setNotifyDefault(_ mode: NotifyMode) async {
         let was = notifyDefault

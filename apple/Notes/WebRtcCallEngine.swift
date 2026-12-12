@@ -153,7 +153,7 @@ final class WebRtcCallEngine {
             }
         } else {
             localVideoTrack?.isEnabled = false
-            capturer?.stopCapture()
+            await capturer?.stopCapture()
             localVideoActive = false
         }
     }

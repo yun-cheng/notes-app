@@ -117,11 +117,11 @@ final class CallsTests: XCTestCase {
 
     func testRedactTokensAndTrailPlainRequest() {
         XCTAssertEqual(
-            Calls.redactCallTokens("GET /api/public/calls/secret123/events"),
+            Calls.redactCallTokens(in: "GET /api/public/calls/secret123/events"),
             "GET /api/public/calls/…/events"
         )
         XCTAssertEqual(
-            Calls.redactCallTokens("Open https://notes.example/call/secret123 now"),
+            Calls.redactCallTokens(in: "Open https://notes.example/call/secret123 now"),
             "Open https://notes.example/call/… now"
         )
         XCTAssertFalse(

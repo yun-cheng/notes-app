@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -122,7 +123,7 @@ private data class BoxPaste(val clip: PastedClip, val style: PasteStyle, val sty
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun JournalBox(filter: StreamFilter) {
+fun JournalBox(filter: StreamFilter, onSent: () -> Unit = {}) {
     val model = LocalModel.current
     // The web's name for this view's draft, so the box's draft follows the account to its other devices.
     val draftKey = filter.copy(sort = StreamFilter.Sort.Written).journalPath
@@ -193,15 +194,15 @@ fun JournalBox(filter: StreamFilter) {
         }
     }
 
-    fun currentReply(): Pair<Card?, CardReply?> {
+    fun currentReply(): Pair<ReplyTarget?, CardReply?> {
         val target = model.replyingTo
-        return target to target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+        return target to target?.let { CardReply.of(it.card, it.quote) }
     }
 
     fun clearDraftAfterSend(
         expectedText: String?,
         sentLocation: CardLocation?,
-        replyTarget: Card?,
+        replyTarget: ReplyTarget?,
         sentAttachmentIds: Set<String> = emptySet(),
     ) {
         if (expectedText == null || textState.text.toString() == expectedText) {
@@ -211,10 +212,11 @@ fun JournalBox(filter: StreamFilter) {
             Drafts.set("journal", draftKey, null)
         }
         if (location == sentLocation) location = null
-        if (model.replyingTo?.id == replyTarget?.id) model.replyingTo = null
+        if (model.replyingTo?.card?.id == replyTarget?.card?.id) model.replyingTo = null
         if (sentAttachmentIds.isNotEmpty()) {
             attached.removeAll { it["attrs"]["id"].str in sentAttachmentIds }
         }
+        onSent()
     }
 
     fun sendStagedMedia(drafts: List<StagedMediaDraft>) {
@@ -284,7 +286,7 @@ fun JournalBox(filter: StreamFilter) {
     }
 
     LaunchedEffect(model.focusBox) { if (model.focusBox > 0) runCatching { focus.requestFocus() } }
-    LaunchedEffect(model.replyingTo?.id) { if (model.replyingTo != null) runCatching { focus.requestFocus() } }
+    LaunchedEffect(model.replyingTo?.card?.id, model.replyingTo?.quote) { if (model.replyingTo != null) runCatching { focus.requestFocus() } }
     LaunchedEffect(model.sharedText) {
         model.sharedText?.let { shared ->
             model.sharedText = null
@@ -462,11 +464,11 @@ fun JournalBox(filter: StreamFilter) {
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
-                            "Replying to ${target.author?.name ?: "entry"}",
+                            "Replying to ${target.card.author?.name ?: "entry"}",
                             fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            target.displayTitle,
+                            target.quote?.let { "“$it”" } ?: target.card.displayTitle,
                             fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -656,8 +658,11 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
     val waiting = open.isNotEmpty() && open.all { it.waiting }
     val archiving = manageable.any { !it.archived }
     val targets = model.vaults.filter { it.id !in model.lockedVaults && !it.isWithheld && it.role != "viewer" }
+    val forwardTargets = remember(model.vaults, model.lockedVaults) { dev.notesapp.core.ForwardEntry.destinations(model.vaults, model.lockedVaults) }
+    val forwardable = cards.filter { !it.deleted && !it.isService }
     var panel by remember { mutableStateOf<String?>(null) }
     var moving by remember { mutableStateOf(false) }
+    var forwarding by remember { mutableStateOf(false) }
     fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
     @Composable
     fun tool(icon: ImageVector, label: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
@@ -728,11 +733,26 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
                 }
             }
             tool(Icons.Outlined.ContentCopy, "Copy", enabled = cards.isNotEmpty()) { copyEntries(context, model, cards) }
+            if (!model.viewOnly && forwardable.isNotEmpty() && forwardTargets.isNotEmpty()) {
+                tool(Icons.AutoMirrored.Outlined.Forward, "Forward to…") { forwarding = true }
+            }
             tool(Icons.Outlined.Archive, if (archiving) "Archive" else "Unarchive", enabled = manageable.isNotEmpty()) { model.archive(manageable.map { it.id }, archiving); set(emptySet()) }
             tool(Icons.Outlined.Delete, "Move to Trash", enabled = manageable.isNotEmpty()) { model.trash(manageable.map { it.id }); set(emptySet()) }
             Spacer(Modifier.width(8.dp))
             tool(Icons.Outlined.Close, "Stop selecting") { set(emptySet()) }
         }
+    }
+    if (forwarding) {
+        ForwardSpaceDialog(
+            cards = forwardable,
+            destinations = forwardTargets,
+            onDismiss = { forwarding = false },
+            onSelect = { dest ->
+                forwarding = false
+                set(emptySet())
+                model.forwardEntries(forwardable, dest)
+            },
+        )
     }
 }
 

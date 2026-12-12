@@ -1,0 +1,115 @@
+package dev.notesapp.core
+
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * Per-space read watermark (`at` ms) plus optional manual `unread` flag, synced privately across the user's own
+ * devices via Drafts (`kind = "seen"`), matching the web app's `vaultSeen.ts`.
+ */
+data class SeenEntry(val at: Long = 0L, val unread: Boolean = false) {
+    val json: JsonObject
+        get() = if (unread) jobj("at" to j(at), "unread" to j(true)) else jobj("at" to j(at))
+
+    companion object {
+        fun parse(raw: JsonElement?): SeenEntry? {
+            if (raw == null || raw.isNull) return null
+            if (raw is JsonPrimitive) {
+                val n = raw.long ?: return null
+                return if (n >= 0L) SeenEntry(at = n) else null
+            }
+            val obj = raw as? JsonObject ?: return null
+            val at = obj["at"].long?.takeIf { it >= 0L } ?: 0L
+            val unread = obj["unread"].bool == true
+            return SeenEntry(at = at, unread = unread)
+        }
+    }
+}
+
+/** First unread message in a stream and total unread count above which the "N unread messages" divider sits. */
+data class UnreadDivider(val beforeId: String, val count: Int) {
+    val label: String get() = if (count == 1) "1 unread message" else "$count unread messages"
+}
+
+object VaultSeen {
+    /**
+     * Merges a remote `seen` watermark from another device (newer timestamp or explicit manual unread toggle wins).
+     * Returns the merged entry when local state should change, or null when no update is needed.
+     */
+    fun mergeRemote(local: SeenEntry?, remote: SeenEntry): SeenEntry? {
+        if (local != null && local.at == remote.at && local.unread == remote.unread) return null
+        if (local != null && remote.at < local.at && !remote.unread) return null
+        val mergedAt = maxOf(local?.at ?: 0L, remote.at)
+        val merged = SeenEntry(at = mergedAt, unread = remote.unread)
+        return if (merged == local) null else merged
+    }
+
+    /**
+     * Counts entries other members wrote in each shared or visited Telegram chat space after its last-seen timestamp,
+     * plus any readable space manually marked as unread (showing at least 1). Spaces with 0 are omitted.
+     */
+    fun unreadBySpace(
+        index: CardIndex,
+        sharedInto: SharedInto,
+        vaults: List<Vault>,
+        locked: Set<String>,
+        accountId: String,
+        seen: Map<String, SeenEntry>,
+    ): Map<String, Int> {
+        val sharedIds = HashSet<String>()
+        val telegramIds = HashSet<String>()
+        val readableIds = HashSet<String>()
+        for (v in vaults) {
+            if (v.id in locked || v.isWithheld) continue
+            readableIds.add(v.id)
+            if ((v.members ?: 1) > 1) {
+                sharedIds.add(v.id)
+            } else if (v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?: 0L) > 0L) {
+                // Telegram chats count unread messages arriving after the space was last visited (keeps fresh archive imports calm).
+                telegramIds.add(v.id)
+            }
+        }
+        val counts = HashMap<String, Int>()
+        fun count(vaultId: String, createdAt: Long) {
+            if (vaultId !in sharedIds && vaultId !in telegramIds) return
+            if (createdAt > (seen[vaultId]?.at ?: 0L)) counts[vaultId] = (counts[vaultId] ?: 0) + 1
+        }
+        if (sharedIds.isNotEmpty() || telegramIds.isNotEmpty()) {
+            for (card in index.live) {
+                if (!card.isEntry || card.archived || card.template) continue
+                val author = card.author ?: continue
+                if (author.id == accountId) continue
+                count(card.vaultId, card.createdAt)
+                for (vid in sharedInto[card.id].orEmpty()) {
+                    if (vid != card.vaultId) count(vid, card.createdAt)
+                }
+            }
+        }
+        for (vid in readableIds) {
+            if (seen[vid]?.unread == true && vid !in counts) counts[vid] = 1
+        }
+        return counts
+    }
+
+    /**
+     * Computes the "N unread messages" divider position for an unfiltered written-order stream, snapshotted before
+     * opening the space advances its seen watermark.
+     */
+    fun unreadDivider(items: List<StreamItem>, prevSeen: Long, isShared: Boolean, accountId: String): UnreadDivider? {
+        if (!isShared && prevSeen <= 0L) return null
+        var beforeId: String? = null
+        var count = 0
+        for (item in items) {
+            val card = item.card
+            if (SpaceEvents.isEventLine(card.id) || card.isService) continue
+            val author = card.author ?: continue
+            if (author.id == accountId) continue
+            if (card.createdAt > prevSeen) {
+                if (beforeId == null) beforeId = card.id
+                count++
+            }
+        }
+        return if (beforeId != null && count > 0) UnreadDivider(beforeId, count) else null
+    }
+}

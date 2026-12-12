@@ -41,23 +41,44 @@ data class CardAuthor(val id: String, val name: String, val picture: String? = n
     }
 }
 
-/** An entry this entry replies to, keeping a short snapshot in case the original is filtered out or deleted. */
-data class CardReply(val id: String, val authorName: String? = null, val preview: String? = null) {
+/** An entry this entry replies to, keeping a short snapshot (and optional highlighted excerpt) in case the original is filtered out or deleted. */
+data class CardReply(val id: String, val authorName: String? = null, val preview: String? = null, val quote: String? = null) {
     val json: JsonElement
         get() {
             val fields = mutableListOf<Pair<String, JsonElement>>("id" to j(id))
             authorName?.trim()?.takeIf { it.isNotEmpty() }?.let { fields.add("authorName" to j(it)) }
             preview?.trim()?.takeIf { it.isNotEmpty() }?.let { fields.add("preview" to j(it)) }
+            quote?.trim()?.takeIf { it.isNotEmpty() }?.let { fields.add("quote" to j(it)) }
             return JsonObject(fields.toMap())
         }
 
     companion object {
+        private val WHITESPACE = Regex("\\s+")
+
+        /** Normalizes a highlighted passage for a quoted reply (single spaces, trimmed, max 240 chars). */
+        fun normalizeQuote(raw: String?): String? {
+            val clean = raw?.replace(WHITESPACE, " ")?.trim()
+            return clean?.takeIf { it.isNotEmpty() }?.take(240)
+        }
+
+        /** Builds a reply payload from a target card and an optional quoted excerpt. */
+        fun of(card: Card, quote: String? = null): CardReply {
+            val cleanQuote = normalizeQuote(quote)
+            return CardReply(
+                id = card.id,
+                authorName = card.author?.name?.trim()?.takeIf { it.isNotEmpty() },
+                preview = (cleanQuote ?: card.displayTitle).take(120),
+                quote = cleanQuote,
+            )
+        }
+
         fun from(e: JsonElement?): CardReply? {
             val id = e["id"].str?.takeIf { it.isNotEmpty() } ?: return null
             return CardReply(
                 id,
                 e["authorName"].str?.trim()?.takeIf { it.isNotEmpty() },
                 e["preview"].str?.trim()?.takeIf { it.isNotEmpty() },
+                e["quote"].str?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
     }

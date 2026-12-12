@@ -262,8 +262,8 @@ class VaultEncryption(private val model: AppModel) {
         }
         if (renamed.isEmpty()) return failed
         for (card in cards) repo.rewrite(card.id) { c ->
-            val pages = c.morePages.map { withCopies(it, renamed) }
-            val next = c.withContent(withCopies(c.content, renamed))
+            val pages = c.morePages.map { dev.notesapp.core.ForwardEntry.withCopies(it, renamed) }
+            val next = c.withContent(dev.notesapp.core.ForwardEntry.withCopies(c.content, renamed))
             if (pages != c.morePages) next.withMorePages(pages) else next
         }
         for (id in held.keys) renamed[id]?.let { model.movePhotoPlace(id, it, vaultId, patches, seal) }
@@ -292,47 +292,6 @@ class VaultEncryption(private val model: AppModel) {
             node["attrs"]["id"].str
         }.getOrNull()
     }
-}
-
-/** A document with each photo and file in `renamed` holding its copy instead; a still that couldn't be copied goes. */
-private fun withCopies(node: JsonElement, renamed: Map<String, String?>): JsonElement {
-    var obj = node as? JsonObject ?: return node
-    val type = obj["type"].str
-    val attrs0 = obj["attrs"].obj
-    if ((type == "photo" || type == "file") && attrs0 != null) {
-        var attrs: JsonObject = attrs0
-        attrs["id"].str?.let { id ->
-            renamed[id]?.let { attrs = attrs.with("id", j(it)) }
-        }
-        if (type == "photo") {
-            attrs["original"].obj?.let { orig ->
-                orig["id"].str?.let { oid ->
-                    if (renamed.containsKey(oid)) {
-                        val newOid = renamed[oid]
-                        attrs = if (newOid != null) attrs.with("original", orig.with("id", j(newOid))) else JsonObject(attrs - "original")
-                    }
-                }
-            }
-            attrs["motion"].obj?.let { mot ->
-                mot["id"].str?.let { mid ->
-                    if (renamed.containsKey(mid)) {
-                        val newMid = renamed[mid]
-                        attrs = if (newMid != null) attrs.with("motion", mot.with("id", j(newMid))) else JsonObject(attrs - "motion")
-                    }
-                }
-            }
-            attrs["edited"].str?.let { edId ->
-                if (renamed.containsKey(edId)) {
-                    val newEd = renamed[edId]
-                    attrs = if (newEd != null) attrs.with("edited", j(newEd)) else JsonObject(attrs - "edited")
-                }
-            }
-        }
-        if (type == "file") attrs["poster"].str?.let { p -> if (renamed.containsKey(p)) attrs = attrs.with("poster", renamed[p]?.let(::j) ?: JsonNull) }
-        obj = obj.with("attrs", attrs)
-    }
-    obj["content"].arr?.let { obj = obj.with("content", jarr(it.map { c -> withCopies(c, renamed) })) }
-    return obj
 }
 
 /** What went wrong with a vault change, in a sentence. */

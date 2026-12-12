@@ -12,14 +12,18 @@ import dev.notesapp.core.Account
 import dev.notesapp.core.Board
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardIndex
+import dev.notesapp.core.CardReply
 import dev.notesapp.core.CardSearch
+import dev.notesapp.core.CardType
 import dev.notesapp.core.Doc
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Entry
+import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.Repository
 import dev.notesapp.core.SaveContext
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
+import dev.notesapp.core.SeenEntry
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.SessionInfo
 import dev.notesapp.core.SharedCard
@@ -27,7 +31,9 @@ import dev.notesapp.core.SharedInto
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.Vault
+import dev.notesapp.core.VaultSeen
 import dev.notesapp.core.complete
+import dev.notesapp.core.parseJson
 import dev.notesapp.core.reopen
 import dev.notesapp.core.save
 import dev.notesapp.core.MemoryStore
@@ -151,6 +157,9 @@ sealed class EntryPanel(open val id: String) {
     data class History(override val id: String) : EntryPanel(id)
 }
 
+/** An entry being replied to in the journal box, optionally quoting a highlighted excerpt from it. */
+data class ReplyTarget(val card: Card, val quote: String? = null)
+
 data class Toast(
     val message: String,
     val undo: Boolean,
@@ -185,23 +194,77 @@ class AppModel(private val context: Context, val site: String) {
 
     var phase by mutableStateOf(Phase.loading); private set
     var account by mutableStateOf<Account?>(null); private set
-    /** Last-seen entry timestamp per shared vault on this device, for unread badges. */
-    var vaultSeen by mutableStateOf<Map<String, Long>>(emptyMap()); private set
+    /** Last-seen entry watermark + optional manual unread flag per space, synced privately across devices via Drafts. */
+    var vaultSeen by mutableStateOf<Map<String, SeenEntry>>(emptyMap()); private set
+
+    private fun saveVaultSeenPref(accountId: String, vaultId: String, entry: SeenEntry) {
+        context.getSharedPreferences("vault_seen_$accountId", Context.MODE_PRIVATE)
+            .edit()
+            .putString(vaultId, entry.json.toString())
+            .apply()
+    }
 
     private fun loadVaultSeen(accountId: String) {
         val prefs = context.getSharedPreferences("vault_seen_$accountId", Context.MODE_PRIVATE)
-        vaultSeen = prefs.all.mapNotNull { (k, v) -> (v as? Number)?.toLong()?.let { k to it } }.toMap()
+        val map = mutableMapOf<String, SeenEntry>()
+        for ((k, v) in prefs.all) {
+            val parsed = when (v) {
+                is Number -> SeenEntry(at = v.toLong().coerceAtLeast(0L))
+                is String -> SeenEntry.parse(parseJson(v))
+                else -> null
+            }
+            if (parsed != null) map[k] = parsed
+        }
+        // Hydrate any synced `seen` drafts already pulled on this device.
+        for ((vid, raw) in Drafts.list("seen")) {
+            val remote = SeenEntry.parse(raw) ?: continue
+            val merged = VaultSeen.mergeRemote(map[vid], remote)
+            if (merged != null) {
+                map[vid] = merged
+                saveVaultSeenPref(accountId, vid, merged)
+            }
+        }
+        vaultSeen = map
+        Drafts.onRemoteChange = { kind, key, value ->
+            if (kind == "seen") applyRemoteVaultSeen(key, value)
+        }
     }
+
+    private fun applyRemoteVaultSeen(vaultId: String, raw: kotlinx.serialization.json.JsonElement?) {
+        val accId = account?.id ?: return
+        val remote = SeenEntry.parse(raw) ?: return
+        val merged = VaultSeen.mergeRemote(vaultSeen[vaultId], remote) ?: return
+        vaultSeen = vaultSeen + (vaultId to merged)
+        saveVaultSeenPref(accId, vaultId, merged)
+    }
+
+    fun getVaultSeen(vaultId: String): Long = vaultSeen[vaultId]?.at ?: 0L
+
+    fun isVaultManuallyUnread(vaultId: String): Boolean = vaultSeen[vaultId]?.unread == true
 
     fun markVaultSeen(vaultId: String, at: Long) {
         val accId = account?.id ?: return
-        if (at <= (vaultSeen[vaultId] ?: 0L)) return
-        vaultSeen = vaultSeen + (vaultId to at)
-        context.getSharedPreferences("vault_seen_$accId", Context.MODE_PRIVATE).edit().putLong(vaultId, at).apply()
+        val prev = vaultSeen[vaultId]
+        val nextAt = maxOf(prev?.at ?: 0L, at)
+        if (prev != null && prev.at == nextAt && !prev.unread) return
+        val entry = SeenEntry(at = nextAt, unread = false)
+        vaultSeen = vaultSeen + (vaultId to entry)
+        saveVaultSeenPref(accId, vaultId, entry)
+        Drafts.set("seen", vaultId, entry.json)
+    }
+
+    fun markVaultUnread(vaultId: String) {
+        val accId = account?.id ?: return
+        val prev = vaultSeen[vaultId]
+        if (prev?.unread == true) return
+        val entry = SeenEntry(at = prev?.at ?: 0L, unread = true)
+        vaultSeen = vaultSeen + (vaultId to entry)
+        saveVaultSeenPref(accId, vaultId, entry)
+        Drafts.set("seen", vaultId, entry.json)
     }
 
     /** What the sidebar's counts and previews were worked out from: they're worked out again only when it changes. */
-    private class SidebarKey(val index: CardIndex, val sharedInto: SharedInto, val seen: Map<String, Long>, val locked: Set<String>, val vaults: List<Vault>) {
+    private class SidebarKey(val index: CardIndex, val sharedInto: SharedInto, val seen: Map<String, SeenEntry>, val locked: Set<String>, val vaults: List<Vault>) {
         fun same(o: SidebarKey?) = o != null && o.index === index && o.sharedInto === sharedInto && o.seen === seen && o.locked == locked && o.vaults == vaults
     }
     private var unreadMemo: Pair<SidebarKey, Map<String, Int>>? = null
@@ -209,24 +272,13 @@ class AppModel(private val context: Context, val site: String) {
     private val sidebarKey get() = SidebarKey(index, sharedInto, vaultSeen, lockedVaults, vaults)
 
     /**
-     * How many entries other members wrote in each shared space this device can read since it was last seen here:
-     * one pass over the cards for every space, as the sidebar asks for each row on every recomposition.
+     * How many entries other members wrote in each shared or visited Telegram chat space this device can read since
+     * it was last seen, plus any space manually marked unread (showing at least 1).
      */
     fun unreadCounts(): Map<String, Int> {
         val key = sidebarKey
         unreadMemo?.let { (k, counts) -> if (key.same(k)) return counts }
-        val counted = vaults.filter { (it.members ?: 1) > 1 && it.id !in key.locked && !it.isWithheld }.map { it.id }.toSet()
-        val counts = mutableMapOf<String, Int>()
-        if (counted.isNotEmpty()) {
-            for (card in key.index.live) {
-                if (!card.isEntry || card.archived || card.template) continue
-                val author = card.author ?: continue
-                if (author.id == accountId) continue
-                for (vaultId in listOf(card.vaultId) + key.sharedInto[card.id].orEmpty().filter { it != card.vaultId }) {
-                    if (vaultId in counted && card.createdAt > (key.seen[vaultId] ?: 0L)) counts[vaultId] = (counts[vaultId] ?: 0) + 1
-                }
-            }
-        }
+        val counts = VaultSeen.unreadBySpace(key.index, key.sharedInto, key.vaults, key.locked, accountId, key.seen)
         unreadMemo = key to counts
         return counts
     }
@@ -643,8 +695,13 @@ class AppModel(private val context: Context, val site: String) {
     /** The entry the journal box saved last, to scroll to. */
     var lastSaved by mutableStateOf<String?>(null)
     var focusBox by mutableIntStateOf(0)
-    /** Entry currently being replied to in the journal box. */
-    var replyingTo by mutableStateOf<Card?>(null)
+    /** Entry currently being replied to in the journal box (optionally with a quoted excerpt). */
+    var replyingTo by mutableStateOf<ReplyTarget?>(null)
+
+    fun startReply(card: Card, quote: String? = null) {
+        replyingTo = ReplyTarget(card, CardReply.normalizeQuote(quote))
+        focusBox++
+    }
     /** Entry to scroll to and briefly highlight in the journal stream (e.g., tapping a quoted reply). */
     var jumpToEntry by mutableStateOf<Pair<String, Int>?>(null)
 
@@ -731,6 +788,7 @@ class AppModel(private val context: Context, val site: String) {
         replyingTo = null
         lastSaved = null
         trail = emptyList()
+        Drafts.onRemoteChange = null
         vaultSeen = emptyMap()
         knownCardIds.clear()
         knownCardsSeeded = false
@@ -781,6 +839,7 @@ class AppModel(private val context: Context, val site: String) {
         TelegramLiveService.bindAccount(this)
         askedQuickNotes = false
         autoArchiving = false
+        Drafts.start(this, account.id)
         loadVaultSeen(account.id)
         repo.setMainVault("vault-${account.id}")
         device = repo.deviceId() to deviceName
@@ -816,7 +875,6 @@ class AppModel(private val context: Context, val site: String) {
                 }
             }
         }
-        Drafts.start(this, account.id)
         phase = Phase.signedIn
         refresh()
         loadPhotoPlacesCache()
@@ -1313,6 +1371,154 @@ class AppModel(private val context: Context, val site: String) {
 
     fun trash(ids: List<String>) =
         performEach(ids, if (ids.size == 1) "Moved to Trash" else "Moved ${ids.size} entries to Trash") { repo, id, group -> repo.setDeleted(id, true, group) }
+
+    /**
+     * Forwards one or more entries into `dest` as copies carrying `forwardedFrom` attribution, re-copying all
+     * attachments under fresh IDs (sealed/stripped to match `dest`), with Open + Undo toast actions.
+     */
+    fun forwardEntries(cards: List<Card>, dest: Vault) {
+        val targets = cards.filter { !it.deleted && !it.isService }.sortedBy { it.createdAt }
+        if (targets.isEmpty()) return
+        scope.launch {
+            try {
+                val vaultNames = vaults.associate { it.id to it.name }
+                val held = linkedMapOf<String, Doc.FileInfo?>()
+                val photoFactsById = linkedMapOf<String, dev.notesapp.core.PhotoFacts>()
+                for (card in targets) {
+                    for (page in listOf(card.content) + card.morePages) {
+                        for (id in Doc.photoIds(page)) if (id !in held) held[id] = null
+                        for ((id, f) in PhotoMeta.mediaFacts(page)) {
+                            if (id !in photoFactsById) photoFactsById[id] = f
+                            f.edited?.let { ed -> if (ed !in held) held[ed] = null }
+                        }
+                        for (f in Doc.files(page)) if (held[f.id] == null) held[f.id] = f
+                    }
+                }
+                val renamed = mutableMapOf<String, String?>()
+                var failed = 0
+                val seal = dest.isEncrypted
+                val hides = Attachments.hidesPlaces(dest.id, this@AppModel, seal)
+                for ((id, file) in held) {
+                    val data = Attachments.data(id, this@AppModel)
+                    if (data == null) {
+                        failed++
+                        continue
+                    }
+                    val by = UUID.randomUUID().toString().lowercase()
+                    val copiedOk = runCatching {
+                        if (file != null) {
+                            val cleanData = if (file.mime?.startsWith("video/") == true) Attachments.withoutPlace(data, hides).data else data
+                            Attachments.addFile(cleanData, file.name, file.mime ?: "application/octet-stream", dest.id, this@AppModel, file.duration, given = by, seal = seal)
+                        } else {
+                            Attachments.addPhoto(data, dest.id, this@AppModel, given = by, seal = seal, keepOriginal = false)
+                        }
+                    }.isSuccess
+                    if (!copiedOk) {
+                        failed++
+                        continue
+                    }
+                    renamed[id] = by
+                    val facts = if (file == null) photoFactsById[id] else null
+                    facts?.original?.let { orig ->
+                        val origBytes = Attachments.data(orig.id, this@AppModel)
+                        val clean = origBytes?.let { b ->
+                            if (hides) withContext(Dispatchers.Default) { dev.notesapp.core.PlaceStrip.photo(b, strict = true) }
+                            else dev.notesapp.core.PlaceStrip.Clean(b, emptyList())
+                        }
+                        val origBy = PhotoMeta.originalId(by)
+                        val ok = clean != null && runCatching {
+                            Attachments.keepRawAttachment(clean.data, origBy, orig.name, orig.mime, dest.id, this@AppModel, seal, dropAfterUpload = true)
+                        }.isSuccess
+                        renamed[orig.id] = if (ok) origBy else null
+                    }
+                    facts?.motion?.let { mot ->
+                        val motBytes = Attachments.data(mot.id, this@AppModel)
+                        val motBy = PhotoMeta.motionId(by)
+                        val ok = motBytes != null && runCatching {
+                            val clean = Attachments.withoutPlace(motBytes, hides)
+                            Attachments.keepRawAttachment(clean.data, motBy, "motion.mp4", mot.mime, dest.id, this@AppModel, seal, dropAfterUpload = true)
+                        }.isSuccess
+                        renamed[mot.id] = if (ok) motBy else null
+                    }
+                    file?.poster?.let { posterId ->
+                        val posterBytes = Attachments.data(posterId, this@AppModel)
+                        val postBy = Doc.posterId(by)
+                        val ok = posterBytes != null && runCatching {
+                            Attachments.addPhoto(posterBytes, dest.id, this@AppModel, given = postBy, seal = seal, keepOriginal = false)
+                        }.isSuccess
+                        renamed[posterId] = if (ok) postBy else null
+                    }
+                }
+
+                val stripTg = dest.chat?.telegram == null
+                val batches = mutableMapOf<String, String>()
+                fun batchFor(old: String?): String? {
+                    if (old.isNullOrBlank()) return null
+                    return batches.getOrPut(old) { UUID.randomUUID().toString().lowercase() }
+                }
+                val author = account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }
+                val group = repo.action()
+                for (card in targets) {
+                    val content = ForwardEntry.prepareDoc(card.content, renamed, stripTg)
+                    val pages = card.morePages.map { ForwardEntry.prepareDoc(it, renamed, stripTg) }
+                    val forwardedFrom = ForwardEntry.attribution(card, vaultNames[card.vaultId])
+                    val extra = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                        author?.let { put("author", it.json) }
+                        forwardedFrom?.let { put("forwardedFrom", j(it)) }
+                        card.color?.let { put("color", j(it.name)) }
+                        card.payload["preview"]?.let { put("preview", it) }
+                        card.location?.let { put("location", it.json) }
+                        if (card.type == CardType.note) {
+                            card.media?.let { put("media", j(it)) }
+                            batchFor(card.batch)?.let { put("batch", j(it)) }
+                        }
+                    }
+                    if (card.type == CardType.todo) {
+                        repo.createTodo(
+                            title = card.title,
+                            due = card.due,
+                            dueTime = card.dueTime,
+                            start = card.start,
+                            repeat = card.repeat,
+                            content = content,
+                            pages = pages,
+                            vaultId = dest.id,
+                            done = card.isDone,
+                            waiting = card.waiting,
+                            extra = kotlinx.serialization.json.JsonObject(extra),
+                            group = group,
+                        )
+                    } else {
+                        repo.createNote(
+                            title = card.title,
+                            content = content,
+                            pages = pages,
+                            vaultId = dest.id,
+                            extra = kotlinx.serialization.json.JsonObject(extra),
+                            group = group,
+                        )
+                    }
+                }
+                val summary = if (targets.size == 1) {
+                    "Forwarded to “${dest.name}”"
+                } else {
+                    "Forwarded ${targets.size} entries to “${dest.name}”"
+                }
+                val msg = if (failed > 0) {
+                    "$summary ($failed attachment${if (failed == 1) "" else "s"} not available offline)"
+                } else summary
+                toast = Toast(
+                    message = msg,
+                    undo = true,
+                    action = "Open" to { page = Page.forSpace(dest, dest.id in lockedVaults) },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                say("Couldn't forward.")
+            }
+        }
+    }
 
     fun toggleMediaFavorite(cardId: String, mediaId: String, on: Boolean) {
         val c = card(cardId) ?: return

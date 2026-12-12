@@ -32,7 +32,12 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -479,9 +484,12 @@ private fun Backlinks(card: Card) {
  */
 @Composable
 fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: () -> Unit, onPick: () -> Unit, inSheet: Boolean = false) {
-    if (!open) return
     val model = LocalModel.current
     val context = LocalContext.current
+    var forwarding by remember(card.id) { mutableStateOf(false) }
+    var quoting by remember(card.id) { mutableStateOf(false) }
+    val forwardTargets = remember(model.vaults, model.lockedVaults) { dev.notesapp.core.ForwardEntry.destinations(model.vaults, model.lockedVaults) }
+    if (!open && !forwarding && !quoting) return
     val edit = model.canEdit(card)
     fun item(label: String, color: Color? = null, action: () -> Unit) = @Composable {
         DropdownMenuItem(text = { Text(label, color = color ?: Theme.text) }, onClick = { onDismiss(); action() })
@@ -491,7 +499,14 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
     val targetStacks = if (!card.isStack && !card.deleted && !model.viewOnly) {
         model.index.live.filter { it.isStack && !it.archived && it.id != stack && model.canEdit(it) }
     } else emptyList()
-    DropdownMenu(open, { pickingStack = false; onDismiss() }) {
+    val quoteText = remember(card.id, card.updatedAt) {
+        val lines = buildList {
+            if (card.title.isNotBlank()) add(card.title.trim())
+            addAll(Doc.previewLines(card.content).map { it.trim() }.filter { it.isNotEmpty() })
+        }
+        lines.joinToString("\n")
+    }
+    if (open) DropdownMenu(open, { pickingStack = false; onDismiss() }) {
         if (pickingStack) {
             DropdownMenuItem(text = { Text("← Add to stack", fontWeight = FontWeight.SemiBold, color = Theme.muted) }, onClick = { pickingStack = false })
             HorizontalDivider()
@@ -525,11 +540,18 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         }
         // In the web's order: what opens it; what it is; its color; what's done with it; where it goes.
         if (!inSheet) item(if (edit) "Edit" else "Open") { model.openEntry = card.id }()
-        if (!model.viewOnly && !card.archived) item("Reply") {
-            model.replyingTo = card
-            if (inSheet) model.openEntry = null
-            model.focusBox++
-        }()
+        if (!model.viewOnly && !card.archived) {
+            item("Reply") {
+                model.startReply(card)
+                if (inSheet) model.openEntry = null
+            }()
+            if (quoteText.isNotEmpty()) {
+                item("Reply to selection…") { quoting = true }()
+            }
+        }
+        if (!model.viewOnly && forwardTargets.isNotEmpty()) {
+            item("Forward to…") { forwarding = true }()
+        }
         if (model.canPin(card) && !card.archived && !card.template) {
             val pinning = card.pinnedAt == null
             item(if (pinning) "Pin" else "Unpin") {
@@ -582,6 +604,141 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             item("Move to Trash", Theme.alert) { model.trash(listOf(card.id)); if (inSheet) model.openEntry = null }()
         }
     }
+    if (forwarding) {
+        ForwardSpaceDialog(
+            cards = listOf(card),
+            destinations = forwardTargets,
+            onDismiss = { forwarding = false },
+            onSelect = { dest ->
+                forwarding = false
+                if (inSheet) model.openEntry = null
+                model.forwardEntries(listOf(card), dest)
+            },
+        )
+    }
+    if (quoting) {
+        ReplyQuoteDialog(
+            initialText = quoteText,
+            onDismiss = { quoting = false },
+            onConfirm = { snippet ->
+                quoting = false
+                if (inSheet) model.openEntry = null
+                model.startReply(card, snippet)
+            },
+        )
+    }
+}
+
+/** Destination space picker dialog for "Forward to…", searchable when there are 8+ spaces. */
+@Composable
+fun ForwardSpaceDialog(
+    cards: List<Card>,
+    destinations: List<dev.notesapp.core.Vault>,
+    onDismiss: () -> Unit,
+    onSelect: (dev.notesapp.core.Vault) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val q = query.trim().lowercase()
+    val shown = if (q.isEmpty()) destinations else destinations.filter { it.name.lowercase().contains(q) }
+    val singleVaultId = if (cards.size == 1) cards[0].vaultId else null
+    val title = if (cards.size == 1) "Forward to" else "Forward ${cards.size} entries to"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (destinations.size >= 8) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Find a space…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    for (dest in shown) {
+                        val icon = when {
+                            dest.isPrivate -> Icons.Outlined.Lock
+                            dest.isChatSpace -> Icons.Outlined.ChatBubbleOutline
+                            else -> Icons.Outlined.Inbox
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelect(dest) }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(icon, null, Modifier.size(18.dp), tint = Theme.muted)
+                            Text(dest.name, Modifier.weight(1f), color = Theme.text, maxLines = 1)
+                            if (dest.id == singleVaultId) {
+                                Text("Here", fontSize = 12.sp, color = Theme.muted)
+                            }
+                        }
+                    }
+                    if (shown.isEmpty()) {
+                        Text("No matching spaces", Modifier.padding(vertical = 8.dp), fontSize = 13.sp, color = Theme.muted)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Dialog to select or trim an excerpt from an entry when replying to a specific passage. */
+@Composable
+private fun ReplyQuoteDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var excerpt by remember(initialText) { mutableStateOf(initialText.take(240)) }
+    val lines = remember(initialText) { initialText.lines().map { it.trim() }.filter { it.isNotEmpty() } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reply to selection", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Edit or tap a line below to quote part of this entry:", fontSize = 13.sp, color = Theme.muted)
+                OutlinedTextField(
+                    value = excerpt,
+                    onValueChange = { excerpt = it.take(240) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp, max = 140.dp),
+                    placeholder = { Text("Quoted passage") },
+                )
+                if (lines.size > 1) {
+                    Column(Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (line in lines.take(8)) {
+                            Text(
+                                line,
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Theme.sunken)
+                                    .clickable { excerpt = line.take(240) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                fontSize = 12.5.sp,
+                                color = Theme.text,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(excerpt) },
+                enabled = excerpt.trim().isNotEmpty(),
+            ) { Text("Quote & Reply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /**

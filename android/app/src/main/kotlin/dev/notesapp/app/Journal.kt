@@ -80,6 +80,8 @@ import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.StreamItem
 import dev.notesapp.core.StreamLabels
+import dev.notesapp.core.UnreadDivider
+import dev.notesapp.core.VaultSeen
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -173,11 +175,56 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             .sortedByDescending { it.pinnedAt ?: 0L }
     }
     LaunchedEffect(filter) { model.replyingTo = null }
-    // Mark the open shared vault read up to its newest entry.
-    LaunchedEffect(liveSharedVault?.id, all.size, all.lastOrNull()?.card?.createdAt) {
-        val vault = liveSharedVault ?: return@LaunchedEffect
+    val openReadableVault = openVault?.takeIf { it.id !in model.lockedVaults && !it.isWithheld }
+    val trackRead = openReadableVault != null && ((openReadableVault.members ?: 1) > 1 || (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages))
+    // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
+    val unreadScopeKey = if (trackRead && !filter.isNarrowed && filter.sort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
+        "${model.accountId}:${openReadableVault!!.id}"
+    } else null
+    var unreadSnapKey by remember { mutableStateOf<String?>(null) }
+    var unreadSnapVisit by remember { mutableIntStateOf(0) }
+    var unreadSnapDivider by remember { mutableStateOf<UnreadDivider?>(null) }
+    var unreadDismissed by remember { mutableIntStateOf(0) }
+    if (unreadSnapKey != unreadScopeKey) {
+        if (unreadScopeKey == null) {
+            unreadSnapKey = null
+            unreadSnapVisit++
+            unreadSnapDivider = null
+        } else if (all.isNotEmpty() && openReadableVault != null) {
+            val prevSeen = model.getVaultSeen(openReadableVault.id)
+            val isShared = (openReadableVault.members ?: 1) > 1
+            unreadSnapKey = unreadScopeKey
+            unreadSnapVisit++
+            unreadSnapDivider = VaultSeen.unreadDivider(all, prevSeen, isShared, model.accountId)
+        }
+    }
+    val activeUnreadDivider = if (unreadScopeKey != null && unreadSnapKey == unreadScopeKey && unreadDismissed != unreadSnapVisit) {
+        unreadSnapDivider
+    } else null
+    // Mark a shared/Telegram chat space (or any space manually marked unread) read on open, and advance as new messages arrive
+    // without wiping a manual "Mark as unread" flag set while the space is already open.
+    val seenSpaceRef = remember { arrayOf<Any?>("", 0L) }
+    LaunchedEffect(openReadableVault?.id, trackRead, all.size, all.lastOrNull()?.card?.createdAt) {
+        val vid = openReadableVault?.id
+        if (vid == null) {
+            seenSpaceRef[0] = ""
+            seenSpaceRef[1] = 0L
+            return@LaunchedEffect
+        }
         val latestAt = all.maxOfOrNull { it.card.createdAt } ?: 0L
-        if (latestAt > 0L) model.markVaultSeen(vault.id, latestAt)
+        val justOpened = seenSpaceRef[0] != vid
+        val grew = latestAt > (seenSpaceRef[1] as Long)
+        seenSpaceRef[0] = vid
+        seenSpaceRef[1] = latestAt
+
+        val manual = model.isVaultManuallyUnread(vid)
+        if (justOpened) {
+            if ((trackRead && latestAt > 0L) || manual) {
+                model.markVaultSeen(vid, if (latestAt > 0L) latestAt else System.currentTimeMillis())
+            }
+        } else if (grew && trackRead && !manual) {
+            model.markVaultSeen(vid, latestAt)
+        }
     }
     val visible = if (chat) all.takeLast(shown) else all.take(shown)
     val locked = filter.vaultId?.takeIf { it in model.lockedVaults }?.let { model.vault(it) }
@@ -357,21 +404,31 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 }
                 var settled by remember(filter) { mutableStateOf(false) }
                 LaunchedEffect(filter) { kotlinx.coroutines.delay(600); settled = true }
-                // Where it was left (`KeptPlaces`), drawn far enough to reach it; else a chat opens at its newest entry,
-                // at the foot. From then on, where it is is kept.
+                // Where it was left (`KeptPlaces`), or the unread divider on open, drawn far enough to reach it; else a chat opens at its newest entry.
                 val placeKey = "${model.accountId} journal $filter"
                 LaunchedEffect(filter, rows > 0) {
                     if (rows == 0) return@LaunchedEffect
-                    val kept = KeptPlaces.place(placeKey)
-                    val at = kept?.let { k -> all.indexOfFirst { it.card.id == k.key } } ?: -1
-                    if (kept != null && at >= 0) {
-                        val need = if (chat) all.size - at else at + 1
+                    val unreadTarget = activeUnreadDivider?.beforeId
+                    val unreadAt = unreadTarget?.let { id -> all.indexOfFirst { it.card.id == id } } ?: -1
+                    if (unreadTarget != null && unreadAt >= 0) {
+                        val need = if (chat) all.size - unreadAt else unreadAt + 1
                         if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
                         val row = withTimeoutOrNull(2_000) {
-                            snapshotFlow { latestRowOf[kept.key] }.first { it != null }
+                            snapshotFlow { latestRowOf[unreadTarget] }.first { it != null }
                         }
-                        if (row != null) KeptPlaces.goTo(list, row, kept)
-                    } else if (chat) list.scrollToFoot(rows)
+                        if (row != null) list.scrollToItem(row)
+                    } else {
+                        val kept = KeptPlaces.place(placeKey)
+                        val at = kept?.let { k -> all.indexOfFirst { it.card.id == k.key } } ?: -1
+                        if (kept != null && at >= 0) {
+                            val need = if (chat) all.size - at else at + 1
+                            if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
+                            val row = withTimeoutOrNull(2_000) {
+                                snapshotFlow { latestRowOf[kept.key] }.first { it != null }
+                            }
+                            if (row != null) KeptPlaces.goTo(list, row, kept)
+                        } else if (chat) list.scrollToFoot(rows)
+                    }
                     KeptPlaces.follow(placeKey, list, chat) { it is String && latestRowOf.containsKey(it) }
                 }
                 // More are drawn as their button comes into view, as the web's: scrolling goes on into them. Not while
@@ -506,9 +563,13 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     is StreamUnit.Single -> n.item
                                     is StreamUnit.Batch -> n.items.first()
                                 } else null
+                                val isUnreadStart = activeUnreadDivider != null && when (unit) {
+                                    is StreamUnit.Single -> unit.item.card.id == activeUnreadDivider.beforeId
+                                    is StreamUnit.Batch -> unit.items.any { it.card.id == activeUnreadDivider.beforeId }
+                                }
                                 val service = lead.card.isService
                                 val mine = chatRoom && !service && lead.card.author?.id == model.accountId
-                                val grouped = chat && prev != null && !service && !prev.card.isService &&
+                                val grouped = !isUnreadStart && chat && prev != null && !service && !prev.card.isService &&
                                     prev.card.author?.id == lead.card.author?.id &&
                                     abs(lead.at - prev.at) <= BUBBLE_GROUP_WINDOW_MS
                                 val groupedNext = chat && next != null && !service && !next.card.isService &&
@@ -522,6 +583,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                         horizontalAlignment = if (service) Alignment.CenterHorizontally else if (mine) Alignment.End else Alignment.Start,
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
+                                        if (isUnreadStart && activeUnreadDivider != null) {
+                                            UnreadDividerBar(activeUnreadDivider.label)
+                                        }
                                         when (unit) {
                                             is StreamUnit.Single -> {
                                                 val item = unit.item
@@ -626,7 +690,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             )
                         }
                     }
-                    else -> JournalBox(filter)
+                    else -> JournalBox(filter, onSent = { unreadDismissed = unreadSnapVisit })
                 }
             }
         }
@@ -720,6 +784,31 @@ fun DayBadge(day: String, sort: StreamFilter.Sort, pick: (String) -> Unit) {
             Modifier.shadow(2.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { pick(day) }.padding(horizontal = 10.dp, vertical = 2.dp),
             fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted,
         )
+    }
+}
+
+/** Horizontal "N unread messages" separator shown above the first unread entry when opening a chat space. */
+@Composable
+private fun UnreadDividerBar(label: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        androidx.compose.material3.HorizontalDivider(Modifier.weight(1f), color = Theme.accent.copy(alpha = 0.45f))
+        Text(
+            label,
+            Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Theme.accentSoft)
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Theme.accent,
+        )
+        androidx.compose.material3.HorizontalDivider(Modifier.weight(1f), color = Theme.accent.copy(alpha = 0.45f))
     }
 }
 

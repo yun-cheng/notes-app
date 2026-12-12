@@ -748,7 +748,7 @@ private fun ReplyQuote(reply: CardReply) {
     val live = model.card(reply.id)?.takeIf { it.isEntry && !it.deleted }
     val who = live?.author?.name ?: reply.authorName
     val by = live?.author?.id
-    val snippet = live?.displayTitle ?: reply.preview ?: "Original message"
+    val snippet = reply.quote?.let { "“$it”" } ?: live?.displayTitle ?: reply.preview ?: "Original message"
     val stripe = if (by != null && by != model.accountId) Theme.sender(by) else Theme.accent
     val bg = if (by != null && by != model.accountId) stripe.copy(alpha = 0.10f) else Theme.sunken.copy(alpha = 0.65f)
     Row(
@@ -1320,8 +1320,7 @@ private fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolde
             if (!card.deleted && !card.archived && !model.viewOnly) Icon(
                 Icons.AutoMirrored.Outlined.Reply, "Reply",
                 Modifier.size(22.dp).clip(CircleShape).clickable {
-                    model.replyingTo = card
-                    model.focusBox++
+                    model.startReply(card)
                 }.padding(4.dp), tint = Theme.muted.copy(alpha = 0.7f),
             )
             Spacer(Modifier.weight(1f))

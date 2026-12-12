@@ -30,6 +30,8 @@ object Drafts {
     private var prefs: android.content.SharedPreferences? = null
     /** Bumped when a draft comes from another device, so an empty box can take it in. */
     val arrived = mutableStateMapOf<String, Int>()
+    /** Optional listener invoked when a remote draft arrives during sync (e.g. `seen` read watermarks). */
+    var onRemoteChange: ((kind: String, key: String, value: JsonElement?) -> Unit)? = null
 
     fun init(context: Context) { prefs = context.getSharedPreferences("drafts", Context.MODE_PRIVATE) }
 
@@ -62,7 +64,12 @@ object Drafts {
         val text = prefs?.getString(storeKey, null)
         val stored = text?.let { runCatching { json.decodeFromString(Kept.serializer(), it) }.getOrNull() }
         val now = System.currentTimeMillis()
-        val kept = stored?.let { k -> k.copy(entries = k.entries.filter { it.value.dirty == true || (!it.value.value.isNull && now - it.value.at < 30 * 86_400_000L) }) } ?: Kept()
+        val kept = stored?.let { k ->
+            k.copy(entries = k.entries.filter { (key, e) ->
+                val keepForever = key.startsWith("seen:")
+                e.dirty == true || (!e.value.isNull && (keepForever || now - e.at < 30 * 86_400_000L))
+            })
+        } ?: Kept()
         cached = storeKey to kept
         return kept
     }
@@ -83,6 +90,18 @@ object Drafts {
         val k = "$kind:$key"
         memory[k]?.let { return it }
         return read().entries[k]?.value?.takeIf { !it.isNull }
+    }
+
+    /** All stored entries of `kind` (`key -> value`), for hydrating synced read watermarks on startup. */
+    fun list(kind: String): Map<String, JsonElement> {
+        val prefix = "$kind:"
+        val out = LinkedHashMap<String, JsonElement>()
+        for ((k, e) in read().entries) {
+            if (!k.startsWith(prefix)) continue
+            val v = e.value?.takeIf { !it.isNull } ?: continue
+            out[k.removePrefix(prefix)] = v
+        }
+        return out
     }
 
     /** Keeps what's in a box so far, to send in a moment; null drops it, everywhere. `onlyHere` keeps it in memory. */
@@ -141,6 +160,7 @@ object Drafts {
         if (accountId != forAccount) return
         val kept = read()
         val entries = kept.entries.toMutableMap()
+        val changed = mutableListOf<Triple<String, String, JsonElement?>>()
         for (d in drafts) {
             val k = "${d.kind}:${d.key}"
             val here = entries[k]
@@ -148,13 +168,16 @@ object Drafts {
             if (d.value.isNull) {
                 if (here == null) continue
                 entries.remove(k)
+                changed.add(Triple(d.kind, d.key, null))
             } else {
                 if (here != null && here.value == d.value) { entries[k] = here.copy(server = d.at); continue }
                 entries[k] = Entry(d.value, System.currentTimeMillis(), server = d.at)
+                changed.add(Triple(d.kind, d.key, d.value))
             }
             arrived[k] = (arrived[k] ?: 0) + 1
         }
         write(kept.copy(entries = entries, fetched = maxOf(kept.fetched, at)))
+        for ((kind, key, value) in changed) onRemoteChange?.invoke(kind, key, value)
     }
 
     fun forget() {

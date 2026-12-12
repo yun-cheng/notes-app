@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
@@ -463,6 +464,10 @@ private fun Sidebar(
                         }
                     }
                 },
+                onMarkRead = { model.markVaultSeen(vault.id, System.currentTimeMillis()) },
+                onMarkUnread = if (vault.id !in model.lockedVaults && !vault.isWithheld) {
+                    { model.markVaultUnread(vault.id) }
+                } else null,
             ) {
                 go(Page.forSpace(vault, vault.id in model.lockedVaults))
             }
@@ -637,6 +642,8 @@ private fun ChatVaultRow(
     badge: Int,
     locked: Boolean,
     onPinToggle: () -> Unit,
+    onMarkRead: () -> Unit,
+    onMarkUnread: (() -> Unit)?,
     onClick: () -> Unit,
 ) {
     val shared = (vault.members ?: 1) > 1
@@ -717,6 +724,19 @@ private fun ChatVaultRow(
                 leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
                 onClick = { menuOpen = false; onPinToggle() },
             )
+            if (badge > 0) {
+                DropdownMenuItem(
+                    text = { Text("Mark as read") },
+                    leadingIcon = { Icon(Icons.Outlined.Check, null) },
+                    onClick = { menuOpen = false; onMarkRead() },
+                )
+            } else if (onMarkUnread != null) {
+                DropdownMenuItem(
+                    text = { Text("Mark as unread") },
+                    leadingIcon = { Icon(Icons.Outlined.ChatBubbleOutline, null) },
+                    onClick = { menuOpen = false; onMarkUnread() },
+                )
+            }
         }
     }
 }

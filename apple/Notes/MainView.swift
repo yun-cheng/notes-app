@@ -80,6 +80,15 @@ private struct SheetID: Identifiable {
 struct WideFrame: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
+    #if os(macOS)
+    @State private var detailWidth: CGFloat = 860
+
+    private var maxTabBarWidth: CGFloat {
+        // Leave room for trailing toolbar actions (and traffic lights + sidebar toggle when sidebar is hidden).
+        let reserved: CGFloat = window.sidebarHidden ? 330 : 230
+        return max(180, detailWidth - reserved)
+    }
+    #endif
 
     private var columnVisibility: Binding<NavigationSplitViewVisibility> {
         Binding(
@@ -93,16 +102,24 @@ struct WideFrame: View {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
         } detail: {
-            VStack(spacing: 0) {
-                #if os(macOS)
-                MacTabBar()
-                #endif
-                NavigationStack {
-                    PageView(page: window.page)
-                        .id(window.activeTabId)
-                }
-                .sessionBanner()
+            NavigationStack {
+                PageView(page: window.page, tabId: window.activeTabId)
+                    #if os(macOS)
+                    .toolbar(removing: window.tabs.count > 1 ? .title : nil)
+                    .toolbar {
+                        if window.tabs.count > 1 {
+                            ToolbarItem(placement: .navigation) {
+                                MacTabBar(maxWidth: maxTabBarWidth)
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        }
+                    }
+                    #endif
             }
+            .sessionBanner()
+            #if os(macOS)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
+            #endif
         }
     }
 }
@@ -295,6 +312,7 @@ struct PhoneSidebarButton: ViewModifier {
 struct PageView: View {
     @Environment(\.phoneHeader) private var phoneHeader
     let page: Page
+    var tabId: UUID? = nil
 
     /// Whether a page shows the eye, as the web's: where something can be changed, so not Settings, Vaults, the Map, Photos,
     /// Links or Files.
@@ -306,13 +324,19 @@ struct PageView: View {
     }
 
     var body: some View {
-        content
-            .toolbar {
-                // As the web's by every page's title; the journal places its own, and a phone's header does there.
-                if phoneHeader == nil, page.filter == nil {
-                    ToolbarItemGroup(placement: .primaryAction) { PageStatus(eye: Self.hasEye(page)) }
-                }
+        Group {
+            if let tabId {
+                content.id(tabId)
+            } else {
+                content
             }
+        }
+        .toolbar {
+            // As the web's by every page's title; the journal places its own, and a phone's header does there.
+            if phoneHeader == nil, page.filter == nil {
+                ToolbarItemGroup(placement: .primaryAction) { PageStatus(eye: Self.hasEye(page)) }
+            }
+        }
     }
 
     @ViewBuilder

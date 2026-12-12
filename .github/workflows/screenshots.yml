@@ -24,13 +24,13 @@ on:
           - 'true'
           - 'false'
       apple_runner:
-        description: 'Where to run macOS screenshots (owner Mac or GitHub-hosted macOS; iOS/iPadOS simulators use GitHub macos-26)'
+        description: 'Where to run macOS screenshots (GitHub-hosted macOS by default, or owner Mac)'
         required: false
-        default: 'mac'
+        default: 'github'
         type: choice
         options:
-          - 'mac'
           - 'github'
+          - 'mac'
       publish_branch:
         description: 'Publish gallery to the orphan screenshots branch'
         required: false
@@ -186,9 +186,9 @@ jobs:
       - id: pick
         env:
           REPO: ${{ github.repository }}
-          WHERE: ${{ inputs.apple_runner || 'mac' }}
+          WHERE: ${{ inputs.apple_runner || 'github' }}
         run: |
-          if [ "$REPO" != yun-cheng/notes-app ] || [ "$WHERE" = github ]; then
+          if [ "$REPO" != yun-cheng/notes-app ] || [ "$WHERE" != mac ]; then
             echo 'runner="macos-26"' >> "$GITHUB_OUTPUT"
           else
             echo 'runner=["self-hosted","macOS","ARM64","notes-mac"]' >> "$GITHUB_OUTPUT"
@@ -379,6 +379,9 @@ jobs:
               DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO ENABLE_APP_SANDBOX=NO \
               test-without-building || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; ls -lt ~/Library/Logs/DiagnosticReports/Notes* 2>/dev/null | head -n 5 || true; exit 1; }
           find "$SHOT_OUT" -maxdepth 3 -type f | sort
+      - name: Clean up Xcode test logs on self-hosted Mac
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -rf "$CACHE/dd-macos/Logs/Test" || true
       - uses: actions/upload-artifact@v6
         with:
           name: screenshots-apple-macos

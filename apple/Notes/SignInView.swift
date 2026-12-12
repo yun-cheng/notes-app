@@ -91,7 +91,8 @@ struct SignInView: View {
             let answer = try await webAuth.authenticate(using: google.page, callback: .customScheme(google.callbackScheme), additionalHeaderFields: [:])
             let idToken = try await google.idToken(code: google.code(from: answer))
             let (info, token) = try await api.signInWithGoogle(idToken: idToken)
-            await model.signedIn(info, token: token)
+            // Detach from SignInView's `attempt` so `.onDisappear` doesn't cancel `begin()`'s initial sync.
+            Task { @MainActor in await model.signedIn(info, token: token) }
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
             // Closed the sheet: nothing to say, but the web app is another way in.
             offerBrowser = true
@@ -113,7 +114,8 @@ struct SignInView: View {
             defer { busy = false }
             do {
                 let (info, token) = try await model.api.demoSession(sam: sam)
-                await model.signedIn(info, token: token)
+                // Detach from SignInView's `attempt` so `.onDisappear` doesn't cancel `begin()`'s initial sync.
+                Task { @MainActor in await model.signedIn(info, token: token) }
             } catch {
                 problem = "No demo here. Run npm run dev and npm run dev:api, then npm run demo."
             }
@@ -144,7 +146,7 @@ struct SignInView: View {
         while !Task.isCancelled {
             switch try? await api.claim(next) {
             case .signedIn(let info, let token):
-                await model.signedIn(info, token: token)
+                Task { @MainActor in await model.signedIn(info, token: token) }
                 return
             case .expired:
                 pairing = nil

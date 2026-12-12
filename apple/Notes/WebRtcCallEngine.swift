@@ -42,6 +42,7 @@ final class WebRtcCallEngine {
     @ObservationIgnored private var callbacks: Callbacks?
     @ObservationIgnored private var peers: [String: PeerSlot] = [:]
     @ObservationIgnored private var isActive = false
+    @ObservationIgnored private var audioSessionConfigured = false
 
     fileprivate final class PeerSlot: NSObject, @unchecked Sendable {
         let remotePeerId: String
@@ -132,7 +133,9 @@ final class WebRtcCallEngine {
         localVideoActive = false
         factory = nil
         callbacks = nil
-        deactivateAudioSession()
+        if audioSessionConfigured {
+            deactivateAudioSession()
+        }
     }
 
     func setMuted(_ muted: Bool) {
@@ -429,6 +432,7 @@ final class WebRtcCallEngine {
             try rtcSession.setCategory(.playAndRecord, mode: .voiceChat, options: options)
             try rtcSession.setActive(true)
             try rtcSession.overrideOutputAudioPort(speakerOn ? .speaker : .none)
+            audioSessionConfigured = true
         } catch {
             // Audio session may fail on Simulator without audio hardware.
         }
@@ -437,6 +441,7 @@ final class WebRtcCallEngine {
 
     private func deactivateAudioSession() {
         #if os(iOS)
+        audioSessionConfigured = false
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }

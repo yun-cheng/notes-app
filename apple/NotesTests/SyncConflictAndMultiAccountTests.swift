@@ -121,6 +121,7 @@ final class SyncConflictAndMultiAccountTests: XCTestCase {
 
         model.saveChatFolders([ChatFolder(id: "f-custom", name: "Work", vaultIds: [customVault.id])])
         try await NotesTestEnv.waitUntil { self.model.chatFolders.contains(where: { $0.id == "f-custom" }) }
+        await model.sync?.settled()
 
         let window = WindowState(initialPage: .journal(StreamFilter(vaultId: customVault.id)), persistsTabs: false)
         model.registerWindow(window)

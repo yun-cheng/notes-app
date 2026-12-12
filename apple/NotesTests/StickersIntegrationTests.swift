@@ -80,8 +80,19 @@ final class StickersIntegrationTests: XCTestCase {
     func testRemoteStickerDraftArrivesLive() async throws {
         let remoteFav = Stickers.FavoriteSticker(id: "remote-1", sourceId: "src-r1", emoji: "🚀", addedAt: 999)
         server.withState { s in
-            s.drafts["stickers:favorites"] = Stickers.encodeFavorites([remoteFav])
-            s.drafts["stickers:tgEverywhere"] = .bool(true)
+            s.draftClock += 10
+            s.drafts["stickers:favorites"] = ServerAPI.ServerDraft(
+                kind: "stickers",
+                key: "favorites",
+                value: Stickers.encodeFavorites([remoteFav]),
+                at: s.draftClock
+            )
+            s.drafts["stickers:tgEverywhere"] = ServerAPI.ServerDraft(
+                kind: "stickers",
+                key: "tgEverywhere",
+                value: .bool(true),
+                at: s.draftClock
+            )
         }
         await Drafts.shared.sync()
         XCTAssertEqual(model.stickers.favorites.map(\.id), ["remote-1"])

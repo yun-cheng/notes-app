@@ -545,7 +545,10 @@ struct GuestCallSheet: View {
         #if os(macOS)
         .frame(minWidth: 400, minHeight: 420)
         #endif
-        .task {
+        .task(id: token) {
+            loading = true
+            error = nil
+            session = nil
             displayName = model.account?.name ?? "Guest"
             do {
                 let res = try await model.api.fetchPublicCall(token: token)

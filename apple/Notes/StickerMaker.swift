@@ -29,6 +29,7 @@ enum StickerCutout {
     }
 
     static let maxSide = 512
+    private nonisolated static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     /// Downscales raw photo bytes (applying EXIF orientation) to at most `maxSide` px.
     nonisolated static func loadNormalizedImage(_ data: Data, maxPixels: Int = maxSide) -> CGImage? {
@@ -41,13 +42,8 @@ enum StickerCutout {
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
 
-    /// Renders a finished transparent sticker PNG + preview image from source photo bytes.
-    nonisolated static func render(
-        sourceData: Data,
-        mask: MaskStyle,
-        outline: Bool,
-        caption: String
-    ) -> (png: Data, cgImage: CGImage, width: Int, height: Int)? {
+    /// Computes the masked & trimmed subject image (the expensive Vision/flood-fill step), reusable across outline/caption edits.
+    nonisolated static func prepareCutout(sourceData: Data, mask: MaskStyle) -> CGImage? {
         guard let base = loadNormalizedImage(sourceData, maxPixels: maxSide) else { return nil }
         let masked: CGImage
         switch mask {
@@ -60,11 +56,29 @@ enum StickerCutout {
         case .original:
             masked = ensureRGBA(base) ?? base
         }
+        return trimTransparentBounds(masked) ?? masked
+    }
 
-        let cropped = trimTransparentBounds(masked) ?? masked
-        let finalCG = composeCanvas(cropped, outline: outline, caption: caption.trimmingCharacters(in: .whitespacesAndNewlines))
+    /// Composes a prepared cutout onto the final 512px transparent PNG canvas with optional outline and caption.
+    nonisolated static func finish(
+        cutout: CGImage,
+        outline: Bool,
+        caption: String
+    ) -> (png: Data, cgImage: CGImage, width: Int, height: Int)? {
+        let finalCG = composeCanvas(cutout, outline: outline, caption: caption.trimmingCharacters(in: .whitespacesAndNewlines))
         guard let finalCG, let png = encodePNG(finalCG) else { return nil }
         return (png, finalCG, finalCG.width, finalCG.height)
+    }
+
+    /// Renders a finished transparent sticker PNG + preview image from source photo bytes.
+    nonisolated static func render(
+        sourceData: Data,
+        mask: MaskStyle,
+        outline: Bool,
+        caption: String
+    ) -> (png: Data, cgImage: CGImage, width: Int, height: Int)? {
+        guard let cutout = prepareCutout(sourceData: sourceData, mask: mask) else { return nil }
+        return finish(cutout: cutout, outline: outline, caption: caption)
     }
 
     /// Apple Vision foreground instance mask lifting (`VNGenerateForegroundInstanceMaskRequest`).
@@ -82,8 +96,7 @@ enum StickerCutout {
             blend.backgroundImage = CIImage.empty()
             blend.maskImage = maskCI
             guard let outCI = blend.outputImage else { return nil }
-            let ctx = CIContext(options: [.useSoftwareRenderer: false])
-            return ctx.createCGImage(outCI, from: inputCI.extent)
+            return ciContext.createCGImage(outCI, from: inputCI.extent)
         } catch {
             return nil
         }
@@ -322,6 +335,7 @@ struct StickerMakerSheet: View {
     @State private var importingFile = false
     @State private var sourceData: Data?
     @State private var sourceRevision = 0
+    @State private var cachedCutout: (key: String, image: CGImage)?
     @State private var renderGen = 0
     @State private var maskStyle: StickerCutout.MaskStyle = .auto
     @State private var outline = true
@@ -393,6 +407,10 @@ struct StickerMakerSheet: View {
             }
         }
         .task(id: "\(sourceRevision)|\(maskStyle.rawValue)|\(outline)|\(caption)") {
+            if !caption.isEmpty {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+            }
             await rebuildPreview()
         }
     }
@@ -487,28 +505,34 @@ struct StickerMakerSheet: View {
 
     private func rebuildPreview() async {
         guard let raw = sourceData else {
+            cachedCutout = nil
             renderedPng = nil
             previewImage = nil
             return
         }
         renderGen += 1
         let gen = renderGen
-        rendering = true
         let style = maskStyle
         let hasOutline = outline
         let cap = caption
-        let result = await Task.detached(priority: .userInitiated) {
-            StickerCutout.render(sourceData: raw, mask: style, outline: hasOutline, caption: cap)
+        let cutoutKey = "\(sourceRevision)|\(style.rawValue)"
+        let existingCutout = cachedCutout?.key == cutoutKey ? cachedCutout?.image : nil
+        if existingCutout == nil { rendering = true }
+        let output: (cutout: CGImage, png: Data, cgImage: CGImage, width: Int, height: Int)? = await Task.detached(priority: .userInitiated) {
+            guard let cutout = existingCutout ?? StickerCutout.prepareCutout(sourceData: raw, mask: style),
+                  let done = StickerCutout.finish(cutout: cutout, outline: hasOutline, caption: cap) else { return nil }
+            return (cutout, done.png, done.cgImage, done.width, done.height)
         }.value
         guard !Task.isCancelled, gen == renderGen else { return }
         rendering = false
-        if let result {
-            renderedPng = result.png
-            renderedSize = (result.width, result.height)
+        if let output {
+            cachedCutout = (cutoutKey, output.cutout)
+            renderedPng = output.png
+            renderedSize = (output.width, output.height)
             #if os(macOS)
-            previewImage = NSImage(cgImage: result.cgImage, size: NSSize(width: result.width, height: result.height))
+            previewImage = NSImage(cgImage: output.cgImage, size: NSSize(width: output.width, height: output.height))
             #else
-            previewImage = UIImage(cgImage: result.cgImage)
+            previewImage = UIImage(cgImage: output.cgImage)
             #endif
         }
     }

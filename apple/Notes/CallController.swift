@@ -31,6 +31,8 @@ final class CallController {
     /// Native WebRTC engine driving peer connections and video tracks.
     let engine = WebRtcCallEngine()
 
+    @ObservationIgnored private var pollGen: UInt64 = 0
+    @ObservationIgnored private var callGen: UInt64 = 0
     @ObservationIgnored private var appActive = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
@@ -101,12 +103,12 @@ final class CallController {
     private func startPolling(model: AppModel) {
         pollTask?.cancel()
         guard appActive, model.phase == .signedIn else { pollTask = nil; return }
+        pollGen &+= 1
+        let gen = pollGen
         let expectedAccount = model.account?.id
         pollTask = Task { [weak self, weak model] in
             defer {
-                Task { @MainActor [weak self] in
-                    if self?.pollTask?.isCancelled == false { self?.pollTask = nil }
-                }
+                if let self, self.pollGen == gen { self.pollTask = nil }
             }
             while !Task.isCancelled {
                 guard let self, let model, model.phase == .signedIn, model.account?.id == expectedAccount, self.appActive else { break }
@@ -227,6 +229,7 @@ final class CallController {
         }
         do {
             let res = try await model.api.createCallInvite(callId: call.id)
+            guard currentCall?.id == call.id else { return }
             currentCall = res.call
             Clipboard.copy(Calls.inviteURL(site: model.api.site, token: res.inviteToken).absoluteString)
             model.say("Call invite link copied")
@@ -332,18 +335,16 @@ final class CallController {
         IceServerEntry(urls: ["stun:stun.l.google.com:19302"]),
     ]
 
-    private func beginMemberCall(
-        session: CallSession,
+    private func startEngineForCall(
         peerId: String,
         ice: [IceServerEntry],
         wantVideo: Bool,
         startMuted: Bool,
-        model: AppModel
-    ) async {
-        teardownLocalCall()
+        remotePeerIds: Set<String>,
+        gen: UInt64,
+        onSignal: @escaping @MainActor (String, CallSignalKind, JSONValue) -> Void
+    ) async -> Bool {
         localPeerId = peerId
-        currentCall = session
-        currentGuestCall = nil
         minimized = false
         muted = startMuted
         speakerOn = true
@@ -357,32 +358,58 @@ final class CallController {
             startMuted: startMuted,
             speakerOn: speakerOn,
             callbacks: WebRtcCallEngine.Callbacks(
-                onSignal: { [weak self, weak model] toPeer, kind, payload in
-                    guard let self, let model, let call = self.currentCall else { return }
-                    let from = self.localPeerId
-                    Task {
-                        _ = try? await model.api.postCallSignal(
-                            callId: call.id,
-                            fromPeer: from,
-                            toPeer: toPeer,
-                            kind: kind,
-                            payload: payload
-                        )
-                    }
-                },
+                onSignal: onSignal,
                 onSafetyEmojis: { [weak self] emojis in
-                    self?.safetyEmojis = emojis
+                    guard let self, self.callGen == gen else { return }
+                    self.safetyEmojis = emojis
                 },
                 onPeerStateChanged: { _, _ in }
             )
         )
+        guard callGen == gen else { return false }
         videoOn = engine.localVideoActive
         if !engine.hasLocalAudio {
             statusNotice = "Microphone unavailable — listening only"
         }
+        engine.syncPeers(remotePeerIds)
+        return true
+    }
+
+    private func beginMemberCall(
+        session: CallSession,
+        peerId: String,
+        ice: [IceServerEntry],
+        wantVideo: Bool,
+        startMuted: Bool,
+        model: AppModel
+    ) async {
+        teardownLocalCall()
+        let gen = callGen
+        currentCall = session
+        currentGuestCall = nil
 
         let remotes = Set(session.joinedParticipants.map(\.peerId)).subtracting([peerId])
-        engine.syncPeers(remotes)
+        let ready = await startEngineForCall(
+            peerId: peerId,
+            ice: ice,
+            wantVideo: wantVideo,
+            startMuted: startMuted,
+            remotePeerIds: remotes,
+            gen: gen
+        ) { [weak self, weak model] toPeer, kind, payload in
+            guard let self, let model, self.callGen == gen, let call = self.currentCall else { return }
+            let from = self.localPeerId
+            Task {
+                _ = try? await model.api.postCallSignal(
+                    callId: call.id,
+                    fromPeer: from,
+                    toPeer: toPeer,
+                    kind: kind,
+                    payload: payload
+                )
+            }
+        }
+        guard ready else { return }
 
         if let token = model.api.token {
             let stream = CallEventStream<CallSession>.forMember(
@@ -392,25 +419,23 @@ final class CallController {
                 peerId: peerId,
                 onState: { [weak self, weak model] updated in
                     await MainActor.run {
-                        guard let self, let model else { return }
+                        guard let self, let model, self.callGen == gen, self.currentCall?.id == updated.id else { return }
                         self.handleMemberStateUpdate(updated, model: model)
                     }
                 },
                 onSignal: { [weak self] sig in
-                    await MainActor.run { [weak self] in
-                        // Await sequentially on the SSE stream actor's receiver order via async MainActor bridge below.
-                        _ = self
-                    }
-                    if let engine = await MainActor.run(body: { self?.engine }) {
-                        await engine.handleSignal(sig)
-                    }
+                    guard let engine = await MainActor.run(body: { () -> WebRtcCallEngine? in
+                        guard let self, self.callGen == gen else { return nil }
+                        return self.engine
+                    }) else { return }
+                    await engine.handleSignal(sig)
                 }
             )
             memberStream = stream
             await stream.start()
         }
 
-        startCallTimers(model: model)
+        startCallTimers(model: model, gen: gen)
     }
 
     private func beginGuestCall(
@@ -423,45 +448,32 @@ final class CallController {
         model: AppModel
     ) async {
         teardownLocalCall()
-        localPeerId = peerId
+        let gen = callGen
         currentCall = nil
         currentGuestCall = (token, session)
-        minimized = false
-        muted = startMuted
-        speakerOn = true
-        safetyEmojis = []
-        statusNotice = nil
-
-        await engine.start(
-            localPeerId: peerId,
-            iceServers: ice,
-            wantVideo: wantVideo,
-            startMuted: startMuted,
-            speakerOn: speakerOn,
-            callbacks: WebRtcCallEngine.Callbacks(
-                onSignal: { [weak self, weak model] toPeer, kind, payload in
-                    guard let self, let model, let guest = self.currentGuestCall else { return }
-                    let from = self.localPeerId
-                    Task {
-                        _ = try? await model.api.postPublicCallSignal(
-                            token: guest.token,
-                            fromPeer: from,
-                            toPeer: toPeer,
-                            kind: kind,
-                            payload: payload
-                        )
-                    }
-                },
-                onSafetyEmojis: { [weak self] emojis in
-                    self?.safetyEmojis = emojis
-                },
-                onPeerStateChanged: { _, _ in }
-            )
-        )
-        videoOn = engine.localVideoActive
 
         let remotes = Set(session.joinedParticipants.map(\.peerId)).subtracting([peerId])
-        engine.syncPeers(remotes)
+        let ready = await startEngineForCall(
+            peerId: peerId,
+            ice: ice,
+            wantVideo: wantVideo,
+            startMuted: startMuted,
+            remotePeerIds: remotes,
+            gen: gen
+        ) { [weak self, weak model] toPeer, kind, payload in
+            guard let self, let model, self.callGen == gen, let guest = self.currentGuestCall else { return }
+            let from = self.localPeerId
+            Task {
+                _ = try? await model.api.postPublicCallSignal(
+                    token: guest.token,
+                    fromPeer: from,
+                    toPeer: toPeer,
+                    kind: kind,
+                    payload: payload
+                )
+            }
+        }
+        guard ready else { return }
 
         let stream = CallEventStream<PublicCallSession>.forGuest(
             site: model.api.site,
@@ -469,7 +481,7 @@ final class CallController {
             peerId: peerId,
             onState: { [weak self] updated in
                 await MainActor.run {
-                    guard let self else { return }
+                    guard let self, self.callGen == gen, self.currentGuestCall?.token == token else { return }
                     if updated.state == .ended {
                         self.teardownLocalCall()
                     } else {
@@ -480,14 +492,16 @@ final class CallController {
                 }
             },
             onSignal: { [weak self] sig in
-                if let engine = await MainActor.run(body: { self?.engine }) {
-                    await engine.handleSignal(sig)
-                }
+                guard let engine = await MainActor.run(body: { () -> WebRtcCallEngine? in
+                    guard let self, self.callGen == gen else { return nil }
+                    return self.engine
+                }) else { return }
+                await engine.handleSignal(sig)
             }
         )
         guestStream = stream
         await stream.start()
-        startCallTimers(model: model)
+        startCallTimers(model: model, gen: gen)
     }
 
     private func handleMemberStateUpdate(_ updated: CallSession, model: AppModel) {
@@ -504,13 +518,13 @@ final class CallController {
         engine.syncPeers(remotes)
     }
 
-    private func startCallTimers(model: AppModel) {
+    private func startCallTimers(model: AppModel, gen: UInt64) {
         timerTask?.cancel()
         elapsedSeconds = 0
         timerTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, let self, self.isInCall else { break }
+                guard !Task.isCancelled, let self, self.callGen == gen, self.isInCall else { break }
                 if let call = self.currentCall, let answeredAt = call.answeredAt {
                     self.elapsedSeconds = max(0, Int((Repository.milliseconds() - answeredAt) / 1000))
                 } else if let guest = self.currentGuestCall, let answeredAt = guest.session.answeredAt {
@@ -524,13 +538,14 @@ final class CallController {
         heartbeatTask = Task { [weak self, weak model] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
-                guard !Task.isCancelled, let self, let model, self.isInCall else { break }
+                guard !Task.isCancelled, let self, let model, self.callGen == gen, self.isInCall else { break }
                 self.pushMediaState(model: model)
             }
         }
     }
 
     private func teardownLocalCall() {
+        callGen &+= 1
         timerTask?.cancel()
         timerTask = nil
         heartbeatTask?.cancel()

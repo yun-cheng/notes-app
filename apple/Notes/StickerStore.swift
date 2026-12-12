@@ -304,49 +304,50 @@ final class StickerStore {
     }
 
     func telegramStickerThumb(_ doc: TelegramMtProtoClient.TelegramStickerDoc, telegram: TelegramLiveService) async -> Data? {
-        guard !accountId.isEmpty else { return nil }
-        let expectedAccount = accountId
-        let gen = generation
-        let key = "thumb:\(doc.id)"
-        let nsKey = "\(expectedAccount):\(key)" as NSString
-        if let hit = tgBlobCache.object(forKey: nsKey) { return hit as Data }
-        if let disk = await Self.readDiskCache(accountId: expectedAccount, key: key) {
-            if accountId == expectedAccount && generation == gen {
-                tgBlobCache.setObject(disk as NSData, forKey: nsKey, cost: disk.count)
-                return disk
-            }
-            return nil
-        }
         let loc = doc.thumbLocation ?? (!doc.isAnimated && !doc.isVideo ? doc.fileLocation : nil)
-        guard let loc, let data = await telegram.downloadStickerBytes(dcId: doc.dcId, location: loc, maxBytes: 2 * 1024 * 1024) else {
-            return nil
-        }
-        guard accountId == expectedAccount && generation == gen else { return nil }
-        tgBlobCache.setObject(data as NSData, forKey: nsKey, cost: data.count)
-        Self.writeDiskCache(accountId: expectedAccount, key: key, data: data)
-        return data
+        guard let loc else { return nil }
+        return await fetchTelegramStickerBlob(
+            cacheKey: "thumb:\(doc.id)",
+            dcId: doc.dcId,
+            location: loc,
+            maxBytes: 2 * 1024 * 1024,
+            telegram: telegram
+        )
     }
 
     func telegramStickerFull(_ doc: TelegramMtProtoClient.TelegramStickerDoc, telegram: TelegramLiveService) async -> Data? {
+        await fetchTelegramStickerBlob(
+            cacheKey: "full:\(doc.id)",
+            dcId: doc.dcId,
+            location: doc.fileLocation,
+            maxBytes: 6 * 1024 * 1024,
+            telegram: telegram
+        )
+    }
+
+    private func fetchTelegramStickerBlob(
+        cacheKey: String,
+        dcId: Int,
+        location: TlObject,
+        maxBytes: Int,
+        telegram: TelegramLiveService
+    ) async -> Data? {
         guard !accountId.isEmpty else { return nil }
         let expectedAccount = accountId
         let gen = generation
-        let key = "full:\(doc.id)"
-        let nsKey = "\(expectedAccount):\(key)" as NSString
+        let nsKey = "\(expectedAccount):\(cacheKey)" as NSString
         if let hit = tgBlobCache.object(forKey: nsKey) { return hit as Data }
-        if let disk = await Self.readDiskCache(accountId: expectedAccount, key: key) {
-            if accountId == expectedAccount && generation == gen {
-                tgBlobCache.setObject(disk as NSData, forKey: nsKey, cost: disk.count)
-                return disk
-            }
+        if let disk = await Self.readDiskCache(accountId: expectedAccount, key: cacheKey) {
+            guard accountId == expectedAccount && generation == gen else { return nil }
+            tgBlobCache.setObject(disk as NSData, forKey: nsKey, cost: disk.count)
+            return disk
+        }
+        guard let data = await telegram.downloadStickerBytes(dcId: dcId, location: location, maxBytes: maxBytes),
+              accountId == expectedAccount && generation == gen else {
             return nil
         }
-        guard let data = await telegram.downloadStickerBytes(dcId: doc.dcId, location: doc.fileLocation, maxBytes: 6 * 1024 * 1024) else {
-            return nil
-        }
-        guard accountId == expectedAccount && generation == gen else { return nil }
         tgBlobCache.setObject(data as NSData, forKey: nsKey, cost: data.count)
-        Self.writeDiskCache(accountId: expectedAccount, key: key, data: data)
+        Self.writeDiskCache(accountId: expectedAccount, key: cacheKey, data: data)
         return data
     }
 

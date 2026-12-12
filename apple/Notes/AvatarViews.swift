@@ -27,7 +27,8 @@ enum AvatarImageCache {
     }
 
     static func image(forData data: Data, key rawKey: String) -> PlatformImage? {
-        let key = "bytes:\(rawKey)" as NSString
+        let sig = "\(data.count):\(data.prefix(16).base64EncodedString()):\(data.suffix(16).base64EncodedString())"
+        let key = "bytes:\(rawKey):\(sig)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         guard let img = decode(data) else { return nil }
         cache.setObject(img, forKey: key)
@@ -123,7 +124,7 @@ struct SpaceAvatar: View {
             if let emoji = vault.chat?.icon, !emoji.isEmpty {
                 emojiBadge(emoji)
             } else if let tgData = telegramAvatarData,
-                      let img = AvatarImageCache.image(forData: tgData, key: "tg-vault:\(vault.id):\(tgData.count)") {
+                      let img = AvatarImageCache.image(forData: tgData, key: "tg-vault:\(vault.id)") {
                 Image(platform: img)
                     .resizable()
                     .scaledToFill()
@@ -167,7 +168,7 @@ private struct AvatarGraphic: View {
 
     var body: some View {
         Group {
-            if let avatarData, let img = AvatarImageCache.image(forData: avatarData, key: "\(cacheKey):\(avatarData.count)") {
+            if let avatarData, let img = AvatarImageCache.image(forData: avatarData, key: cacheKey) {
                 Image(platform: img)
                     .resizable()
                     .scaledToFill()

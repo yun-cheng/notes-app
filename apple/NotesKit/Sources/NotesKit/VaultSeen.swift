@@ -109,15 +109,20 @@ public enum VaultSeen {
         }
         var counts: [String: Int] = [:]
         if !sharedIds.isEmpty || !telegramIds.isEmpty {
+            func countIfUnread(_ card: Card, authorId: String, in vaultId: String) {
+                guard sharedIds.contains(vaultId) || telegramIds.contains(vaultId) else { return }
+                if let aliasId = ownAliasByVault[vaultId], authorId == aliasId { return }
+                if card.createdAt > (seen[vaultId]?.at ?? 0) {
+                    counts[vaultId, default: 0] += 1
+                }
+            }
             for card in index.live {
                 guard card.isEntry, !card.archived, !card.template,
                       let author = card.author, author.id != accountId else { continue }
-                let vaultIds = [card.vaultId] + (sharedInto[card.id] ?? []).filter { $0 != card.vaultId }
-                for vaultId in vaultIds {
-                    guard sharedIds.contains(vaultId) || telegramIds.contains(vaultId) else { continue }
-                    if let aliasId = ownAliasByVault[vaultId], author.id == aliasId { continue }
-                    if card.createdAt > (seen[vaultId]?.at ?? 0) {
-                        counts[vaultId, default: 0] += 1
+                countIfUnread(card, authorId: author.id, in: card.vaultId)
+                if let extras = sharedInto[card.id] {
+                    for vaultId in extras where vaultId != card.vaultId {
+                        countIfUnread(card, authorId: author.id, in: vaultId)
                     }
                 }
             }

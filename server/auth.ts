@@ -62,7 +62,7 @@ export async function upsertUser(db: Database, identity: GoogleIdentity, now: nu
     .prepare(
       `INSERT INTO users (id, google_sub, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(google_sub) DO UPDATE SET email = excluded.email, name = excluded.name, picture = excluded.picture
-       RETURNING id, email, name, picture`,
+       RETURNING id, email, name, COALESCE(avatar, picture) AS picture`,
     )
     .bind(crypto.randomUUID(), identity.sub, identity.email, identity.name, photoUrl(identity.picture), now)
     .first<Account>();
@@ -141,7 +141,7 @@ export async function resolveSessions(db: Database, tokens: string[], now: numbe
   const hashes = await Promise.all(tokens.map(hashToken));
   const { results } = await db
     .prepare(
-      `SELECT s.token_hash, s.expires_at, u.id, u.email, u.name, u.picture FROM sessions s JOIN users u ON u.id = s.user_id
+      `SELECT s.token_hash, s.expires_at, u.id, u.email, u.name, COALESCE(u.avatar, u.picture) AS picture FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash IN (${hashes.map(() => '?').join(', ')}) AND s.expires_at > ?`,
     )
     .bind(...hashes, now)

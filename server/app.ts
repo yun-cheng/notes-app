@@ -24,6 +24,7 @@ import { photoVisionRoutes } from './photoVision';
 import { commentRoutes } from './comments';
 import { memberRoutes } from './members';
 import { inviteLinkPublicRoutes, inviteLinkSessionRoutes } from './inviteLinks';
+import { presenceRoutes } from './presence';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
 import { publicRoutes, shareRoutes } from './shares';
 import { syncRoutes } from './sync';
@@ -224,6 +225,7 @@ export function createApp({
   transcribeRoutes(app, now);
   memberRoutes(app, now);
   inviteLinkSessionRoutes(app, now);
+  presenceRoutes(app, now);
   shareRoutes(app, now);
   commentRoutes(app, now, sendPush);
   pairingSessionRoutes(app, now);

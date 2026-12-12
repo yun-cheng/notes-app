@@ -18,6 +18,8 @@ export const SPACE_LAYOUT_OPTIONS: readonly { id: SpaceLayout; label: string }[]
 export interface VaultChatSettings {
   /** Short room description / topic / rules (max 280 chars). */
   description?: string | null;
+  /** Optional custom emoji/icon badge for the space (shown in sidebar and header). */
+  icon?: string | null;
   /** Which layout opens first when opening this space (missing is 'list'). */
   defaultLayout?: SpaceLayout;
   /** Announcement / broadcast mode: only owners and admins can send or edit entries. */
@@ -88,6 +90,12 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     if (typeof obj.description !== 'string' || obj.description.length > MAX_DESCRIPTION) return undefined;
     const trimmed = obj.description.trim();
     if (trimmed) out.description = trimmed;
+  }
+
+  if (obj.icon !== undefined && obj.icon !== null) {
+    if (typeof obj.icon !== 'string' || obj.icon.length > 16) return undefined;
+    const trimmed = obj.icon.trim();
+    if (trimmed) out.icon = trimmed;
   }
 
   if (obj.defaultLayout !== undefined && obj.defaultLayout !== null) {

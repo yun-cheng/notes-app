@@ -8,7 +8,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -452,6 +452,34 @@ export async function acceptInviteLink(
   const body = (await res.json().catch(() => ({}))) as { error?: string };
   throw new Error(body.error ?? 'Could not join this space.');
 }
+
+/** Account-level reciprocal chat privacy toggles (online status, read receipts) and custom avatar. */
+export const fetchChatPrivacy = () => request<ChatPrivacy>('/account/privacy');
+
+export const updateChatPrivacy = (patch: { shareOnline?: boolean; shareRead?: boolean }) =>
+  request<ChatPrivacy>('/account/privacy', { method: 'PUT', body: JSON.stringify(patch) });
+
+export const updateAccountAvatar = (avatar: string | null) =>
+  request<ChatPrivacy>('/account/avatar', { method: 'PUT', body: JSON.stringify({ avatar }) });
+
+/** Heartbeat keeping online/last-seen fresh while the app is open and focused. */
+export const pingPresence = () => request<{ ok: true }>('/presence/ping', { method: 'POST' });
+
+/** Shared spaces where at least one other member is currently online (for sidebar green dots). */
+export const fetchOnlineSpaces = () =>
+  request<{ onlineVaultIds: string[]; shareOnline: boolean }>('/presence/online');
+
+/** Live online status, typing indicators, and read receipts for an open shared space. */
+export const fetchSpacePresence = (vaultId: string) =>
+  request<SpacePresenceResponse>(`${vaultPath(vaultId)}/presence`);
+
+/** Reports the newest entry timestamp this account has read in a shared space. */
+export const reportVaultRead = (vaultId: string, at: number) =>
+  request<{ ok: true }>(`${vaultPath(vaultId)}/read`, { method: 'POST', body: JSON.stringify({ at }) });
+
+/** Broadcasts or clears an ephemeral typing indicator in a shared space. */
+export const sendVaultTyping = (vaultId: string, typing: boolean) =>
+  request<{ ok: true }>(`${vaultPath(vaultId)}/typing`, { method: 'POST', body: JSON.stringify({ typing }) });
 
 export type ShareRole = 'view' | 'comment' | 'edit';
 

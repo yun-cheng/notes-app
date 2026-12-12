@@ -259,6 +259,7 @@ export interface Member {
   user_id: string;
   name: string;
   email: string;
+  picture?: string | null;
   role: VaultRole;
   /** Whether they've locked the vault with a PIN of their own, as its owner may ask everyone to. */
   locked: boolean;
@@ -316,4 +317,35 @@ export interface JoinInviteResult {
   aliasId?: string | null;
   encrypted: boolean;
   membersNeedPin: boolean;
+}
+
+/** Account-level reciprocal chat privacy settings and custom avatar state. */
+export interface ChatPrivacy {
+  shareOnline: boolean;
+  shareRead: boolean;
+  avatar: string | null;
+  googlePicture: string | null;
+}
+
+/** Per-member live presence & read-receipt state inside a shared space. */
+export interface SpaceMemberPresence {
+  id: string;
+  name: string;
+  picture?: string | null;
+  anonymous?: boolean;
+  isYou?: boolean;
+  /** Null when either viewer or member disabled online status sharing. */
+  online: boolean | null;
+  /** Epoch ms when last active, or null when hidden/unknown. */
+  lastSeenAt: number | null;
+  /** Epoch ms of the newest message read by this member, or null when read receipts are disabled. */
+  readAt: number | null;
+}
+
+/** Live presence, typing indicators, and read receipts for a shared space. */
+export interface SpacePresenceResponse {
+  shareOnline: boolean;
+  shareRead: boolean;
+  members: SpaceMemberPresence[];
+  typing: { id: string; name: string }[];
 }

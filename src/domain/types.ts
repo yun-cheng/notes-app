@@ -282,4 +282,6 @@ export interface Vault {
   my_alias?: string | null;
   /** Space-scoped pseudonymous author ID (`anon:<uuid>`) paired with `my_alias`, never exposing `user_id` to others. */
   my_alias_id?: string | null;
+  /** In a 2-member shared space, the other member's display identity (or anonymous alias) for sidebar/header avatars. */
+  peer?: { id: string; name: string; picture?: string | null; anonymous?: boolean } | null;
 }

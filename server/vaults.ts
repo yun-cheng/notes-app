@@ -102,12 +102,37 @@ export const diaryVaultId = (userId: string) => `diary-${userId}`;
 /** Every account's Quick notes: a vault like any other, made at sign-in, for what's written outside any one (the web's `quickNotesId`). */
 export const quickNotesVaultId = (userId: string) => `notes-${userId}`;
 
+/** Attaches the other member's display identity (`peer`) on 2-member shared spaces for sidebar/header avatars. */
+async function attachPeers(db: Database, userId: string, vaults: Vault[]): Promise<Vault[]> {
+  const twoMemberIds = vaults.filter((v) => v.members === 2).map((v) => v.id);
+  if (!twoMemberIds.length) return vaults;
+  const { results } = await db
+    .prepare(
+      `SELECT m.vault_id, m.user_id, m.alias, m.alias_id, u.name, COALESCE(u.avatar, u.picture) AS picture
+       FROM vault_members m JOIN users u ON u.id = m.user_id
+       WHERE m.vault_id IN (SELECT value FROM json_each(?)) AND m.user_id != ?`,
+    )
+    .bind(JSON.stringify(twoMemberIds), userId)
+    .all<{ vault_id: string; user_id: string; alias: string | null; alias_id: string | null; name: string; picture: string | null }>();
+  const peerByVault = new Map<string, NonNullable<Vault['peer']>>();
+  for (const r of results) {
+    const anonymous = !!r.alias;
+    peerByVault.set(r.vault_id, {
+      id: anonymous && r.alias_id ? r.alias_id : r.user_id,
+      name: anonymous ? r.alias! : r.name,
+      picture: anonymous ? null : r.picture,
+      ...(anonymous ? { anonymous: true } : {}),
+    });
+  }
+  return vaults.map((v) => (peerByVault.has(v.id) ? { ...v, peer: peerByVault.get(v.id) } : v));
+}
+
 export async function listVaults(db: Database, userId: string): Promise<Vault[]> {
   const { results } = await db
     .prepare(`SELECT ${COLUMNS} FROM vaults v JOIN vault_members m ON m.vault_id = v.id JOIN users o ON o.id = v.owner_id WHERE m.user_id = ? ORDER BY v.created_at, v.id`)
     .bind(userId)
     .all<VaultRow>();
-  return results.map(toVault);
+  return attachPeers(db, userId, results.map(toVault));
 }
 
 /** One vault as `userId` sees it, or null if they are not a member. */
@@ -116,7 +141,9 @@ export async function getVault(db: Database, userId: string, id: string): Promis
     .prepare(`SELECT ${COLUMNS} FROM vaults v JOIN vault_members m ON m.vault_id = v.id JOIN users o ON o.id = v.owner_id WHERE m.user_id = ? AND v.id = ?`)
     .bind(userId, id)
     .first<VaultRow>();
-  return row ? toVault(row) : null;
+  if (!row) return null;
+  const [vault] = await attachPeers(db, userId, [toVault(row)]);
+  return vault;
 }
 
 export async function getAiDefaultAccess(db: Database, userId: string): Promise<AiAccess> {

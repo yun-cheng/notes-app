@@ -41,6 +41,9 @@ import type { ShowState } from '../showInJournal';
 import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
 import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen';
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
+import { SpaceAvatar } from '../Avatar';
+import { reportVaultRead } from '../../sync/http';
+import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
 import { isEventLine, withEvents } from '../../domain/spaceEvents';
 import { useSpaceEvents } from '../useSpaceEvents';
 
@@ -226,7 +229,9 @@ function JournalStream() {
     return isOneOnOne(vault, others.size);
   }, [vault, index, accountId]);
   const openReadableVaultId = vault && !vaultLocked && !vault.withheld ? vault.id : null;
+  const isSharedOpen = !!openReadableVaultId && (vault!.members ?? 1) > 1;
   const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
+  const spacePresence = useSpacePresence(openReadableVaultId, isSharedOpen);
   // Always show sender aliases when any member in the space is anonymous (even in a 2-member space) so people know who to @mention.
   const hasAnonymousMember = spaceMembers.some((m) => m.anonymous);
   const effectiveOneOnOne = oneOnOne && !hasAnonymousMember;
@@ -270,6 +275,7 @@ function JournalStream() {
       ? unreadSnap.current.divider
       : null;
   // Mark a shared/Telegram chat space (or any space manually marked unread) read up to its newest visible entry on open.
+  const reportedReadRef = useRef<{ vaultId: string; at: number }>({ vaultId: '', at: 0 });
   useEffect(() => {
     if (!openReadableVaultId) return;
     const manual = isVaultManuallyUnread(accountId, openReadableVaultId);
@@ -277,7 +283,13 @@ function JournalStream() {
     let latestAt = 0;
     for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
     if (latestAt > 0 || manual) markVaultSeen(accountId, openReadableVaultId, latestAt || Date.now());
-  }, [openReadableVaultId, trackRead, listed, accountId]);
+    if (isSharedOpen && latestAt > 0) {
+      if (reportedReadRef.current.vaultId !== openReadableVaultId || latestAt > reportedReadRef.current.at) {
+        reportedReadRef.current = { vaultId: openReadableVaultId, at: latestAt };
+        void reportVaultRead(openReadableVaultId, latestAt).catch(() => undefined);
+      }
+    }
+  }, [openReadableVaultId, isSharedOpen, trackRead, listed, accountId]);
   // The space open here, for the journal to open at next time (`SpaceOrSpaces`).
   const openSpace = location.pathname === '/journal' ? vault?.id : undefined;
   useEffect(() => {
@@ -369,6 +381,21 @@ function JournalStream() {
     </>
   );
 
+  const { presenceLabel, presenceOnline } = useMemo(() => {
+    if (!vault || (vault.members ?? 1) <= 1) return { presenceLabel: '', presenceOnline: false };
+    const total = vault.members ?? 1;
+    const others = spacePresence ? spacePresence.members.filter((m) => !m.isYou) : [];
+    if (total === 2 && others.length === 1) {
+      const peer = others[0];
+      if (peer.online === true) return { presenceLabel: 'Online', presenceOnline: true };
+      const last = formatLastSeen(peer.lastSeenAt);
+      if (last) return { presenceLabel: last, presenceOnline: false };
+    }
+    const onlineCount = others.filter((m) => m.online === true).length;
+    if (onlineCount > 0) return { presenceLabel: `${onlineCount} online · ${total} members`, presenceOnline: true };
+    return { presenceLabel: `${total} members`, presenceOnline: false };
+  }, [vault, spacePresence]);
+
   return (
     <SelectionProvider value={selection}>
       <Page
@@ -378,6 +405,11 @@ function JournalStream() {
         back={filter.archived ? spaceBack : undefined}
         title={
           <>
+            {!selecting && !filter.archived && !filter.template && vault && (vault.chat?.icon || vault.peer) && (
+              <span className="page__title-avatar">
+                <SpaceAvatar vault={vault} fallbackIcon="comment" size={26} online={presenceOnline} />
+              </span>
+            )}
             {selecting
               ? `${selection.ids.length} selected`
               : filter.archived
@@ -396,8 +428,13 @@ function JournalStream() {
                           : 'Journal'}
             {count}
             {!selecting && vault && !filter.archived && (vault.members ?? 1) > 1 && (
-              <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} state={{ fromSpace: true }} title="Shared space · Manage people & notifications">
-                {vault.members} members
+              <Link
+                className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
+                to={`/vault/${encodeURIComponent(vault.id)}`}
+                state={{ fromSpace: true }}
+                title="Shared space · Manage people & notifications"
+              >
+                {presenceLabel}
               </Link>
             )}
           </>
@@ -443,6 +480,7 @@ function JournalStream() {
         ) : (
           <StreamChatProvider value={chatActions}>
             <SpaceMembersProvider members={spaceMembers}>
+            <SpacePresenceProvider value={spacePresence}>
             <OneOnOneProvider value={effectiveOneOnOne}>
             <Stream
               key={`stream:${journalPath(filter)}`}
@@ -481,6 +519,16 @@ function JournalStream() {
               </>
             ) : (
               <div className="journal-dock">
+                {!selecting && !viewOnly && spacePresence && spacePresence.typing.length > 0 && (
+                  <div className="composer__typing" role="status" aria-live="polite">
+                    <span className="typing-dots" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span>{formatTyping(spacePresence.typing)}</span>
+                  </div>
+                )}
                 {selecting && <BatchBar selection={selection} />}
                 {viewOnly && !selecting && <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />}
                 {!viewOnly && !selecting && vault && !canPostWithRole(vault.role, vault.chat) && (
@@ -499,11 +547,13 @@ function JournalStream() {
                     onSent={() => setUnreadDismissed(unreadSnap.current.visit)}
                     members={spaceMembers}
                     vaultAlias={vault?.my_alias}
+                    typingVaultId={isSharedOpen ? openReadableVaultId : null}
                   />
                 </div>
               </div>
             )}
             </OneOnOneProvider>
+            </SpacePresenceProvider>
             </SpaceMembersProvider>
           </StreamChatProvider>
         )}

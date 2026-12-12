@@ -730,6 +730,7 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
           </button>
         </form>
       )}
+      {admin && <SpaceIconField vault={vault} />}
       {room && <RoomFields vault={vault} />}
       <div className="vault-gap">
         <DefaultLayoutField vault={vault} />
@@ -741,6 +742,65 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
         <SharePlacesField vault={vault} />
       </div>
     </Section>
+  );
+}
+
+const SPACE_ICON_PICKS = ['🏡', '💼', '✈️', '📚', '🎉', '💡', '🍳', '🏃', '🎵', '🌱'] as const;
+
+function SpaceIconField({ vault }: { vault: Vault }) {
+  const save = useVaultSaver();
+  const current = vault.chat?.icon ?? '';
+  const [custom, setCustom] = useState(current);
+  useEffect(() => {
+    setCustom(vault.chat?.icon ?? '');
+  }, [vault.id, vault.chat?.icon]);
+  const pick = (icon: string | null) => {
+    const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), icon });
+    if (nextChat === undefined) return;
+    setCustom(icon ?? '');
+    void save(vault.id, { chat: nextChat }, icon ? 'Space icon updated' : 'Space icon cleared');
+  };
+  return (
+    <div className="vault-gap space-icon-field">
+      <span className="field__label">Space icon</span>
+      <div className="avatar-picker__emojis" role="group" aria-label="Space icon choices">
+        {SPACE_ICON_PICKS.map((emoji) => (
+          <button
+            key={emoji}
+            type="button"
+            className={`space-icon-chip${current === emoji ? ' is-active' : ''}`}
+            onClick={() => pick(current === emoji ? null : emoji)}
+          >
+            {emoji}
+          </button>
+        ))}
+        <input
+          type="text"
+          className="text-input space-icon-field__input"
+          value={custom}
+          maxLength={12}
+          placeholder="Emoji"
+          aria-label="Custom space icon"
+          onChange={(e) => setCustom(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              const trimmed = custom.trim();
+              if (trimmed !== current) pick(trimmed || null);
+            }
+          }}
+          onBlur={() => {
+            const trimmed = custom.trim();
+            if (trimmed !== current) pick(trimmed || null);
+          }}
+        />
+        {current && (
+          <button type="button" className="btn btn--quiet" onClick={() => pick(null)}>
+            Clear
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -49,6 +49,8 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM attachment_uploads WHERE created_at < ?`).bind(now - 7 * 86_400_000),
     // Ended call signaling rows are ephemeral; history lives as cards in each space.
     db.prepare(`DELETE FROM calls WHERE state = 'ended' AND ended_at < ?`).bind(now - 86_400_000),
+    // Expired ephemeral typing indicators.
+    db.prepare(`DELETE FROM vault_typing WHERE until_at < ?`).bind(now - 3_600_000),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
 }

@@ -53,6 +53,7 @@ import { journalDefaults, useSaveEntries } from './useSaveEntry';
 import { journalPath } from './paths';
 import { tagsFor } from '../domain/tagScope';
 import type { SpaceMemberItem } from './spaceMembers';
+import { sendVaultTyping } from '../sync/http';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -144,6 +145,7 @@ export function JournalBox({
   onSent,
   members = [],
   vaultAlias,
+  typingVaultId,
 }: {
   filter: StreamFilter;
   replyTo?: ReplyTarget | null;
@@ -151,6 +153,7 @@ export function JournalBox({
   onSent?: () => void;
   members?: readonly SpaceMemberItem[];
   vaultAlias?: string | null;
+  typingVaultId?: string | null;
 }) {
   const { index, vaults, accountId, locked, drafts, sharedInto, photos, repo } = useCards();
   const today = useToday();
@@ -218,8 +221,50 @@ export function JournalBox({
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members });
-  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members };
+  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId });
+  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId };
+
+  // Throttled typing indicator in shared spaces: fires at most once per 3.5s while typing, and clears on send/blur/idle.
+  const typingRef = useRef<{ vaultId: string | null; active: boolean; lastSent: number; timer: number | undefined }>({
+    vaultId: null,
+    active: false,
+    lastSent: 0,
+    timer: undefined,
+  });
+  const stopTyping = () => {
+    const st = typingRef.current;
+    if (st.timer !== undefined) {
+      window.clearTimeout(st.timer);
+      st.timer = undefined;
+    }
+    if (st.active && st.vaultId) {
+      const id = st.vaultId;
+      st.active = false;
+      st.vaultId = null;
+      void sendVaultTyping(id, false).catch(() => undefined);
+    }
+  };
+  const noteTyping = (hasText: boolean) => {
+    const target = latest.current.typingVaultId ?? null;
+    if (!target || !hasText) {
+      stopTyping();
+      return;
+    }
+    const st = typingRef.current;
+    if (st.timer !== undefined) window.clearTimeout(st.timer);
+    st.timer = window.setTimeout(() => stopTyping(), 4_500);
+    const now = Date.now();
+    if (!st.active || st.vaultId !== target || now - st.lastSent >= 3_500) {
+      if (st.active && st.vaultId && st.vaultId !== target) {
+        void sendVaultTyping(st.vaultId, false).catch(() => undefined);
+      }
+      st.vaultId = target;
+      st.active = true;
+      st.lastSent = now;
+      void sendVaultTyping(target, true).catch(() => undefined);
+    }
+  };
+  useEffect(() => () => stopTyping(), [typingVaultId]);
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });
@@ -258,6 +303,7 @@ export function JournalBox({
 
   /** What was in the box is saved: it's empty again, and the journal shows its end. */
   const sent = (f: StreamFilter, clearReply?: () => void) => {
+    stopTyping();
     editorRef.current?.commands.setContent(start, { emitUpdate: false });
     setLocation(null);
     clearReply?.();
@@ -596,7 +642,11 @@ export function JournalBox({
       typeahead('emojiMenu', ':', emojiItems, menu.render('Emoji'), { allowSpaces: false }),
     ],
     content: draft ?? start,
-    onUpdate: ({ editor: e }) => keepDraft(e.getJSON() as JSONNode),
+    onUpdate: ({ editor: e }) => {
+      keepDraft(e.getJSON() as JSONNode);
+      noteTyping(e.getText().trim().length > 0);
+    },
+    onBlur: () => stopTyping(),
     // With Add location on, where the device is is found as writing starts, so saving has it at once.
     onFocus: () => warmPlace(latest.current.photoVault),
     editorProps: {

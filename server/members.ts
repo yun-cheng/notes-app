@@ -40,7 +40,7 @@ export async function vaultPeople(db: Database, vaultId: string, viewerUserId?: 
   const [members, invites] = await Promise.all([
     db
       .prepare(
-        `SELECT u.id AS user_id, u.name, u.email, m.alias, m.alias_id,
+        `SELECT u.id AS user_id, u.name, u.email, COALESCE(u.avatar, u.picture) AS picture, m.alias, m.alias_id,
            ${ROLE_SQL('m')} AS role,
            (CASE WHEN m.role = 'owner' THEN v.lock = 'pin' ELSE m.pin_hash IS NOT NULL END) AS locked,
            v.encryption IS NOT NULL AS sealed, m.encryption AS copy, m.key_grant IS NOT NULL AS given
@@ -64,13 +64,14 @@ export async function vaultPeople(db: Database, vaultId: string, viewerUserId?: 
       .all<{ email: string; role: MemberRole }>(),
   ]);
   return {
-    members: members.results.map(({ sealed, copy, given, alias, alias_id, ...m }) => {
+    members: members.results.map(({ sealed, copy, given, alias, alias_id, picture, ...m }) => {
       const anonymous = !!alias;
       const isYou = viewerUserId !== undefined && m.user_id === viewerUserId;
       return {
         user_id: anonymous && alias_id ? alias_id : m.user_id,
         name: anonymous ? alias! : m.name,
         email: anonymous ? '' : m.email,
+        picture: anonymous ? null : (picture ?? null),
         role: m.role,
         locked: !!m.locked,
         ...(anonymous ? { anonymous: true } : {}),

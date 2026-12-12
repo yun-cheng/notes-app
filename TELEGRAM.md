@@ -105,7 +105,7 @@ _Last updated 2026-12-12._
 | 1-on-1 Direct Messages | ⚠️ | Works by creating a 2-member vault, though there is no dedicated "New DM" flow or contact/username directory. |
 | End-to-end encryption (E2EE) | ✅ | Stronger than Telegram: full **multi-device, multi-member E2EE shared vaults** (messages, comments, photos, videos, voice, and files) with PIN unlock, recovery key, and key-verification codes. |
 | Passcode lock & auto-lock | ✅ | Per-vault PIN + biometrics, 5-minute idle auto-lock, lock-on-background, and optional hidden vaults. |
-| Voice & video calls / screen sharing | ➖ | Not supported; likely out of scope for a notes + async chat app. |
+| Voice & video calls / screen sharing | 🟡 | Live WebRTC P2P mesh voice, video, and group calls + screen sharing on Web & Server (since 2026-12-12): incoming call rings via SSE + Web Push, active-call join banner, mute/camera/camera-flip/screen-share/device-picker controls, 4-emoji DTLS-SRTP E2EE verification, floating PiP minimize pill, and structured `CallBubble` call-log cards (shared with imported/linked Telegram calls). Native Apple and Android call UIs not built yet. |
 | Bots & external automation | ⚠️ | MCP server connects Claude and other AI apps to read/write vaults (with per-vault access control); no Telegram-style bot API. |
 
 ---

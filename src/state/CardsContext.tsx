@@ -564,6 +564,9 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       accountId,
       () => repo.getCursor(),
       async (news) => {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('notes:live-wake', { detail: { accountId, changed: !!news.changed } }));
+        }
         // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's newest, there's
         // nothing more to fetch, so it doesn't sync all over again.
         await engine.settled();

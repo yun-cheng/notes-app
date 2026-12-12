@@ -70,10 +70,11 @@ interface EntryExtras {
   forwardedFrom?: string | null;
   editedAt?: number | null;
   service?: boolean | 'pinned';
+  call?: import('../domain/calls').CallInfo | null;
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
-const extras = ({ color, preview, template, location, author, replyTo, pinnedAt, reactions, telegram, forwardedFrom, editedAt, service }: EntryExtras) => ({
+const extras = ({ color, preview, template, location, author, replyTo, pinnedAt, reactions, telegram, forwardedFrom, editedAt, service, call }: EntryExtras) => ({
   ...(color ? { color } : {}),
   ...(preview ? { preview } : {}),
   ...(template ? { template: true } : {}),
@@ -86,6 +87,7 @@ const extras = ({ color, preview, template, location, author, replyTo, pinnedAt,
   ...(forwardedFrom ? { forwardedFrom } : {}),
   ...(editedAt ? { editedAt } : {}),
   ...(service ? { service } : {}),
+  ...(call ? { call } : {}),
 });
 
 export class CardRepository {

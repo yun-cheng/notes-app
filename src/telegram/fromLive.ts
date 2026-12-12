@@ -187,7 +187,12 @@ function exportAction(m: Message, a: MessageAction, actor: string): Raw | null {
     case 'group_call_scheduled':
       return { action: 'group_call_scheduled' };
     case 'call':
-      return { action: 'phone_call', duration_seconds: a.duration, ...(a.reason ? { discard_reason: DISCARD[a.reason._] ?? 'hangup' } : {}) };
+      return {
+        action: 'phone_call',
+        duration_seconds: a.duration,
+        ...(a.isVideo ? { video: true } : {}),
+        ...(a.reason ? { discard_reason: DISCARD[a.reason._] ?? 'hangup' } : {}),
+      };
     case 'topic_created':
       return { action: 'topic_created', title: a.title };
     case 'topic_edited':

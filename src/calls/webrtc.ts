@@ -1,0 +1,713 @@
+import { deriveCallSafetyEmojis, extractSdpFingerprint } from '../domain/calls';
+import type { CallParticipant, CallSignalEvent, CallSignalKind, IceServerEntry } from './protocol';
+
+/**
+ * WebRTC P2P mesh engine (lazily loaded only when a call is active).
+ *
+ * Implements MDN Perfect Negotiation (`polite = myPeerId < remotePeerId`), graceful media fallbacks
+ * (video -> audio -> listen-only), screen sharing via `replaceTrack`, active-speaker RMS detection,
+ * device switching, and 4-emoji DTLS-SRTP E2EE verification codes for 1-on-1 calls.
+ */
+
+export interface CallDeviceList {
+  audioInputs: MediaDeviceInfo[];
+  videoInputs: MediaDeviceInfo[];
+  audioOutputs: MediaDeviceInfo[];
+}
+
+export interface CallMediaSnapshot {
+  localStream: MediaStream | null;
+  remoteStreams: ReadonlyMap<string, MediaStream>;
+  connectionStates: ReadonlyMap<string, RTCPeerConnectionState>;
+  speakingPeers: ReadonlySet<string>;
+  muted: boolean;
+  video: boolean;
+  screen: boolean;
+  hasMic: boolean;
+  hasCamera: boolean;
+  safetyEmojis: string[] | null;
+  devices: CallDeviceList;
+  selectedAudioIn: string;
+  selectedVideoIn: string;
+  selectedAudioOut: string;
+  notice: string | null;
+}
+
+interface PeerSlot {
+  peerId: string;
+  pc: RTCPeerConnection;
+  polite: boolean;
+  makingOffer: boolean;
+  ignoreOffer: boolean;
+  pendingIce: RTCIceCandidateInit[];
+  remoteStream: MediaStream;
+  audioSender: RTCRtpSender | null;
+  videoSender: RTCRtpSender | null;
+}
+
+type SignalSender = (toPeer: string, kind: CallSignalKind, payload: unknown) => Promise<void>;
+
+/** Gentle synthesized ringtone (incoming) or subtle ringback (outgoing) with zero audio file assets. */
+export class CallRingtone {
+  private ctx: AudioContext | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  start(mode: 'incoming' | 'outgoing'): void {
+    this.stop();
+    if (typeof window === 'undefined') return;
+    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      const ctx = new AudioCtx();
+      this.ctx = ctx;
+      const playBurst = () => {
+        if (!this.ctx || this.ctx.state === 'closed') return;
+        if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => undefined);
+        const now = this.ctx.currentTime;
+        const freqs = mode === 'incoming' ? [440, 554.37] : [425, 425];
+        const dur = mode === 'incoming' ? 0.55 : 0.4;
+        const vol = mode === 'incoming' ? 0.06 : 0.025;
+        for (const f of freqs) {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(f, now);
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.exponentialRampToValueAtTime(vol, now + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + dur + 0.02);
+        }
+      };
+      playBurst();
+      this.timer = setInterval(playBurst, mode === 'incoming' ? 2200 : 3200);
+    } catch {
+      // Autoplay blocked or AudioContext unavailable — fail silently.
+    }
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.ctx) {
+      void this.ctx.close().catch(() => undefined);
+      this.ctx = null;
+    }
+  }
+}
+
+export class CallEngine {
+  private peers = new Map<string, PeerSlot>();
+  private cameraTrack: MediaStreamTrack | null = null;
+  private micTrack: MediaStreamTrack | null = null;
+  private screenTrack: MediaStreamTrack | null = null;
+  private localStream: MediaStream | null = null;
+  private audioCtx: AudioContext | null = null;
+  private analysers = new Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode; data: Uint8Array<ArrayBuffer> }>();
+  private speakTimer: ReturnType<typeof setInterval> | null = null;
+  private speakingPeers = new Set<string>();
+  private muted = false;
+  private video = false;
+  private screen = false;
+  private safetyEmojis: string[] | null = null;
+  private safetyKey = '';
+  private devices: CallDeviceList = { audioInputs: [], videoInputs: [], audioOutputs: [] };
+  private selectedAudioIn = '';
+  private selectedVideoIn = '';
+  private selectedAudioOut = '';
+  private notice: string | null = null;
+  private destroyed = false;
+
+  constructor(
+    private myPeerId: string,
+    private iceServers: IceServerEntry[],
+    private sendSignal: SignalSender,
+    private onChange: (snapshot: CallMediaSnapshot) => void,
+  ) {}
+
+  async initMedia(wantVideo: boolean): Promise<{ muted: boolean; video: boolean }> {
+    let stream: MediaStream | null = null;
+    this.notice = null;
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      if (wantVideo) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } });
+        } catch {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            this.notice = 'Camera unavailable — joined with audio only.';
+          } catch {
+            this.notice = 'Microphone and camera unavailable — listening in receive-only mode.';
+          }
+        }
+      } else {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch {
+          this.notice = 'Microphone unavailable — listening in receive-only mode.';
+        }
+      }
+    } else {
+      this.notice = 'Media devices unavailable in this browser — receive-only mode.';
+    }
+
+    if (this.destroyed) {
+      stream?.getTracks().forEach((t) => t.stop());
+      return { muted: true, video: false };
+    }
+
+    this.micTrack = stream?.getAudioTracks()[0] ?? null;
+    this.cameraTrack = stream?.getVideoTracks()[0] ?? null;
+    this.muted = !this.micTrack;
+    this.video = !!this.cameraTrack;
+    this.rebuildLocalStream();
+    await this.refreshDevices();
+    this.startSpeakingMonitor();
+    this.emit();
+    return { muted: this.muted, video: this.video };
+  }
+
+  private rebuildLocalStream(): void {
+    const tracks: MediaStreamTrack[] = [];
+    if (this.micTrack && this.micTrack.readyState === 'live') tracks.push(this.micTrack);
+    const activeVideo = this.screenTrack && this.screenTrack.readyState === 'live' ? this.screenTrack : this.cameraTrack && this.cameraTrack.readyState === 'live' ? this.cameraTrack : null;
+    if (activeVideo) tracks.push(activeVideo);
+    this.localStream = tracks.length ? new MediaStream(tracks) : null;
+    if (this.localStream && this.micTrack) this.attachAnalyser('local', this.localStream);
+    else this.detachAnalyser('local');
+  }
+
+  private async refreshDevices(): Promise<void> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      this.devices = {
+        audioInputs: all.filter((d) => d.kind === 'audioinput'),
+        videoInputs: all.filter((d) => d.kind === 'videoinput'),
+        audioOutputs: all.filter((d) => d.kind === 'audiooutput'),
+      };
+      if (!this.selectedAudioIn && this.micTrack) {
+        this.selectedAudioIn = this.micTrack.getSettings().deviceId ?? '';
+      }
+      if (!this.selectedVideoIn && this.cameraTrack) {
+        this.selectedVideoIn = this.cameraTrack.getSettings().deviceId ?? '';
+      }
+    } catch {
+      // Ignore permission/enumeration errors.
+    }
+  }
+
+  /** Synchronizes the WebRTC peer mesh with the server's joined participants list. */
+  syncParticipants(participants: CallParticipant[]): void {
+    if (this.destroyed) return;
+    const remoteJoined = new Set(
+      participants.filter((p) => p.state === 'joined' && p.peerId !== this.myPeerId).map((p) => p.peerId),
+    );
+    for (const remotePeerId of remoteJoined) {
+      if (!this.peers.has(remotePeerId)) {
+        this.createPeer(remotePeerId);
+      }
+    }
+    for (const peerId of [...this.peers.keys()]) {
+      if (!remoteJoined.has(peerId)) {
+        this.removePeer(peerId);
+      }
+    }
+    void this.updateSafetyEmojis();
+    this.emit();
+  }
+
+  private createPeer(remotePeerId: string): PeerSlot {
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+    const remoteStream = new MediaStream();
+    const slot: PeerSlot = {
+      peerId: remotePeerId,
+      pc,
+      polite: this.myPeerId < remotePeerId,
+      makingOffer: false,
+      ignoreOffer: false,
+      pendingIce: [],
+      remoteStream,
+      audioSender: null,
+      videoSender: null,
+    };
+
+    // Attach local tracks (or recvonly transceivers so receive-only peers still negotiate cleanly).
+    if (this.micTrack) {
+      slot.audioSender = pc.addTrack(this.micTrack, this.localStream ?? new MediaStream([this.micTrack]));
+    } else {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+    }
+    const activeVideo = this.screenTrack ?? this.cameraTrack;
+    if (activeVideo) {
+      slot.videoSender = pc.addTrack(activeVideo, this.localStream ?? new MediaStream([activeVideo]));
+    } else {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+    }
+
+    pc.ontrack = (ev) => {
+      if (this.destroyed) return;
+      const incoming = ev.streams[0];
+      if (incoming) {
+        for (const t of incoming.getTracks()) {
+          if (!slot.remoteStream.getTracks().some((x) => x.id === t.id)) slot.remoteStream.addTrack(t);
+        }
+      } else if (!slot.remoteStream.getTracks().some((x) => x.id === ev.track.id)) {
+        slot.remoteStream.addTrack(ev.track);
+      }
+      if (ev.track.kind === 'audio') this.attachAnalyser(remotePeerId, slot.remoteStream);
+      ev.track.onended = () => {
+        slot.remoteStream.removeTrack(ev.track);
+        this.emit();
+      };
+      this.emit();
+    };
+
+    pc.onicecandidate = (ev) => {
+      if (this.destroyed || !ev.candidate) return;
+      void this.sendSignal(remotePeerId, 'ice', ev.candidate.toJSON()).catch(() => undefined);
+    };
+
+    pc.onnegotiationneeded = async () => {
+      if (this.destroyed) return;
+      // Only the impolite peer initiates the very first offer so both peers don't collide on startup;
+      // subsequent renegotiations (camera on, screen share) can be triggered by either side safely.
+      if (slot.polite && !pc.currentLocalDescription && !pc.currentRemoteDescription) return;
+      try {
+        slot.makingOffer = true;
+        await pc.setLocalDescription();
+        if (pc.localDescription) {
+          await this.sendSignal(remotePeerId, 'offer', pc.localDescription.toJSON());
+        }
+      } catch (err) {
+        console.error('Negotiation failed', err);
+      } finally {
+        slot.makingOffer = false;
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (this.destroyed) return;
+      if (pc.connectionState === 'failed' && !slot.polite) {
+        try {
+          pc.restartIce();
+        } catch {
+          // Ignore if already closed.
+        }
+      }
+      void this.updateSafetyEmojis();
+      this.emit();
+    };
+
+    pc.onsignalingstatechange = () => {
+      if (!this.destroyed) void this.updateSafetyEmojis();
+    };
+
+    this.peers.set(remotePeerId, slot);
+    return slot;
+  }
+
+  private removePeer(remotePeerId: string): void {
+    const slot = this.peers.get(remotePeerId);
+    if (!slot) return;
+    this.peers.delete(remotePeerId);
+    this.detachAnalyser(remotePeerId);
+    this.speakingPeers.delete(remotePeerId);
+    try {
+      slot.pc.onicecandidate = null;
+      slot.pc.ontrack = null;
+      slot.pc.onnegotiationneeded = null;
+      slot.pc.onconnectionstatechange = null;
+      slot.pc.close();
+    } catch {
+      // Ignore close errors.
+    }
+  }
+
+  async handleSignal(sig: CallSignalEvent): Promise<void> {
+    if (this.destroyed || sig.fromPeer === this.myPeerId) return;
+    if (sig.kind === 'bye') {
+      this.removePeer(sig.fromPeer);
+      void this.updateSafetyEmojis();
+      this.emit();
+      return;
+    }
+
+    let slot = this.peers.get(sig.fromPeer);
+    if (!slot) slot = this.createPeer(sig.fromPeer);
+    const { pc } = slot;
+
+    try {
+      if (sig.kind === 'offer' || sig.kind === 'answer') {
+        const desc = sig.payload as RTCSessionDescriptionInit;
+        const readyForOffer = !slot.makingOffer && (pc.signalingState === 'stable' || slot.ignoreOffer);
+        const offerCollision = desc.type === 'offer' && !readyForOffer;
+        slot.ignoreOffer = !slot.polite && offerCollision;
+        if (slot.ignoreOffer) return;
+
+        await pc.setRemoteDescription(desc);
+        if (desc.type === 'offer') {
+          await pc.setLocalDescription();
+          if (pc.localDescription) {
+            await this.sendSignal(sig.fromPeer, 'answer', pc.localDescription.toJSON());
+          }
+        }
+        // Flush any ICE candidates that arrived before remoteDescription was applied.
+        for (const cand of slot.pendingIce.splice(0)) {
+          await pc.addIceCandidate(cand).catch(() => undefined);
+        }
+        void this.updateSafetyEmojis();
+        this.emit();
+      } else if (sig.kind === 'ice') {
+        const cand = sig.payload as RTCIceCandidateInit;
+        if (!pc.remoteDescription) {
+          slot.pendingIce.push(cand);
+        } else {
+          await pc.addIceCandidate(cand).catch(() => undefined);
+        }
+      }
+    } catch (err) {
+      if (!slot.ignoreOffer) console.error('Signal handling error', err);
+    }
+  }
+
+  private async updateSafetyEmojis(): Promise<void> {
+    if (this.peers.size !== 1) {
+      if (this.safetyEmojis) {
+        this.safetyEmojis = null;
+        this.safetyKey = '';
+        this.emit();
+      }
+      return;
+    }
+    const [slot] = this.peers.values();
+    const localFp = extractSdpFingerprint(slot.pc.localDescription?.sdp);
+    const remoteFp = extractSdpFingerprint(slot.pc.remoteDescription?.sdp);
+    if (!localFp || !remoteFp) return;
+    const key = `${localFp}|${remoteFp}`;
+    if (key === this.safetyKey) return;
+    this.safetyKey = key;
+    const emojis = await deriveCallSafetyEmojis(localFp, remoteFp);
+    if (!this.destroyed && key === this.safetyKey) {
+      this.safetyEmojis = emojis;
+      this.emit();
+    }
+  }
+
+  async setMuted(next: boolean): Promise<boolean> {
+    if (!this.micTrack && !next && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: this.selectedAudioIn ? { deviceId: { exact: this.selectedAudioIn } } : true, video: false });
+        this.micTrack = s.getAudioTracks()[0] ?? null;
+        if (this.micTrack) {
+          this.rebuildLocalStream();
+          await this.replaceAudioTrack(this.micTrack);
+        }
+      } catch {
+        this.notice = 'Could not access microphone.';
+        this.emit();
+        return true;
+      }
+    }
+    if (this.micTrack) {
+      this.micTrack.enabled = !next;
+      this.muted = next;
+    } else {
+      this.muted = true;
+    }
+    this.emit();
+    return this.muted;
+  }
+
+  async setVideo(next: boolean): Promise<boolean> {
+    if (next) {
+      if (this.cameraTrack && this.cameraTrack.readyState === 'live') {
+        this.cameraTrack.enabled = true;
+        this.video = true;
+        if (!this.screenTrack) await this.replaceVideoTrack(this.cameraTrack);
+      } else if (navigator.mediaDevices?.getUserMedia) {
+        try {
+          const s = await navigator.mediaDevices.getUserMedia({
+            video: this.selectedVideoIn
+              ? { deviceId: { exact: this.selectedVideoIn }, width: { ideal: 1280 }, height: { ideal: 720 } }
+              : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          });
+          this.cameraTrack = s.getVideoTracks()[0] ?? null;
+          this.video = !!this.cameraTrack;
+          this.rebuildLocalStream();
+          if (this.cameraTrack && !this.screenTrack) await this.replaceVideoTrack(this.cameraTrack);
+          await this.refreshDevices();
+        } catch {
+          this.notice = 'Could not access camera.';
+          this.video = false;
+        }
+      }
+    } else {
+      if (this.cameraTrack) {
+        this.cameraTrack.stop();
+        this.cameraTrack = null;
+      }
+      this.video = false;
+      this.rebuildLocalStream();
+      if (!this.screenTrack) await this.replaceVideoTrack(null);
+    }
+    this.emit();
+    return this.video;
+  }
+
+  async toggleScreenShare(): Promise<boolean> {
+    if (this.screenTrack) {
+      this.stopScreenShare();
+      return false;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      this.notice = 'Screen sharing is not supported in this browser.';
+      this.emit();
+      return false;
+    }
+    try {
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const track = display.getVideoTracks()[0];
+      if (!track) return false;
+      this.screenTrack = track;
+      this.screen = true;
+      track.onended = () => {
+        if (this.screenTrack === track) this.stopScreenShare();
+      };
+      this.rebuildLocalStream();
+      await this.replaceVideoTrack(track);
+      this.emit();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private stopScreenShare(): void {
+    if (!this.screenTrack) return;
+    const t = this.screenTrack;
+    this.screenTrack = null;
+    this.screen = false;
+    try {
+      t.stop();
+    } catch {
+      // Ignore.
+    }
+    this.rebuildLocalStream();
+    void this.replaceVideoTrack(this.cameraTrack && this.cameraTrack.readyState === 'live' ? this.cameraTrack : null);
+    this.emit();
+  }
+
+  async switchCamera(): Promise<void> {
+    await this.refreshDevices();
+    const cams = this.devices.videoInputs;
+    if (cams.length < 2) return;
+    const idx = cams.findIndex((d) => d.deviceId === this.selectedVideoIn);
+    const next = cams[(idx + 1) % cams.length];
+    if (next) await this.selectDevice('videoinput', next.deviceId);
+  }
+
+  async selectDevice(kind: 'audioinput' | 'videoinput' | 'audiooutput', deviceId: string): Promise<void> {
+    if (kind === 'audiooutput') {
+      this.selectedAudioOut = deviceId;
+      this.emit();
+      return;
+    }
+    if (kind === 'audioinput' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId } }, video: false });
+        const track = s.getAudioTracks()[0];
+        if (!track) return;
+        this.micTrack?.stop();
+        track.enabled = !this.muted;
+        this.micTrack = track;
+        this.selectedAudioIn = deviceId;
+        this.rebuildLocalStream();
+        await this.replaceAudioTrack(track);
+        this.emit();
+      } catch {
+        this.notice = 'Could not switch microphone.';
+        this.emit();
+      }
+      return;
+    }
+    if (kind === 'videoinput' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+        const track = s.getVideoTracks()[0];
+        if (!track) return;
+        this.cameraTrack?.stop();
+        this.cameraTrack = track;
+        this.selectedVideoIn = deviceId;
+        this.video = true;
+        this.rebuildLocalStream();
+        if (!this.screenTrack) await this.replaceVideoTrack(track);
+        this.emit();
+      } catch {
+        this.notice = 'Could not switch camera.';
+        this.emit();
+      }
+    }
+  }
+
+  private async replaceAudioTrack(track: MediaStreamTrack | null): Promise<void> {
+    for (const slot of this.peers.values()) {
+      if (slot.audioSender) {
+        await slot.audioSender.replaceTrack(track).catch(() => undefined);
+      } else if (track) {
+        const transceiver = slot.pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
+        if (transceiver) {
+          transceiver.direction = 'sendrecv';
+          slot.audioSender = transceiver.sender;
+          await transceiver.sender.replaceTrack(track).catch(() => undefined);
+        } else {
+          slot.audioSender = slot.pc.addTrack(track, this.localStream ?? new MediaStream([track]));
+        }
+        await this.renegotiate(slot);
+      }
+    }
+  }
+
+  private async replaceVideoTrack(track: MediaStreamTrack | null): Promise<void> {
+    for (const slot of this.peers.values()) {
+      if (slot.videoSender) {
+        await slot.videoSender.replaceTrack(track).catch(() => undefined);
+      } else if (track) {
+        const transceiver = slot.pc.getTransceivers().find((t) => t.receiver.track.kind === 'video');
+        if (transceiver) {
+          transceiver.direction = 'sendrecv';
+          slot.videoSender = transceiver.sender;
+          await transceiver.sender.replaceTrack(track).catch(() => undefined);
+        } else {
+          slot.videoSender = slot.pc.addTrack(track, this.localStream ?? new MediaStream([track]));
+        }
+        await this.renegotiate(slot);
+      }
+    }
+  }
+
+  private async renegotiate(slot: PeerSlot): Promise<void> {
+    if (this.destroyed || slot.pc.signalingState !== 'stable') return;
+    try {
+      slot.makingOffer = true;
+      await slot.pc.setLocalDescription();
+      if (slot.pc.localDescription) {
+        await this.sendSignal(slot.peerId, 'offer', slot.pc.localDescription.toJSON());
+      }
+    } catch {
+      // Perfect negotiation will recover on next signal if a glare occurs.
+    } finally {
+      slot.makingOffer = false;
+    }
+  }
+
+  private attachAnalyser(key: string, stream: MediaStream): void {
+    this.detachAnalyser(key);
+    if (typeof window === 'undefined' || stream.getAudioTracks().length === 0) return;
+    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      if (!this.audioCtx) this.audioCtx = new AudioCtx();
+      const source = this.audioCtx.createMediaStreamSource(stream);
+      const analyser = this.audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      this.analysers.set(key, { analyser, source, data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)) });
+    } catch {
+      // Ignore AudioContext failures.
+    }
+  }
+
+  private detachAnalyser(key: string): void {
+    const entry = this.analysers.get(key);
+    if (!entry) return;
+    try {
+      entry.source.disconnect();
+    } catch {
+      // Ignore.
+    }
+    this.analysers.delete(key);
+  }
+
+  private startSpeakingMonitor(): void {
+    if (this.speakTimer) return;
+    this.speakTimer = setInterval(() => {
+      if (this.destroyed) return;
+      const next = new Set<string>();
+      for (const [key, { analyser, data }] of this.analysers) {
+        if (key === 'local' && this.muted) continue;
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / data.length);
+        if (rms > 0.035) next.add(key);
+      }
+      if (next.size !== this.speakingPeers.size || [...next].some((k) => !this.speakingPeers.has(k))) {
+        this.speakingPeers = next;
+        this.emit();
+      }
+    }, 180);
+  }
+
+  snapshot(): CallMediaSnapshot {
+    const remoteStreams = new Map<string, MediaStream>();
+    const connectionStates = new Map<string, RTCPeerConnectionState>();
+    for (const [peerId, slot] of this.peers) {
+      remoteStreams.set(peerId, slot.remoteStream);
+      connectionStates.set(peerId, slot.pc.connectionState);
+    }
+    return {
+      localStream: this.localStream,
+      remoteStreams,
+      connectionStates,
+      speakingPeers: new Set(this.speakingPeers),
+      muted: this.muted,
+      video: this.video,
+      screen: this.screen,
+      hasMic: !!this.micTrack,
+      hasCamera: !!this.cameraTrack,
+      safetyEmojis: this.safetyEmojis,
+      devices: this.devices,
+      selectedAudioIn: this.selectedAudioIn,
+      selectedVideoIn: this.selectedVideoIn,
+      selectedAudioOut: this.selectedAudioOut,
+      notice: this.notice,
+    };
+  }
+
+  private emit(): void {
+    if (!this.destroyed) this.onChange(this.snapshot());
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    if (this.speakTimer) {
+      clearInterval(this.speakTimer);
+      this.speakTimer = null;
+    }
+    for (const peerId of [...this.peers.keys()]) this.removePeer(peerId);
+    for (const key of [...this.analysers.keys()]) this.detachAnalyser(key);
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => undefined);
+      this.audioCtx = null;
+    }
+    this.micTrack?.stop();
+    this.cameraTrack?.stop();
+    this.screenTrack?.stop();
+    this.micTrack = null;
+    this.cameraTrack = null;
+    this.screenTrack = null;
+    this.localStream = null;
+  }
+}

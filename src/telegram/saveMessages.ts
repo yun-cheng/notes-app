@@ -171,6 +171,7 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: Te
     ...(m.location ? { location: m.location } : {}),
     ...(m.reactions ? { reactions: m.reactions } : {}),
     ...(m.service ? { service: true } : {}),
+    ...(m.call ? { call: m.call } : {}),
   });
   return later ? 'saved-later' : saved ? 'saved-file' : 'saved';
 }

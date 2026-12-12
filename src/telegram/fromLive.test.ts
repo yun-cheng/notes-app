@@ -127,6 +127,12 @@ describe('exportMessage', () => {
     expect(line({ type: 'users_added', users: [22, 33] })).toBe('Ann Lee added Sam and Kim Ng');
     expect(line({ type: 'title_changed', title: 'Hikers' })).toBe('Ann Lee changed the group name to “Hikers”');
     expect(line({ type: 'call', duration: 0, reason: { _: 'phoneCallDiscardReasonMissed' } })).toBe('📞 Missed call from Ann Lee');
+    expect(read(exportMessage(message({ isService: true, action: { type: 'call', duration: 95, isVideo: true, reason: { _: 'phoneCallDiscardReasonHangup' } } })).raw)).toMatchObject({
+      call: { kind: 'video', outcome: 'answered', duration: 95 },
+    });
+    expect(read(exportMessage(message({ isService: true, action: { type: 'group_call_ended', duration: 420 } })).raw)).toMatchObject({
+      call: { kind: 'video', group: true, outcome: 'answered', duration: 420 },
+    });
     expect(read(exportMessage(message({ isService: true, action: { type: 'message_pinned' }, replyToMessage: { id: 3, origin: 'same_chat' } })).raw)).toMatchObject({ service: true, pins: 3 });
     expect(line({ type: 'no_such_thing' })).toBeUndefined();
   });

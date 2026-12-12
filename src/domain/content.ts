@@ -1,3 +1,4 @@
+import { callPresentation } from './calls';
 import { normalizePhotoEdit, type PhotoEdit } from './photoEdit';
 import { mediaKindOf } from './mediaEntry';
 import { EMPTY_DOC, type Card, type JSONNode } from './types';
@@ -39,6 +40,8 @@ export function plainText(content: JSONNode, titleOf?: (id: string, label: strin
 export function displayTitle(card: Card): string {
   // A pin's line has no words of its own: it says who pinned what (`spaceEvents.ts`).
   if (card.type === 'note' && card.service === 'pinned') return pinLine(card.author?.name || 'Someone', card.replyTo?.preview);
+  // A structured call record names itself (for sidebar previews, replies, and notifications).
+  if (card.type === 'note' && card.call) return callPresentation(card.call, false, card.author?.name).title;
   const title = card.title.trim() || firstLine(card.content);
   if (title) return title;
   if (card.type === 'note' && Array.isArray(card.stack)) return 'Stack';
@@ -755,7 +758,7 @@ export function locationMapUrl(loc: { lat: number; lng: number; label?: string }
 /** A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something. */
 export function isBlank(card: Card): boolean {
   if (card.type === 'tag') return false;
-  // A stack is something, even before it's named, and so is a line about the chat, which has no words of its own.
-  if (card.type === 'note' && (Array.isArray(card.stack) || card.service)) return false;
+  // A stack is something, even before it's named, and so is a line about the chat or a call record.
+  if (card.type === 'note' && (Array.isArray(card.stack) || card.service || card.call)) return false;
   return !card.location && card.title.trim() === '' && card.tags.length === 0 && isEmptyDoc(card.content);
 }

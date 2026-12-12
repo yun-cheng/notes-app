@@ -6,6 +6,7 @@ import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/date
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
+import { useCalls } from '../../state/CallContext';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
@@ -352,7 +353,12 @@ function JournalStream() {
           Diary for this day
         </Link>
       )}
-      {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && <VaultNotifyButton vault={vault} />}
+      {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
+        <>
+          <SpaceCallButtons vaultId={vault.id} />
+          <VaultNotifyButton vault={vault} />
+        </>
+      )}
       {/* A space's own: its Archive, Trash, History and settings. */}
       {!selecting && <SpaceMenuFor filter={filter} />}
     </>
@@ -409,6 +415,7 @@ function JournalStream() {
             {vault && !vaultLocked && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && (
               <div className="vault-topic">{vault.chat.description}</div>
             )}
+            {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && <SpaceCallBanner vaultId={vault.id} />}
             <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!oneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
           </>
         }
@@ -725,6 +732,93 @@ export function Stream({
 
 /** How close in time entries are written to be grouped, as a chat app groups a run of messages. */
 const GROUP_WITHIN = 5 * 60_000;
+
+/** Voice and video call buttons in a shared space's header. */
+function SpaceCallButtons({ vaultId }: { vaultId: string }) {
+  const { startCall, joinCall, activeCallForVault, currentCall, setMinimized, busy } = useCalls();
+  const active = activeCallForVault(vaultId);
+  const inThisCall = !!active && currentCall?.id === active.id;
+  const inOtherCall = !!currentCall && !inThisCall;
+
+  const trigger = (kind: 'voice' | 'video') => {
+    if (inThisCall) {
+      setMinimized(false);
+      return;
+    }
+    if (active) {
+      void joinCall(active.id, kind === 'video');
+      return;
+    }
+    void startCall(vaultId, kind);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`icon-btn${inThisCall ? ' is-on' : ''}`}
+        disabled={busy || inOtherCall}
+        aria-label={inThisCall ? 'Return to call' : active ? 'Join voice call' : 'Start voice call'}
+        title={inThisCall ? 'Return to call' : active ? 'Join voice call' : 'Voice call'}
+        onClick={() => trigger('voice')}
+      >
+        <Icon name="phone" size={18} />
+      </button>
+      <button
+        type="button"
+        className={`icon-btn${inThisCall ? ' is-on' : ''}`}
+        disabled={busy || inOtherCall}
+        aria-label={inThisCall ? 'Return to call' : active ? 'Join video call' : 'Start video call'}
+        title={inThisCall ? 'Return to call' : active ? 'Join video call' : 'Video call'}
+        onClick={() => trigger('video')}
+      >
+        <Icon name="video" size={18} />
+      </button>
+    </>
+  );
+}
+
+/** Slim live banner shown at the top of a space while a call is in progress. */
+function SpaceCallBanner({ vaultId }: { vaultId: string }) {
+  const { activeCallForVault, currentCall, joinCall, setMinimized, busy } = useCalls();
+  const active = activeCallForVault(vaultId);
+  if (!active) return null;
+  const inThisCall = currentCall?.id === active.id;
+  if (inThisCall) {
+    return (
+      <div className="call-banner" role="status">
+        <span className="call-banner__dot" aria-hidden="true" />
+        <span className="call-banner__text">You’re in this {active.kind} call</span>
+        <button type="button" className="btn btn--primary call-banner__btn" onClick={() => setMinimized(false)}>
+          Return
+        </button>
+      </div>
+    );
+  }
+  const joinedCount = active.participants.filter((p) => p.state === 'joined').length;
+  const label = active.mode === 'group' ? `Group ${active.kind} call` : active.kind === 'video' ? 'Video call' : 'Voice call';
+  return (
+    <div className="call-banner" role="status">
+      <span className="call-banner__dot" aria-hidden="true" />
+      <span className="call-banner__text">
+        <strong>{label}</strong>
+        {active.state === 'ringing'
+          ? ` · ${active.creatorName} is calling`
+          : ` in progress · ${joinedCount} ${joinedCount === 1 ? 'person' : 'people'}`}
+      </span>
+      <div className="call-banner__actions">
+        <button
+          type="button"
+          className="btn btn--primary call-banner__btn"
+          disabled={busy || !!currentCall}
+          onClick={() => void joinCall(active.id, active.kind === 'video')}
+        >
+          Join
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /** `/notes/:id` from before the journal, and old bookmarks to it. */
 export function OldNoteRedirect() {

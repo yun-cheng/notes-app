@@ -1,5 +1,7 @@
 import type { AnyEncryption } from '../crypto/vaultKeys';
+import type { CallInfo } from './calls';
 import type { VaultChatSettings, VaultRole } from './chatSettings';
+export type { CallInfo, CallKind, CallOutcome } from './calls';
 import type { VaultNotify } from './notifications';
 import type { VaultPin } from './pin';
 
@@ -164,6 +166,8 @@ export interface NoteCard extends CardCommon {
    * a single collage bubble while each stays its own independent entry.
    */
   batch?: string | null;
+  /** Structured voice/video/group call record (since 2026-12-12, `calls.ts`), rendered as a CallBubble. */
+  call?: CallInfo | null;
 }
 /** How a todo comes back: every N days, weeks, months or years, or every weekday (Monday to Friday, `every` 1). */
 export type RepeatUnit = 'day' | 'week' | 'month' | 'year' | 'weekday';

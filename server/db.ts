@@ -30,6 +30,11 @@ export interface Bindings {
   OWNER_EMAILS?: string;
   /** Workers AI, for translating where the browser can't (server/translate.ts) and transcribing voice (server/transcribe.ts). A binding, not a secret. */
   AI?: AiBinding;
+  /** Optional Cloudflare Calls TURN key ID and API token for relaying calls across strict NATs. */
+  TURN_KEY_ID?: string;
+  TURN_API_TOKEN?: string;
+  /** Optional JSON array of RTCIceServer entries for custom STUN/TURN deployments. */
+  ICE_SERVERS_JSON?: string;
 }
 
 /** Hono's environment for every route: D1 and settings, plus the signed-in user once known. */

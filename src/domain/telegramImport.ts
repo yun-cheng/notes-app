@@ -1,4 +1,5 @@
 import { STICKER_ANIMATION_MIME, type MediaLook } from './content';
+import type { CallInfo } from './calls';
 import type { CardAuthor, CardLocation, JSONNode } from './types';
 
 /**
@@ -75,6 +76,8 @@ export interface TelegramMessage {
   reactions?: Record<string, string[]>;
   /** A line about the chat rather than a message in it ("Ann added Sam"), shown as Telegram shows those. */
   service?: true;
+  /** Structured call metadata for voice/video/group calls so they render as real call cards. */
+  call?: CallInfo;
   /** The message a "pinned a message" line pinned. */
   pins?: number;
   /** Photos and videos sent together as an album, by the first one's ID. */
@@ -440,6 +443,37 @@ function serviceLine(m: Raw, actor: string): string | null {
   }
 }
 
+/** Structured call metadata for Telegram phone calls and group video chats. */
+function callOfService(m: Raw): CallInfo | undefined {
+  if (m.action === 'phone_call') {
+    const seconds = num(m.duration_seconds) ?? 0;
+    const video = m.video === true || m.is_video === true;
+    const outcome =
+      m.discard_reason === 'missed'
+        ? 'missed'
+        : m.discard_reason === 'busy'
+          ? 'declined'
+          : seconds > 0
+            ? 'answered'
+            : 'cancelled';
+    return {
+      kind: video ? 'video' : 'voice',
+      outcome,
+      ...(seconds > 0 ? { duration: Math.round(seconds) } : {}),
+    };
+  }
+  if (m.action === 'group_call') {
+    const seconds = num(m.duration) ?? num(m.duration_seconds) ?? 0;
+    return {
+      kind: 'video',
+      group: true,
+      outcome: seconds > 0 ? 'answered' : 'started',
+      ...(seconds > 0 ? { duration: Math.round(seconds) } : {}),
+    };
+  }
+  return undefined;
+}
+
 /**
  * The chat's messages as entries, oldest first: each with its time, who wrote it (`me` is the export's sender that's
  * the one importing, written as `account`), its words, and its photo or file; replies, forwards, edits, reactions and
@@ -467,8 +501,9 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
       const author = who(actorId, str(m.actor));
       const line = serviceLine(m, actorId && actorId === me ? 'You' : author.name);
       if (!line) continue;
+      const call = callOfService(m);
       const pins = m.action === 'pin_message' ? num(m.message_id) : undefined;
-      out.push({ id, at, author, content: lines(line), service: true, ...(pins !== undefined ? { pins } : {}) });
+      out.push({ id, at, author, content: lines(line), ...(call ? { call } : { service: true as const }), ...(pins !== undefined ? { pins } : {}) });
       continue;
     }
     if (m.type !== 'message') continue;

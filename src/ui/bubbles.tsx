@@ -17,6 +17,7 @@ import { ReactionsRow } from './Reactions';
 import { TagChips } from './components';
 import { useJournalFilter } from './FilterPanel';
 import { Icon, type IconName } from './Icon';
+import { CallBubble } from './CallBubble';
 import { AnimatedSticker } from './AnimatedSticker';
 import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
@@ -165,6 +166,7 @@ function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: 
  * context, as one tick would otherwise redraw every bubble on screen.
  */
 export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
+  if (card.type === 'note' && card.call) return <CallBubble note={card} at={at} mine={mine} />;
   if (card.service && card.type === 'note') return isEventLine(card.id) ? <EventLine note={card} at={at} /> : <ServiceLine note={card} at={at} />;
   if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
   const coming = card.telegram?.coming ? comingMedia(card) : null;

@@ -26,7 +26,9 @@ import { reportHere } from './reportHere';
 import { note, plainPage } from '../state/trail';
 import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
+import { CallProvider, useCalls } from '../state/CallContext';
 
+const CallOverlay = lazy(() => import('./CallOverlay'));
 const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
 const EntrySheet = lazy(() => import('./EntrySheet').then((m) => ({ default: m.EntrySheet })));
 const PairPage = lazy(() => import('../auth/PairPage').then((m) => ({ default: m.PairPage })));
@@ -272,58 +274,71 @@ export function App() {
   );
 }
 
+function CallOverlayHost() {
+  const { currentCall, incomingCall, error } = useCalls();
+  if (!currentCall && !incomingCall && !error) return null;
+  return (
+    <Suspense fallback={null}>
+      <CallOverlay />
+    </Suspense>
+  );
+}
+
 function SignedInApp() {
   const location = useLocation();
   // A sheet opened from a page keeps that page underneath it.
   const background = (location.state as SheetState | null)?.background;
   return (
     <AuthGate>
-      <Routes location={background ?? location}>
-        <Route path="oauth/authorize" element={<ConnectPage />} />
-        <Route path="pair" element={<PairPage />} />
-        <Route element={<Layout />}>
-          <Route index element={<Navigate to="/journal" replace />} />
-          <Route path="today" element={<Navigate to={journalPath({ status: 'today' })} replace />} />
-          <Route path="upcoming" element={<Navigate to={journalPath({ status: 'upcoming' })} replace />} />
-          <Route path="calendar" element={<CalendarPage />} />
-          <Route path="timeline" element={<TimelinePage />} />
-          <Route path="photos" element={<PhotosPage />} />
-          <Route path="map" element={<MapPage />} />
-          <Route path="links" element={<LinksPage />} />
-          <Route path="files" element={<FilesPage />} />
-          {/* Templates were a page of their own until they became a journal filter. */}
-          <Route path="templates" element={<Navigate to={journalPath({ template: true })} replace />} />
-          <Route path="journal" element={<JournalPage />}>
-            <Route path=":id" element={<EntrySheet />} />
+      <CallProvider>
+        <Routes location={background ?? location}>
+          <Route path="oauth/authorize" element={<ConnectPage />} />
+          <Route path="pair" element={<PairPage />} />
+          <Route element={<Layout />}>
+            <Route index element={<Navigate to="/journal" replace />} />
+            <Route path="today" element={<Navigate to={journalPath({ status: 'today' })} replace />} />
+            <Route path="upcoming" element={<Navigate to={journalPath({ status: 'upcoming' })} replace />} />
+            <Route path="calendar" element={<CalendarPage />} />
+            <Route path="timeline" element={<TimelinePage />} />
+            <Route path="photos" element={<PhotosPage />} />
+            <Route path="map" element={<MapPage />} />
+            <Route path="links" element={<LinksPage />} />
+            <Route path="files" element={<FilesPage />} />
+            {/* Templates were a page of their own until they became a journal filter. */}
+            <Route path="templates" element={<Navigate to={journalPath({ template: true })} replace />} />
+            <Route path="journal" element={<JournalPage />}>
+              <Route path=":id" element={<EntrySheet />} />
+            </Route>
+            <Route path="archive" element={<JournalPage />} />
+            <Route path="trash" element={<TrashPage />} />
+            <Route path="history" element={<ChangesPage />} />
+            <Route path="notes/:id?" element={<OldNoteRedirect />} />
+            <Route path="tags" element={<TagsPage />} />
+            <Route path="vaults" element={<VaultsPage />} />
+            <Route path="vault/:id" element={<VaultPage />} />
+            <Route path="vaults/new" element={<NewSpacePage />} />
+            <Route path="vaults/hidden" element={<HiddenSpacePage />} />
+            <Route path="vaults/spaces" element={<SpacesListPage />} />
+            <Route path="folders" element={<FoldersPage />} />
+            <Route path="folders/:id" element={<FolderPage />} />
+            <Route path="search" element={<SearchPage />} />
+            <Route path="settings" element={<SettingsPage />} />
+            <Route path="settings/:group" element={<SettingsGroupPage />} />
+            <Route path="feedback" element={<FeedbackPage />} />
+            <Route path="feedback/:id" element={<ReportPage />} />
+            <Route path="card/:id" element={<CardPage />} />
+            <Route path="card/:id/history" element={<HistoryPage />} />
+            <Route path="day/:date" element={<DayPage />} />
+            <Route path="*" element={<Navigate to="/journal" replace />} />
           </Route>
-          <Route path="archive" element={<JournalPage />} />
-          <Route path="trash" element={<TrashPage />} />
-          <Route path="history" element={<ChangesPage />} />
-          <Route path="notes/:id?" element={<OldNoteRedirect />} />
-          <Route path="tags" element={<TagsPage />} />
-          <Route path="vaults" element={<VaultsPage />} />
-          <Route path="vault/:id" element={<VaultPage />} />
-          <Route path="vaults/new" element={<NewSpacePage />} />
-          <Route path="vaults/hidden" element={<HiddenSpacePage />} />
-          <Route path="vaults/spaces" element={<SpacesListPage />} />
-          <Route path="folders" element={<FoldersPage />} />
-          <Route path="folders/:id" element={<FolderPage />} />
-          <Route path="search" element={<SearchPage />} />
-          <Route path="settings" element={<SettingsPage />} />
-          <Route path="settings/:group" element={<SettingsGroupPage />} />
-          <Route path="feedback" element={<FeedbackPage />} />
-          <Route path="feedback/:id" element={<ReportPage />} />
-          <Route path="card/:id" element={<CardPage />} />
-          <Route path="card/:id/history" element={<HistoryPage />} />
-          <Route path="day/:date" element={<DayPage />} />
-          <Route path="*" element={<Navigate to="/journal" replace />} />
-        </Route>
-      </Routes>
-      {background && (
-        <Routes>
-          <Route path="journal/:id" element={<EntrySheet />} />
         </Routes>
-      )}
+        {background && (
+          <Routes>
+            <Route path="journal/:id" element={<EntrySheet />} />
+          </Routes>
+        )}
+        <CallOverlayHost />
+      </CallProvider>
     </AuthGate>
   );
 }

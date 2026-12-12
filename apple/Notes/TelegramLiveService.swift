@@ -2341,6 +2341,48 @@ final class TelegramLiveService {
             }
         }
     }
+
+    // MARK: - Telegram Sticker Packs
+
+    func fetchStickerPacks() async -> [TelegramMtProtoClient.TelegramStickerSetSummary] {
+        guard isConnected else { return [] }
+        do {
+            let c = try await ensureClient()
+            return try await c.getAllStickers()
+        } catch {
+            return []
+        }
+    }
+
+    func fetchFavedStickers() async -> [TelegramMtProtoClient.TelegramStickerDoc] {
+        guard isConnected else { return [] }
+        do {
+            let c = try await ensureClient()
+            return try await c.getFavedStickers()
+        } catch {
+            return []
+        }
+    }
+
+    func fetchStickerSet(setId: Int64, accessHash: Int64) async -> [TelegramMtProtoClient.TelegramStickerDoc] {
+        guard isConnected else { return [] }
+        do {
+            let c = try await ensureClient()
+            return try await c.getStickerSet(setId: setId, accessHash: accessHash)
+        } catch {
+            return []
+        }
+    }
+
+    func downloadStickerBytes(dcId: Int, location: TlObject, maxBytes: Int = 6 * 1024 * 1024) async -> Data? {
+        guard isConnected else { return nil }
+        do {
+            let c = try await ensureClient()
+            return try await c.downloadFile(dcId: dcId, location: location, maxBytes: maxBytes)
+        } catch {
+            return nil
+        }
+    }
 }
 
 private extension Dictionary where Value: Collection {

@@ -31,6 +31,12 @@ struct JournalBox: View {
     @State private var locating = false
     /// A recent paste in the writing box whose formatting/Markdown can be switched before saving.
     @State private var pastedBox: BoxPaste?
+    /// Floating Emoji | Stickers composer tray visibility.
+    @State private var showEmojiTray = false
+    /// Photo-to-Sticker Maker sheet presentation.
+    @State private var showStickerMaker = false
+    /// Organize-sticker sheet target from the tray.
+    @State private var organizingSticker: Stickers.FavoriteSticker?
     @Environment(\.fontResolutionContext) private var fontContext
     @FocusState private var focused: Bool
 
@@ -108,9 +114,50 @@ struct JournalBox: View {
             }
             if let query = slashQuery {
                 SlashMenu(query: query) { pickSlash($0) }
+            } else if let sc = Stickers.emojiShortcodeQuery(in: text), !emojiShortcodeItems(sc.query).isEmpty {
+                TypeaheadMenu(title: "Emoji", items: emojiShortcodeItems(sc.query)) { pickEmojiShortcode($0, tokenLength: sc.tokenLength) }
             } else if let (mark, query) = typedWord, !typeahead(mark, query).isEmpty {
                 let menuTitle = mark == "#" ? "Tags" : (filter.vaultId.flatMap { model.spaceMembersByVault[$0] }?.isEmpty == false ? "People & due dates" : "Due date")
                 TypeaheadMenu(title: menuTitle, items: typeahead(mark, query)) { pickTypeahead($0) }
+            }
+            if showEmojiTray {
+                EmojiStickersTray(
+                    vaultId: filter.vaultId,
+                    onPickEmoji: { ch in
+                        insertEmojiAtCursor(ch)
+                    },
+                    onPickSavedSticker: { sticker in
+                        let target = window.replyingTo
+                        let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
+                        showEmojiTray = false
+                        Task {
+                            if await model.sendSticker(sticker, toVault: filter.vaultId, replyTo: reply) {
+                                if window.replyingTo == target { window.replyingTo = nil }
+                                onSent()
+                            }
+                        }
+                    },
+                    onPickTelegramSticker: { doc in
+                        let target = window.replyingTo
+                        let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
+                        showEmojiTray = false
+                        Task {
+                            if await model.sendTelegramSticker(doc, toVault: filter.vaultId, replyTo: reply) {
+                                if window.replyingTo == target { window.replyingTo = nil }
+                                onSent()
+                            }
+                        }
+                    },
+                    onOpenMaker: {
+                        showEmojiTray = false
+                        showStickerMaker = true
+                    },
+                    onOrganize: { sticker in
+                        organizingSticker = sticker
+                    },
+                    onClose: { showEmojiTray = false }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if let alias = filter.vaultId.flatMap({ model.vault($0)?.my_alias }), !alias.isEmpty {
                 HStack(spacing: 5) {
@@ -239,6 +286,18 @@ struct JournalBox: View {
                 )
                 .padding(.vertical, 2)
                 #endif
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { showEmojiTray.toggle() }
+                } label: {
+                    Image(systemName: showEmojiTray ? "face.smiling.inverse" : "face.smiling")
+                        .font(.body)
+                        .frame(width: 30, height: 32)
+                        .foregroundStyle(showEmojiTray ? Theme.accent : Theme.muted)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Emoji & stickers")
+                .accessibilityLabel("Emoji and stickers")
                 VoiceRecordButton(vaultId: targetVault, recording: recording, start: recordNow) { node in attached.append(node) }
                 if !empty {
                     Button(action: send) {
@@ -351,6 +410,20 @@ struct JournalBox: View {
         .sheet(isPresented: $placing) {
             PlacePicker(initial: location?.place) { location = $0.map { CardLocation(lat: $0.lat, lng: $0.lng) } }
         }
+        .sheet(isPresented: $showStickerMaker) {
+            let target = window.replyingTo
+            StickerMakerSheet(
+                targetVaultId: targetVault,
+                replyTo: target.map { CardReply.of($0.card, quote: $0.quote) },
+                onSent: {
+                    if window.replyingTo == target { window.replyingTo = nil }
+                    onSent()
+                }
+            )
+        }
+        .sheet(item: $organizingSticker) { sticker in
+            OrganizeStickerSheet(sticker: sticker)
+        }
         .photosPicker(isPresented: $pickingPhotos, selection: $picking, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
@@ -460,6 +533,30 @@ struct JournalBox: View {
         guard let (mark, query) = typedWord else { return }
         text = String(text.dropLast(mark.count + query.count)) + item.insert
         focused = true
+    }
+
+    private func emojiShortcodeItems(_ query: String) -> [TypeaheadMenu.Item] {
+        let q = query.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+        return EmojiData.search(q).prefix(8).map { ch in
+            TypeaheadMenu.Item(id: "emoji:\(ch)", label: ch, hint: ":\(query):", icon: "face.smiling", insert: ch)
+        }
+    }
+
+    private func pickEmojiShortcode(_ item: TypeaheadMenu.Item, tokenLength: Int) {
+        guard text.count >= tokenLength else { return }
+        text = String(text.dropLast(tokenLength)) + item.insert + " "
+        model.stickers.recordEmoji(item.insert)
+        focused = true
+    }
+
+    private func insertEmojiAtCursor(_ ch: String) {
+        #if os(macOS)
+        if let editor {
+            editor.insertText(ch, replacementRange: editor.selectedRange())
+            return
+        }
+        #endif
+        text += ch
     }
 
     /// Takes the /word off the last line, then starts that line as the item picked, or opens what it adds.

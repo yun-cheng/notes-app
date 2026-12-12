@@ -2538,6 +2538,135 @@ public actor TelegramMtProtoClient {
         )
     }
 
+    // MARK: - Sticker Packs
+
+    public struct TelegramStickerSetSummary: Sendable, Hashable, Identifiable {
+        public var id: Int64
+        public var accessHash: Int64
+        public var shortName: String
+        public var title: String
+        public var count: Int
+
+        public init(id: Int64, accessHash: Int64, shortName: String, title: String, count: Int) {
+            self.id = id
+            self.accessHash = accessHash
+            self.shortName = shortName
+            self.title = title
+            self.count = count
+        }
+    }
+
+    public struct TelegramStickerDoc: Sendable, Hashable, Identifiable {
+        public var id: Int64
+        public var accessHash: Int64
+        public var fileReference: Data
+        public var dcId: Int
+        public var mimeType: String
+        public var emoji: String
+        public var isAnimated: Bool
+        public var isVideo: Bool
+        public var width: Int
+        public var height: Int
+        public var packId: String?
+        public var thumbSizeType: String?
+
+        public var fileLocation: TlObject {
+            TlObject("inputDocumentFileLocation", [
+                "id": .long(id),
+                "access_hash": .long(accessHash),
+                "file_reference": .bytes(fileReference),
+                "thumb_size": .string(""),
+            ])
+        }
+
+        public var thumbLocation: TlObject? {
+            guard let t = thumbSizeType, !t.isEmpty else { return nil }
+            return TlObject("inputDocumentFileLocation", [
+                "id": .long(id),
+                "access_hash": .long(accessHash),
+                "file_reference": .bytes(fileReference),
+                "thumb_size": .string(t),
+            ])
+        }
+    }
+
+    private static func parseStickerDoc(_ doc: TlObject, packIdHint: String? = nil) -> TelegramStickerDoc? {
+        guard doc.name == "document",
+              let did = doc.long("id"),
+              let hash = doc.long("access_hash"),
+              let ref = doc.bytes("file_reference"),
+              let dc = doc.int("dc_id") else { return nil }
+        let mime = doc.str("mime_type") ?? "image/webp"
+        let attrs = doc.objects("attributes")
+        let stickerAttr = attrs.first { $0.name == "documentAttributeSticker" }
+        let emoji = stickerAttr?.str("alt") ?? ""
+        let imgSize = attrs.first { $0.name == "documentAttributeImageSize" }
+        let vidAttr = attrs.first { $0.name == "documentAttributeVideo" }
+        let w = Int(vidAttr?.int("w") ?? imgSize?.int("w") ?? 512)
+        let h = Int(vidAttr?.int("h") ?? imgSize?.int("h") ?? 512)
+        let isAnimated = mime == StickerFile.animationMime
+        let isVideo = mime.hasPrefix("video/")
+        let packId: String? = packIdHint ?? {
+            guard let set = stickerAttr?.obj("stickerset"), set.name == "inputStickerSetID", let sid = set.long("id") else { return nil }
+            return String(sid)
+        }()
+        let thumbs = doc.objects("thumbs")
+        let rasterThumb = thumbs.first { t in
+            (t.name == "photoSize" || t.name == "photoSizeProgressive")
+                && (t.str("type") == "s" || t.str("type") == "m")
+        } ?? thumbs.first { $0.name == "photoSize" }
+        return TelegramStickerDoc(
+            id: did,
+            accessHash: hash,
+            fileReference: ref,
+            dcId: Int(dc),
+            mimeType: mime,
+            emoji: emoji,
+            isAnimated: isAnimated,
+            isVideo: isVideo,
+            width: max(64, w),
+            height: max(64, h),
+            packId: packId,
+            thumbSizeType: rasterThumb?.str("type")
+        )
+    }
+
+    /// Lists the user's installed regular (non-archived, non-mask, non-emoji) Telegram sticker packs.
+    public func getAllStickers() async throws -> [TelegramStickerSetSummary] {
+        guard case .object(let res) = try await invoke(TlObject("messages.getAllStickers", ["hash": .long(0)])),
+              res.name == "messages.allStickers" else { return [] }
+        return res.objects("sets").compactMap { s in
+            guard let id = s.long("id"),
+                  !s.bool("archived"), !s.bool("masks"), !s.bool("emojis") else { return nil }
+            let title = s.str("title") ?? ""
+            return TelegramStickerSetSummary(
+                id: id,
+                accessHash: s.long("access_hash") ?? 0,
+                shortName: s.str("short_name") ?? "",
+                title: title.isEmpty ? "Stickers" : title,
+                count: Int(s.int("count") ?? 0)
+            )
+        }
+    }
+
+    /// Fetches all sticker documents inside one installed Telegram sticker set.
+    public func getStickerSet(setId: Int64, accessHash: Int64) async throws -> [TelegramStickerDoc] {
+        let input = TlObject("inputStickerSetID", ["id": .long(setId), "access_hash": .long(accessHash)])
+        guard case .object(let res) = try await invoke(TlObject("messages.getStickerSet", [
+            "stickerset": .object(input),
+            "hash": .int(0),
+        ])), res.name == "messages.stickerSet" else { return [] }
+        let packId = String(setId)
+        return res.objects("documents").compactMap { Self.parseStickerDoc($0, packIdHint: packId) }
+    }
+
+    /// Fetches the user's favorited Telegram sticker documents.
+    public func getFavedStickers() async throws -> [TelegramStickerDoc] {
+        guard case .object(let res) = try await invoke(TlObject("messages.getFavedStickers", ["hash": .long(0)])),
+              res.name == "messages.favedStickers" else { return [] }
+        return res.objects("stickers").compactMap { Self.parseStickerDoc($0) }
+    }
+
     public func downloadFile(
         dcId targetDc: Int,
         location: TlObject,

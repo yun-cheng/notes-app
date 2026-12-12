@@ -123,6 +123,20 @@ struct EntryMenu: View {
             if !card.template && card.isEntry && edit {
                 Button { model.saveAsTemplate(card) } label: { Label("Save as template", systemImage: "doc.on.doc") }
             }
+            if let sticker = Stickers.stickerOfCard(card) {
+                let isFav = Stickers.isFavorite(model.stickers.favorites, id: sticker.id, sourceId: sticker.sourceId)
+                Button {
+                    let added = model.stickers.toggleFavorite(sticker)
+                    model.say(added ? "Added to favorite stickers" : "Removed from favorite stickers")
+                } label: {
+                    Label(isFav ? "Remove from favorite stickers" : "Add to favorite stickers", systemImage: isFav ? "star.slash" : "star")
+                }
+                Button {
+                    window.panel = .organizeSticker(sticker)
+                } label: {
+                    Label("Organize sticker…", systemImage: "folder.badge.plus")
+                }
+            }
             if model.canManage(card) { Button { window.panel = .share(card.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") } }
             Button { model.copyEntryLink(card) } label: { Label("Copy link", systemImage: "link") }
             if model.canWrite(card) && !model.viewOnly {
@@ -252,6 +266,7 @@ enum EntryPanel: Identifiable, Hashable {
     case history(String)
     case place(String)
     case forward([String])
+    case organizeSticker(Stickers.FavoriteSticker)
 
     var id: String {
         switch self {
@@ -262,6 +277,7 @@ enum EntryPanel: Identifiable, Hashable {
         case .history(let i): "history:\(i)"
         case .place(let i): "place:\(i)"
         case .forward(let ids): "forward:\(ids.joined(separator: ","))"
+        case .organizeSticker(let s): "sticker:\(s.id)"
         }
     }
 }

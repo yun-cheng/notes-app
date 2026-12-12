@@ -16,7 +16,7 @@ struct SettingsPage: View {
     @State private var exporting: ExportFile?
 
     enum Route: Hashable, Identifiable {
-        case account, vaults, tags, notifications, appearance, writing, privacy, data, feedback
+        case account, vaults, tags, stickers, notifications, appearance, writing, privacy, data, feedback
         var id: Self { self }
     }
 
@@ -26,6 +26,7 @@ struct SettingsPage: View {
         case .account: SettingsAccountPage(openData: { route = .data })
         case .vaults: VaultsPage()
         case .tags: TagsPage()
+        case .stickers: SettingsStickersPage()
         case .notifications: SettingsNotificationsPage()
         case .appearance: SettingsAppearancePage()
         case .writing: SettingsWritingPage()
@@ -77,6 +78,7 @@ struct SettingsPage: View {
                 OpenRow(title: "Account and sync", icon: "gearshape", detail: "Sync now, storage, sign out") { route = .account }
                 OpenRow(title: "Spaces and folders", icon: "square.stack.3d.up", detail: "Who can see a note, locks, people; the folder tabs and their order") { route = .vaults }
                 OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
+                OpenRow(title: "Stickers", icon: "face.smiling", detail: "Favorites, collections, photo cutouts and Telegram packs") { route = .stickers }
                 OpenRow(title: "Notifications", icon: "bell", detail: "Reminders on this device, and each shared space") { route = .notifications }
                 OpenRow(title: "Appearance", icon: "photo", detail: "Theme, text size, previews, calendar") { route = .appearance }
                 OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as, location") { route = .writing }

@@ -608,6 +608,8 @@ struct EntryPanelView: View {
                 model.update(id) { $0.location = place.map { CardLocation(lat: $0.lat, lng: $0.lng) } }
                 model.say(place == nil ? "Location removed" : "Location saved", undoable: true)
             }
+        } else if case .organizeSticker(let sticker) = panel {
+            OrganizeStickerSheet(sticker: sticker)
         } else {
             framed
         }
@@ -623,7 +625,7 @@ struct EntryPanelView: View {
                 case .share(let id): SharePanel(id: id)
                 case .history(let id): EntryHistory(id: id)
                 case .forward(let ids): ForwardPicker(ids: ids)
-                case .place: EmptyView()
+                case .place, .organizeSticker: EmptyView()
                 }
             }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

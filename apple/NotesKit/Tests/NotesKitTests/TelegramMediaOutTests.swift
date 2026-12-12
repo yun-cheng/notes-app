@@ -156,14 +156,19 @@ final class TelegramMediaOutTests: XCTestCase {
 
     func testCanDeleteInTelegramEligibility() {
         let personalVault = Vault(
-            id: "v-1", name: "Alice", ownerId: "acct-me", isDefault: false, role: .owner,
+            id: "v-1", name: "Alice", owner_id: "acct-me", lock: .none, ai_access: .default, created_at: 0, hidden: false,
+            role: .owner,
             chat: Vault.ChatSettings(telegram: Vault.TelegramMeta(chat: "100", me: "user1", personal: true))
         )
         let groupVault = Vault(
-            id: "v-2", name: "Team", ownerId: "acct-me", isDefault: false, role: .owner,
+            id: "v-2", name: "Team", owner_id: "acct-me", lock: .none, ai_access: .default, created_at: 0, hidden: false,
+            role: .owner,
             chat: Vault.ChatSettings(telegram: Vault.TelegramMeta(chat: "200", me: "user1", personal: false))
         )
-        let normalVault = Vault(id: "v-3", name: "Notes", ownerId: "acct-me", isDefault: false, role: .owner)
+        let normalVault = Vault(
+            id: "v-3", name: "Notes", owner_id: "acct-me", lock: .none, ai_access: .default, created_at: 0, hidden: false,
+            role: .owner
+        )
 
         let myTg = makeNote(content: Doc.empty, authorId: "acct-me", telegram: TelegramSource(chat: "200", id: 10))
         let otherTg = makeNote(content: Doc.empty, authorId: "user99", telegram: TelegramSource(chat: "100", id: 11))

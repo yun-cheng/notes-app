@@ -56,6 +56,8 @@ android {
                     "--add-opens", "java.base/java.net=ALL-UNNAMED",
                     "--add-opens", "java.base/sun.net.www.protocol.http=ALL-UNNAMED",
                 )
+                // Avoid GitHub Actions HTTP 429 rate limits when Robolectric fetches android-all jars.
+                it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
                 System.getProperty("captureScreenshotsDir")?.let { dir ->
                     it.systemProperty("captureScreenshotsDir", dir)
                 }

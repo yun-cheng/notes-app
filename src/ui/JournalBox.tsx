@@ -408,6 +408,7 @@ export function JournalBox({
           toast('Couldn’t load that sticker from Telegram.');
           return;
         }
+        const stickerKey = `tg:${item.uniqueId}`;
         if (item.sourceType === 'animated') {
           const json = await readSticker(full);
           const drawn = json ? await import('./stickerAnimation').then(({ stickerStill }) => stickerStill(json)).catch(() => null) : null;
@@ -418,14 +419,14 @@ export function JournalBox({
           }
           const motionVideo = new File([full], 'sticker.tgs', { type: STICKER_ANIMATION_MIME });
           const added = await photos.addBlock('photo', new File([still], 'Sticker.webp', { type: still.type || 'image/webp' }), vault, { motionVideo });
-          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', stickerKey, tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
         } else if (item.sourceType === 'video') {
           mediaKind = 'video';
           const added = await photos.addBlock('video', new File([full], 'Sticker.webm', { type: item.mime || 'video/webm' }), vault);
-          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', stickerKey, tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
         } else {
           const added = await photos.addBlock('photo', new File([full], 'Sticker.webp', { type: item.mime || 'image/webp' }), vault);
-          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', stickerKey, tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
         }
       }
       const entry: Entry = { kind: 'note', title: '', content: { type: 'doc', content: [node] }, tags: [], due: null, media: mediaKind, diary: false };

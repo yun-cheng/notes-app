@@ -1,4 +1,4 @@
-import type { Sticker, StickerSet } from '@mtcute/web';
+import { Long, Sticker, type StickerSet, type tl } from '@mtcute/web';
 import { readSticker } from '../domain/stickerFile';
 import { signedInAs, telegramClient } from './telegramLive';
 
@@ -22,12 +22,21 @@ export interface TelegramStickerPack {
 }
 
 export interface TelegramStickerItem {
+  /** Current MTProto fileId (used for sending to Telegram; embeds rotating file_reference). */
   fileId: string;
+  /** Permanently stable Telegram uniqueFileId (safe to persist in Favorites, Collections, Labels, and disk cache). */
+  uniqueId: string;
+  /** Raw 64-bit Telegram document ID as string (fallback match for legacy saved entries). */
+  docId: string;
+  /** Sticker pack ID if known from the sticker's attributes. */
+  packId?: string;
   emoji: string;
   sourceType: 'static' | 'animated' | 'video';
   width: number;
   height: number;
   mime: string;
+  /** Raw input document handle for Telegram fave/unfave calls. */
+  inputDocument?: tl.RawInputDocument;
   downloadThumb: () => Promise<Blob | null>;
   downloadFull: () => Promise<Blob | null>;
   /** Unzipped Lottie JSON for animated `.tgs` stickers, cached across previews. */
@@ -39,6 +48,7 @@ const CACHE_NAME = 'telegram-stickers-v1';
 const MAX_PERSISTED_BLOBS = 400;
 
 const packsCache = new Map<string, TelegramStickerPack[]>();
+const favedCache = new Map<string, TelegramStickerItem[]>();
 const packItemsCache = new Map<string, Promise<TelegramStickerItem[]>>();
 const thumbCache = new Map<string, Promise<Blob | null>>();
 const fullCache = new Map<string, Promise<Blob | null>>();
@@ -128,10 +138,20 @@ function cachedBlob(map: Map<string, Promise<Blob | null>>, key: string, fetchRe
   });
 }
 
-function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s: Sticker, emoji: string): TelegramStickerItem {
+function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s: Sticker, emoji: string, packIdHint?: string): TelegramStickerItem {
   const mime = s.mimeType || (s.sourceType === 'animated' ? 'application/x-tgsticker' : s.sourceType === 'video' ? 'video/webm' : 'image/webp');
+  const uniqueId = s.uniqueFileId || s.fileId;
+  const docId = s.raw.id.toString();
+  const attrSet = s.attr.stickerset;
+  const packId = packIdHint ?? (attrSet._ === 'inputStickerSetID' ? attrSet.id.toString() : undefined);
+  const inputDocument: tl.RawInputDocument = {
+    _: 'inputDocument',
+    id: s.raw.id,
+    accessHash: s.raw.accessHash,
+    fileReference: s.raw.fileReference,
+  };
   const downloadFull = () =>
-    cachedBlob(fullCache, `f:${s.fileId}`, async () => {
+    cachedBlob(fullCache, `f:${uniqueId}`, async () => {
       try {
         const buf = await client.downloadAsBuffer(s);
         return new Blob([new Uint8Array(buf)], { type: mime });
@@ -142,13 +162,17 @@ function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s
 
   return {
     fileId: s.fileId,
+    uniqueId,
+    docId,
+    ...(packId ? { packId } : {}),
     emoji: emoji || s.emoji || '',
     sourceType: s.sourceType,
     width: s.width || 512,
     height: s.height || 512,
     mime,
+    inputDocument,
     downloadThumb: () =>
-      cachedBlob(thumbCache, `t:${s.fileId}`, async () => {
+      cachedBlob(thumbCache, `t:${uniqueId}`, async () => {
         try {
           // Prefer a small raster thumbnail so the picker grid shows immediately while full animation loads.
           const thumb = s.thumbnails.find((t) => t.type !== 'i' && t.type !== 'j') ?? s.thumbnails[0];
@@ -163,7 +187,7 @@ function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s
     downloadFull,
     loadAnimationJson: () => {
       if (s.sourceType !== 'animated') return Promise.resolve(null);
-      return lruGet(jsonCache, `j:${s.fileId}`, async () => {
+      return lruGet(jsonCache, `j:${uniqueId}`, async () => {
         const blob = await downloadFull();
         return blob ? readSticker(blob) : null;
       });
@@ -176,13 +200,66 @@ export function cachedTelegramStickerPacks(accountId: string): TelegramStickerPa
   return packsCache.get(accountId) ?? null;
 }
 
+/** Synchronously returns cached Telegram faved stickers for `accountId` if loaded this session. */
+export function cachedTelegramFavedStickers(accountId: string): TelegramStickerItem[] | null {
+  return favedCache.get(accountId) ?? null;
+}
+
 /** Clears in-memory and persistent sticker caches for an account (e.g. after Telegram sign-out). */
 export function clearTelegramStickerCache(accountId: string): void {
   packsCache.delete(accountId);
+  favedCache.delete(accountId);
   for (const key of packItemsCache.keys()) {
     if (key.startsWith(`${accountId}:`)) packItemsCache.delete(key);
   }
   if (typeof caches !== 'undefined') void caches.delete(CACHE_NAME).catch(() => undefined);
+}
+
+/** Lists the user's favorite stickers from Telegram (`messages.getFavedStickers`), or null if not connected. */
+export async function listTelegramFavedStickers(accountId: string, refresh = false): Promise<TelegramStickerItem[] | null> {
+  if (!refresh && favedCache.has(accountId)) return favedCache.get(accountId)!;
+  const client = telegramClient(accountId);
+  if (!client) return null;
+  const me = await signedInAs(client).catch(() => null);
+  if (!me) return null;
+  const res = await client.call({ _: 'messages.getFavedStickers', hash: Long.ZERO });
+  if (res._ !== 'messages.favedStickers') return favedCache.get(accountId) ?? [];
+  const items: TelegramStickerItem[] = [];
+  for (const rawDoc of res.stickers) {
+    if (rawDoc._ !== 'document') continue;
+    const stickerAttr = rawDoc.attributes.find(
+      (a): a is tl.RawDocumentAttributeSticker | tl.RawDocumentAttributeCustomEmoji =>
+        a._ === 'documentAttributeSticker' || a._ === 'documentAttributeCustomEmoji',
+    );
+    if (!stickerAttr) continue;
+    const sizeAttr = rawDoc.attributes.find(
+      (a): a is tl.RawDocumentAttributeImageSize | tl.RawDocumentAttributeVideo =>
+        a._ === 'documentAttributeImageSize' || a._ === 'documentAttributeVideo',
+    );
+    const s = new Sticker(rawDoc, stickerAttr, sizeAttr);
+    items.push(stickerToItem(client, s, stickerAttr.alt || s.emoji || ''));
+  }
+  favedCache.set(accountId, items);
+  return items;
+}
+
+/** Adds or removes a sticker in Telegram's own favorites list (`messages.faveSticker`). */
+export async function setTelegramStickerFaved(accountId: string, item: TelegramStickerItem, faved: boolean): Promise<boolean> {
+  const client = telegramClient(accountId);
+  if (!client || !item.inputDocument) return false;
+  try {
+    await client.call({ _: 'messages.faveSticker', id: item.inputDocument, unfave: !faved });
+    const prev = favedCache.get(accountId);
+    if (prev) {
+      const next = faved
+        ? [item, ...prev.filter((x) => x.uniqueId !== item.uniqueId)]
+        : prev.filter((x) => x.uniqueId !== item.uniqueId && x.fileId !== item.fileId);
+      favedCache.set(accountId, next);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Lists installed regular Telegram sticker packs for the signed-in Telegram account, or null if not connected. */
@@ -237,7 +314,7 @@ export function loadTelegramStickerPack(accountId: string, pack: TelegramSticker
   if (!client) return Promise.resolve([]);
   const p = client
     .getStickerSet(pack.raw)
-    .then((full) => full.stickers.map((info) => stickerToItem(client, info.sticker, info.alt || info.emoji)))
+    .then((full) => full.stickers.map((info) => stickerToItem(client, info.sticker, info.alt || info.emoji, pack.id)))
     .catch((err) => {
       packItemsCache.delete(key);
       throw err;

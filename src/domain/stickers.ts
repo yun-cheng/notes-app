@@ -328,7 +328,11 @@ export function withStickerLabel(labels: Readonly<Record<string, string>>, key: 
   return next;
 }
 
-export const isFavoriteSticker = (list: readonly FavoriteSticker[], id: string): boolean => list.some((s) => s.id === id);
+const matchesFavoriteId = (s: FavoriteSticker, id: string, sourceId?: string): boolean =>
+  s.id === id || (!!sourceId && (s.id === sourceId || s.sourceId === sourceId)) || (!!s.sourceId && s.sourceId === id);
+
+export const isFavoriteSticker = (list: readonly FavoriteSticker[], id: string, sourceId?: string): boolean =>
+  list.some((s) => matchesFavoriteId(s, id, sourceId));
 
 /** Adds a sticker to favorites (at the front) or removes it if already present. */
 export function toggleFavoriteSticker(
@@ -336,8 +340,8 @@ export function toggleFavoriteSticker(
   item: Omit<FavoriteSticker, 'addedAt'>,
   now = Date.now(),
 ): { list: FavoriteSticker[]; added: boolean } {
-  if (list.some((s) => s.id === item.id)) {
-    return { list: list.filter((s) => s.id !== item.id), added: false };
+  if (list.some((s) => matchesFavoriteId(s, item.id, item.sourceId))) {
+    return { list: list.filter((s) => !matchesFavoriteId(s, item.id, item.sourceId)), added: false };
   }
   const next: FavoriteSticker = { ...item, addedAt: now };
   return { list: [next, ...list].slice(0, MAX_FAVORITES), added: true };

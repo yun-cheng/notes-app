@@ -145,7 +145,7 @@ function LocalStickerTile({
   const fallbackVideoRef = useRef<HTMLVideoElement>(null);
   const focused = useWindowFocused();
   const thumbId = sticker.isVideo && sticker.poster ? sticker.poster : sticker.id;
-  const { url: thumbUrl } = usePhotoUrl(thumbId, 160);
+  const { url: thumbUrl } = usePhotoUrl(thumbId, sticker.isVideo && !sticker.poster ? undefined : 160);
   const visible = useVisible(btnRef, !!sticker.isVideo);
   const { url: videoUrl } = usePhotoUrl(visible && sticker.isVideo && !!sticker.poster ? sticker.id : '');
   const [videoPlaying, setVideoPlaying] = useState(false);
@@ -593,6 +593,7 @@ export function StickerPicker({
   const [tgEverywhere, setTgEverywhere] = useState(false);
   const [isLinkedTelegram, setIsLinkedTelegram] = useState(false);
   const [tgPacks, setTgPacks] = useState<TelegramStickerPack[] | null>(null);
+  const [tgFaved, setTgFaved] = useState<TelegramStickerItem[]>([]);
   const [tgLoading, setTgLoading] = useState(false);
   const [tgError, setTgError] = useState<string | null>(null);
   const [tgItems, setTgItems] = useState<Record<string, TelegramStickerItem[]>>({});
@@ -714,7 +715,7 @@ export function StickerPicker({
         setCollections(readStickerCollections(rawCols));
         setTgEverywhere(readTelegramStickersEverywhere(rawTgEverywhere));
         setFavsLoaded(true);
-        if (initial && !pickedTabManually.current && !favs.length && recents.length) setTab('recent');
+        if (initial && !pickedTabManually.current && !favs.length && recents.length && !tgConnected) setTab('recent');
       });
     loadMeta(true);
     const unsub = repo.subscribeMeta(() => loadMeta(false));
@@ -742,25 +743,56 @@ export function StickerPicker({
     };
   }, [tgChatId, repo]);
 
-  // Load installed Telegram sticker packs lazily whenever Telegram stickers are allowed in this space.
+  // Load installed Telegram sticker packs + Telegram faved stickers lazily whenever allowed in this space.
+  // Re-runs when Telegram transitions from `starting` -> `on` so packs & favorites never get stuck empty after page load.
   useEffect(() => {
     let alive = true;
-    setTgPacks(null);
     setTgError(null);
-    if (!allowTelegramStickers) return;
+    if (!allowTelegramStickers) {
+      setTgPacks(null);
+      setTgFaved([]);
+      setTgLoading(false);
+      return;
+    }
+    if (tgStatus.kind === 'starting') {
+      setTgLoading(true);
+      void import('../telegram/stickers').then((mod) => {
+        if (!alive) return;
+        const cachedPacks = mod.cachedTelegramStickerPacks(accountId);
+        const cachedFaved = mod.cachedTelegramFavedStickers(accountId);
+        if (cachedPacks) setTgPacks(cachedPacks);
+        if (cachedFaved) setTgFaved(cachedFaved);
+      });
+      return () => {
+        alive = false;
+      };
+    }
+    if (tgStatus.kind !== 'on') {
+      setTgPacks([]);
+      setTgFaved([]);
+      setTgLoading(false);
+      if (isLinkedTelegram) setTgError('Connect Telegram in Settings to load your sticker packs.');
+      return;
+    }
     setTgLoading(true);
     void (async () => {
       try {
         const mod = await import('../telegram/stickers');
-        const cached = mod.cachedTelegramStickerPacks(accountId);
-        if (cached && alive) {
-          setTgPacks(cached);
+        const cachedPacks = mod.cachedTelegramStickerPacks(accountId);
+        const cachedFaved = mod.cachedTelegramFavedStickers(accountId);
+        if (cachedPacks && cachedFaved && alive) {
+          setTgPacks(cachedPacks);
+          setTgFaved(cachedFaved);
           setTgLoading(false);
           return;
         }
-        const packs = await mod.listTelegramStickerPacks(accountId);
+        const [packs, faved] = await Promise.all([
+          cachedPacks ? Promise.resolve(cachedPacks) : mod.listTelegramStickerPacks(accountId),
+          cachedFaved ? Promise.resolve(cachedFaved) : mod.listTelegramFavedStickers(accountId).catch(() => []),
+        ]);
         if (!alive) return;
         setTgPacks(packs ?? []);
+        setTgFaved(faved ?? []);
         if (packs === null && isLinkedTelegram) setTgError('Connect Telegram in Settings to load your sticker packs.');
       } catch (err) {
         console.warn('Telegram stickers:', err);
@@ -775,18 +807,25 @@ export function StickerPicker({
     return () => {
       alive = false;
     };
-  }, [allowTelegramStickers, isLinkedTelegram, accountId]);
+  }, [allowTelegramStickers, isLinkedTelegram, tgStatus.kind, accountId]);
 
   const shownFavorites = useMemo(() => visibleSavedStickers(favorites, allowTelegramStickers), [favorites, allowTelegramStickers]);
   const shownCollections = useMemo(() => visibleStickerCollections(collections, allowTelegramStickers), [collections, allowTelegramStickers]);
+  const extraTgFaved = useMemo(
+    () =>
+      allowTelegramStickers
+        ? tgFaved.filter((item) => !shownFavorites.some((f) => f.id === item.uniqueId || f.id === item.fileId || f.id === item.docId))
+        : [],
+    [allowTelegramStickers, tgFaved, shownFavorites],
+  );
 
   // If Favorites & Recent are empty and Telegram packs are enabled here, jump right to the first Telegram pack once loaded.
   useEffect(() => {
-    if (pickedTabManually.current || !favsLoaded || shownFavorites.length > 0 || recents.length > 0) return;
+    if (pickedTabManually.current || !favsLoaded || tgLoading || shownFavorites.length > 0 || extraTgFaved.length > 0 || recents.length > 0) return;
     if (allowTelegramStickers && tgPacks && tgPacks.length > 0 && tab === 'favorites') {
       setTab(`tg:${tgPacks[0].id}`);
     }
-  }, [favsLoaded, shownFavorites.length, recents.length, allowTelegramStickers, tgPacks, tab]);
+  }, [favsLoaded, tgLoading, shownFavorites.length, extraTgFaved.length, recents.length, allowTelegramStickers, tgPacks, tab]);
 
   // Load stickers for the selected Telegram pack on demand.
   useEffect(() => {
@@ -974,20 +1013,31 @@ export function StickerPicker({
     };
   }, [editing, labelEditing, newColOpen, renamingCol, mode, emojiSearchOpen, searchOpen, onClose]);
 
-  const tgDescriptor = (item: TelegramStickerItem, packId: string): Omit<FavoriteSticker, 'addedAt'> => ({
-    id: item.fileId,
-    tgPackId: packId,
+  const tgMatchesId = (item: TelegramStickerItem, id: string): boolean =>
+    item.uniqueId === id || item.fileId === id || item.docId === id;
+
+  const tgLabelOf = (item: TelegramStickerItem): string | undefined =>
+    labels[item.uniqueId] ?? labels[item.fileId] ?? labels[item.docId];
+
+  const isTgItemFav = (item: TelegramStickerItem): boolean =>
+    favorites.some((f) => tgMatchesId(item, f.id)) || tgFaved.some((f) => tgMatchesId(item, f.uniqueId));
+
+  const tgDescriptor = (item: TelegramStickerItem, packId?: string): Omit<FavoriteSticker, 'addedAt'> => ({
+    id: item.uniqueId,
+    tgPackId: packId || item.packId || 'faved',
     ...(item.emoji ? { emoji: item.emoji } : {}),
     ...(item.sourceType === 'video' ? { isVideo: true } : {}),
   });
 
-  const findTgItem = (fileId: string, packId?: string): TelegramStickerItem | undefined => {
+  const findTgItem = (id: string, packId?: string): TelegramStickerItem | undefined => {
+    const favedHit = tgFaved.find((x) => tgMatchesId(x, id));
+    if (favedHit) return favedHit;
     if (packId && tgItems[packId]) {
-      const hit = tgItems[packId].find((x) => x.fileId === fileId);
+      const hit = tgItems[packId].find((x) => tgMatchesId(x, id));
       if (hit) return hit;
     }
     for (const list of Object.values(tgItems)) {
-      const hit = list.find((x) => x.fileId === fileId);
+      const hit = list.find((x) => tgMatchesId(x, id));
       if (hit) return hit;
     }
     return undefined;
@@ -995,6 +1045,27 @@ export function StickerPicker({
 
   const toggleFav = async (item: Omit<FavoriteSticker, 'addedAt'>) => {
     const { list } = toggleFavoriteSticker(favorites, item);
+    setFavorites(list);
+    await saveStickerFavorites(repo, drafts, list);
+  };
+
+  const toggleTgFav = async (item: TelegramStickerItem, packId?: string) => {
+    const inLocal = favorites.find((f) => tgMatchesId(item, f.id));
+    const inTg = tgFaved.some((f) => tgMatchesId(item, f.uniqueId));
+    if (inLocal || inTg) {
+      if (inLocal) {
+        const next = favorites.filter((f) => !tgMatchesId(item, f.id));
+        setFavorites(next);
+        await saveStickerFavorites(repo, drafts, next);
+      }
+      if (inTg) {
+        setTgFaved((prev) => prev.filter((f) => !tgMatchesId(item, f.uniqueId)));
+        void import('../telegram/stickers').then(({ setTelegramStickerFaved }) => setTelegramStickerFaved(accountId, item, false));
+      }
+      return;
+    }
+    const desc = tgDescriptor(item, packId);
+    const { list } = toggleFavoriteSticker(favorites, desc);
     setFavorites(list);
     await saveStickerFavorites(repo, drafts, list);
   };
@@ -1150,30 +1221,39 @@ export function StickerPicker({
       for (const s of c.stickers) {
         if (!s.tgPackId) {
           considerLocal(s, c.name);
-        } else if (allowTelegramStickers && !tgSeen.has(s.id)) {
+        } else if (allowTelegramStickers) {
           const item = findTgItem(s.id, s.tgPackId);
-          if (item && matchesStickerQuery({ emoji: item.emoji, label: labels[item.fileId], packTitle: c.name }, trimmedQuery, matchingEmojis)) {
-            tgSeen.add(item.fileId);
+          if (item && !tgSeen.has(item.uniqueId) && matchesStickerQuery({ emoji: item.emoji, label: tgLabelOf(item), packTitle: c.name }, trimmedQuery, matchingEmojis)) {
+            tgSeen.add(item.uniqueId);
             tgHits.push({ item, packId: s.tgPackId });
           }
         }
       }
     }
-    if (allowTelegramStickers && tgPacks) {
-      for (const pack of tgPacks) {
-        const items = tgItems[pack.id];
-        if (!items) continue;
-        for (const item of items) {
-          if (tgSeen.has(item.fileId)) continue;
-          if (matchesStickerQuery({ emoji: item.emoji, label: labels[item.fileId], packTitle: pack.title }, trimmedQuery, matchingEmojis)) {
-            tgSeen.add(item.fileId);
-            tgHits.push({ item, packId: pack.id });
+    if (allowTelegramStickers) {
+      for (const item of tgFaved) {
+        if (tgSeen.has(item.uniqueId)) continue;
+        if (matchesStickerQuery({ emoji: item.emoji, label: tgLabelOf(item), packTitle: 'Favorites' }, trimmedQuery, matchingEmojis)) {
+          tgSeen.add(item.uniqueId);
+          tgHits.push({ item, packId: item.packId ?? 'faved' });
+        }
+      }
+      if (tgPacks) {
+        for (const pack of tgPacks) {
+          const items = tgItems[pack.id];
+          if (!items) continue;
+          for (const item of items) {
+            if (tgSeen.has(item.uniqueId)) continue;
+            if (matchesStickerQuery({ emoji: item.emoji, label: tgLabelOf(item), packTitle: pack.title }, trimmedQuery, matchingEmojis)) {
+              tgSeen.add(item.uniqueId);
+              tgHits.push({ item, packId: pack.id });
+            }
           }
         }
       }
     }
     return { localHits, tgHits };
-  }, [trimmedQuery, shownFavorites, recents, shownCollections, labels, allowTelegramStickers, tgPacks, tgItems]);
+  }, [trimmedQuery, shownFavorites, recents, shownCollections, labels, allowTelegramStickers, tgPacks, tgItems, tgFaved]);
 
   return (
     <>
@@ -1469,16 +1549,22 @@ export function StickerPicker({
                 </button>
               </div>
               <div className="sticker-picker__sheet-list">
-                <button
-                  type="button"
-                  aria-pressed={isFavoriteSticker(favorites, editing.id)}
-                  className={`sticker-picker__sheet-row${isFavoriteSticker(favorites, editing.id) ? ' is-on' : ''}`}
-                  onClick={() => void toggleFav(editing)}
-                >
-                  <Icon name="star" size={15} />
-                  <span className="sticker-picker__sheet-label">Favorites</span>
-                  {isFavoriteSticker(favorites, editing.id) && <Icon name="check" size={14} />}
-                </button>
+                {(() => {
+                  const editingTg = editing.tgPackId ? findTgItem(editing.id, editing.tgPackId) : undefined;
+                  const favOn = editingTg ? isTgItemFav(editingTg) : isFavoriteSticker(favorites, editing.id, editing.sourceId);
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={favOn}
+                      className={`sticker-picker__sheet-row${favOn ? ' is-on' : ''}`}
+                      onClick={() => void (editingTg ? toggleTgFav(editingTg, editing.tgPackId) : toggleFav(editing))}
+                    >
+                      <Icon name="star" size={15} />
+                      <span className="sticker-picker__sheet-label">Favorites</span>
+                      {favOn && <Icon name="check" size={14} />}
+                    </button>
+                  );
+                })()}
 
                 {labelEditing ? (
                   <form className="sticker-picker__sheet-form" onSubmit={(e) => void saveLabel(e)}>
@@ -1653,13 +1739,13 @@ export function StickerPicker({
                         const desc = tgDescriptor(item, packId);
                         return (
                           <TelegramStickerTile
-                            key={item.fileId}
+                            key={item.uniqueId}
                             item={item}
-                            favorite={isFavoriteSticker(favorites, item.fileId)}
-                            label={labels[item.fileId]}
+                            favorite={isTgItemFav(item)}
+                            label={tgLabelOf(item)}
                             busy={busy}
                             onPick={() => void onSend({ kind: 'telegram', item })}
-                            onToggleFavorite={() => void toggleFav(desc)}
+                            onToggleFavorite={() => void toggleTgFav(item, packId)}
                             onEditLabel={() => openManage(desc)}
                           />
                         );
@@ -1678,7 +1764,7 @@ export function StickerPicker({
           ) : (
             <>
               {tab === 'favorites' && (
-                shownFavorites.length ? (
+                shownFavorites.length || extraTgFaved.length ? (
                   <div className="sticker-picker__grid">
                     {shownFavorites.map((s) => {
                       if (s.tgPackId) {
@@ -1689,6 +1775,18 @@ export function StickerPicker({
                               <button type="button" className="sticker-tile__btn" disabled title="Loading Telegram sticker…">
                                 <span className="sticker-tile__placeholder">{s.emoji || '…'}</span>
                               </button>
+                              <button
+                                type="button"
+                                className="sticker-tile__star is-fav"
+                                aria-label="Remove from favorite stickers"
+                                title="Remove from favorites"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void toggleFav(s);
+                                }}
+                              >
+                                <Icon name="star" size={12} />
+                              </button>
                             </div>
                           );
                         }
@@ -1697,11 +1795,11 @@ export function StickerPicker({
                             key={s.id}
                             item={item}
                             favorite
-                            label={labels[s.id]}
+                            label={tgLabelOf(item) ?? labels[s.id]}
                             busy={busy}
                             drag={tileDrag(s.id)}
                             onPick={() => void onSend({ kind: 'telegram', item })}
-                            onToggleFavorite={() => void toggleFav(s)}
+                            onToggleFavorite={() => void toggleTgFav(item, s.tgPackId)}
                             onEditLabel={() => openManage(s)}
                           />
                         );
@@ -1720,6 +1818,25 @@ export function StickerPicker({
                         />
                       );
                     })}
+                    {extraTgFaved.map((item) => {
+                      const desc = tgDescriptor(item, item.packId);
+                      return (
+                        <TelegramStickerTile
+                          key={`tgfav:${item.uniqueId}`}
+                          item={item}
+                          favorite
+                          label={tgLabelOf(item)}
+                          busy={busy}
+                          onPick={() => void onSend({ kind: 'telegram', item })}
+                          onToggleFavorite={() => void toggleTgFav(item, item.packId)}
+                          onEditLabel={() => openManage(desc)}
+                        />
+                      );
+                    })}
+                  </div>
+                ) : tgLoading && allowTelegramStickers ? (
+                  <div className="sticker-picker__empty">
+                    <p>Loading favorite stickers…</p>
                   </div>
                 ) : (
                   <div className="sticker-picker__empty">
@@ -1736,8 +1853,8 @@ export function StickerPicker({
                       <LocalStickerTile
                         key={s.id}
                         sticker={s}
-                        favorite={isFavoriteSticker(favorites, s.id)}
-                        label={labels[s.id]}
+                        favorite={isFavoriteSticker(favorites, s.id, s.sourceId)}
+                        label={labels[s.id] ?? (s.sourceId ? labels[s.sourceId] : undefined)}
                         busy={busy}
                         onPick={() => void onSend({ kind: 'local', sticker: s })}
                         onToggleFavorite={() => void toggleFav(s)}
@@ -1840,12 +1957,12 @@ export function StickerPicker({
                             <TelegramStickerTile
                               key={s.id}
                               item={item}
-                              favorite={isFavoriteSticker(favorites, s.id)}
-                              label={labels[s.id]}
+                              favorite={isTgItemFav(item)}
+                              label={tgLabelOf(item) ?? labels[s.id]}
                               busy={busy}
                               drag={tileDrag(s.id)}
                               onPick={() => void onSend({ kind: 'telegram', item })}
-                              onToggleFavorite={() => void toggleFav(s)}
+                              onToggleFavorite={() => void toggleTgFav(item, s.tgPackId)}
                               onEditLabel={() => openManage(s)}
                             />
                           );
@@ -1885,13 +2002,13 @@ export function StickerPicker({
                         const desc = tgDescriptor(item, activeTgPackId);
                         return (
                           <TelegramStickerTile
-                            key={item.fileId}
+                            key={item.uniqueId}
                             item={item}
-                            favorite={isFavoriteSticker(favorites, item.fileId)}
-                            label={labels[item.fileId]}
+                            favorite={isTgItemFav(item)}
+                            label={tgLabelOf(item)}
                             busy={busy}
                             onPick={() => void onSend({ kind: 'telegram', item })}
-                            onToggleFavorite={() => void toggleFav(desc)}
+                            onToggleFavorite={() => void toggleTgFav(item, activeTgPackId)}
                             onEditLabel={() => openManage(desc)}
                           />
                         );

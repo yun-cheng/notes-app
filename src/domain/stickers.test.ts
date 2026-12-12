@@ -135,6 +135,12 @@ describe('stickers domain helpers', () => {
     const b = toggleFavoriteSticker(a.list, { id: 'st-2', emoji: '❤' }, 20);
     expect(b.list.map((s) => s.id)).toEqual(['st-2', 'st-1']);
 
+    // Resent copy of a favorited sticker matches via sourceId (no duplicate favorite).
+    expect(isFavoriteSticker(b.list, 'st-1-resent', 'st-1')).toBe(true);
+    const removedBySource = toggleFavoriteSticker(b.list, { id: 'st-1-resent', sourceId: 'st-1', emoji: '🔥' }, 30);
+    expect(removedBySource.added).toBe(false);
+    expect(removedBySource.list.map((s) => s.id)).toEqual(['st-2']);
+
     // Custom labels CRUD & normalization.
     let labels = readStickerLabels({ 'st-1': '  good morning  ', bad: 42, empty: '   ' });
     expect(labels).toEqual({ 'st-1': 'good morning' });

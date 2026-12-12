@@ -1,7 +1,7 @@
 # Captures cross-platform screenshots (Web Desktop/Tablet/Mobile, Android Fast JVM Phone/Tablet,
-# and Android API 34 Emulator Phone/Tablet) in both Light and Dark themes, builds a static
-# side-by-side + slider comparison gallery (`index.html`), uploads it as an Actions artifact,
-# and optionally publishes it to the orphan `screenshots` branch (keeping `main` free of PNGs).
+# Android API 34 Emulator Phone/Tablet, and Apple iPhone/iPad/macOS) in both Light and Dark themes,
+# builds a static side-by-side + slider comparison gallery (`index.html`), uploads it as an Actions
+# artifact, and optionally publishes it to the orphan `screenshots` branch (keeping `main` free of PNGs).
 name: Screenshots
 
 on:
@@ -9,6 +9,14 @@ on:
     inputs:
       include_emulator:
         description: 'Capture real Android Emulator (Pixel 6 + Pixel Tablet) screenshots too'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      include_apple:
+        description: 'Capture Apple (iPhone, iPad, macOS) screenshots too'
         required: false
         default: 'true'
         type: choice
@@ -149,10 +157,189 @@ jobs:
           path: screenshots-android-emu-${{ matrix.name }}/
           retention-days: 7
 
+  apple-ios:
+    name: Apple iOS/iPadOS screenshots (${{ matrix.name }})
+    if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
+    runs-on: macos-26
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iphone
+            family: iPhone
+            variant: ios-iphone
+          - name: ipad
+            family: iPad
+            variant: ipados-ipad
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run db:migrate:local
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/xcodegen
+            /tmp/spm-cache-ios
+            /tmp/dd-ios
+          key: apple-ios-shots-${{ hashFiles('apple/project.yml', 'apple/NotesKit/Package.swift') }}
+          restore-keys: |
+            apple-ios-shots-
+            apple-ios-
+      - name: Install XcodeGen
+        run: |
+          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
+            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
+            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
+            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
+            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
+            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
+          fi
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Generate Xcode project
+        working-directory: apple
+        run: xcodegen -q
+      - name: Boot ${{ matrix.family }} Simulator and capture screenshots
+        working-directory: apple
+        env:
+          SIM_FAMILY: ${{ matrix.family }}
+          SHOT_VARIANT: ${{ matrix.variant }}
+          SHOT_OUT: ${{ github.workspace }}/screenshots-apple-${{ matrix.name }}
+        run: |
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, os, sys
+          family = os.environ["SIM_FAMILY"]
+          data = json.load(sys.stdin)["devices"]
+          candidates = []
+          for runtime, devs in sorted(data.items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and family in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          if not candidates:
+              sys.exit("No available simulator found for " + family)
+          # Prefer Pro models (e.g. iPhone 16 Pro / iPad Pro 13-inch) on the newest runtime.
+          preferred = [c for c in candidates if "Pro" in c[1]] or candidates
+          print(preferred[0][2])
+          ')
+          echo "Using $SIM_FAMILY simulator UDID: $SIM_ID"
+          # Build before booting the Simulator or starting Wrangler so compilation doesn't contend with demo seeding.
+          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -derivedDataPath /tmp/dd-ios \
+            -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
+            -only-testing:NotesTests/ScreenshotCaptureTests \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
+            build-for-testing
+          xcrun simctl boot "$SIM_ID" || true
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcrun simctl status_bar "$SIM_ID" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+          sleep 3
+          mkdir -p "$SHOT_OUT"
+          bash ../scripts/screenshots/with-demo-server.sh \
+            env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
+                TEST_RUNNER_NOTES_SCREENSHOT_VARIANT="$SHOT_VARIANT" \
+                TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:5191" \
+            xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+              -destination "platform=iOS Simulator,id=$SIM_ID" \
+              -derivedDataPath /tmp/dd-ios \
+              -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
+              -only-testing:NotesTests/ScreenshotCaptureTests \
+              CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
+              test-without-building || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; exit 1; }
+          find "$SHOT_OUT" -maxdepth 3 -type f | sort
+      - uses: actions/upload-artifact@v6
+        with:
+          name: screenshots-apple-${{ matrix.name }}
+          path: screenshots-apple-${{ matrix.name }}/
+          retention-days: 7
+
+  apple-macos:
+    name: Apple macOS screenshots (Desktop)
+    if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run db:migrate:local
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/xcodegen
+            /tmp/spm-cache
+            /tmp/dd-macos
+          key: apple-macos-shots-${{ hashFiles('apple/project.yml', 'apple/NotesKit/Package.swift') }}
+          restore-keys: |
+            apple-macos-shots-
+            apple-macos-
+      - name: Install XcodeGen
+        run: |
+          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
+            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
+            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
+            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
+            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
+            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
+          fi
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Generate Xcode project
+        working-directory: apple
+        run: xcodegen -q
+      - name: Capture macOS Desktop screenshots
+        working-directory: apple
+        env:
+          SHOT_OUT: ${{ github.workspace }}/screenshots-apple-macos
+        run: |
+          mkdir -p "$SHOT_OUT"
+          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination 'platform=macOS' \
+            -derivedDataPath /tmp/dd-macos \
+            -clonedSourcePackagesDirPath /tmp/spm-cache \
+            -only-testing:NotesTests/ScreenshotCaptureTests \
+            -skip-testing:NotesUITests \
+            'CODE_SIGN_IDENTITY[sdk=macosx*]=-' \
+            'CODE_SIGNING_ALLOWED[sdk=iphoneos*]=NO' \
+            'CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]=NO' \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO ENABLE_APP_SANDBOX=NO \
+            build-for-testing
+          bash ../scripts/screenshots/with-demo-server.sh \
+            env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
+                TEST_RUNNER_NOTES_SCREENSHOT_VARIANT="macos-desktop" \
+                TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:5191" \
+            xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+              -destination 'platform=macOS' \
+              -derivedDataPath /tmp/dd-macos \
+              -clonedSourcePackagesDirPath /tmp/spm-cache \
+              -only-testing:NotesTests/ScreenshotCaptureTests \
+              -skip-testing:NotesUITests \
+              'CODE_SIGN_IDENTITY[sdk=macosx*]=-' \
+              'CODE_SIGNING_ALLOWED[sdk=iphoneos*]=NO' \
+              'CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]=NO' \
+              CODE_SIGNING_REQUIRED=NO \
+              DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO ENABLE_APP_SANDBOX=NO \
+              test-without-building || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; ls -lt ~/Library/Logs/DiagnosticReports/Notes* 2>/dev/null | head -n 5 || true; exit 1; }
+          find "$SHOT_OUT" -maxdepth 3 -type f | sort
+      - uses: actions/upload-artifact@v6
+        with:
+          name: screenshots-apple-macos
+          path: screenshots-apple-macos/
+          retention-days: 7
+
   gallery:
     name: Build & publish comparison gallery
-    needs: [web, android-jvm, android-emulator]
-    if: always() && (needs.web.result == 'success' || needs.android-jvm.result == 'success' || needs.android-emulator.result == 'success')
+    needs: [web, android-jvm, android-emulator, apple-ios, apple-macos]
+    if: always() && (needs.web.result == 'success' || needs.android-jvm.result == 'success' || needs.android-emulator.result == 'success' || needs.apple-ios.result == 'success' || needs.apple-macos.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -46,7 +46,7 @@ struct BoardColumnView: View {
                 Text("\(column.items.count)").foregroundStyle(Theme.muted)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(column.items.enumerated()), id: \.element.id) { i, item in
                         BubbleView(card: item.card)
                             .draggable(item.card.id)

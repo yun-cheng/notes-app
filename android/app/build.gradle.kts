@@ -56,6 +56,9 @@ android {
                     "--add-opens", "java.base/java.net=ALL-UNNAMED",
                     "--add-opens", "java.base/sun.net.www.protocol.http=ALL-UNNAMED",
                 )
+                System.getProperty("captureScreenshotsDir")?.let { dir ->
+                    it.systemProperty("captureScreenshotsDir", dir)
+                }
             }
         }
     }

@@ -205,7 +205,10 @@ object Updates {
             http.useCaches = false
             http.instanceFollowRedirects = false
             for ((k, v) in headers) http.setRequestProperty(k, v)
-            val handle = activeJob?.invokeOnCompletion { runCatching { http.disconnect() } }
+            val handle = activeJob?.invokeOnCompletion {
+                // Disconnect off the cancelling (often UI) thread so a synchronized HttpURLConnection.disconnect() never stalls Cancel.
+                Thread { runCatching { http.disconnect() } }.apply { isDaemon = true; start() }
+            }
             try {
                 val code = http.responseCode
                 if (code in 301..303 || code == 307 || code == 308) {

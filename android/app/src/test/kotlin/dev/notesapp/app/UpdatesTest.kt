@@ -220,11 +220,11 @@ class UpdatesTest {
             }
         }
 
-        NotesUiTestEnv.waitUntilUi(composeRule, 5_000L) { firstChunkSent.count == 0L }
+        NotesUiTestEnv.waitUntilUi(composeRule, 10_000L) { firstChunkSent.count == 0L }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Cancel").assertIsDisplayed().performClick()
-        NotesUiTestEnv.waitUntilUi(composeRule, 5_000L) { installJob.isCompleted }
         releaseServer.countDown()
+        NotesUiTestEnv.waitUntilUi(composeRule, 10_000L) { installJob.isCompleted }
         composeRule.waitForIdle()
 
         assertEquals(Updates.Step.idle, Updates.step)

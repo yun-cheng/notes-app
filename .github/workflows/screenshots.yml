@@ -1,0 +1,211 @@
+# Captures cross-platform screenshots (Web Desktop/Tablet/Mobile, Android Fast JVM Phone/Tablet,
+# and Android API 34 Emulator Phone/Tablet) in both Light and Dark themes, builds a static
+# side-by-side + slider comparison gallery (`index.html`), uploads it as an Actions artifact,
+# and optionally publishes it to the orphan `screenshots` branch (keeping `main` free of PNGs).
+name: Screenshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_emulator:
+        description: 'Capture real Android Emulator (Pixel 6 + Pixel Tablet) screenshots too'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      publish_branch:
+        description: 'Publish gallery to the orphan screenshots branch'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      label:
+        description: 'Optional snapshot label (e.g. before-redesign, v2026-12)'
+        required: false
+        default: ''
+        type: string
+  schedule:
+    - cron: '0 4 * * 0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  web:
+    name: Web screenshots (Desktop, Tablet, Mobile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run db:migrate:local
+      - name: Seed demo DB and capture Web screenshots
+        run: |
+          npm run dev:api -- --local > /tmp/wrangler-shots.log 2>&1 &
+          API_PID=$!
+          npm run dev > /tmp/vite-shots.log 2>&1 &
+          WEB_PID=$!
+          trap 'kill $API_PID $WEB_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8788/api/config >/dev/null && curl -sf http://localhost:5191 >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://localhost:8788/api/config >/dev/null || { cat /tmp/wrangler-shots.log; exit 1; }
+          curl -sf http://localhost:5191 >/dev/null || { cat /tmp/vite-shots.log; exit 1; }
+          npm run demo
+          node scripts/screenshots/capture-web.mjs --out screenshots-web --base-url http://localhost:5191
+      - uses: actions/upload-artifact@v6
+        with:
+          name: screenshots-web
+          path: screenshots-web/
+          retention-days: 7
+
+  android-jvm:
+    name: Android Fast JVM screenshots (Phone, Tablet)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Capture Robolectric Native Graphics screenshots
+        working-directory: android
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            -DcaptureScreenshotsDir="$GITHUB_WORKSPACE/screenshots-android-jvm" \
+            --tests dev.notesapp.app.PhoneScreenshotCaptureTest \
+            --tests dev.notesapp.app.TabletScreenshotCaptureTest
+      - uses: actions/upload-artifact@v6
+        with:
+          name: screenshots-android-jvm
+          path: screenshots-android-jvm/
+          retention-days: 7
+
+  android-emulator:
+    name: Android Emulator screenshots (${{ matrix.name }})
+    if: github.event_name != 'workflow_dispatch' || inputs.include_emulator == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: phone
+            profile: pixel_6
+            variant: android-emu-phone
+          - name: tablet
+            profile: pixel_tablet
+            variant: android-emu-tablet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Enable KVM group permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Capture real emulator screenshots (${{ matrix.profile }})
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          disable-animations: true
+          working-directory: android
+          script: |
+            ./gradlew :app:connectedDebugAndroidTest \
+              -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest \
+              -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true \
+              -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }}
+            mkdir -p "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
+            adb pull /sdcard/Android/data/dev.notesapp.notes.dev/files/screenshots/. "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}/"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: screenshots-android-emu-${{ matrix.name }}
+          path: screenshots-android-emu-${{ matrix.name }}/
+          retention-days: 7
+
+  gallery:
+    name: Build & publish comparison gallery
+    needs: [web, android-jvm, android-emulator]
+    if: always() && (needs.web.result == 'success' || needs.android-jvm.result == 'success' || needs.android-emulator.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Download captured screenshot artifacts
+        uses: actions/download-artifact@v6
+        with:
+          pattern: screenshots-*
+          path: merged-shots
+          merge-multiple: true
+      - name: Prepare existing screenshots orphan branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p gallery-site
+          if git ls-remote --exit-code --heads origin screenshots >/dev/null 2>&1; then
+            git fetch origin screenshots --depth=1
+            git archive origin/screenshots | tar -x -C gallery-site
+          fi
+      - name: Build static comparison gallery
+        env:
+          SNAP_LABEL: ${{ inputs.label || '' }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          SNAP_ID="$(date -u +%Y-%m-%d_%H%M%S)_${SHORT_SHA}"
+          node scripts/screenshots/build-gallery.mjs \
+            --site-dir gallery-site \
+            --add-snapshot merged-shots \
+            --snapshot-id "$SNAP_ID" \
+            --sha "$GITHUB_SHA" \
+            --ref "$GITHUB_REF_NAME" \
+            --label "$SNAP_LABEL" \
+            --max-snapshots 30
+      - name: Upload browsable gallery artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: screenshot-gallery
+          path: gallery-site/
+          retention-days: 90
+      - name: Publish gallery to orphan screenshots branch
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_branch == 'true'
+        run: |
+          cd gallery-site
+          touch .nojekyll
+          git init -b screenshots
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Update screenshot gallery (${GITHUB_SHA::7})"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push --force origin screenshots

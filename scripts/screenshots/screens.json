@@ -1,0 +1,43 @@
+{
+  "screens": [
+    { "id": "journal", "title": "Journal", "group": "Core" },
+    { "id": "board", "title": "Board", "group": "Core" },
+    { "id": "calendar", "title": "Calendar", "group": "Planning" },
+    { "id": "timeline", "title": "Timeline", "group": "Planning" },
+    { "id": "photos", "title": "Photos", "group": "Library" },
+    { "id": "links", "title": "Links", "group": "Library" },
+    { "id": "files", "title": "Files", "group": "Library" },
+    { "id": "map", "title": "Map", "group": "Library" },
+    { "id": "entry-sheet", "title": "Entry Sheet", "group": "Editor" },
+    { "id": "spaces", "title": "Spaces & Folders", "group": "Organize" },
+    { "id": "tags", "title": "Tags", "group": "Organize" },
+    { "id": "search", "title": "Search", "group": "Organize" },
+    { "id": "trash", "title": "Trash", "group": "Organize" },
+    { "id": "history", "title": "History", "group": "Organize" },
+    { "id": "settings", "title": "Settings", "group": "Account" },
+    { "id": "locked-space", "title": "Locked Space", "group": "Security" },
+    { "id": "sign-in", "title": "Sign In", "group": "Account" }
+  ],
+  "variants": [
+    { "id": "web-desktop-light", "platform": "web", "label": "Web Desktop", "size": "1440×900", "theme": "light" },
+    { "id": "web-desktop-dark", "platform": "web", "label": "Web Desktop", "size": "1440×900", "theme": "dark" },
+    { "id": "web-tablet-light", "platform": "web", "label": "Web Tablet", "size": "840×1180", "theme": "light" },
+    { "id": "web-tablet-dark", "platform": "web", "label": "Web Tablet", "size": "840×1180", "theme": "dark" },
+    { "id": "web-mobile-light", "platform": "web", "label": "Web Mobile", "size": "390×844", "theme": "light" },
+    { "id": "web-mobile-dark", "platform": "web", "label": "Web Mobile", "size": "390×844", "theme": "dark" },
+    { "id": "android-jvm-phone-light", "platform": "android-jvm", "label": "Android Phone (Fast JVM)", "size": "412×915dp", "theme": "light" },
+    { "id": "android-jvm-phone-dark", "platform": "android-jvm", "label": "Android Phone (Fast JVM)", "size": "412×915dp", "theme": "dark" },
+    { "id": "android-jvm-tablet-light", "platform": "android-jvm", "label": "Android Tablet (Fast JVM)", "size": "900×1200dp", "theme": "light" },
+    { "id": "android-jvm-tablet-dark", "platform": "android-jvm", "label": "Android Tablet (Fast JVM)", "size": "900×1200dp", "theme": "dark" },
+    { "id": "android-emu-phone-light", "platform": "android-emu", "label": "Android Phone (Emulator)", "size": "Pixel 6", "theme": "light" },
+    { "id": "android-emu-phone-dark", "platform": "android-emu", "label": "Android Phone (Emulator)", "size": "Pixel 6", "theme": "dark" },
+    { "id": "android-emu-tablet-light", "platform": "android-emu", "label": "Android Tablet (Emulator)", "size": "Pixel Tablet", "theme": "light" },
+    { "id": "android-emu-tablet-dark", "platform": "android-emu", "label": "Android Tablet (Emulator)", "size": "Pixel Tablet", "theme": "dark" },
+    { "id": "ios-iphone-light", "platform": "apple", "label": "iPhone", "size": "iOS", "theme": "light" },
+    { "id": "ios-iphone-dark", "platform": "apple", "label": "iPhone", "size": "iOS", "theme": "dark" },
+    { "id": "ipados-ipad-light", "platform": "apple", "label": "iPad", "size": "iPadOS", "theme": "light" },
+    { "id": "ipados-ipad-dark", "platform": "apple", "label": "iPad", "size": "iPadOS", "theme": "dark" },
+    { "id": "macos-desktop-light", "platform": "apple", "label": "macOS", "size": "Desktop", "theme": "light" },
+    { "id": "macos-desktop-dark", "platform": "apple", "label": "macOS", "size": "Desktop", "theme": "dark" }
+  ]
+}

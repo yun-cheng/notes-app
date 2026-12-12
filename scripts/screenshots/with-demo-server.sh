@@ -12,6 +12,8 @@ CALLER_DIR="$(pwd)"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 cd "$REPO_ROOT"
+# Wrangler validates that `assets.directory` (`dist/`) exists even when Vite serves dev assets.
+mkdir -p dist
 npm run dev:api -- --local > /tmp/wrangler-shots.log 2>&1 &
 API_PID=$!
 npm run dev -- --host 127.0.0.1 > /tmp/vite-shots.log 2>&1 &

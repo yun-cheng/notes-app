@@ -12,6 +12,7 @@ export interface CallParticipant {
   peerId: string;
   name: string;
   picture?: string;
+  isGuest?: boolean;
   state: ParticipantState;
   muted: boolean;
   video: boolean;
@@ -34,7 +35,36 @@ export interface CallSession {
   answeredAt?: number;
   endedAt?: number;
   endReason?: CallEndReason;
+  /** Unguessable guest invite token when invite-to-call is enabled for this call. */
+  inviteToken?: string;
   participants: CallParticipant[];
+}
+
+/** Sanitized call view returned to unauthenticated guests on `/call/:token` (omits vault/user IDs). */
+export interface PublicCallParticipant {
+  peerId: string;
+  name: string;
+  picture?: string;
+  isGuest: boolean;
+  state: ParticipantState;
+  muted: boolean;
+  video: boolean;
+  screen: boolean;
+  joinedAt: number;
+}
+
+export interface PublicCallSession {
+  id: string;
+  kind: CallKind;
+  mode: CallMode;
+  hostName: string;
+  hostPicture?: string;
+  state: CallSessionState;
+  createdAt: number;
+  answeredAt?: number;
+  endedAt?: number;
+  endReason?: CallEndReason;
+  participants: PublicCallParticipant[];
 }
 
 export interface CallSignalEvent {

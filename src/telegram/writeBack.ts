@@ -293,7 +293,7 @@ export function startWriteBack(
       if (stopped) break;
       if (handledInBatch.has(card.id)) continue;
       const link = byVault.get(card.vaultId);
-      if (!link || !isEntry(card) || card.service || card.template) continue;
+      if (!link || !isEntry(card) || card.service || card.template || (card.type === 'note' && card.call)) continue;
       const mine = card.author?.id === deps.accountId;
       const wait = retryAt.get(card.id);
       if (wait && wait > now) {

@@ -88,7 +88,7 @@ function PeerTile({
   isLocal,
   mirror,
 }: {
-  participant: Pick<CallParticipant, 'name' | 'picture' | 'muted' | 'video' | 'screen'>;
+  participant: Pick<CallParticipant, 'name' | 'picture' | 'muted' | 'video' | 'screen' | 'isGuest'>;
   stream: MediaStream | null;
   speaking: boolean;
   connectionState?: RTCPeerConnectionState;
@@ -115,6 +115,7 @@ function PeerTile({
       )}
       <div className="call-tile__label">
         <span>{isLocal ? 'You' : participant.name}</span>
+        {!isLocal && participant.isGuest && <span className="call-tile__badge call-tile__badge--guest">Guest</span>}
         {participant.screen && <span className="call-tile__badge">Screen</span>}
         {participant.muted && (
           <span className="call-tile__muted" aria-label="Muted" title="Muted">
@@ -150,8 +151,10 @@ export default function CallOverlay() {
     minimized,
     busy,
     error,
+    inviteLink,
     setMinimized,
     dismissError,
+    copyInviteLink,
     joinCall,
     declineCall,
     leaveCall,
@@ -164,6 +167,14 @@ export default function CallOverlay() {
 
   const [showSafety, setShowSafety] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  const onCopyInvite = async () => {
+    const url = await copyInviteLink();
+    if (!url) return;
+    setCopiedInvite(true);
+    setTimeout(() => setCopiedInvite(false), 2500);
+  };
 
   const elapsed = useElapsedSeconds(currentCall?.answeredAt);
 
@@ -292,7 +303,9 @@ export default function CallOverlay() {
   const isGroup = currentCall.mode === 'group' || remotePeers.length > 1;
   const statusText =
     currentCall.state === 'ringing'
-      ? 'Ringing…'
+      ? currentCall.inviteToken
+        ? 'Waiting to join…'
+        : 'Ringing…'
       : currentCall.answeredAt
         ? formatCallTimer(elapsed)
         : 'Connecting…';
@@ -414,6 +427,16 @@ export default function CallOverlay() {
             )}
             <button
               type="button"
+              className={`call-invite-pill${copiedInvite ? ' is-copied' : ''}`}
+              aria-label="Copy call invite link"
+              title="Copy link to invite anyone (no account needed)"
+              onClick={() => void onCopyInvite()}
+            >
+              <Icon name={copiedInvite ? 'check' : 'link'} size={15} />
+              <span>{copiedInvite ? 'Link copied' : 'Invite link'}</span>
+            </button>
+            <button
+              type="button"
               className="call-top-btn"
               aria-label="Minimize call"
               title="Minimize (Esc)"
@@ -438,8 +461,21 @@ export default function CallOverlay() {
               </div>
               <div className="call-waiting__title">{currentCall.vaultName}</div>
               <div className="call-waiting__sub">
-                {currentCall.state === 'ringing' ? 'Ringing…' : 'Waiting for others to join…'}
+                {inviteLink
+                  ? 'Share the link below — anyone can join in their browser, no account needed.'
+                  : currentCall.state === 'ringing'
+                    ? 'Ringing…'
+                    : 'Waiting for others to join…'}
               </div>
+              {inviteLink && (
+                <div className="call-waiting__invite">
+                  <code className="call-waiting__link">{inviteLink}</code>
+                  <button type="button" className="call-btn call-btn--accept" onClick={() => void onCopyInvite()}>
+                    <Icon name={copiedInvite ? 'check' : 'copy'} size={16} />
+                    <span>{copiedInvite ? 'Copied!' : 'Copy link'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : !isGroup && remotePeers.length === 1 ? (
             <div className="call-stage__single">

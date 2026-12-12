@@ -370,10 +370,10 @@ function JournalStream() {
           Diary for this day
         </Link>
       )}
-      {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
+      {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
         <>
-          <SpaceCallButtons vaultId={vault.id} />
-          <VaultNotifyButton vault={vault} />
+          <SpaceCallButtons vaultId={vault.id} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
+          {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} />}
         </>
       )}
       {/* A space's own: its Archive, Trash, History and settings. */}
@@ -795,8 +795,8 @@ export function Stream({
 /** How close in time entries are written to be grouped, as a chat app groups a run of messages. */
 const GROUP_WITHIN = 5 * 60_000;
 
-/** Voice and video call buttons in a shared space's header. */
-function SpaceCallButtons({ vaultId }: { vaultId: string }) {
+/** Voice and video call buttons in a space's header (direct/group in shared spaces, invite-to-call link in solo/Telegram spaces). */
+function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shared: boolean; telegram: boolean }) {
   const { startCall, joinCall, activeCallForVault, currentCall, setMinimized, busy } = useCalls();
   const active = activeCallForVault(vaultId);
   const inThisCall = !!active && currentCall?.id === active.id;
@@ -811,8 +811,27 @@ function SpaceCallButtons({ vaultId }: { vaultId: string }) {
       void joinCall(active.id, kind === 'video');
       return;
     }
-    void startCall(vaultId, kind);
+    void startCall(vaultId, kind, shared ? undefined : { invite: true, postInviteToChat: telegram });
   };
+
+  const voiceTitle = inThisCall
+    ? 'Return to call'
+    : active
+      ? 'Join voice call'
+      : shared
+        ? 'Voice call'
+        : telegram
+          ? 'Start voice call & send invite link to chat'
+          : 'Start voice call with invite link';
+  const videoTitle = inThisCall
+    ? 'Return to call'
+    : active
+      ? 'Join video call'
+      : shared
+        ? 'Video call'
+        : telegram
+          ? 'Start video call & send invite link to chat'
+          : 'Start video call with invite link';
 
   return (
     <>
@@ -821,7 +840,7 @@ function SpaceCallButtons({ vaultId }: { vaultId: string }) {
         className={`icon-btn${inThisCall ? ' is-on' : ''}`}
         disabled={busy || inOtherCall}
         aria-label={inThisCall ? 'Return to call' : active ? 'Join voice call' : 'Start voice call'}
-        title={inThisCall ? 'Return to call' : active ? 'Join voice call' : 'Voice call'}
+        title={voiceTitle}
         onClick={() => trigger('voice')}
       >
         <Icon name="phone" size={18} />
@@ -831,7 +850,7 @@ function SpaceCallButtons({ vaultId }: { vaultId: string }) {
         className={`icon-btn${inThisCall ? ' is-on' : ''}`}
         disabled={busy || inOtherCall}
         aria-label={inThisCall ? 'Return to call' : active ? 'Join video call' : 'Start video call'}
-        title={inThisCall ? 'Return to call' : active ? 'Join video call' : 'Video call'}
+        title={videoTitle}
         onClick={() => trigger('video')}
       >
         <Icon name="video" size={18} />

@@ -36,7 +36,7 @@ import { transcribeRoutes } from './transcribe';
 import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
 import { reportRoutes } from './reports';
-import { callRoutes } from './calls';
+import { callPublicRoutes, callRoutes } from './calls';
 import { imageRoutes, unfurlRoutes, type WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import { settingsLogRoutes } from './settingsLog';
@@ -165,6 +165,7 @@ export function createApp({
   aiPublicRoutes(app, now, sendPush, googleFetch);
   drivePublicRoutes(app, googleFetch, now);
   publicRoutes(app, googleFetch, now);
+  callPublicRoutes(app, now, webFetch);
   inviteLinkPublicRoutes(app, now);
   pairingPublicRoutes(app, sendSessionCookie, now);
 

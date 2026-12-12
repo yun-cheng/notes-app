@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { CallSession } from '../src/calls/protocol';
-import { CALL_RING_TIMEOUT_MS, CALL_STALE_PEER_MS } from './calls';
+import type { CallSession, PublicCallSession } from '../src/calls/protocol';
+import { CALL_INVITE_RING_TIMEOUT_MS, CALL_RING_TIMEOUT_MS, CALL_STALE_PEER_MS } from './calls';
 import { removeExpired } from './cleanup';
 import { people } from './testHarness';
 
@@ -190,5 +190,96 @@ describe('calls signaling & lifecycle API', () => {
     await removeExpired(db, nowAtCleanup);
     const afterCleanup = await send(ann.cookie, 'GET', `/api/calls/${missedCall.call.id}`);
     expect(afterCleanup.status).toBe(404);
+  });
+
+  it('supports invite-to-call guest links from a 1-member space without exposing space internals', async () => {
+    const { ann, send, call, json, advance } = await people();
+
+    // Ann starts an invite-link call from her solo personal vault.
+    const started = await json<{ call: CallSession }>(
+      send(ann.cookie, 'POST', '/api/calls', { vault_id: ann.vault, kind: 'video', peer_id: 'host-1', invite: true }),
+    );
+    expect(started.call.state).toBe('ringing');
+    expect(started.call.inviteToken).toBeTruthy();
+    const token = started.call.inviteToken!;
+
+    // Invite calls stay open past the 45s direct-ring timeout as long as host is heartbeating.
+    advance(CALL_RING_TIMEOUT_MS + 1000);
+    await send(ann.cookie, 'POST', `/api/calls/${started.call.id}/state`, { peer_id: 'host-1', muted: false });
+
+    // Unauthenticated guest fetches lobby info: no cookie, no vaultId/userId leaked.
+    const lobby = await json<{ call: PublicCallSession; iceServers: unknown[] }>(
+      call(`/api/public/calls/${encodeURIComponent(token)}`),
+    );
+    expect(lobby.call.state).toBe('ringing');
+    expect(lobby.call.hostName).toBe(ann.user.name);
+    expect('vaultId' in lobby.call).toBe(false);
+    expect('createdBy' in lobby.call).toBe(false);
+    expect(lobby.iceServers.length).toBeGreaterThan(0);
+
+    // Guest joins with display name -> call becomes active.
+    const joined = await json<{ call: PublicCallSession }>(
+      call(`/api/public/calls/${encodeURIComponent(token)}/join`, {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Alex Guest', peer_id: 'guest-1', video: true }),
+      }),
+    );
+    expect(joined.call.state).toBe('active');
+    expect(joined.call.participants.find((p) => p.peerId === 'guest-1')).toMatchObject({
+      name: 'Alex Guest',
+      isGuest: true,
+      state: 'joined',
+    });
+
+    // Guest sends an SDP offer and host receives it over SSE.
+    const hostSse = await call(`/api/calls/${started.call.id}/events?peer=host-1&after=0&timeout=4000`, {}, ann.cookie);
+    const hostStream = readStreamText(hostSse);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const sigRes = await call(`/api/public/calls/${encodeURIComponent(token)}/signal`, {
+      method: 'POST',
+      body: JSON.stringify({ from_peer: 'guest-1', to_peer: 'host-1', kind: 'offer', payload: { type: 'offer', sdp: 'v=0' } }),
+    });
+    expect(sigRes.status).toBe(201);
+
+    // Guest leaves briefly -> room stays open for rejoin while host is still in.
+    const afterGuestLeft = await json<{ call: PublicCallSession }>(
+      call(`/api/public/calls/${encodeURIComponent(token)}/leave`, {
+        method: 'POST',
+        body: JSON.stringify({ peer_id: 'guest-1' }),
+      }),
+    );
+    expect(afterGuestLeft.call.state).toBe('active');
+
+    // Guest rejoins, then host leaves -> call ends cleanly for everyone.
+    await call(`/api/public/calls/${encodeURIComponent(token)}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Alex Guest', peer_id: 'guest-2', video: false }),
+    });
+    const ended = await json<{ call: CallSession }>(
+      send(ann.cookie, 'POST', `/api/calls/${started.call.id}/leave`, { peer_id: 'host-1' }),
+    );
+    expect(ended.call.state).toBe('ended');
+    expect(ended.call.endReason).toBe('ended');
+
+    const hostSseText = await hostStream;
+    expect(hostSseText).toContain('"kind":"offer"');
+    expect(hostSseText).toContain('"endReason":"ended"');
+
+    // Guest cannot join after call ended (409).
+    const lateJoin = await call(`/api/public/calls/${encodeURIComponent(token)}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Late', peer_id: 'guest-3' }),
+    });
+    expect(lateJoin.status).toBe(409);
+
+    // Unanswered invite call expires after 15 minutes.
+    const c2 = await json<{ call: CallSession }>(
+      send(ann.cookie, 'POST', '/api/calls', { vault_id: ann.vault, kind: 'voice', peer_id: 'host-2', invite: true }),
+    );
+    advance(CALL_INVITE_RING_TIMEOUT_MS + 1000);
+    const expired = await json<{ call: CallSession }>(send(ann.cookie, 'GET', `/api/calls/${c2.call.id}`));
+    expect(expired.call.state).toBe('ended');
+    expect(expired.call.endReason).toBe('cancelled');
   });
 });

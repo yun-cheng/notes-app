@@ -1,13 +1,29 @@
 import type { CallKind } from '../domain/calls';
-import type { CallSession, CallSignalEvent, CallSignalKind, IceServerEntry } from './protocol';
+import type { CallSession, CallSignalEvent, CallSignalKind, IceServerEntry, PublicCallSession } from './protocol';
 
-/** HTTP + SSE client for `/api/calls/*`, scoped to a signed-in account. */
+/** HTTP + SSE client for `/api/calls/*` (signed-in) and `/api/public/calls/:token/*` (guest invite links). */
+
+export function callInviteUrl(token: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return `${origin}/call/${encodeURIComponent(token)}`;
+}
 
 async function callFetch<T>(accountId: string, path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set('X-Account', accountId);
   if (init?.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
   const res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init, headers });
+  if (!res.ok) {
+    const err = ((await res.json().catch(() => ({}))) as { error?: string }).error;
+    throw new Error(err ?? `Call request failed (${res.status})`);
+  }
+  return (await res.json()) as T;
+}
+
+async function publicCallFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  const res = await fetch(`/api${path}`, { ...init, headers });
   if (!res.ok) {
     const err = ((await res.json().catch(() => ({}))) as { error?: string }).error;
     throw new Error(err ?? `Call request failed (${res.status})`);
@@ -29,13 +45,22 @@ export const startCallSession = async (
   vaultId: string,
   kind: CallKind,
   peerId: string,
+  invite = false,
 ): Promise<CallSession> =>
   (
     await callFetch<{ call: CallSession }>(accountId, '/calls', {
       method: 'POST',
-      body: JSON.stringify({ vault_id: vaultId, kind, peer_id: peerId }),
+      body: JSON.stringify({ vault_id: vaultId, kind, peer_id: peerId, ...(invite ? { invite: true } : {}) }),
     })
   ).call;
+
+export const createCallInvite = async (
+  accountId: string,
+  callId: string,
+): Promise<{ inviteToken: string; call: CallSession }> =>
+  callFetch<{ inviteToken: string; call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/invite`, {
+    method: 'POST',
+  });
 
 export const joinCallSession = async (
   accountId: string,
@@ -115,11 +140,79 @@ export const postCallSignal = async (
     })
   ).id;
 
+// --- Public guest call endpoints (`/api/public/calls/:token/*`) ---
+
+export const fetchPublicCall = async (
+  token: string,
+): Promise<{ call: PublicCallSession; iceServers: IceServerEntry[] }> =>
+  publicCallFetch<{ call: PublicCallSession; iceServers: IceServerEntry[] }>(`/public/calls/${encodeURIComponent(token)}`);
+
+export const joinPublicCall = async (
+  token: string,
+  name: string,
+  peerId: string,
+  opts: { video?: boolean; muted?: boolean } = {},
+): Promise<PublicCallSession> =>
+  (
+    await publicCallFetch<{ call: PublicCallSession }>(`/public/calls/${encodeURIComponent(token)}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ name, peer_id: peerId, ...opts }),
+    })
+  ).call;
+
+export const leavePublicCall = async (
+  token: string,
+  peerId: string,
+  keepalive = false,
+): Promise<PublicCallSession | null> => {
+  if (keepalive) {
+    void fetch(`/api/public/calls/${encodeURIComponent(token)}/leave`, {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ peer_id: peerId }),
+    }).catch(() => undefined);
+    return null;
+  }
+  return (
+    await publicCallFetch<{ call: PublicCallSession }>(`/public/calls/${encodeURIComponent(token)}/leave`, {
+      method: 'POST',
+      body: JSON.stringify({ peer_id: peerId }),
+    })
+  ).call;
+};
+
+export const updatePublicCallState = async (
+  token: string,
+  peerId: string,
+  patch: { muted?: boolean; video?: boolean; screen?: boolean },
+): Promise<void> => {
+  await publicCallFetch(`/public/calls/${encodeURIComponent(token)}/state`, {
+    method: 'POST',
+    body: JSON.stringify({ peer_id: peerId, ...patch }),
+  });
+};
+
+export const postPublicCallSignal = async (
+  token: string,
+  signal: { fromPeer: string; toPeer?: string; kind: CallSignalKind; payload: unknown },
+): Promise<number> =>
+  (
+    await publicCallFetch<{ id: number }>(`/public/calls/${encodeURIComponent(token)}/signal`, {
+      method: 'POST',
+      body: JSON.stringify({
+        from_peer: signal.fromPeer,
+        ...(signal.toPeer ? { to_peer: signal.toPeer } : {}),
+        kind: signal.kind,
+        payload: signal.payload,
+      }),
+    })
+  ).id;
+
 /**
- * Reconnecting SSE stream for one active call (`/api/calls/:id/events`).
- * Automatically resumes from the last received signal ID across 25s Worker cycles.
+ * Reconnecting SSE stream for one active call (supports both authenticated and public guest URLs).
  */
-export class CallEventStream {
+export class CallEventStream<TState extends { state: string } = CallSession> {
   private source: EventSource | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -127,12 +220,46 @@ export class CallEventStream {
   private backoffMs = 500;
 
   constructor(
-    private accountId: string,
-    private callId: string,
-    private peerId: string,
-    private onState: (session: CallSession) => void,
+    private buildUrl: (after: number) => string,
+    private withCredentials: boolean,
+    private onState: (session: TState) => void,
     private onSignal: (signal: CallSignalEvent) => void,
   ) {}
+
+  static forMember(
+    accountId: string,
+    callId: string,
+    peerId: string,
+    onState: (session: CallSession) => void,
+    onSignal: (signal: CallSignalEvent) => void,
+  ): CallEventStream<CallSession> {
+    return new CallEventStream<CallSession>(
+      (after) => {
+        const params = new URLSearchParams({ account: accountId, peer: peerId, after: String(after) });
+        return `/api/calls/${encodeURIComponent(callId)}/events?${params.toString()}`;
+      },
+      true,
+      onState,
+      onSignal,
+    );
+  }
+
+  static forGuest(
+    token: string,
+    peerId: string,
+    onState: (session: PublicCallSession) => void,
+    onSignal: (signal: CallSignalEvent) => void,
+  ): CallEventStream<PublicCallSession> {
+    return new CallEventStream<PublicCallSession>(
+      (after) => {
+        const params = new URLSearchParams({ peer: peerId, after: String(after) });
+        return `/api/public/calls/${encodeURIComponent(token)}/events?${params.toString()}`;
+      },
+      false,
+      onState,
+      onSignal,
+    );
+  }
 
   start(): () => void {
     this.stopped = false;
@@ -154,14 +281,7 @@ export class CallEventStream {
 
   private connect(): void {
     if (this.stopped || typeof EventSource === 'undefined') return;
-    const params = new URLSearchParams({
-      account: this.accountId,
-      peer: this.peerId,
-      after: String(this.lastSignalId),
-    });
-    const es = new EventSource(`/api/calls/${encodeURIComponent(this.callId)}/events?${params.toString()}`, {
-      withCredentials: true,
-    });
+    const es = new EventSource(this.buildUrl(this.lastSignalId), { withCredentials: this.withCredentials });
     this.source = es;
     let sawEvent = false;
 
@@ -169,7 +289,7 @@ export class CallEventStream {
       sawEvent = true;
       this.backoffMs = 500;
       try {
-        const session = JSON.parse((ev as MessageEvent<string>).data) as CallSession;
+        const session = JSON.parse((ev as MessageEvent<string>).data) as TState;
         this.onState(session);
         if (session.state === 'ended') this.stop();
       } catch {

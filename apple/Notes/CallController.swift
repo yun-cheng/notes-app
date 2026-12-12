@@ -1,0 +1,574 @@
+import Foundation
+import NotesKit
+import Observation
+
+/// Manages live voice, video, and group calls across shared spaces, Telegram chats,
+/// solo invite-link rooms, and `/call/:token` guest links.
+@MainActor
+@Observable
+final class CallController {
+    /// All active/ringing authenticated calls across the user's spaces.
+    private(set) var activeCalls: [CallSession] = []
+    /// Currently joined authenticated call, if any.
+    private(set) var currentCall: CallSession?
+    /// Currently joined guest call via `/call/:token`, if any.
+    private(set) var currentGuestCall: (token: String, session: PublicCallSession)?
+    /// Local peer ID for the active call session.
+    private(set) var localPeerId: String = ""
+    /// True when the user minimized the Call Stage into the floating PiP bar.
+    var minimized = false
+    /// Local media control states.
+    private(set) var muted = false
+    private(set) var videoOn = false
+    private(set) var speakerOn = true
+    /// 4-emoji DTLS-SRTP E2EE verification code for 1-on-1 calls.
+    private(set) var safetyEmojis: [String] = []
+    /// Live call timer (seconds since answered or started).
+    private(set) var elapsedSeconds = 0
+    /// Non-fatal call status/error banner inside Call Stage.
+    var statusNotice: String?
+
+    /// Native WebRTC engine driving peer connections and video tracks.
+    let engine = WebRtcCallEngine()
+
+    @ObservationIgnored private var appActive = false
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var timerTask: Task<Void, Never>?
+    @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
+    @ObservationIgnored private var memberStream: CallEventStream<CallSession>?
+    @ObservationIgnored private var guestStream: CallEventStream<PublicCallSession>?
+    @ObservationIgnored private var dismissedIncomingIds: Set<String> = []
+    @ObservationIgnored private var loggedCallIds: Set<String> = []
+    @ObservationIgnored private weak var activeModel: AppModel?
+
+    var isInCall: Bool { currentCall != nil || currentGuestCall != nil }
+
+    /// Incoming ringing call from another member (when not already in a call and not dismissed).
+    func incomingCall(for accountId: String) -> CallSession? {
+        guard !isInCall, !accountId.isEmpty else { return nil }
+        return activeCalls.first { call in
+            call.state == .ringing
+                && call.createdBy != accountId
+                && !dismissedIncomingIds.contains(call.id)
+                && !call.participants.contains { $0.userId == accountId && ($0.state == .joined || $0.state == .declined) }
+        }
+    }
+
+    /// Active or ringing call currently open in `vaultId` (for SpaceCallBanner).
+    func activeCall(inVault vaultId: String) -> CallSession? {
+        activeCalls.first { $0.vaultId == vaultId && $0.state != .ended }
+    }
+
+    func setAppActive(_ active: Bool, model: AppModel) {
+        activeModel = model
+        guard appActive != active else { return }
+        appActive = active
+        if active {
+            startPolling(model: model)
+        } else {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
+    func reset() {
+        pollTask?.cancel()
+        pollTask = nil
+        teardownLocalCall()
+        activeCalls = []
+        dismissedIncomingIds.removeAll()
+        loggedCallIds.removeAll()
+    }
+
+    private func startPolling(model: AppModel) {
+        pollTask?.cancel()
+        guard appActive, model.phase == .signedIn else { return }
+        pollTask = Task { [weak self, weak model] in
+            while !Task.isCancelled {
+                guard let self, let model, model.phase == .signedIn, self.appActive else { break }
+                await self.refreshActiveCalls(model: model)
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
+    }
+
+    func refreshActiveCalls(model: AppModel) async {
+        guard model.phase == .signedIn else { return }
+        if let calls = try? await model.api.fetchActiveCalls() {
+            activeCalls = calls
+        }
+    }
+
+    // MARK: - Starting, Joining, Declining & Leaving Authenticated Calls
+
+    /// Starts a voice or video call in `vault`.
+    /// Shared spaces start a direct/group call; Telegram chats and solo spaces start an invite-link room,
+    /// copy the `/call/:token` link, and post the join link into linked Telegram chats.
+    func startCall(in vault: Vault, kind: CallKind, model: AppModel) async {
+        guard !isInCall else {
+            minimized = false
+            return
+        }
+        activeModel = model
+        let isInviteSpace = (vault.members ?? 1) <= 1 || vault.chat?.telegram != nil
+        let peerId = "apple-\(UUID().uuidString.prefix(12).lowercased())"
+        do {
+            let session = try await model.api.startCallSession(
+                vaultId: vault.id,
+                kind: kind,
+                peerId: peerId,
+                invite: isInviteSpace
+            )
+            let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
+            await beginMemberCall(
+                session: session,
+                peerId: peerId,
+                ice: ice,
+                wantVideo: kind == .video,
+                startMuted: false,
+                model: model
+            )
+            if let token = session.inviteToken, !token.isEmpty {
+                let url = Calls.inviteURL(site: model.site, token: token).absoluteString
+                Clipboard.copy(url)
+                if vault.chat?.telegram != nil {
+                    let label = kind == .video ? "Join my video call" : "Join my voice call"
+                    let entry = EntryDraft(
+                        todo: false,
+                        title: "",
+                        content: Doc.fromText("\(label): \(url)"),
+                        tags: [],
+                        due: nil,
+                        dueTime: nil,
+                        start: nil,
+                        repeat: nil,
+                        diary: false
+                    )
+                    _ = await model.save([entry], SaveOptions(vaultId: vault.id))
+                    model.say("Call started · invite link sent & copied")
+                } else {
+                    model.say("Call started · invite link copied")
+                }
+            }
+        } catch {
+            model.say("Couldn’t start call: \(error.localizedDescription)")
+        }
+    }
+
+    func joinCall(_ call: CallSession, video: Bool, model: AppModel) async {
+        guard !isInCall else {
+            minimized = false
+            return
+        }
+        activeModel = model
+        let peerId = "apple-\(UUID().uuidString.prefix(12).lowercased())"
+        do {
+            let session = try await model.api.joinCallSession(
+                callId: call.id,
+                peerId: peerId,
+                video: video,
+                muted: false
+            )
+            let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
+            await beginMemberCall(
+                session: session,
+                peerId: peerId,
+                ice: ice,
+                wantVideo: video,
+                startMuted: false,
+                model: model
+            )
+        } catch {
+            model.say("Couldn’t join call: \(error.localizedDescription)")
+        }
+    }
+
+    func declineCall(_ call: CallSession, model: AppModel) async {
+        dismissedIncomingIds.insert(call.id)
+        let peerId = "apple-\(UUID().uuidString.prefix(12).lowercased())"
+        if let updated = try? await model.api.declineCallSession(callId: call.id, peerId: peerId) {
+            if updated.state == .ended {
+                await recordCallHistoryCard(updated, model: model)
+            }
+        }
+        await refreshActiveCalls(model: model)
+    }
+
+    func createOrCopyInviteLink(model: AppModel) async {
+        guard let call = currentCall else { return }
+        if let existing = call.inviteToken, !existing.isEmpty {
+            Clipboard.copy(Calls.inviteURL(site: model.site, token: existing).absoluteString)
+            model.say("Call invite link copied")
+            return
+        }
+        do {
+            let res = try await model.api.createCallInvite(callId: call.id)
+            currentCall = res.call
+            Clipboard.copy(Calls.inviteURL(site: model.site, token: res.inviteToken).absoluteString)
+            model.say("Call invite link copied")
+        } catch {
+            model.say("Couldn’t create invite link")
+        }
+    }
+
+    func leaveCall(model: AppModel) async {
+        if let call = currentCall {
+            let pid = localPeerId
+            let ended = try? await model.api.leaveCallSession(callId: call.id, peerId: pid)
+            let finalSession = ended ?? call
+            teardownLocalCall()
+            if finalSession.state == .ended {
+                await recordCallHistoryCard(finalSession, model: model)
+            }
+            await refreshActiveCalls(model: model)
+            return
+        }
+        if let guest = currentGuestCall {
+            let pid = localPeerId
+            _ = try? await model.api.leavePublicCall(token: guest.token, peerId: pid)
+            teardownLocalCall()
+        }
+    }
+
+    // MARK: - Joining Public Guest Call Links (`/call/:token`)
+
+    func joinGuestCall(token: String, name: String, video: Bool, muted startMuted: Bool, model: AppModel) async throws {
+        guard !isInCall else {
+            minimized = false
+            return
+        }
+        activeModel = model
+        let peerId = "guest-\(UUID().uuidString.prefix(12).lowercased())"
+        let (_, ice) = try await model.api.fetchPublicCall(token: token)
+        let session = try await model.api.joinPublicCall(
+            token: token,
+            name: name,
+            peerId: peerId,
+            video: video,
+            muted: startMuted
+        )
+        await beginGuestCall(
+            token: token,
+            session: session,
+            peerId: peerId,
+            ice: ice.isEmpty ? Self.defaultIce : ice,
+            wantVideo: video,
+            startMuted: startMuted,
+            model: model
+        )
+    }
+
+    // MARK: - In-Call Media Controls
+
+    func toggleMute(model: AppModel) {
+        muted.toggle()
+        engine.setMuted(muted)
+        pushMediaState(model: model)
+    }
+
+    func toggleVideo(model: AppModel) {
+        let next = !videoOn
+        videoOn = next
+        Task {
+            await engine.setVideoEnabled(next)
+            videoOn = engine.localVideoActive
+            pushMediaState(model: model)
+        }
+    }
+
+    func switchCamera() {
+        engine.switchCamera()
+    }
+
+    func toggleSpeaker() {
+        speakerOn.toggle()
+        engine.setSpeaker(speakerOn)
+    }
+
+    private func pushMediaState(model: AppModel) {
+        let m = muted
+        let v = videoOn
+        let pid = localPeerId
+        if let call = currentCall {
+            Task { try? await model.api.updateCallMediaState(callId: call.id, peerId: pid, muted: m, video: v) }
+        } else if let guest = currentGuestCall {
+            Task { try? await model.api.updatePublicCallState(token: guest.token, peerId: pid, muted: m, video: v) }
+        }
+    }
+
+    // MARK: - Internal Lifecycle
+
+    private static let defaultIce: [IceServerEntry] = [
+        IceServerEntry(urls: ["stun:stun.cloudflare.com:3478"]),
+        IceServerEntry(urls: ["stun:stun.l.google.com:19302"]),
+    ]
+
+    private func beginMemberCall(
+        session: CallSession,
+        peerId: String,
+        ice: [IceServerEntry],
+        wantVideo: Bool,
+        startMuted: Bool,
+        model: AppModel
+    ) async {
+        localPeerId = peerId
+        currentCall = session
+        currentGuestCall = nil
+        minimized = false
+        muted = startMuted
+        speakerOn = true
+        safetyEmojis = []
+        statusNotice = nil
+
+        await engine.start(
+            localPeerId: peerId,
+            iceServers: ice,
+            wantVideo: wantVideo,
+            startMuted: startMuted,
+            speakerOn: speakerOn,
+            callbacks: WebRtcCallEngine.Callbacks(
+                onSignal: { [weak self, weak model] toPeer, kind, payload in
+                    guard let self, let model, let call = self.currentCall else { return }
+                    let from = self.localPeerId
+                    Task {
+                        _ = try? await model.api.postCallSignal(
+                            callId: call.id,
+                            fromPeer: from,
+                            toPeer: toPeer,
+                            kind: kind,
+                            payload: payload
+                        )
+                    }
+                },
+                onSafetyEmojis: { [weak self] emojis in
+                    self?.safetyEmojis = emojis
+                },
+                onPeerStateChanged: { _, _ in }
+            )
+        )
+        videoOn = engine.localVideoActive
+        if !engine.hasLocalAudio {
+            statusNotice = "Microphone unavailable — listening only"
+        }
+
+        let remotes = Set(session.joinedParticipants.map(\.peerId)).subtracting([peerId])
+        engine.syncPeers(remotes)
+
+        if let token = model.api.token {
+            let stream = CallEventStream<CallSession>.forMember(
+                site: model.site,
+                token: token,
+                callId: session.id,
+                peerId: peerId,
+                onState: { [weak self, weak model] updated in
+                    await MainActor.run {
+                        guard let self, let model else { return }
+                        self.handleMemberStateUpdate(updated, model: model)
+                    }
+                },
+                onSignal: { [weak self] sig in
+                    await MainActor.run {
+                        guard let self else { return }
+                        Task { await self.engine.handleSignal(sig) }
+                    }
+                }
+            )
+            memberStream = stream
+            await stream.start()
+        }
+
+        startCallTimers(model: model)
+    }
+
+    private func beginGuestCall(
+        token: String,
+        session: PublicCallSession,
+        peerId: String,
+        ice: [IceServerEntry],
+        wantVideo: Bool,
+        startMuted: Bool,
+        model: AppModel
+    ) async {
+        localPeerId = peerId
+        currentCall = nil
+        currentGuestCall = (token, session)
+        minimized = false
+        muted = startMuted
+        speakerOn = true
+        safetyEmojis = []
+        statusNotice = nil
+
+        await engine.start(
+            localPeerId: peerId,
+            iceServers: ice,
+            wantVideo: wantVideo,
+            startMuted: startMuted,
+            speakerOn: speakerOn,
+            callbacks: WebRtcCallEngine.Callbacks(
+                onSignal: { [weak self, weak model] toPeer, kind, payload in
+                    guard let self, let model, let guest = self.currentGuestCall else { return }
+                    let from = self.localPeerId
+                    Task {
+                        _ = try? await model.api.postPublicCallSignal(
+                            token: guest.token,
+                            fromPeer: from,
+                            toPeer: toPeer,
+                            kind: kind,
+                            payload: payload
+                        )
+                    }
+                },
+                onSafetyEmojis: { [weak self] emojis in
+                    self?.safetyEmojis = emojis
+                },
+                onPeerStateChanged: { _, _ in }
+            )
+        )
+        videoOn = engine.localVideoActive
+
+        let remotes = Set(session.joinedParticipants.map(\.peerId)).subtracting([peerId])
+        engine.syncPeers(remotes)
+
+        let stream = CallEventStream<PublicCallSession>.forGuest(
+            site: model.site,
+            inviteToken: token,
+            peerId: peerId,
+            onState: { [weak self] updated in
+                await MainActor.run {
+                    guard let self else { return }
+                    if updated.state == .ended {
+                        self.teardownLocalCall()
+                    } else {
+                        self.currentGuestCall = (token, updated)
+                        let others = Set(updated.joinedParticipants.map(\.peerId)).subtracting([self.localPeerId])
+                        self.engine.syncPeers(others)
+                    }
+                }
+            },
+            onSignal: { [weak self] sig in
+                await MainActor.run {
+                    guard let self else { return }
+                    Task { await self.engine.handleSignal(sig) }
+                }
+            }
+        )
+        guestStream = stream
+        await stream.start()
+        startCallTimers(model: model)
+    }
+
+    private func handleMemberStateUpdate(_ updated: CallSession, model: AppModel) {
+        if updated.state == .ended {
+            teardownLocalCall()
+            Task {
+                await recordCallHistoryCard(updated, model: model)
+                await refreshActiveCalls(model: model)
+            }
+            return
+        }
+        currentCall = updated
+        let remotes = Set(updated.joinedParticipants.map(\.peerId)).subtracting([localPeerId])
+        engine.syncPeers(remotes)
+    }
+
+    private func startCallTimers(model: AppModel) {
+        timerTask?.cancel()
+        elapsedSeconds = 0
+        timerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.isInCall else { break }
+                if let call = self.currentCall, let answeredAt = call.answeredAt {
+                    self.elapsedSeconds = max(0, Int((Repository.milliseconds() - answeredAt) / 1000))
+                } else if let guest = self.currentGuestCall, let answeredAt = guest.session.answeredAt {
+                    self.elapsedSeconds = max(0, Int((Repository.milliseconds() - answeredAt) / 1000))
+                } else {
+                    self.elapsedSeconds += 1
+                }
+            }
+        }
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self, weak model] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled, let self, let model, self.isInCall else { break }
+                self.pushMediaState(model: model)
+            }
+        }
+    }
+
+    private func teardownLocalCall() {
+        timerTask?.cancel()
+        timerTask = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        let ms = memberStream
+        memberStream = nil
+        if let ms { Task { await ms.stop() } }
+        let gs = guestStream
+        guestStream = nil
+        if let gs { Task { await gs.stop() } }
+        engine.stop()
+        currentCall = nil
+        currentGuestCall = nil
+        localPeerId = ""
+        minimized = false
+        muted = false
+        videoOn = false
+        safetyEmojis = []
+        elapsedSeconds = 0
+        statusNotice = nil
+    }
+
+    /// Writes a deterministic structured `CallInfo` history card (`call-<id>`) in the call's space
+    /// so history syncs offline and stays end-to-end encrypted inside E2EE spaces.
+    func recordCallHistoryCard(_ call: CallSession, model: AppModel) async {
+        guard loggedCallIds.insert(call.id).inserted else { return }
+        let cid = Calls.cardId(for: call.id)
+        if model.index.byId[cid] != nil { return }
+        if (try? await model.repo.isKept(cid)) == true { return }
+
+        let outcome: CallOutcome = {
+            if let answeredAt = call.answeredAt, answeredAt > 0 { return .answered }
+            switch call.endReason {
+            case .missed: return .missed
+            case .declined: return .declined
+            case .cancelled: return .cancelled
+            case .ended, nil: return call.answeredAt != nil ? .answered : .cancelled
+            }
+        }()
+        let duration: Int? = {
+            guard let answeredAt = call.answeredAt, let endedAt = call.endedAt, endedAt > answeredAt else { return nil }
+            return max(1, Int((endedAt - answeredAt) / 1000))
+        }()
+        var seenNames = Set<String>()
+        let names = call.participants.map(\.name).filter { seenNames.insert($0).inserted }
+        let info = CallInfo(
+            kind: call.kind,
+            group: call.mode == .group ? true : nil,
+            outcome: outcome,
+            duration: duration,
+            callId: call.id,
+            participants: names.count > 1 ? names : nil
+        )
+        let fallback = Calls.presentation(call: info, outgoing: call.createdBy == model.accountId, callerName: call.creatorName)
+        let text = fallback.subtitle.isEmpty ? fallback.title : "\(fallback.title) · \(fallback.subtitle)"
+        let author = CardAuthor(id: call.createdBy, name: call.creatorName, picture: call.creatorPicture)
+        let extra: [String: JSONValue] = [
+            "author": author.json,
+            "call": info.json,
+        ]
+        _ = try? await model.repo.createNote(
+            id: cid,
+            title: "",
+            content: Doc.fromText(text),
+            vaultId: call.vaultId,
+            createdAt: call.createdAt,
+            extra: extra,
+            group: nil,
+            undoable: false
+        )
+        await model.caughtUp()
+        model.sync?.schedule(after: 1.0)
+    }
+}

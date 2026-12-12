@@ -1,0 +1,757 @@
+import CryptoKit
+import Foundation
+
+// MARK: - Structured Call Records & Verification (port of src/domain/calls.ts & src/calls/protocol.ts)
+
+public enum CallKind: String, Codable, Sendable, Hashable {
+    case voice
+    case video
+}
+
+public enum CallOutcome: String, Codable, Sendable, Hashable {
+    case answered
+    case missed
+    case declined
+    case cancelled
+    case busy
+    case started
+}
+
+/// Structured call record stored in `Card.payload["call"]` for live WebRTC calls and imported/linked Telegram calls.
+public struct CallInfo: Codable, Sendable, Hashable {
+    public var kind: CallKind
+    public var group: Bool?
+    public var outcome: CallOutcome
+    public var duration: Int?
+    public var callId: String?
+    public var participants: [String]?
+
+    public init(
+        kind: CallKind,
+        group: Bool? = nil,
+        outcome: CallOutcome,
+        duration: Int? = nil,
+        callId: String? = nil,
+        participants: [String]? = nil
+    ) {
+        self.kind = kind
+        self.group = group == true ? true : nil
+        self.outcome = outcome
+        self.duration = (duration ?? 0) > 0 ? duration : nil
+        self.callId = callId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        if let participants {
+            let clean = participants.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            self.participants = clean.isEmpty ? nil : Array(clean.prefix(20))
+        } else {
+            self.participants = nil
+        }
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = [
+            "kind": .string(kind.rawValue),
+            "outcome": .string(outcome.rawValue),
+        ]
+        if group == true { obj["group"] = .bool(true) }
+        if let duration, duration > 0 { obj["duration"] = .int(Int64(duration)) }
+        if let callId, !callId.isEmpty { obj["callId"] = .string(callId) }
+        if let participants, !participants.isEmpty {
+            obj["participants"] = .array(participants.map(JSONValue.string))
+        }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue,
+              let outcomeStr = obj["outcome"]?.stringValue,
+              let outcome = CallOutcome(rawValue: outcomeStr) else { return nil }
+        let kind: CallKind = obj["kind"]?.stringValue == "video" ? .video : .voice
+        let group = obj["group"]?.boolValue == true ? true : nil
+        let duration: Int? = {
+            switch obj["duration"] {
+            case .int(let i) where i > 0: return Int(i)
+            case .double(let d) where d.isFinite && d > 0: return Int(d.rounded())
+            default: return nil
+            }
+        }()
+        let callId = obj["callId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let participants = obj["participants"]?.arrayValue?
+            .compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+        self.init(
+            kind: kind,
+            group: group,
+            outcome: outcome,
+            duration: duration,
+            callId: callId,
+            participants: participants
+        )
+    }
+}
+
+public enum CallSessionState: String, Codable, Sendable, Hashable {
+    case ringing
+    case active
+    case ended
+}
+
+public enum CallMode: String, Codable, Sendable, Hashable {
+    case direct
+    case group
+}
+
+public enum CallEndReason: String, Codable, Sendable, Hashable {
+    case ended
+    case missed
+    case declined
+    case cancelled
+}
+
+public enum CallSignalKind: String, Codable, Sendable, Hashable {
+    case offer
+    case answer
+    case ice
+    case bye
+}
+
+public enum ParticipantState: String, Codable, Sendable, Hashable {
+    case joined
+    case declined
+    case left
+}
+
+public struct CallParticipant: Codable, Sendable, Hashable, Identifiable {
+    public var id: String { peerId }
+    public var userId: String
+    public var peerId: String
+    public var name: String
+    public var picture: String?
+    public var isGuest: Bool?
+    public var state: ParticipantState
+    public var muted: Bool
+    public var video: Bool
+    public var screen: Bool
+    public var joinedAt: Int64
+    public var lastSeen: Int64
+
+    public init(
+        userId: String,
+        peerId: String,
+        name: String,
+        picture: String? = nil,
+        isGuest: Bool? = nil,
+        state: ParticipantState = .joined,
+        muted: Bool = false,
+        video: Bool = false,
+        screen: Bool = false,
+        joinedAt: Int64 = 0,
+        lastSeen: Int64 = 0
+    ) {
+        self.userId = userId
+        self.peerId = peerId
+        self.name = name
+        self.picture = picture
+        self.isGuest = isGuest
+        self.state = state
+        self.muted = muted
+        self.video = video
+        self.screen = screen
+        self.joinedAt = joinedAt
+        self.lastSeen = lastSeen
+    }
+}
+
+public struct CallSession: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var vaultId: String
+    public var vaultName: String
+    public var kind: CallKind
+    public var mode: CallMode
+    public var createdBy: String
+    public var creatorName: String
+    public var creatorPicture: String?
+    public var state: CallSessionState
+    public var createdAt: Int64
+    public var answeredAt: Int64?
+    public var endedAt: Int64?
+    public var endReason: CallEndReason?
+    public var inviteToken: String?
+    public var participants: [CallParticipant]
+
+    public var joinedParticipants: [CallParticipant] {
+        participants.filter { $0.state == .joined }
+    }
+
+    public init(
+        id: String,
+        vaultId: String,
+        vaultName: String,
+        kind: CallKind,
+        mode: CallMode,
+        createdBy: String,
+        creatorName: String,
+        creatorPicture: String? = nil,
+        state: CallSessionState,
+        createdAt: Int64,
+        answeredAt: Int64? = nil,
+        endedAt: Int64? = nil,
+        endReason: CallEndReason? = nil,
+        inviteToken: String? = nil,
+        participants: [CallParticipant] = []
+    ) {
+        self.id = id
+        self.vaultId = vaultId
+        self.vaultName = vaultName
+        self.kind = kind
+        self.mode = mode
+        self.createdBy = createdBy
+        self.creatorName = creatorName
+        self.creatorPicture = creatorPicture
+        self.state = state
+        self.createdAt = createdAt
+        self.answeredAt = answeredAt
+        self.endedAt = endedAt
+        self.endReason = endReason
+        self.inviteToken = inviteToken
+        self.participants = participants
+    }
+}
+
+public struct PublicCallParticipant: Codable, Sendable, Hashable, Identifiable {
+    public var id: String { peerId }
+    public var peerId: String
+    public var name: String
+    public var picture: String?
+    public var isGuest: Bool
+    public var state: ParticipantState
+    public var muted: Bool
+    public var video: Bool
+    public var screen: Bool
+    public var joinedAt: Int64
+}
+
+public struct PublicCallSession: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var kind: CallKind
+    public var mode: CallMode
+    public var hostName: String
+    public var hostPicture: String?
+    public var state: CallSessionState
+    public var createdAt: Int64
+    public var answeredAt: Int64?
+    public var endedAt: Int64?
+    public var endReason: CallEndReason?
+    public var participants: [PublicCallParticipant]
+
+    public var joinedParticipants: [PublicCallParticipant] {
+        participants.filter { $0.state == .joined }
+    }
+}
+
+public struct CallSignalEvent: Codable, Sendable, Hashable {
+    public var id: Int
+    public var callId: String
+    public var fromPeer: String
+    public var fromUser: String
+    public var toPeer: String?
+    public var kind: CallSignalKind
+    public var payload: JSONValue
+    public var createdAt: Int64
+}
+
+public struct IceServerEntry: Codable, Sendable, Hashable {
+    public var urls: [String]
+    public var username: String?
+    public var credential: String?
+
+    public init(urls: [String], username: String? = nil, credential: String? = nil) {
+        self.urls = urls
+        self.username = username
+        self.credential = credential
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case urls, username, credential
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let single = try? c.decode(String.self, forKey: .urls) {
+            self.urls = [single]
+        } else {
+            self.urls = (try? c.decode([String].self, forKey: .urls)) ?? []
+        }
+        self.username = try c.decodeIfPresent(String.self, forKey: .username)
+        self.credential = try c.decodeIfPresent(String.self, forKey: .credential)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(urls, forKey: .urls)
+        try c.encodeIfPresent(username, forKey: .username)
+        try c.encodeIfPresent(credential, forKey: .credential)
+    }
+}
+
+public enum Calls {
+    /// Deterministic card ID for a live call's history record so multiple participants never duplicate cards.
+    public static func cardId(for callId: String) -> String { "call-\(callId)" }
+
+    /// Shareable guest invite link (`/call/<token>`).
+    public static func inviteURL(site: URL, token: String) -> URL {
+        site.appending(path: "call").appending(path: token)
+    }
+
+    /// Redacts `/call/<token>` invite tokens before writing feedback trails or diagnostics.
+    public static func redactCallTokens(in text: String) -> String {
+        text.replacing(/\/call\/[A-Za-z0-9_-]{8,}/, with: "/call/…")
+    }
+
+    /// Human-readable call duration: `"42 s"`, `"3 min 15 s"`, `"1 h 4 min"`.
+    public static func formatDuration(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s < 60 { return "\(s) s" }
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let rem = s % 60
+        if h > 0 { return m > 0 ? "\(h) h \(m) min" : "\(h) h" }
+        return rem > 0 ? "\(m) min \(rem) s" : "\(m) min"
+    }
+
+    /// Timer format shown inside an active call overlay: `"00:42"`, `"1:04:09"`.
+    public static func formatTimer(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let sec = s % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
+    }
+
+    public struct Presentation: Sendable, Equatable {
+        public var title: String
+        public var subtitle: String
+        public var missed: Bool
+    }
+
+    /// Presentation copy for a structured call card relative to the viewer.
+    public static func presentation(call: CallInfo, outgoing: Bool, callerName: String? = nil) -> Presentation {
+        let kindWord = call.kind == .video ? "video call" : "voice call"
+        if call.group == true {
+            let title = call.kind == .video ? "Group video call" : "Group voice call"
+            var parts: [String] = []
+            if let dur = call.duration, dur > 0 { parts.append(formatDuration(dur)) }
+            if let people = call.participants, people.count > 1 { parts.append("\(people.count) people") }
+            if parts.isEmpty, let callerName, !callerName.isEmpty {
+                parts.append("Started by \(outgoing ? "you" : callerName)")
+            }
+            return Presentation(title: title, subtitle: parts.joined(separator: " · "), missed: false)
+        }
+
+        let missed = !outgoing && (call.outcome == .missed || call.outcome == .cancelled)
+        switch call.outcome {
+        case .missed:
+            return Presentation(
+                title: outgoing ? "Unanswered \(kindWord)" : "Missed \(kindWord)",
+                subtitle: outgoing ? "No answer" : "Tap to call back",
+                missed: !outgoing
+            )
+        case .declined, .busy:
+            return Presentation(
+                title: "Declined \(kindWord)",
+                subtitle: call.outcome == .busy ? "Busy" : "Declined",
+                missed: false
+            )
+        case .cancelled:
+            return Presentation(
+                title: outgoing ? "Cancelled \(kindWord)" : "Missed \(kindWord)",
+                subtitle: outgoing ? "Cancelled" : "Tap to call back",
+                missed: missed
+            )
+        case .answered, .started:
+            let title = outgoing ? "Outgoing \(kindWord)" : "Incoming \(kindWord)"
+            let subtitle = (call.duration ?? 0) > 0 ? formatDuration(call.duration!) : "Connected"
+            return Presentation(title: title, subtitle: subtitle, missed: false)
+        }
+    }
+
+    /// 64 distinct emojis matching web & Android for 4-emoji DTLS-SRTP E2EE verification.
+    private static let safetyEmojiTable: [String] = [
+        "🐶", "🐱", "🦊", "🐻", "🐼", "🦁", "🐸", "🐵",
+        "🦉", "🦆", "🐧", "🐢", "🐙", "🦋", "🐝", "🐞",
+        "🌸", "🌻", "🌲", "🌵", "🍀", "🍎", "🍋", "🍉",
+        "🍓", "🥑", "🍕", "🍩", "☕", "🍵", "⚽", "🏀",
+        "🎸", "🎺", "🎨", "🎯", "🚀", "✈️", "⛵", "🚲",
+        "🚂", "🏠", "🏰", "⛺", "🌋", "🌙", "⭐", "☀️",
+        "🌈", "❄️", "🔥", "💧", "💎", "🔑", "🔔", "🎁",
+        "🎈", "📚", "✏️", "🧭", "⚓", "🧩", "🎲", "👑",
+    ]
+
+    /// Order-independent 4-emoji DTLS-SRTP verification code matching `deriveCallSafetyEmojis` on web & Android.
+    public static func safetyEmojis(fingerprintA: String, fingerprintB: String) -> [String] {
+        let pair = [
+            fingerprintA.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            fingerprintB.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        ].sorted().joined(separator: "|")
+        let digest = Array(SHA256.hash(data: Data(pair.utf8)))
+        return (0..<4).map { i in safetyEmojiTable[Int(digest[i] & 63)] }
+    }
+
+    /// Extracts the `a=fingerprint:` attribute from an SDP string, or nil if absent.
+    public static func extractSdpFingerprint(_ sdp: String?) -> String? {
+        guard let sdp else { return nil }
+        for line in sdp.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("a=fingerprint:") {
+                let val = line.dropFirst("a=fingerprint:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                return val.isEmpty ? nil : val
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - ServerAPI Call Endpoints
+
+extension ServerAPI {
+    public func fetchIceServers() async throws -> [IceServerEntry] {
+        struct Resp: Decodable { let iceServers: [IceServerEntry] }
+        return try await json(Resp.self, "/calls/ice").iceServers
+    }
+
+    public func fetchActiveCalls() async throws -> [CallSession] {
+        struct Resp: Decodable { let calls: [CallSession] }
+        return try await json(Resp.self, "/calls/active").calls
+    }
+
+    public func fetchCallSession(_ callId: String) async throws -> CallSession {
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(Resp.self, "/calls/\(Self.part(callId))").call
+    }
+
+    public func startCallSession(
+        vaultId: String,
+        kind: CallKind,
+        peerId: String,
+        invite: Bool = false
+    ) async throws -> CallSession {
+        struct Body: Encodable {
+            let vault_id: String
+            let kind: String
+            let peer_id: String
+            let invite: Bool?
+        }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(
+            Resp.self,
+            "/calls",
+            method: "POST",
+            body: Body(vault_id: vaultId, kind: kind.rawValue, peer_id: peerId, invite: invite ? true : nil)
+        ).call
+    }
+
+    public func createCallInvite(callId: String) async throws -> (inviteToken: String, call: CallSession) {
+        struct Resp: Decodable { let inviteToken: String; let call: CallSession }
+        let res = try await json(Resp.self, "/calls/\(Self.part(callId))/invite", method: "POST", body: [String: String]())
+        return (res.inviteToken, res.call)
+    }
+
+    public func joinCallSession(
+        callId: String,
+        peerId: String,
+        video: Bool? = nil,
+        muted: Bool? = nil
+    ) async throws -> CallSession {
+        struct Body: Encodable { let peer_id: String; let video: Bool?; let muted: Bool? }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(
+            Resp.self,
+            "/calls/\(Self.part(callId))/join",
+            method: "POST",
+            body: Body(peer_id: peerId, video: video, muted: muted)
+        ).call
+    }
+
+    public func declineCallSession(callId: String, peerId: String) async throws -> CallSession {
+        struct Body: Encodable { let peer_id: String }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(Resp.self, "/calls/\(Self.part(callId))/decline", method: "POST", body: Body(peer_id: peerId)).call
+    }
+
+    public func leaveCallSession(callId: String, peerId: String) async throws -> CallSession {
+        struct Body: Encodable { let peer_id: String }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(Resp.self, "/calls/\(Self.part(callId))/leave", method: "POST", body: Body(peer_id: peerId)).call
+    }
+
+    public func updateCallMediaState(
+        callId: String,
+        peerId: String,
+        muted: Bool? = nil,
+        video: Bool? = nil,
+        screen: Bool? = nil
+    ) async throws {
+        struct Body: Encodable { let peer_id: String; let muted: Bool?; let video: Bool?; let screen: Bool? }
+        _ = try await send(
+            "/calls/\(Self.part(callId))/state",
+            method: "POST",
+            body: Body(peer_id: peerId, muted: muted, video: video, screen: screen)
+        )
+    }
+
+    @discardableResult
+    public func postCallSignal(
+        callId: String,
+        fromPeer: String,
+        toPeer: String? = nil,
+        kind: CallSignalKind,
+        payload: JSONValue
+    ) async throws -> Int {
+        struct Body: Encodable {
+            let from_peer: String
+            let to_peer: String?
+            let kind: String
+            let payload: JSONValue
+        }
+        struct Resp: Decodable { let id: Int }
+        return try await json(
+            Resp.self,
+            "/calls/\(Self.part(callId))/signal",
+            method: "POST",
+            body: Body(from_peer: fromPeer, to_peer: toPeer, kind: kind.rawValue, payload: payload)
+        ).id
+    }
+
+    // MARK: Public Guest Call Endpoints (`/api/public/calls/:token/*`)
+
+    public func fetchPublicCall(token: String) async throws -> (call: PublicCallSession, iceServers: [IceServerEntry]) {
+        struct Resp: Decodable { let call: PublicCallSession; let iceServers: [IceServerEntry] }
+        let res = try await json(Resp.self, "/public/calls/\(Self.part(token))")
+        return (res.call, res.iceServers)
+    }
+
+    public func joinPublicCall(
+        token: String,
+        name: String,
+        peerId: String,
+        video: Bool = false,
+        muted: Bool = false
+    ) async throws -> PublicCallSession {
+        struct Body: Encodable { let name: String; let peer_id: String; let video: Bool; let muted: Bool }
+        struct Resp: Decodable { let call: PublicCallSession }
+        return try await json(
+            Resp.self,
+            "/public/calls/\(Self.part(token))/join",
+            method: "POST",
+            body: Body(name: name, peer_id: peerId, video: video, muted: muted)
+        ).call
+    }
+
+    public func leavePublicCall(token: String, peerId: String) async throws -> PublicCallSession {
+        struct Body: Encodable { let peer_id: String }
+        struct Resp: Decodable { let call: PublicCallSession }
+        return try await json(Resp.self, "/public/calls/\(Self.part(token))/leave", method: "POST", body: Body(peer_id: peerId)).call
+    }
+
+    public func updatePublicCallState(
+        token: String,
+        peerId: String,
+        muted: Bool? = nil,
+        video: Bool? = nil,
+        screen: Bool? = nil
+    ) async throws {
+        struct Body: Encodable { let peer_id: String; let muted: Bool?; let video: Bool?; let screen: Bool? }
+        _ = try await send(
+            "/public/calls/\(Self.part(token))/state",
+            method: "POST",
+            body: Body(peer_id: peerId, muted: muted, video: video, screen: screen)
+        )
+    }
+
+    @discardableResult
+    public func postPublicCallSignal(
+        token: String,
+        fromPeer: String,
+        toPeer: String? = nil,
+        kind: CallSignalKind,
+        payload: JSONValue
+    ) async throws -> Int {
+        struct Body: Encodable {
+            let from_peer: String
+            let to_peer: String?
+            let kind: String
+            let payload: JSONValue
+        }
+        struct Resp: Decodable { let id: Int }
+        return try await json(
+            Resp.self,
+            "/public/calls/\(Self.part(token))/signal",
+            method: "POST",
+            body: Body(from_peer: fromPeer, to_peer: toPeer, kind: kind.rawValue, payload: payload)
+        ).id
+    }
+}
+
+// MARK: - Reconnecting Call SSE Stream
+
+/// Reconnecting SSE stream for one active call (supports both authenticated `/api/calls/:id/events`
+/// and public guest `/api/public/calls/:token/events` endpoints).
+public actor CallEventStream<TState: Decodable & Sendable> {
+    private let buildRequest: @Sendable (Int) -> URLRequest?
+    private let isEnded: @Sendable (TState) -> Bool
+    private let onState: @Sendable (TState) async -> Void
+    private let onSignal: @Sendable (CallSignalEvent) async -> Void
+    private let session: URLSession
+
+    private var task: Task<Void, Never>?
+    private var stopped = false
+    private var lastSignalId = 0
+
+    public init(
+        buildRequest: @escaping @Sendable (Int) -> URLRequest?,
+        isEnded: @escaping @Sendable (TState) -> Bool,
+        onState: @escaping @Sendable (TState) async -> Void,
+        onSignal: @escaping @Sendable (CallSignalEvent) async -> Void,
+        session: URLSession = .shared
+    ) {
+        self.buildRequest = buildRequest
+        self.isEnded = isEnded
+        self.onState = onState
+        self.onSignal = onSignal
+        self.session = session
+    }
+
+    public static func forMember(
+        site: URL,
+        token: String,
+        callId: String,
+        peerId: String,
+        onState: @escaping @Sendable (CallSession) async -> Void,
+        onSignal: @escaping @Sendable (CallSignalEvent) async -> Void,
+        session: URLSession = .shared
+    ) -> CallEventStream<CallSession> {
+        let base = site.absoluteString.trimmingCharacters(in: ["/"])
+        let encodedCall = callId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? callId
+        let encodedPeer = peerId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? peerId
+        return CallEventStream<CallSession>(
+            buildRequest: { after in
+                guard let url = URL(string: "\(base)/api/calls/\(encodedCall)/events?peer=\(encodedPeer)&after=\(after)") else { return nil }
+                var req = URLRequest(url: url)
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.timeoutInterval = 35
+                return req
+            },
+            isEnded: { $0.state == .ended },
+            onState: onState,
+            onSignal: onSignal,
+            session: session
+        )
+    }
+
+    public static func forGuest(
+        site: URL,
+        inviteToken: String,
+        peerId: String,
+        onState: @escaping @Sendable (PublicCallSession) async -> Void,
+        onSignal: @escaping @Sendable (CallSignalEvent) async -> Void,
+        session: URLSession = .shared
+    ) -> CallEventStream<PublicCallSession> {
+        let base = site.absoluteString.trimmingCharacters(in: ["/"])
+        let encodedTok = inviteToken.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? inviteToken
+        let encodedPeer = peerId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? peerId
+        return CallEventStream<PublicCallSession>(
+            buildRequest: { after in
+                guard let url = URL(string: "\(base)/api/public/calls/\(encodedTok)/events?peer=\(encodedPeer)&after=\(after)") else { return nil }
+                var req = URLRequest(url: url)
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.timeoutInterval = 35
+                return req
+            },
+            isEnded: { $0.state == .ended },
+            onState: onState,
+            onSignal: onSignal,
+            session: session
+        )
+    }
+
+    public func start() {
+        stopped = false
+        task?.cancel()
+        task = Task { [weak self] in
+            await self?.runLoop()
+        }
+    }
+
+    public func stop() {
+        stopped = true
+        task?.cancel()
+        task = nil
+    }
+
+    private func runLoop() async {
+        var backoffMs: UInt64 = 400
+        while !stopped && !Task.isCancelled {
+            guard let req = buildRequest(lastSignalId) else { break }
+            var sawEvent = false
+            do {
+                let (bytes, response) = try await session.bytes(for: req)
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    throw APIError.status(http.statusCode)
+                }
+                var currentEvent = ""
+                var dataLines: [String] = []
+                for try await line in bytes.lines {
+                    if stopped || Task.isCancelled { break }
+                    if line.isEmpty {
+                        if !dataLines.isEmpty {
+                            let joined = dataLines.joined(separator: "\n")
+                            let ev = currentEvent
+                            currentEvent = ""
+                            dataLines = []
+                            sawEvent = true
+                            backoffMs = 400
+                            let ended = await dispatch(event: ev, data: joined)
+                            if ended {
+                                stopped = true
+                                break
+                            }
+                        }
+                        continue
+                    }
+                    if line.hasPrefix(":") { continue }
+                    if line.hasPrefix("event:") {
+                        currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                    } else if line.hasPrefix("data:") {
+                        let d = line.dropFirst(5)
+                        dataLines.append(d.hasPrefix(" ") ? String(d.dropFirst()) : String(d))
+                    }
+                }
+                // Flush trailing frame if stream closed right after data lines.
+                if !dataLines.isEmpty && !stopped {
+                    let ended = await dispatch(event: currentEvent, data: dataLines.joined(separator: "\n"))
+                    if ended { stopped = true }
+                }
+            } catch {
+                // Reconnect with backoff below.
+            }
+            if stopped || Task.isCancelled { break }
+            let delay = sawEvent ? 120 : backoffMs
+            if !sawEvent { backoffMs = min(backoffMs * 2, 5_000) }
+            try? await Task.sleep(for: .milliseconds(delay))
+        }
+    }
+
+    private func dispatch(event: String, data: String) async -> Bool {
+        guard let raw = data.data(using: .utf8) else { return false }
+        if event == "state" {
+            if let state = try? JSON.decoder.decode(TState.self, from: raw) {
+                await onState(state)
+                return isEnded(state)
+            }
+        } else if event == "signal" {
+            if let sig = try? JSON.decoder.decode(CallSignalEvent.self, from: raw) {
+                if sig.id > lastSignalId { lastSignalId = sig.id }
+                await onSignal(sig)
+            }
+        }
+        return false
+    }
+}

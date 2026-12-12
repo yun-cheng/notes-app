@@ -24,7 +24,7 @@ final class TelegramMediaOutTests: XCTestCase {
         if let authorId { payload["author"] = CardAuthor(id: authorId, name: "Me").json }
         if let telegram { payload["telegram"] = telegram.json }
         if service { payload["service"] = "joined" }
-        return Card(payload)!
+        return Card(id: id, vaultId: "v-tg", updatedAt: 1_000, deleted: false, seq: 0, payload: payload)
     }
 
     func testExtractPrefersEditedPhotoAndClassifiesAllMediaKinds() {
@@ -156,17 +156,17 @@ final class TelegramMediaOutTests: XCTestCase {
 
     func testCanDeleteInTelegramEligibility() {
         let personalVault = Vault(
-            id: "v-1", name: "Alice", owner_id: "acct-me", lock: .none, ai_access: .default, created_at: 0, hidden: false,
+            id: "v-1", name: "Alice", owner_id: "acct-me", lock: .none, ai_access: .read, created_at: 0, hidden: false,
             role: .owner,
             chat: Vault.ChatSettings(telegram: Vault.TelegramMeta(chat: "100", me: "user1", personal: true))
         )
         let groupVault = Vault(
-            id: "v-2", name: "Team", owner_id: "acct-me", lock: .none, ai_access: .default, created_at: 0, hidden: false,
+            id: "v-2", name: "Team", owner_id: "acct-me", lock: .none, ai_access: .read, created_at: 0, hidden: false,
             role: .owner,
             chat: Vault.ChatSettings(telegram: Vault.TelegramMeta(chat: "200", me: "user1", personal: false))
         )
         let normalVault = Vault(
-            id: "v-3", name: "Notes", owner_id: "acct-me", lock: .none, ai_access: .default, created_at: 0, hidden: false,
+            id: "v-3", name: "Notes", owner_id: "acct-me", lock: .none, ai_access: .read, created_at: 0, hidden: false,
             role: .owner
         )
 

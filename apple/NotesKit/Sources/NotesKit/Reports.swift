@@ -272,7 +272,7 @@ public final class Trail: @unchecked Sendable {
 
     /// An error's words without what they quote, addresses' queries, emails or whole IDs.
     public static func plainWords(_ words: String) -> String {
-        Aliases.redactInviteTokens(in: words)
+        Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: words))
             .replacing(/["“'][^\n]*["”']/, with: "\"…\"")
             .replacing(/\?\S+/, with: "?…")
             .replacing(/[^\s@]+@[^\s@]+\.[^\s@]+/, with: "…@…")

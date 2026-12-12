@@ -1,0 +1,605 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+import NotesKit
+import Observation
+import SwiftUI
+@preconcurrency import WebRTC
+
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+/// Native WebRTC mesh engine using `stasel/WebRTC` with MDN Perfect Negotiation,
+/// multi-peer video/audio tracks, camera switching, speaker routing, graceful mic/camera fallbacks,
+/// and DTLS-SRTP SDP fingerprint extraction for 4-emoji E2EE verification.
+@MainActor
+@Observable
+final class WebRtcCallEngine {
+    struct Callbacks {
+        var onSignal: @MainActor (_ toPeer: String, _ kind: CallSignalKind, _ payload: JSONValue) -> Void
+        var onSafetyEmojis: @MainActor (_ emojis: [String]) -> Void
+        var onPeerStateChanged: @MainActor (_ peerId: String, _ connected: Bool) -> Void
+    }
+
+    private(set) var localVideoTrack: RTCVideoTrack?
+    private(set) var remoteVideoTracks: [String: RTCVideoTrack] = [:]
+    private(set) var connectedPeerIds: Set<String> = []
+    private(set) var hasLocalAudio = false
+    private(set) var hasLocalVideo = false
+    private(set) var localVideoActive = false
+
+    @ObservationIgnored private static var sslInitialized = false
+    @ObservationIgnored private var factory: RTCPeerConnectionFactory?
+    @ObservationIgnored private var localAudioTrack: RTCAudioTrack?
+    @ObservationIgnored private var capturer: RTCCameraVideoCapturer?
+    @ObservationIgnored private var currentCameraPosition: AVCaptureDevice.Position = .front
+    @ObservationIgnored private var currentMacCameraIndex = 0
+    @ObservationIgnored private var localPeerId = ""
+    @ObservationIgnored private var iceServers: [RTCIceServer] = []
+    @ObservationIgnored private var callbacks: Callbacks?
+    @ObservationIgnored private var peers: [String: PeerSlot] = [:]
+    @ObservationIgnored private var isActive = false
+
+    private final class PeerSlot: NSObject, @unchecked Sendable {
+        let remotePeerId: String
+        let polite: Bool
+        let connection: RTCPeerConnection
+        var makingOffer = false
+        var ignoreOffer = false
+        var pendingIce: [RTCIceCandidate] = []
+        var localFingerprint: String?
+        var remoteFingerprint: String?
+        weak var owner: WebRtcCallEngine?
+
+        init(remotePeerId: String, polite: Bool, connection: RTCPeerConnection, owner: WebRtcCallEngine) {
+            self.remotePeerId = remotePeerId
+            self.polite = polite
+            self.connection = connection
+            self.owner = owner
+            super.init()
+            connection.delegate = self
+        }
+    }
+
+    /// Initializes WebRTC factory and local audio/video tracks (with graceful fallback when hardware/permissions are absent).
+    func start(
+        localPeerId: String,
+        iceServers: [IceServerEntry],
+        wantVideo: Bool,
+        startMuted: Bool,
+        speakerOn: Bool,
+        callbacks: Callbacks
+    ) async {
+        stop()
+        isActive = true
+        self.localPeerId = localPeerId
+        self.callbacks = callbacks
+        self.iceServers = iceServers.map { entry in
+            if let user = entry.username, let cred = entry.credential {
+                return RTCIceServer(urlStrings: entry.urls, username: user, credential: cred)
+            }
+            return RTCIceServer(urlStrings: entry.urls)
+        }
+
+        if !Self.sslInitialized {
+            RTCInitializeSSL()
+            Self.sslInitialized = true
+        }
+        let encoder = RTCDefaultVideoEncoderFactory()
+        let decoder = RTCDefaultVideoDecoderFactory()
+        let f = RTCPeerConnectionFactory(encoderFactory: encoder, decoderFactory: decoder)
+        self.factory = f
+
+        configureAudioSession(speakerOn: speakerOn)
+
+        let audioAllowed = await requestMediaPermission(for: .audio)
+        if audioAllowed {
+            let audioSource = f.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+            let track = f.audioTrack(with: audioSource, trackId: "audio0")
+            track.isEnabled = !startMuted
+            self.localAudioTrack = track
+            self.hasLocalAudio = true
+        } else {
+            self.hasLocalAudio = false
+        }
+
+        if wantVideo {
+            await enableVideoInternal(startCapture: true)
+        }
+    }
+
+    func stop() {
+        isActive = false
+        capturer?.stopCapture()
+        capturer = nil
+        localVideoTrack?.isEnabled = false
+        localVideoTrack = nil
+        localAudioTrack?.isEnabled = false
+        localAudioTrack = nil
+        for (_, slot) in peers {
+            slot.connection.delegate = nil
+            slot.connection.close()
+        }
+        peers.removeAll()
+        remoteVideoTracks.removeAll()
+        connectedPeerIds.removeAll()
+        hasLocalAudio = false
+        hasLocalVideo = false
+        localVideoActive = false
+        factory = nil
+        callbacks = nil
+        deactivateAudioSession()
+    }
+
+    func setMuted(_ muted: Bool) {
+        localAudioTrack?.isEnabled = !muted
+    }
+
+    func setVideoEnabled(_ enabled: Bool) async {
+        guard isActive else { return }
+        if enabled {
+            if localVideoTrack == nil {
+                await enableVideoInternal(startCapture: true)
+                attachLocalVideoToExistingPeers()
+            } else {
+                localVideoTrack?.isEnabled = true
+                startCameraCapture()
+                localVideoActive = true
+            }
+        } else {
+            localVideoTrack?.isEnabled = false
+            capturer?.stopCapture()
+            localVideoActive = false
+        }
+    }
+
+    func switchCamera() {
+        guard isActive, localVideoActive else { return }
+        #if os(iOS)
+        currentCameraPosition = (currentCameraPosition == .front) ? .back : .front
+        #else
+        let devices = RTCCameraVideoCapturer.captureDevices()
+        if devices.count > 1 {
+            currentMacCameraIndex = (currentMacCameraIndex + 1) % devices.count
+        }
+        #endif
+        startCameraCapture()
+    }
+
+    func setSpeaker(_ on: Bool) {
+        configureAudioSession(speakerOn: on)
+    }
+
+    /// Synchronizes our mesh peer connections with the currently joined remote peer IDs.
+    func syncPeers(_ remotePeerIds: Set<String>) {
+        guard isActive else { return }
+        let removed = Set(peers.keys).subtracting(remotePeerIds)
+        for pid in removed {
+            closePeer(pid)
+        }
+        for pid in remotePeerIds where pid != localPeerId && peers[pid] == nil {
+            _ = ensurePeer(pid)
+        }
+    }
+
+    /// Processes an incoming signaling message (`offer`, `answer`, `ice`, `bye`) from a remote peer.
+    func handleSignal(_ signal: CallSignalEvent) async {
+        guard isActive, signal.fromPeer != localPeerId else { return }
+        if let to = signal.toPeer, !to.isEmpty, to != localPeerId { return }
+
+        switch signal.kind {
+        case .bye:
+            closePeer(signal.fromPeer)
+        case .offer, .answer:
+            guard let slot = ensurePeer(signal.fromPeer) else { return }
+            let sdpString = signal.payload["sdp"]?.stringValue ?? ""
+            guard !sdpString.isEmpty else { return }
+            let type: RTCSdpType = (signal.kind == .offer) ? .offer : .answer
+            let desc = RTCSessionDescription(type: type, sdp: sdpString)
+            let offerCollision = (type == .offer) && (slot.makingOffer || slot.connection.signalingState != .stable)
+            slot.ignoreOffer = !slot.polite && offerCollision
+            if slot.ignoreOffer { return }
+            do {
+                if offerCollision {
+                    try await setLocalDescription(slot.connection, RTCSessionDescription(type: .rollback, sdp: ""))
+                }
+                try await setRemoteDescription(slot.connection, desc)
+                slot.remoteFingerprint = Calls.extractSdpFingerprint(sdpString)
+                maybeEmitSafetyEmojis(for: slot)
+                await flushPendingIce(for: slot)
+                if type == .offer {
+                    let answer = try await createAnswer(slot.connection)
+                    try await setLocalDescription(slot.connection, answer)
+                    slot.localFingerprint = Calls.extractSdpFingerprint(answer.sdp)
+                    maybeEmitSafetyEmojis(for: slot)
+                    callbacks?.onSignal(signal.fromPeer, .answer, [
+                        "type": "answer",
+                        "sdp": .string(answer.sdp),
+                    ])
+                }
+            } catch {
+                // Ignore glare/transient SDP race; next renegotiation recovers.
+            }
+        case .ice:
+            guard let slot = ensurePeer(signal.fromPeer) else { return }
+            guard let candStr = signal.payload["candidate"]?.stringValue, !candStr.isEmpty else { return }
+            let mid = signal.payload["sdpMid"]?.stringValue
+            let lineIdx = Int32(signal.payload["sdpMLineIndex"]?.intValue ?? 0)
+            let candidate = RTCIceCandidate(sdp: candStr, sdpMLineIndex: lineIdx, sdpMid: mid)
+            if slot.connection.remoteDescription == nil {
+                slot.pendingIce.append(candidate)
+            } else {
+                try? await addIceCandidate(slot.connection, candidate)
+            }
+        }
+    }
+
+    // MARK: - Peer Connection Setup
+
+    private func ensurePeer(_ remotePeerId: String) -> PeerSlot? {
+        if let existing = peers[remotePeerId] { return existing }
+        guard let factory else { return nil }
+        let config = RTCConfiguration()
+        config.iceServers = iceServers
+        config.sdpSemantics = .unifiedPlan
+        config.continualGatheringPolicy = .gatherContinually
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let pc = factory.peerConnection(with: config, constraints: constraints, delegate: nil) else { return nil }
+
+        let streamIds = ["stream0"]
+        if let audio = localAudioTrack {
+            pc.add(audio, streamIds: streamIds)
+        }
+        if let video = localVideoTrack {
+            pc.add(video, streamIds: streamIds)
+        }
+
+        let polite = localPeerId < remotePeerId
+        let slot = PeerSlot(remotePeerId: remotePeerId, polite: polite, connection: pc, owner: self)
+        peers[remotePeerId] = slot
+        return slot
+    }
+
+    private func closePeer(_ peerId: String) {
+        if let slot = peers.removeValue(forKey: peerId) {
+            slot.connection.delegate = nil
+            slot.connection.close()
+        }
+        remoteVideoTracks.removeValue(forKey: peerId)
+        connectedPeerIds.remove(peerId)
+        callbacks?.onPeerStateChanged(peerId, false)
+    }
+
+    private func attachLocalVideoToExistingPeers() {
+        guard let track = localVideoTrack else { return }
+        for (_, slot) in peers {
+            let alreadyHas = slot.connection.senders.contains { $0.track?.kind == kRTCMediaStreamTrackKindVideo }
+            if !alreadyHas {
+                slot.connection.add(track, streamIds: ["stream0"])
+            }
+        }
+    }
+
+    private func negotiate(slot: PeerSlot) async {
+        guard isActive, peers[slot.remotePeerId] === slot else { return }
+        slot.makingOffer = true
+        defer { slot.makingOffer = false }
+        do {
+            let offer = try await createOffer(slot.connection)
+            guard isActive, peers[slot.remotePeerId] === slot else { return }
+            try await setLocalDescription(slot.connection, offer)
+            slot.localFingerprint = Calls.extractSdpFingerprint(offer.sdp)
+            maybeEmitSafetyEmojis(for: slot)
+            callbacks?.onSignal(slot.remotePeerId, .offer, [
+                "type": "offer",
+                "sdp": .string(offer.sdp),
+            ])
+        } catch {
+            // Glare or closed connection.
+        }
+    }
+
+    private func flushPendingIce(for slot: PeerSlot) async {
+        guard !slot.pendingIce.isEmpty else { return }
+        let queued = slot.pendingIce
+        slot.pendingIce.removeAll()
+        for c in queued {
+            try? await addIceCandidate(slot.connection, c)
+        }
+    }
+
+    private func maybeEmitSafetyEmojis(for slot: PeerSlot) {
+        guard peers.count == 1,
+              let localFp = slot.localFingerprint,
+              let remoteFp = slot.remoteFingerprint else { return }
+        callbacks?.onSafetyEmojis(Calls.safetyEmojis(fingerprintA: localFp, fingerprintB: remoteFp))
+    }
+
+    // MARK: - Media Capture & Audio Routing
+
+    private func enableVideoInternal(startCapture: Bool) async {
+        guard let factory else { return }
+        let allowed = await requestMediaPermission(for: .video)
+        guard allowed else {
+            hasLocalVideo = false
+            localVideoActive = false
+            return
+        }
+        let videoSource = factory.videoSource()
+        let track = factory.videoTrack(with: videoSource, trackId: "video0")
+        track.isEnabled = true
+        self.localVideoTrack = track
+        self.capturer = RTCCameraVideoCapturer(delegate: videoSource)
+        self.hasLocalVideo = true
+        if startCapture {
+            startCameraCapture()
+            localVideoActive = true
+        }
+    }
+
+    private func startCameraCapture() {
+        guard let capturer else { return }
+        let devices = RTCCameraVideoCapturer.captureDevices()
+        guard !devices.isEmpty else { return }
+        let chosen: AVCaptureDevice
+        #if os(iOS)
+        chosen = devices.first { $0.position == currentCameraPosition } ?? devices[0]
+        #else
+        let idx = currentMacCameraIndex % devices.count
+        chosen = devices[idx]
+        #endif
+
+        let formats = RTCCameraVideoCapturer.supportedFormats(for: chosen)
+        let targetW: Int32 = 1280
+        let targetH: Int32 = 720
+        let bestFormat = formats.min { a, b in
+            let da = CMVideoFormatDescriptionGetDimensions(a.formatDescription)
+            let db = CMVideoFormatDescriptionGetDimensions(b.formatDescription)
+            let diffA = abs(da.width - targetW) + abs(da.height - targetH)
+            let diffB = abs(db.width - targetW) + abs(db.height - targetH)
+            return diffA < diffB
+        } ?? formats.first
+        guard let bestFormat else { return }
+        let maxFps = bestFormat.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
+        let fps = max(15, min(30, Int(maxFps.rounded())))
+        capturer.startCapture(with: chosen, format: bestFormat, fps: fps)
+    }
+
+    private func requestMediaPermission(for mediaType: AVMediaType) async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: mediaType) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: mediaType)
+        default:
+            return false
+        }
+    }
+
+    private func configureAudioSession(speakerOn: Bool) {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothA2DP, .defaultToSpeaker])
+            try session.setActive(true)
+            try session.overrideOutputAudioPort(speakerOn ? .speaker : .none)
+        } catch {
+            // Audio session may fail on Simulator without audio hardware.
+        }
+        #endif
+    }
+
+    private func deactivateAudioSession() {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
+
+    // MARK: - Async Wrappers for RTCPeerConnection Completion APIs
+
+    private func createOffer(_ pc: RTCPeerConnection) async throws -> RTCSessionDescription {
+        let constraints = RTCMediaConstraints(
+            mandatoryConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "true"],
+            optionalConstraints: nil
+        )
+        return try await withCheckedThrowingContinuation { cont in
+            pc.offer(for: constraints) { desc, err in
+                if let err { cont.resume(throwing: err) }
+                else if let desc { cont.resume(returning: desc) }
+                else { cont.resume(throwing: CancellationError()) }
+            }
+        }
+    }
+
+    private func createAnswer(_ pc: RTCPeerConnection) async throws -> RTCSessionDescription {
+        let constraints = RTCMediaConstraints(
+            mandatoryConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "true"],
+            optionalConstraints: nil
+        )
+        return try await withCheckedThrowingContinuation { cont in
+            pc.answer(for: constraints) { desc, err in
+                if let err { cont.resume(throwing: err) }
+                else if let desc { cont.resume(returning: desc) }
+                else { cont.resume(throwing: CancellationError()) }
+            }
+        }
+    }
+
+    private func setLocalDescription(_ pc: RTCPeerConnection, _ desc: RTCSessionDescription) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            pc.setLocalDescription(desc) { err in
+                if let err { cont.resume(throwing: err) } else { cont.resume() }
+            }
+        }
+    }
+
+    private func setRemoteDescription(_ pc: RTCPeerConnection, _ desc: RTCSessionDescription) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            pc.setRemoteDescription(desc) { err in
+                if let err { cont.resume(throwing: err) } else { cont.resume() }
+            }
+        }
+    }
+
+    private func addIceCandidate(_ pc: RTCPeerConnection, _ candidate: RTCIceCandidate) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            pc.add(candidate) { err in
+                if let err { cont.resume(throwing: err) } else { cont.resume() }
+            }
+        }
+    }
+}
+
+// MARK: - RTCPeerConnectionDelegate Bridge
+
+extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
+        guard let track = stream.videoTracks.first else { return }
+        let pid = remotePeerId
+        Task { @MainActor [weak owner] in
+            owner?.remoteVideoTracks[pid] = track
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
+        let pid = remotePeerId
+        Task { @MainActor [weak owner] in
+            owner?.remoteVideoTracks.removeValue(forKey: pid)
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        guard let track = rtpReceiver.track as? RTCVideoTrack else { return }
+        let pid = remotePeerId
+        Task { @MainActor [weak owner] in
+            owner?.remoteVideoTracks[pid] = track
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove rtpReceiver: RTCRtpReceiver) {
+        guard rtpReceiver.track is RTCVideoTrack else { return }
+        let pid = remotePeerId
+        Task { @MainActor [weak owner] in
+            owner?.remoteVideoTracks.removeValue(forKey: pid)
+        }
+    }
+
+    nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self else { return }
+            await owner.negotiate(slot: self)
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        let pid = remotePeerId
+        let connected = (newState == .connected || newState == .completed)
+        Task { @MainActor [weak owner] in
+            guard let owner else { return }
+            if connected {
+                owner.connectedPeerIds.insert(pid)
+            } else if newState == .failed || newState == .closed || newState == .disconnected {
+                owner.connectedPeerIds.remove(pid)
+            }
+            owner.callbacks?.onPeerStateChanged(pid, connected)
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        let pid = remotePeerId
+        let payload: JSONValue = [
+            "candidate": .string(candidate.sdp),
+            "sdpMid": candidate.sdpMid.map(JSONValue.string) ?? .null,
+            "sdpMLineIndex": .int(Int64(candidate.sdpMLineIndex)),
+        ]
+        Task { @MainActor [weak owner] in
+            owner?.callbacks?.onSignal(pid, .ice, payload)
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+}
+
+// MARK: - Cross-Platform SwiftUI WebRTC Video Surface
+
+#if os(iOS)
+struct WebRtcVideoView: UIViewRepresentable {
+    let track: RTCVideoTrack?
+    var mirrored: Bool = false
+
+    final class Coordinator {
+        var attachedTrack: RTCVideoTrack?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> RTCMTLVideoView {
+        let view = RTCMTLVideoView()
+        view.videoContentMode = .scaleAspectFill
+        view.clipsToBounds = true
+        if let track {
+            track.add(view)
+            context.coordinator.attachedTrack = track
+        }
+        view.transform = mirrored ? CGAffineTransform(scaleX: -1, y: 1) : .identity
+        return view
+    }
+
+    func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {
+        if context.coordinator.attachedTrack !== track {
+            context.coordinator.attachedTrack?.remove(uiView)
+            track?.add(uiView)
+            context.coordinator.attachedTrack = track
+        }
+        uiView.transform = mirrored ? CGAffineTransform(scaleX: -1, y: 1) : .identity
+    }
+
+    static func dismantleUIView(_ uiView: RTCMTLVideoView, coordinator: Coordinator) {
+        coordinator.attachedTrack?.remove(uiView)
+        coordinator.attachedTrack = nil
+    }
+}
+#else
+struct WebRtcVideoView: NSViewRepresentable {
+    let track: RTCVideoTrack?
+    var mirrored: Bool = false
+
+    final class Coordinator {
+        var attachedTrack: RTCVideoTrack?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> RTCMTLNSVideoView {
+        let view = RTCMTLNSVideoView()
+        view.wantsLayer = true
+        if let track {
+            track.add(view)
+            context.coordinator.attachedTrack = track
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: RTCMTLNSVideoView, context: Context) {
+        if context.coordinator.attachedTrack !== track {
+            context.coordinator.attachedTrack?.remove(nsView)
+            track?.add(nsView)
+            context.coordinator.attachedTrack = track
+        }
+    }
+
+    static func dismantleNSView(_ nsView: RTCMTLNSVideoView, coordinator: Coordinator) {
+        coordinator.attachedTrack?.remove(nsView)
+        coordinator.attachedTrack = nil
+    }
+}
+#endif

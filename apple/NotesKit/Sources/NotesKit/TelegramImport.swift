@@ -116,12 +116,14 @@ public enum TelegramImport {
         public var service: Bool
         public var pins: Int64?
         public var album: Int64?
+        public var call: CallInfo?
 
         public init(
             id: Int64, at: Int64, author: CardAuthor, content: [JSONValue],
             media: Media? = nil, missing: String? = nil, replyTo: Int64? = nil,
             forwardedFrom: String? = nil, editedAt: Int64? = nil, location: CardLocation? = nil,
-            reactions: [String: [String]]? = nil, service: Bool = false, pins: Int64? = nil, album: Int64? = nil
+            reactions: [String: [String]]? = nil, service: Bool = false, pins: Int64? = nil, album: Int64? = nil,
+            call: CallInfo? = nil
         ) {
             self.id = id
             self.at = at
@@ -137,6 +139,7 @@ public enum TelegramImport {
             self.service = service
             self.pins = pins
             self.album = album
+            self.call = call
         }
 
         /// Builds the `Card` `extra` payload dictionary shared by export and live Telegram importers.
@@ -162,6 +165,7 @@ public enum TelegramImport {
                 extra["reactions"] = .object(reactions.mapValues { .array($0.map(JSONValue.string)) })
             }
             if let pinnedAt { extra["pinnedAt"] = .int(pinnedAt) }
+            if let call { extra["call"] = call.json }
             return extra
         }
     }
@@ -686,7 +690,19 @@ public enum TelegramImport {
         let author = resolveAuthor(actorId, str(raw["actor"]))
         let actorLabel = (actorId != nil && actorId == me) ? "You" : author.name
         guard let line = serviceLine(raw, actor: actorLabel) else { return nil }
-        let pins = str(raw["action"]) == "pin_message" ? int64(raw["message_id"]) : nil
+        let action = str(raw["action"])
+        if action == "phone_call" {
+            let secs = Int((num(raw["duration_seconds"]) ?? 0).rounded())
+            let reason = str(raw["discard_reason"])
+            let outcome: CallOutcome = {
+                if reason == "missed" { return .missed }
+                if reason == "busy" { return .busy }
+                return secs > 0 ? .answered : .cancelled
+            }()
+            let call = CallInfo(kind: .voice, outcome: outcome, duration: secs > 0 ? secs : nil)
+            return Message(id: id, at: at, author: author, content: plainLines(line), service: false, call: call)
+        }
+        let pins = action == "pin_message" ? int64(raw["message_id"]) : nil
         return Message(id: id, at: at, author: author, content: plainLines(line), service: true, pins: pins)
     }
 

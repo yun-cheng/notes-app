@@ -1,0 +1,573 @@
+import NotesKit
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+/// Structured call-log bubble for live app calls and imported/linked Telegram calls.
+struct CallBubbleView: View {
+    @Environment(AppModel.self) private var model
+    let card: Card
+    let call: CallInfo
+    let mine: Bool
+
+    var body: some View {
+        let info = Calls.presentation(call: call, outgoing: mine, callerName: card.author?.name)
+        let vault = model.vault(card.vaultId)
+        let canCallBack = !model.viewOnly && vault != nil && !model.lockedVaults.contains(card.vaultId) && vault?.isWithheld != true
+
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(info.missed ? Theme.alert.opacity(0.16) : Theme.accentSoft)
+                    .frame(width: 36, height: 36)
+                Image(systemName: call.kind == .video ? "video.fill" : (info.missed ? "phone.arrow.down.left" : "phone.fill"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(info.missed ? Theme.alert : Theme.accent)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(info.title)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(info.missed ? Theme.alert : Theme.text)
+                if !info.subtitle.isEmpty {
+                    Text(info.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if canCallBack, let vault {
+                Button {
+                    Task { await model.calls.startCall(in: vault, kind: call.kind, model: model) }
+                } label: {
+                    Image(systemName: call.kind == .video ? "video" : "phone")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Theme.accentSoft))
+                }
+                .buttonStyle(.plain)
+                .help("Call back")
+                .accessibilityLabel("Call back")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(minWidth: 210, maxWidth: 300)
+    }
+}
+
+/// Live banner at the top of a space when a voice or video call is currently in progress.
+struct SpaceCallBanner: View {
+    @Environment(AppModel.self) private var model
+    let call: CallSession
+
+    var body: some View {
+        let count = call.joinedParticipants.count
+        let alreadyInThis = model.calls.currentCall?.id == call.id
+        HStack(spacing: 10) {
+            Image(systemName: call.kind == .video ? "video.fill" : "phone.fill")
+                .font(.callout)
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(Color.green))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(call.kind == .video ? "Video call in progress" : "Voice call in progress")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                Text("\(count) \(count == 1 ? "person" : "people") in call")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 8)
+            Button(alreadyInThis ? "Return" : "Join") {
+                if alreadyInThis {
+                    model.calls.minimized = false
+                } else {
+                    Task { await model.calls.joinCall(call, video: call.kind == .video, model: model) }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Theme.surface)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+/// Floating incoming call banner displayed at the top of the app window.
+struct IncomingCallBanner: View {
+    @Environment(AppModel.self) private var model
+    let call: CallSession
+
+    var body: some View {
+        HStack(spacing: 12) {
+            PersonAvatar(name: call.creatorName, picture: call.creatorPicture, size: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(call.creatorName)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Text("Incoming \(call.mode == .group ? "group " : "")\(call.kind == .video ? "video" : "voice") call · \(call.vaultName)")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await model.calls.declineCall(call, model: model) }
+            } label: {
+                Image(systemName: "phone.down.fill")
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Theme.alert))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Decline call")
+
+            Button {
+                Task { await model.calls.joinCall(call, video: call.kind == .video, model: model) }
+            } label: {
+                Image(systemName: call.kind == .video ? "video.fill" : "phone.fill")
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.green))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Answer call")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.raised).shadow(color: .black.opacity(0.22), radius: 14, y: 6))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .frame(maxWidth: 460)
+    }
+}
+
+/// Floating compact Picture-in-Picture pill shown when an active call is minimized.
+struct CallPipBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let title: String = {
+            if let call = model.calls.currentCall { return call.vaultName }
+            if let guest = model.calls.currentGuestCall { return "\(guest.session.hostName)’s call" }
+            return "Call"
+        }()
+        HStack(spacing: 12) {
+            Circle().fill(Color.green).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(Calls.formatTimer(model.calls.elapsedSeconds)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 4)
+            Button { model.calls.toggleMute(model: model) } label: {
+                Image(systemName: model.calls.muted ? "mic.slash.fill" : "mic.fill")
+                    .font(.caption)
+                    .foregroundStyle(model.calls.muted ? Theme.alert : Theme.text)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Theme.sunken))
+            }
+            .buttonStyle(.plain)
+            Button { model.calls.minimized = false } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.caption)
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Theme.sunken))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Expand call")
+            Button { Task { await model.calls.leaveCall(model: model) } } label: {
+                Image(systemName: "phone.down.fill")
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Theme.alert))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("End call")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(Theme.raised).shadow(color: .black.opacity(0.22), radius: 12, y: 4))
+        .overlay(Capsule().stroke(Theme.line))
+        .frame(maxWidth: 320)
+        .onTapGesture { model.calls.minimized = false }
+    }
+}
+
+/// Full-screen / modal Call Stage showing participant video grid, 4-emoji DTLS-SRTP E2EE verification,
+/// local camera preview, and Mute / Video / Flip / Speaker / Invite Link / Minimize / End controls.
+struct CallStageView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
+
+    private struct PeerTile: Identifiable {
+        let id: String
+        let name: String
+        let picture: String?
+        let muted: Bool
+        let video: Bool
+    }
+
+    private var stageTitle: String {
+        if let call = model.calls.currentCall { return call.vaultName }
+        if let guest = model.calls.currentGuestCall { return "\(guest.session.hostName)’s call" }
+        return "Call"
+    }
+
+    private var stageSubtitle: String {
+        let state: CallSessionState = model.calls.currentCall?.state ?? model.calls.currentGuestCall?.session.state ?? .ringing
+        if state == .ringing {
+            if model.calls.currentCall?.inviteToken != nil {
+                return "Waiting for others to join · \(Calls.formatTimer(model.calls.elapsedSeconds))"
+            }
+            return "Ringing…"
+        }
+        return Calls.formatTimer(model.calls.elapsedSeconds)
+    }
+
+    private var remoteTiles: [PeerTile] {
+        let me = model.calls.localPeerId
+        if let call = model.calls.currentCall {
+            return call.joinedParticipants
+                .filter { $0.peerId != me }
+                .map { PeerTile(id: $0.peerId, name: $0.name, picture: $0.picture, muted: $0.muted, video: $0.video) }
+        }
+        if let guest = model.calls.currentGuestCall {
+            return guest.session.joinedParticipants
+                .filter { $0.peerId != me }
+                .map { PeerTile(id: $0.peerId, name: $0.name, picture: $0.picture, muted: $0.muted, video: $0.video) }
+        }
+        return []
+    }
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.08, green: 0.09, blue: 0.12).ignoresSafeArea()
+            VStack(spacing: 14) {
+                topBar
+                if let notice = model.calls.statusNotice {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(.white.opacity(0.14)))
+                }
+                participantsStage
+                controlBar
+            }
+            .padding(16)
+        }
+        #if os(macOS)
+        .frame(minWidth: 560, minHeight: 460)
+        #endif
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stageTitle)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(stageSubtitle)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            Spacer(minLength: 8)
+            if model.calls.safetyEmojis.count == 4 {
+                HStack(spacing: 4) {
+                    Image(systemName: "lock.shield.fill").font(.caption2).foregroundStyle(.green)
+                    Text(model.calls.safetyEmojis.joined()).font(.callout)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(.white.opacity(0.12)))
+                .help("End-to-end encrypted (DTLS-SRTP). If the other person sees the same 4 emoji, your call is private.")
+            }
+            if let token = model.calls.currentCall?.inviteToken ?? model.calls.currentGuestCall?.token {
+                Button {
+                    openURL(Calls.inviteURL(site: model.site, token: token))
+                } label: {
+                    Image(systemName: "safari")
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .help("Open call in browser")
+            }
+            Button {
+                model.calls.minimized = true
+            } label: {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(.white.opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+            .help("Minimize call")
+            .accessibilityLabel("Minimize call")
+        }
+    }
+
+    private var participantsStage: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if remoteTiles.isEmpty {
+                VStack(spacing: 14) {
+                    PersonAvatar(name: stageTitle, picture: model.calls.currentCall?.creatorPicture, size: 84)
+                    Text(model.calls.currentCall?.inviteToken != nil ? "Share the call link to invite anyone" : "Waiting for answer…")
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let cols = remoteTiles.count <= 1
+                    ? [GridItem(.flexible())]
+                    : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                LazyVGrid(columns: cols, spacing: 10) {
+                    ForEach(remoteTiles) { peer in
+                        ZStack(alignment: .bottomLeading) {
+                            RoundedRectangle(cornerRadius: 16)
+                                .fill(.white.opacity(0.08))
+                            if let track = model.calls.engine.remoteVideoTracks[peer.id], peer.video {
+                                WebRtcVideoView(track: track)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                            } else {
+                                PersonAvatar(name: peer.name, picture: peer.picture, size: 68)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                            HStack(spacing: 5) {
+                                Text(peer.name).font(.caption.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                                if peer.muted {
+                                    Image(systemName: "mic.slash.fill").font(.caption2).foregroundStyle(.red)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(.black.opacity(0.55)))
+                            .padding(10)
+                        }
+                        .frame(minHeight: remoteTiles.count == 1 ? 280 : 180)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if model.calls.videoOn, let localTrack = model.calls.engine.localVideoTrack {
+                WebRtcVideoView(track: localTrack, mirrored: true)
+                    .frame(width: 112, height: 152)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.35), lineWidth: 1))
+                    .shadow(radius: 8)
+                    .padding(10)
+            }
+        }
+    }
+
+    private var controlBar: some View {
+        HStack(spacing: 14) {
+            callControlButton(
+                icon: model.calls.muted ? "mic.slash.fill" : "mic.fill",
+                label: model.calls.muted ? "Unmute" : "Mute",
+                active: model.calls.muted
+            ) {
+                model.calls.toggleMute(model: model)
+            }
+
+            callControlButton(
+                icon: model.calls.videoOn ? "video.fill" : "video.slash.fill",
+                label: model.calls.videoOn ? "Camera off" : "Camera on",
+                active: model.calls.videoOn
+            ) {
+                model.calls.toggleVideo(model: model)
+            }
+
+            if model.calls.videoOn {
+                callControlButton(icon: "arrow.triangle.2.circlepath.camera", label: "Flip", active: false) {
+                    model.calls.switchCamera()
+                }
+            }
+
+            #if os(iOS)
+            callControlButton(
+                icon: model.calls.speakerOn ? "speaker.wave.3.fill" : "speaker.fill",
+                label: model.calls.speakerOn ? "Speaker" : "Earpiece",
+                active: model.calls.speakerOn
+            ) {
+                model.calls.toggleSpeaker()
+            }
+            #endif
+
+            if model.calls.currentCall != nil {
+                callControlButton(icon: "link.badge.plus", label: "Invite", active: false) {
+                    Task { await model.calls.createOrCopyInviteLink(model: model) }
+                }
+            }
+
+            Button {
+                Task { await model.calls.leaveCall(model: model) }
+            } label: {
+                Image(systemName: "phone.down.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 48)
+                    .background(Capsule().fill(Theme.alert))
+            }
+            .buttonStyle(.plain)
+            .help("End call")
+            .accessibilityLabel("End call")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Capsule().fill(.white.opacity(0.10)))
+    }
+
+    private func callControlButton(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(active ? Color.black : Color.white)
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(active ? Color.white : Color.white.opacity(0.16)))
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Guest lobby sheet opened via `/call/:token` deep link (supports joining natively OR opening in browser).
+struct GuestCallSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    let token: String
+
+    @State private var session: PublicCallSession?
+    @State private var loading = true
+    @State private var error: String?
+    @State private var displayName = ""
+    @State private var wantVideo = false
+    @State private var startMuted = false
+    @State private var joining = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                if loading {
+                    ProgressView("Loading call…")
+                        .frame(maxWidth: .infinity, minHeight: 180)
+                } else if let error {
+                    VStack(spacing: 10) {
+                        Image(systemName: "phone.down.circle").font(.system(size: 38)).foregroundStyle(Theme.muted)
+                        Text(error).font(.callout).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+                    }
+                    .padding()
+                } else if let session {
+                    if session.state == .ended {
+                        VStack(spacing: 10) {
+                            Image(systemName: "phone.down.circle").font(.system(size: 38)).foregroundStyle(Theme.muted)
+                            Text("This call has ended.").font(.headline)
+                        }
+                        .padding()
+                    } else {
+                        PersonAvatar(name: session.hostName, picture: session.hostPicture, size: 64)
+                        Text("\(session.hostName)’s \(session.kind == .video ? "video" : "voice") call")
+                            .font(.title3.weight(.semibold))
+                        let n = session.joinedParticipants.count
+                        Text("\(n) \(n == 1 ? "person" : "people") currently in call")
+                            .font(.callout)
+                            .foregroundStyle(Theme.muted)
+
+                        Form {
+                            Section("Your name") {
+                                TextField("Display name", text: $displayName)
+                            }
+                            Section("Join with") {
+                                Toggle("Camera on", isOn: $wantVideo)
+                                Toggle("Start muted", isOn: $startMuted)
+                            }
+                        }
+                        .formStyle(.grouped)
+                        .frame(maxHeight: 220)
+
+                        HStack(spacing: 12) {
+                            Button("Open in browser") {
+                                openURL(Calls.inviteURL(site: model.site, token: token))
+                                dismiss()
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                Task { await joinNow() }
+                            } label: {
+                                Label(joining ? "Joining…" : "Join call", systemImage: wantVideo ? "video.fill" : "phone.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .disabled(joining || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .navigationTitle("Join call")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 400, minHeight: 420)
+        #endif
+        .task {
+            displayName = model.account?.name ?? "Guest"
+            do {
+                let res = try await model.api.fetchPublicCall(token: token)
+                session = res.call
+                wantVideo = res.call.kind == .video
+            } catch {
+                self.error = "This call link is invalid or has expired."
+            }
+            loading = false
+        }
+    }
+
+    private func joinNow() async {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        joining = true
+        defer { joining = false }
+        do {
+            try await model.calls.joinGuestCall(
+                token: token,
+                name: name,
+                video: wantVideo,
+                muted: startMuted,
+                model: model
+            )
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

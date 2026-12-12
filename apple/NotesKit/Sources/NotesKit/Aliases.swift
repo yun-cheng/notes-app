@@ -156,9 +156,10 @@ public enum Aliases {
     public enum DeepLink: Sendable, Equatable {
         case join(token: String)
         case entry(id: String)
+        case callInvite(token: String)
     }
 
-    /// Parses `/join/<token>`, `/journal/<id>`, `notesapp://join/<token>`, or `notesapp://journal/<id>`.
+    /// Parses `/join/<token>`, `/journal/<id>`, `/call/<token>`, or `notesapp://...` equivalents.
     public static func parseDeepLink(_ url: URL) -> DeepLink? {
         let host = (url.host() ?? "").lowercased()
         let comps = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
@@ -168,11 +169,17 @@ public enum Aliases {
         if host == "journal", let id = comps.first, !id.isEmpty {
             return .entry(id: id)
         }
+        if host == "call", let tok = comps.first, !tok.isEmpty {
+            return .callInvite(token: tok)
+        }
         if let idx = comps.firstIndex(of: "join"), idx + 1 < comps.count {
             return .join(token: comps[idx + 1])
         }
         if let idx = comps.firstIndex(of: "journal"), idx + 1 < comps.count {
             return .entry(id: comps[idx + 1])
+        }
+        if let idx = comps.firstIndex(of: "call"), idx + 1 < comps.count {
+            return .callInvite(token: comps[idx + 1])
         }
         return nil
     }

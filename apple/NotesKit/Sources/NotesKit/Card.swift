@@ -448,6 +448,14 @@ public struct Card: Identifiable, Sendable, Hashable {
         }
     }
 
+    /// Structured call-log record for live WebRTC calls and imported/linked Telegram calls.
+    public var call: CallInfo? {
+        get { CallInfo(payload["call"]) }
+        set {
+            if let newValue { payload["call"] = newValue.json } else { payload.removeValue(forKey: "call") }
+        }
+    }
+
     // Stacks
 
     /// Set on a stack only: the entries grouped in it, in order.

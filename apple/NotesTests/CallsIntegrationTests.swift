@@ -1,0 +1,54 @@
+import Foundation
+@testable import Notes
+@testable import NotesKit
+import XCTest
+
+@MainActor
+final class CallsIntegrationTests: XCTestCase {
+    private var server: FakeNotesHttpServer!
+    private var model: AppModel!
+
+    override func setUp() async throws {
+        server = try FakeNotesHttpServer()
+        model = try await NotesTestEnv.startSignedIn(server: server)
+    }
+
+    override func tearDown() async throws {
+        model.calls.reset()
+        if let model, let server {
+            await NotesTestEnv.tearDown(model: model, server: server)
+        }
+    }
+
+    func testStartInviteLinkCallCreateInviteFetchPublicAndRecordHistoryCard() async throws {
+        let vault = try XCTUnwrap(model.quickNotesVault ?? model.vaults.first)
+
+        // Starting a call in a solo space automatically creates an invite link.
+        await model.calls.startCall(in: vault, kind: .voice, model: model)
+        let active = try XCTUnwrap(model.calls.currentCall)
+        XCTAssertEqual(active.vaultId, vault.id)
+        XCTAssertEqual(active.kind, .voice)
+        let token = try XCTUnwrap(active.inviteToken)
+
+        // Public guest endpoint previews the active call without exposing space internals.
+        let pub = try await model.api.fetchPublicCall(token: token)
+        XCTAssertEqual(pub.call.id, active.id)
+        XCTAssertEqual(pub.call.hostName, model.account?.name)
+        XCTAssertFalse(pub.iceServers.isEmpty)
+
+        // Active calls polling reflects the live session in this space.
+        await model.calls.refreshActiveCalls(model: model)
+        XCTAssertEqual(model.calls.activeCall(inVault: vault.id)?.id, active.id)
+
+        // Leaving ends the call and writes a deterministic structured CallInfo card.
+        await model.calls.leaveCall(model: model)
+        XCTAssertNil(model.calls.currentCall)
+
+        let cardId = Calls.cardId(for: active.id)
+        try await NotesTestEnv.waitUntil { self.model.card(cardId) != nil }
+        let card = try XCTUnwrap(model.card(cardId))
+        XCTAssertEqual(card.call?.kind, .voice)
+        XCTAssertEqual(card.call?.callId, active.id)
+        XCTAssertEqual(card.call?.outcome, .cancelled)
+    }
+}

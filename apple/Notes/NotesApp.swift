@@ -131,6 +131,8 @@ private struct WindowHost: View {
                     case .join(let token):
                         window.joinInviteToken = token
                         window.showJoinSheet = true
+                    case .callInvite(let token):
+                        window.callInviteToken = token
                     case .entry(let id):
                         Task {
                             await model.sync?.sync()

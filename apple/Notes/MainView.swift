@@ -50,10 +50,40 @@ struct MainView: View {
         .sheet(isPresented: $window.showJoinSheet, onDismiss: { window.joinInviteToken = nil }) {
             JoinSpaceSheet(initialToken: window.joinInviteToken)
         }
+        .sheet(id: $window.callInviteToken) { token in
+            GuestCallSheet(token: token)
+        }
         #if os(iOS)
+        .fullScreenCover(isPresented: Binding(
+            get: { model.calls.isInCall && !model.calls.minimized },
+            set: { if !$0 { model.calls.minimized = true } }
+        )) {
+            CallStageView()
+        }
         .quickLookPreview($window.preview)
+        #else
+        .sheet(isPresented: Binding(
+            get: { model.calls.isInCall && !model.calls.minimized },
+            set: { if !$0 { model.calls.minimized = true } }
+        )) {
+            CallStageView()
+        }
         #endif
-        .overlay(alignment: .bottom) { ToastView() }
+        .overlay(alignment: .top) {
+            if let incoming = model.calls.incomingCall(for: model.accountId) {
+                IncomingCallBanner(call: incoming)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 8) {
+                if model.calls.isInCall && model.calls.minimized {
+                    CallPipBar()
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                ToastView()
+            }
+        }
         .modifier(FeedbackHost())
         .tint(Theme.accent)
     }

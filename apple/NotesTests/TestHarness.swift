@@ -38,6 +38,7 @@ final class FakeNotesHttpServer: Sendable {
         var aiActivityResponse = AiActivityResponse()
         var seq: Int64 = 0
         var requests: [(method: String, path: String)] = []
+        var callsById: [String: CallSession] = [:]
         var forceStatusOnSync: Int? = nil
         var conflictOnNextPush = false
         var closed = false
@@ -615,6 +616,130 @@ final class FakeNotesHttpServer: Sendable {
             if path == "/api/presence/online" && method == "GET" {
                 let ids = s.privacy.shareOnline ? s.onlineVaultIds : []
                 return encodeJSON(OnlineSpacesResponse(onlineVaultIds: ids, shareOnline: s.privacy.shareOnline))
+            }
+            if path == "/api/calls/ice" && method == "GET" {
+                struct Resp: Encodable { let iceServers: [IceServerEntry] }
+                return encodeJSON(Resp(iceServers: [IceServerEntry(urls: ["stun:stun.cloudflare.com:3478"])]))
+            }
+            if path == "/api/calls/active" && method == "GET" {
+                struct Resp: Encodable { let calls: [CallSession] }
+                let active = s.callsById.values.filter { $0.state != .ended }.sorted { $0.createdAt > $1.createdAt }
+                return encodeJSON(Resp(calls: active))
+            }
+            if path == "/api/calls" && method == "POST" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                let vid = obj["vault_id"]?.stringValue ?? ""
+                let kind: CallKind = obj["kind"]?.stringValue == "video" ? .video : .voice
+                let peerId = obj["peer_id"]?.stringValue ?? "p-1"
+                let invite = obj["invite"]?.boolValue == true
+                let v = s.vaults.first { $0.id == vid }
+                let callId = "call-\(UUID().uuidString.prefix(8).lowercased())"
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                let session = CallSession(
+                    id: callId,
+                    vaultId: vid,
+                    vaultName: v?.name ?? "Space",
+                    kind: kind,
+                    mode: (v?.members ?? 1) > 2 ? .group : .direct,
+                    createdBy: s.account.id,
+                    creatorName: s.account.name,
+                    creatorPicture: s.account.picture,
+                    state: .ringing,
+                    createdAt: nowMs,
+                    inviteToken: invite ? "calltok_\(UUID().uuidString.prefix(8).lowercased())" : nil,
+                    participants: [
+                        CallParticipant(
+                            userId: s.account.id,
+                            peerId: peerId,
+                            name: s.account.name,
+                            picture: s.account.picture,
+                            state: .joined,
+                            muted: false,
+                            video: kind == .video,
+                            screen: false,
+                            joinedAt: nowMs,
+                            lastSeen: nowMs
+                        ),
+                    ]
+                )
+                s.callsById[callId] = session
+                struct Resp: Encodable { let call: CallSession }
+                return encodeJSON(Resp(call: session))
+            }
+            if path.hasPrefix("/api/calls/") {
+                let rest = String(path.dropFirst("/api/calls/".count))
+                let parts = rest.split(separator: "/").map(String.init)
+                if let cid = parts.first, var call = s.callsById[cid] {
+                    let sub = parts.count > 1 ? parts[1] : ""
+                    if sub == "invite" && method == "POST" {
+                        let tok = call.inviteToken ?? "calltok_\(UUID().uuidString.prefix(8).lowercased())"
+                        call.inviteToken = tok
+                        s.callsById[cid] = call
+                        struct Resp: Encodable { let inviteToken: String; let call: CallSession }
+                        return encodeJSON(Resp(inviteToken: tok, call: call))
+                    }
+                    if sub == "leave" && method == "POST" {
+                        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                        call.state = .ended
+                        call.endedAt = nowMs
+                        call.endReason = call.answeredAt != nil ? .ended : .cancelled
+                        s.callsById[cid] = call
+                        struct Resp: Encodable { let call: CallSession }
+                        return encodeJSON(Resp(call: call))
+                    }
+                    if sub == "decline" && method == "POST" {
+                        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                        call.state = .ended
+                        call.endedAt = nowMs
+                        call.endReason = .declined
+                        s.callsById[cid] = call
+                        struct Resp: Encodable { let call: CallSession }
+                        return encodeJSON(Resp(call: call))
+                    }
+                    if sub == "state" && method == "POST" {
+                        return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                    }
+                    if sub == "signal" && method == "POST" {
+                        return (200, "application/json", Data(#"{"id":1}"#.utf8))
+                    }
+                    if sub == "events" {
+                        let stateJSON = String(data: (try? JSONEncoder().encode(call)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+                        return (200, "text/event-stream", Data("event: state\ndata: \(stateJSON)\n\n".utf8))
+                    }
+                    struct Resp: Encodable { let call: CallSession }
+                    return encodeJSON(Resp(call: call))
+                }
+            }
+            if path.hasPrefix("/api/public/calls/") {
+                let rest = String(path.dropFirst("/api/public/calls/".count))
+                let parts = rest.split(separator: "/").map(String.init)
+                if let tok = parts.first, let call = s.callsById.values.first(where: { $0.inviteToken == tok }) {
+                    let pub = PublicCallSession(
+                        id: call.id,
+                        kind: call.kind,
+                        mode: call.mode,
+                        hostName: call.creatorName,
+                        hostPicture: call.creatorPicture,
+                        state: call.state,
+                        createdAt: call.createdAt,
+                        answeredAt: call.answeredAt,
+                        endedAt: call.endedAt,
+                        endReason: call.endReason,
+                        participants: call.participants.map { p in
+                            PublicCallParticipant(
+                                peerId: p.peerId, name: p.name, picture: p.picture,
+                                isGuest: p.isGuest == true, state: p.state,
+                                muted: p.muted, video: p.video, screen: p.screen, joinedAt: p.joinedAt
+                            )
+                        }
+                    )
+                    if parts.count == 1 && method == "GET" {
+                        struct Resp: Encodable { let call: PublicCallSession; let iceServers: [IceServerEntry] }
+                        return encodeJSON(Resp(call: pub, iceServers: [IceServerEntry(urls: ["stun:stun.cloudflare.com:3478"])]))
+                    }
+                    struct Resp: Encodable { let call: PublicCallSession }
+                    return encodeJSON(Resp(call: pub))
+                }
             }
             if path == "/api/account/summary" {
                 return (200, "application/json", Data(#"{"cards":\#(s.records.count),"vaults":\#(s.vaults.count)}"#.utf8))

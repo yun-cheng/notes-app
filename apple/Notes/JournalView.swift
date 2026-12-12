@@ -374,6 +374,9 @@ struct JournalView: View {
             if !pinnedEntries.isEmpty {
                 pinnedBanner(pinnedEntries, hideSender: hideSender)
             }
+            if let vid = filter.vaultId, let activeCall = model.calls.activeCall(inVault: vid) {
+                SpaceCallBanner(call: activeCall)
+            }
             VoiceBar()
             if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
             if let locked {
@@ -646,9 +649,37 @@ struct JournalView: View {
         .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
         .sheet(isPresented: $showShortcuts) { ShortcutsSheet() }
         .sheet(isPresented: $showNotify) {
+            if let vault = openReadableVault, !model.viewOnly, vault.canPost {
+                Button {
+                    Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
+                } label: {
+                    Label("Voice call", systemImage: "phone")
+                }
+                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start voice call with invite link" : "Start voice call")
+                Button {
+                    Task { await model.calls.startCall(in: vault, kind: .video, model: model) }
+                } label: {
+                    Label("Video call", systemImage: "video")
+                }
+                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start video call with invite link" : "Start video call")
+            }
             if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
         }
         .sheet(isPresented: $showRoomInfo) {
+            if let vault = openReadableVault, !model.viewOnly, vault.canPost {
+                Button {
+                    Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
+                } label: {
+                    Label("Voice call", systemImage: "phone")
+                }
+                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start voice call with invite link" : "Start voice call")
+                Button {
+                    Task { await model.calls.startCall(in: vault, kind: .video, model: model) }
+                } label: {
+                    Label("Video call", systemImage: "video")
+                }
+                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start video call with invite link" : "Start video call")
+            }
             if let vault = liveSharedVault {
                 NavigationStack {
                     VaultDetail(id: vault.id)
@@ -1178,6 +1209,20 @@ struct JournalView: View {
                 Label(model.viewOnly ? "Turn off view only" : "View only", systemImage: model.viewOnly ? "eye.fill" : "eye")
             }
             .help("View only: read without changing anything by mistake")
+            if let vault = openReadableVault, !model.viewOnly, vault.canPost {
+                Button {
+                    Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
+                } label: {
+                    Label("Voice call", systemImage: "phone")
+                }
+                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start voice call with invite link" : "Start voice call")
+                Button {
+                    Task { await model.calls.startCall(in: vault, kind: .video, model: model) }
+                } label: {
+                    Label("Video call", systemImage: "video")
+                }
+                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start video call with invite link" : "Start video call")
+            }
             if let vault = liveSharedVault {
                 let silenced = vault.notify?.isMuted() ?? false
                 Button { showNotify = true } label: {

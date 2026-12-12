@@ -34,7 +34,7 @@ final class StickersTests: XCTestCase {
             }
             node = ["type": "photo", "attrs": .object(attrs)]
         }
-        return Card([
+        return Card(id: id, vaultId: vaultId, updatedAt: createdAt, deleted: deleted, seq: 0, payload: [
             "id": .string(id),
             "type": "note",
             "title": "",
@@ -44,7 +44,7 @@ final class StickersTests: XCTestCase {
             "createdAt": .int(createdAt),
             "updatedAt": .int(createdAt),
             "deleted": .bool(deleted),
-        ])!
+        ])
     }
 
     func testStickerExtractionAndRecentsDedup() {

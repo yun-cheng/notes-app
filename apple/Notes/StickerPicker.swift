@@ -723,11 +723,13 @@ struct SettingsStickersPage: View {
                 Text("Favorite stickers, collections, and search labels sync automatically across all your devices.")
             }
 
-            Section("Telegram stickers") {
+            Section {
                 Toggle("Use Telegram stickers in all spaces", isOn: Binding(
                     get: { model.stickers.telegramStickersEverywhere },
                     set: { model.stickers.setTelegramStickersEverywhere($0) }
                 ))
+            } header: {
+                Text("Telegram stickers")
             } footer: {
                 Text("Off by default: connected Telegram sticker packs only appear inside linked Telegram chats unless you opt in here.")
             }

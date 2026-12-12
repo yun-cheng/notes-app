@@ -368,6 +368,8 @@ final class AppModel {
     let presence = PresenceService()
     /// Synced favorite stickers, custom sticker collections, search labels, and Telegram sticker scope.
     let stickers = StickerStore()
+    /// Voice, video, and group calls over native WebRTC mesh + Cloudflare Workers SSE signaling.
+    let calls = CallController()
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
 
@@ -614,6 +616,7 @@ final class AppModel {
     func setLiveActive(_ active: Bool) {
         liveActive = active
         presence.setAppActive(active, model: self)
+        calls.setAppActive(active, model: self)
         guard let live else { return }
         Task { if active { await live.start() } else { await live.stop() } }
     }
@@ -840,7 +843,10 @@ final class AppModel {
             site: site,
             token: token,
             getCursor: { (try? await repoRef.cursor()) ?? 0 },
-            onSync: { news in
+            onSync: { [weak self] news in
+                if let self {
+                    Task { @MainActor in await self.calls.refreshActiveCalls(model: self) }
+                }
                 // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's
                 // newest, there's nothing more to fetch, so it doesn't sync all over again.
                 await engine.settled()
@@ -971,6 +977,7 @@ final class AppModel {
                 WindowState.forgetSavedTabs(accountId: leaving.id)
                 people.forget(accountId: leaving.id)
                 telegram.forget(accountId: leaving.id)
+                calls.reset()
                 // SQLite's write-ahead log and its index go with it.
                 for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
             }

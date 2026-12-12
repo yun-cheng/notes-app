@@ -1722,7 +1722,7 @@ final class TelegramLiveService {
     func syncLocalSend(cardIds: [String], model: AppModel) {
         guard isConnected, !cardIds.isEmpty else { return }
         let cards = cardIds.compactMap { model.index.byId[$0] }.filter { card in
-            card.telegram == nil && !card.isService && !card.deleted && !card.template
+            card.telegram == nil && !card.isService && !card.deleted && !card.template && card.call == nil
                 && unsentReasons[card.id] == nil
                 && linkedChat(forVault: card.vaultId)?.unlinked == false
         }
@@ -1739,7 +1739,7 @@ final class TelegramLiveService {
             guard let since = item.linkedAt else { continue }
             let unsent = model.index.live
                 .filter { c in
-                    c.vaultId == item.vaultId && c.isEntry && c.telegram == nil && !c.isService && !c.template
+                    c.vaultId == item.vaultId && c.isEntry && c.telegram == nil && !c.isService && !c.template && c.call == nil
                         && c.author?.id == me && c.createdAt >= since
                         && unsentReasons[c.id] == nil
                         && (retryAfterByCard[c.id].map { $0 <= now } ?? true)
@@ -1952,7 +1952,7 @@ final class TelegramLiveService {
     }
 
     private func sendLocal(_ card: Card, item: TelegramLinkedChat, model: AppModel) async {
-        guard card.telegram == nil, !card.isService, !card.deleted, !card.template, unsentReasons[card.id] == nil else { return }
+        guard card.telegram == nil, !card.isService, !card.deleted, !card.template, card.call == nil, unsentReasons[card.id] == nil else { return }
         let tgText = TelegramToText.fromCard(card)
         let media = TelegramMediaOut.extract(from: card)
         let geoOnly = tgText.text.isEmpty && media.isEmpty && card.location != nil
@@ -2186,7 +2186,7 @@ final class TelegramLiveService {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         var queued: [String] = []
         for card in cards {
-            guard let tg = card.telegram,
+            guard card.call == nil, let tg = card.telegram,
                   let msgId = Int32(exactly: tg.id),
                   let item = linkedChat(forVault: card.vaultId), !item.unlinked,
                   TelegramMediaOut.canDeleteInTelegram(card: card, vault: model.vault(card.vaultId), accountId: model.accountId) else {

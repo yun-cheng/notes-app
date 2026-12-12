@@ -84,13 +84,17 @@ struct BubbleView: View {
                     if !hasTopPhotos {
                         BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender)
                     }
-                    if let tg = card.telegram, let coming = tg.coming {
-                        ComingMediaPreview(tg: tg, coming: coming)
-                            .padding(.bottom, 4)
+                    if let call = card.call {
+                        CallBubbleView(card: card, call: call, mine: mine)
+                    } else {
+                        if let tg = card.telegram, let coming = tg.coming {
+                            ComingMediaPreview(tg: tg, coming: coming)
+                                .padding(.bottom, 4)
+                        }
+                        textBody(doc: doc, shown: shown)
+                        inlineMedia(media: media, facts: facts, style: photoStyle)
+                        attachments(voices: voices, files: files)
                     }
-                    textBody(doc: doc, shown: shown)
-                    inlineMedia(media: media, facts: facts, style: photoStyle)
-                    attachments(voices: voices, files: files)
                     BubbleTags(card: card)
                     BubbleMeta(card: card, page: page, pages: pages.count, fold: fold)
                 }

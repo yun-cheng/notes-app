@@ -122,11 +122,11 @@ class CallController(private val model: AppModel, private val context: Context) 
         if (ringJob?.isActive == true) return
         ringJob = model.scope.launch(Dispatchers.Default) {
             val periodMs = if (mode == "incoming") 2_200L else 3_200L
-            val tone = if (mode == "incoming") ToneGenerator.TONE_SUP_RINGTONE else ToneGenerator.TONE_SUP_RING_BACK
+            val vol = if (mode == "incoming") 55 else 25
             while (isActive) {
                 runCatching {
-                    val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 45)
-                    tg.startTone(tone, 500)
+                    val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, vol)
+                    tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 500)
                     delay(550L)
                     tg.release()
                 }

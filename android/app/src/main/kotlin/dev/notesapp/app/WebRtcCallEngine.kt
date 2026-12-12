@@ -237,7 +237,7 @@ class WebRtcCallEngine(
         if (destroyed) return
         val remotes = joinedPeerIds.filter { it != myPeerId }.toSet()
         for (remoteId in remotes) {
-            if (remoteId !in peers) createPeer(remoteId)
+            if (!peers.containsKey(remoteId)) createPeer(remoteId)
         }
         for (existing in peers.keys.toList()) {
             if (existing !in remotes) removePeer(existing)

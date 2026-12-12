@@ -436,12 +436,14 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
             val thumb = c.face?.thumb ?: continue
             scope.launch {
                 val photo = Attachments.bitmap(thumb, model, 200) ?: return@launch
-                val was = pictured[c.id]
-                if (style !== s || was == null) return@launch
-                stale += was
-                pictured[c.id] = picture(s, faces.pin(c, photo))
-                // Photos come in together, so their pins are placed together.
-                if (!placing) { placing = true; view.postDelayed({ placing = false; placePins() }, 60) }
+                view.post {
+                    val was = pictured[c.id]
+                    if (style !== s || was == null) return@post
+                    stale += was
+                    pictured[c.id] = picture(s, faces.pin(c, photo))
+                    // Photos come in together, so their pins are placed together.
+                    if (!placing) { placing = true; view.postDelayed({ placing = false; placePins() }, 60) }
+                }
             }
         }
         // Pictures of pins long gone are let go, as each takes room on the graphics chip.
@@ -492,7 +494,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         place(null)
         if (at.thumb != null) scope.launch {
             val photo = Attachments.bitmap(at.thumb, model, 200) ?: return@launch
-            if (style === s && mark == at) place(photo)
+            view.post { if (style === s && mark == at) place(photo) }
         }
         if (!pulse.isStarted) pulse.start()
     }

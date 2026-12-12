@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -681,8 +683,8 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
             Text(column.title, fontWeight = FontWeight.SemiBold, color = Theme.text)
             Text("${column.items.size}", color = Theme.muted)
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            column.items.forEachIndexed { i, item ->
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            itemsIndexed(column.items, key = { _, item -> item.card.id }) { i, item ->
                 var menu by remember { mutableStateOf(false) }
                 val held = drag.card?.id == item.card.id
                 Box(Modifier.onGloballyPositioned { drag.cards[item.card.id] = it.boundsInRoot() }.graphicsLayer(alpha = if (held) 0.35f else 1f)) {

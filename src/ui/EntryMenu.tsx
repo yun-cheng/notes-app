@@ -808,7 +808,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   // from changes), then where it goes (its vaults, out of its stack, the Archive, the Trash).
   return (
     <ContextMenu at={at} label="Entry" onClose={onClose} layout="entry">
-      {(extras.open || extras.reply || canForward || useIt || can.edit) && (
+      {(extras.open || extras.reply || canForward || !!selection || useIt || can.edit) && (
         <div className="style-menu__group">
           {/* An entry shared only to read, or set to view only, just opens. */}
           {extras.open && (
@@ -824,6 +824,11 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           {canForward && (
             <Item icon="forward" onClick={() => setPanel('forward')}>
               Forward to…
+            </Item>
+          )}
+          {selection && (
+            <Item icon="check" onClick={run(() => selection.toggle(card.id))}>
+              {selection.has(card.id) ? 'Unselect' : 'Select'}
             </Item>
           )}
           {can.pin && !card.archived && !card.template && (

@@ -26,7 +26,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
     keys: [
       [`${MOD}A`, 'Select all shown'],
       ['Double-click', 'Open an entry to edit it'],
-      ['Click beside one','Select or unselect it'],
+      ['Double-click beside one', 'Start selecting (then click rows to pick more)'],
       [`Shift-click, ${MOD}-click`, 'Select a range, or one more'],
       ['Drag from empty space', 'Select with a box'],
       ['↑ ↓', 'Move between entries; with none focused, to the one above or below the middle of the screen'],

@@ -292,8 +292,9 @@ const INTERACTIVE = '.bubble, .pick, a, button, input, textarea, select, label, 
 const NO_BOX = '.page__head, .composer, .composer__unlock, .batch, .dialog-backdrop, .toast-slot, .link-menu, .stack__cards';
 
 /**
- * Picking from empty space. A click (or tap) on a row beside its bubble picks or unpicks that entry, Shift-click a
- * range. Pressing anywhere empty in the main area, beside the stream too, and dragging picks every entry the box
+ * Picking from empty space. A double-click beside a bubble starts selecting that entry (plain single clicks stay calm
+ * and never start selection by accident; once selecting, clicking a row toggles it, and Shift/Cmd/Ctrl-click works
+ * anytime). Pressing anywhere empty in the main area, beside the stream too, and dragging picks every entry the box
  * touches, as it moves; Shift or Cmd/Ctrl adds to what was picked. Entries are found by `[data-entry-id]` in `root`.
  */
 export function useBoxSelect(root: RefObject<HTMLElement | null>, selection: Selection | null) {
@@ -309,8 +310,26 @@ export function useBoxSelect(root: RefObject<HTMLElement | null>, selection: Sel
 
     const onClick = (e: MouseEvent) => {
       if (dragged.current || !(e.target instanceof Element) || e.target.closest(INTERACTIVE)) return;
+      const current = latest.current.selection;
+      if (!current) return;
+      // Plain clicks on empty row space never start selection; once selecting (or with Shift/Cmd/Ctrl), click toggles.
+      if (!current.selecting && !e.shiftKey && !e.metaKey && !e.ctrlKey) return;
       const row = e.target.closest<HTMLElement>('[data-entry-id]');
-      if (row?.dataset.entryId) latest.current.selection?.toggle(row.dataset.entryId, e.shiftKey);
+      if (row?.dataset.entryId) {
+        window.getSelection()?.removeAllRanges();
+        current.toggle(row.dataset.entryId, e.shiftKey);
+      }
+    };
+    const onDoubleClick = (e: MouseEvent) => {
+      if (dragged.current || !(e.target instanceof Element) || e.target.closest(INTERACTIVE)) return;
+      const current = latest.current.selection;
+      // If already selecting, the first click of this double-click already toggled the row.
+      if (!current || current.selecting) return;
+      const row = e.target.closest<HTMLElement>('[data-entry-id]');
+      if (row?.dataset.entryId) {
+        window.getSelection()?.removeAllRanges();
+        current.toggle(row.dataset.entryId, e.shiftKey);
+      }
     };
     const onDown = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse' || e.button !== 0 || !(e.target instanceof Element)) return;
@@ -333,11 +352,13 @@ export function useBoxSelect(root: RefObject<HTMLElement | null>, selection: Sel
     };
     document.addEventListener('pointerdown', onDown);
     el.addEventListener('click', onClick);
+    el.addEventListener('dblclick', onDoubleClick);
     document.addEventListener('pointerdown', onPress, true);
     document.addEventListener('click', onOutside);
     return () => {
       document.removeEventListener('pointerdown', onDown);
       el.removeEventListener('click', onClick);
+      el.removeEventListener('dblclick', onDoubleClick);
       document.removeEventListener('pointerdown', onPress, true);
       document.removeEventListener('click', onOutside);
     };

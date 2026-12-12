@@ -82,12 +82,19 @@ test('compound: template creation & instantiation ({date} substitution) + multi-
 
     const itemA = page.locator('.stream__item', { hasText: batchA });
     const itemB = page.locator('.stream__item', { hasText: batchB });
-    // Enter multi-select mode via Ctrl+click on the first bubble, then click the second bubble.
-    await itemA.getByRole('article').click({ modifiers: ['Control'] });
-    await itemB.getByRole('article').click();
-
+    const entryRowA = itemA.locator('[data-entry-id]').first();
+    const rowBoxA = await entryRowA.boundingBox();
+    expect(rowBoxA).not.toBeNull();
+    // Plain single click on empty row space beside a bubble must NOT start selection.
+    await page.mouse.click(rowBoxA!.x + rowBoxA!.width - 12, rowBoxA!.y + rowBoxA!.height / 2);
     const batchToolbar = page.getByRole('toolbar', { name: 'Change selected entries' });
+    await expect(batchToolbar).toHaveCount(0);
+
+    // Double-clicking empty row space beside a bubble enters selection mode; then clicking another bubble picks it too.
+    await page.mouse.dblclick(rowBoxA!.x + rowBoxA!.width - 12, rowBoxA!.y + rowBoxA!.height / 2);
     await expect(batchToolbar).toBeVisible();
+    await expect(batchToolbar).toContainText('1 selected');
+    await itemB.getByRole('article').click();
     await expect(batchToolbar).toContainText('2 selected');
 
     // 3. Batch-archive both entries; verify they leave Quick notes.

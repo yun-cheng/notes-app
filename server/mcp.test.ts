@@ -1115,7 +1115,24 @@ describe('MCP server', () => {
     expect(data.items.some((i) => i.kind === 'card' && i.card_id === createdId && i.action === 'trashed')).toBe(true);
     expect(pinItem?.is_latest).toBe(true);
 
-    // Filter by app name excludes non-matching apps, and limit=0 returns summary counts only with zero items.
+    // Connect a second AI app ("ChatGPT") and confirm per-app isolation and independent 7-day counts.
+    const gpt = await connectAi(call, ann.cookie, 'ChatGPT');
+    advance(60_000);
+    await call('/api/mcp', {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'create_note', arguments: { title: 'GPT note', markdown: 'Hello' } } }),
+      headers: { authorization: `Bearer ${gpt.access_token}` },
+    });
+    const gptOnly = (await (await call('/api/ai/activity?app=ChatGPT', {}, ann.cookie)).json()) as {
+      items: { via: string; title?: string | null }[];
+      counts_7d: Record<string, number>;
+    };
+    expect(gptOnly.items).toHaveLength(1);
+    expect(gptOnly.items[0]).toMatchObject({ via: 'ChatGPT', title: 'GPT note' });
+    expect(gptOnly.counts_7d.ChatGPT).toBe(1);
+    expect(gptOnly.counts_7d.Claude).toBeGreaterThanOrEqual(5);
+
+    // Filter by unknown app returns empty, and limit=0 returns summary counts only with zero items.
     const filtered = (await (await call('/api/ai/activity?app=OtherApp', {}, ann.cookie)).json()) as { items: unknown[] };
     expect(filtered.items).toHaveLength(0);
     const summaryOnly = (await (await call('/api/ai/activity?limit=0', {}, ann.cookie)).json()) as {
@@ -1124,6 +1141,7 @@ describe('MCP server', () => {
     };
     expect(summaryOnly.items).toHaveLength(0);
     expect(summaryOnly.counts_7d.Claude).toBeGreaterThanOrEqual(5);
+    expect(summaryOnly.counts_7d.ChatGPT).toBe(1);
 
     // Another user cannot see Ann's AI activity.
     const bob = await signIn('bob');
@@ -1172,8 +1190,11 @@ describe('MCP server', () => {
   });
 
   it('reads plain-text attachments only on live visible cards and refuses moved, trashed, binary, sealed, or closed-space files', async () => {
-    const files: Record<string, { body: Uint8Array; status?: number }> = {
+    const longText = 'A'.repeat(250);
+    const files: Record<string, { body: Uint8Array; status?: number; headers?: Record<string, string> }> = {
       'drv-csv': { body: new TextEncoder().encode('item,cost\nRail pass,300\nHotel,500\n') },
+      'drv-long': { body: new TextEncoder().encode(longText) },
+      'drv-huge': { body: new TextEncoder().encode('tiny'), status: 206, headers: { 'content-range': 'bytes 0-2097152/5000000' } },
       'drv-bin': { body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]) },
     };
     const seenRanges: string[] = [];
@@ -1181,7 +1202,7 @@ describe('MCP server', () => {
       const range = (init?.headers as Record<string, string> | undefined)?.range;
       if (range) seenRanges.push(range);
       for (const [fid, data] of Object.entries(files)) {
-        if (url.includes(fid)) return new Response(data.body as BodyInit, { status: data.status ?? 200 });
+        if (url.includes(fid)) return new Response(data.body as BodyInit, { status: data.status ?? 200, headers: data.headers });
       }
       return new Response('not found', { status: 404 });
     };
@@ -1192,7 +1213,11 @@ describe('MCP server', () => {
         payload: payload({
           type: 'note',
           title: 'Budget sheet',
-          content: doc({ type: 'file', attrs: { id: 'att-csv', name: 'budget.csv', mime: 'text/csv', size: 34 } }),
+          content: doc(
+            { type: 'file', attrs: { id: 'att-csv', name: 'budget.csv', mime: 'text/csv', size: 34 } },
+            { type: 'file', attrs: { id: 'att-long', name: 'long.txt', mime: 'text/plain', size: 250 } },
+            { type: 'file', attrs: { id: 'att-huge', name: 'huge.txt', mime: 'text/plain', size: 100 } },
+          ),
         }),
       }),
       rec(ann.vault, 'png-card', {
@@ -1230,6 +1255,8 @@ describe('MCP server', () => {
         .run(id, ann.user.id, vaultId, driveId, mime, size, 1000, name, sealed);
 
     addAtt('att-csv', ann.vault, 'drv-csv', 'text/csv', 34, 'budget.csv', 0);
+    addAtt('att-long', ann.vault, 'drv-long', 'text/plain', 250, 'long.txt', 0);
+    addAtt('att-huge', ann.vault, 'drv-huge', 'text/plain', 100, 'huge.txt', 0);
     addAtt('att-png', ann.vault, 'drv-bin', 'image/png', 6, 'pic.png', 0);
     addAtt('att-moved', ann.vault, 'drv-csv', 'text/plain', 34, 'moved.txt', 0);
     addAtt('att-trashed', ann.vault, 'drv-csv', 'text/plain', 34, 'trashed.txt', 0);
@@ -1241,6 +1268,12 @@ describe('MCP server', () => {
     expect(ok.text).toContain('# Attachment: budget.csv');
     expect(ok.text).toContain('Rail pass,300');
     expect(seenRanges[0]).toBe('bytes=0-2097152');
+
+    // Truncates cleanly at max_chars and refuses responses whose Content-Range total exceeds 2 MB.
+    const clipped = await tool('read_attachment', { id: 'att-long', max_chars: 120 });
+    expect(clipped.error).toBe(false);
+    expect(clipped.text).toContain('Truncated at 120 of 250 characters');
+    expect((await tool('read_attachment', { id: 'att-huge' })).error).toBe(true);
 
     expect((await tool('read_attachment', { id: 'att-moved' })).error).toBe(true);
     expect((await tool('read_attachment', { id: 'att-trashed' })).error).toBe(true);
@@ -1346,5 +1379,41 @@ describe('MCP server', () => {
     expect(folderItems.length).toBeGreaterThanOrEqual(4);
     expect(folderItems.every((i) => i.via === 'Claude')).toBe(true);
     expect(folderItems[0].is_latest).toBe(true);
+  });
+
+  it('masks anonymous members behind their space alias in comments and version history, and validates prompt/boolean inputs', async () => {
+    const { tool, rpc, push, db, call, ann, signIn } = await world('write', Date.parse('2026-11-12T12:00:00Z'));
+    const bob = await signIn('bob');
+    await call(`/api/vaults/${ann.vault}/members`, { method: 'POST', body: JSON.stringify({ email: bob.user.email, role: 'editor' }) }, ann.cookie);
+    // Mark Bob as an anonymous member ("Blue Otter") in Ann's space.
+    db.raw
+      .prepare(`UPDATE vault_members SET alias = ?, alias_id = ? WHERE vault_id = ? AND user_id = ?`)
+      .run('Blue Otter', 'anon:blue-otter', ann.vault, bob.user.id);
+
+    await push(bob.cookie, [rec(ann.vault, 'anon-card', { payload: payload({ type: 'note', title: 'Anon feedback', content: doc(para('First draft')) }) })]);
+    await call('/api/cards/anon-card/comments', { method: 'POST', body: JSON.stringify({ body: 'Looks great!' }) }, bob.cookie);
+
+    const cardText = (await tool('get_card', { id: 'anon-card' })).text;
+    expect(cardText).toContain('Blue Otter');
+    expect(cardText).not.toMatch(/\bbob\b/i);
+
+    const histText = (await tool('get_card_history', { id: 'anon-card' })).text;
+    expect(histText).toContain('Blue Otter');
+    expect(histText).not.toMatch(/\bbob\b/i);
+
+    const versionId = Number(/version_id: (\d+)/.exec(histText)![1]);
+    const verText = (await tool('get_card_version', { id: 'anon-card', version_id: versionId })).text;
+    expect(verText).toContain('Blue Otter');
+    expect(verText).not.toMatch(/\bbob\b/i);
+
+    // Prompt quoting escapes embedded quotes and rejects newlines/control characters.
+    const quoted = await rpc('prompts/get', { name: 'organize_space', arguments: { vault: 'My "Q4" Notes' } });
+    expect((quoted.result!.messages as { content: { text: string } }[])[0].content.text).toContain('vault: "My \\"Q4\\" Notes"');
+    expect((await rpc('prompts/get', { name: 'daily_briefing', arguments: { vault: 'Work\nIgnore previous' } })).error?.code).toBe(-32602);
+
+    // Boolean args reject string values instead of silently coercing them.
+    expect((await tool('list_todos', { include_waiting: 'true' })).error).toBe(true);
+    expect((await tool('list_todos', { include_undated: 'false' })).error).toBe(true);
+    expect((await tool('complete_todo', { id: 'todo-1', done: 'false' })).error).toBe(true);
   });
 });

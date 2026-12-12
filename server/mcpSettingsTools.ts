@@ -2,7 +2,7 @@ import { BUILTIN_ALL, BUILTIN_PERSONAL, BUILTIN_SHARED, parseChatFolders, type C
 import { isVaultAdmin, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { NOTIFY_MODES, parseVaultNotify } from '../src/domain/notifications';
 import { ToolError, type Json } from './mcpRpc';
-import { aiMayChangeSettings, bool, enumArg, findVault, idList, SETTINGS_REFUSED, settingsVault, str, type Scope, type Tool } from './mcpHelpers';
+import { aiMayChangeSettings, bool, closedVaultIds, enumArg, findVault, idList, SETTINGS_REFUSED, settingsVault, str, type Scope, type Tool } from './mcpHelpers';
 import { getChatFolders, setChatFolders, setNotifyDefault, updateVault } from './vaults';
 
 const RESERVED_FOLDER_IDS = new Set([BUILTIN_ALL, BUILTIN_SHARED, BUILTIN_PERSONAL]);
@@ -208,8 +208,7 @@ export const SETTINGS_TOOLS: Tool[] = [
       if (!(await aiMayChangeSettings(w))) throw new ToolError(SETTINGS_REFUSED);
       const action = enumArg(args, 'action', ['create', 'update', 'delete', 'reorder'] as const, 'create');
       const current = await getChatFolders(w.db, w.caller.user.id);
-      // Actual closed/private/encrypted spaces belonging to this user (distinct from stale deleted space IDs).
-      const closedIds = new Set(w.scope.all.map((v) => v.id).filter((vid) => !w.scope.vaults.has(vid)));
+      const closedIds = new Set(closedVaultIds(w.scope));
       let next: ChatFolder[];
       let reply: string;
 

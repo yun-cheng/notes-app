@@ -2,25 +2,30 @@ import { cardPages, displayTitle, linkUrls, photoIds, plainText, walk } from '..
 import { addDays, toDateKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
 import { decodeEmbedding, SEMANTIC_MIN_SCORE, semanticPhotoMatches } from '../src/domain/photoVision';
-import { buildSearch } from '../src/domain/search';
 import { isStack } from '../src/domain/stacks';
 import { offeredIn } from '../src/domain/tagScope';
 import type { Card, TagCard, TodoCard } from '../src/domain/types';
+import type { Database } from './db';
 import { downloadFile, DriveFailed, DriveNotConnected } from './drive';
 import { ToolError } from './mcpRpc';
 import { embedSearchQuery } from './photoVision';
 import {
   body,
+  bool,
   cardInVault,
   cardVaultNames,
+  closedVaultIds,
   date,
   dateSchema,
   enumArg,
   filterTagIds,
   findVault,
+  intArg,
   limit,
   loadCardComments,
   renderCard,
+  rowToCard,
+  searchFor,
   serverToday,
   str,
   summary,
@@ -28,6 +33,8 @@ import {
   titleOf,
   visibleCard,
   when,
+  type RawCardRow,
+  type Scope,
   type Tool,
 } from './mcpHelpers';
 
@@ -57,6 +64,61 @@ function isTextReadableAttachment(mime: string, name: string | null): boolean {
   return false;
 }
 
+/** Whether a file node with `attachmentId` sits on any page of `card`. */
+function attachesFile(card: Card, attachmentId: string): boolean {
+  let found = false;
+  for (const doc of [card.content, ...cardPages(card)]) {
+    walk(doc, (n) => {
+      if (n.type === 'file' && n.attrs?.id === attachmentId) found = true;
+    });
+    if (found) return true;
+  }
+  return false;
+}
+
+/**
+ * The name of the open space whose live card attaches `attachmentId`, or null when no card visible to AI holds it
+ * (moved to a closed space, trashed, or never attached), so a known ID alone never unlocks a file.
+ */
+async function findAttachmentSpace(db: Database, scope: Scope, attachmentId: string): Promise<string | null> {
+  const openIds = [...scope.vaults.keys()];
+  if (!openIds.length) return null;
+  const { results: holders } = await db
+    .prepare(
+      `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload
+       FROM cards c
+       JOIN vaults v ON v.id = c.vault_id
+       WHERE c.deleted = 0 AND c.payload NOT LIKE 'e1:%' AND instr(c.payload, ?) > 0
+         AND v.encryption IS NULL
+         AND (
+           c.vault_id IN ${IN_JSON}
+           OR (
+             (v.lock = 'none' OR v.ai_access_override IN ('read', 'write'))
+             AND c.vault_id NOT IN ${IN_JSON}
+             AND EXISTS (
+               SELECT 1 FROM card_shares s
+               WHERE s.card_id = c.id AND s.target_type = 'vault' AND s.target_id IN ${IN_JSON}
+             )
+           )
+         )
+       LIMIT 20`,
+    )
+    .bind(attachmentId, JSON.stringify(openIds), JSON.stringify(closedVaultIds(scope)), JSON.stringify(openIds))
+    .all<RawCardRow>();
+
+  for (const row of holders) {
+    let card: Card;
+    try {
+      card = rowToCard(row).card;
+    } catch {
+      // A payload that isn't JSON holds no attachment.
+      continue;
+    }
+    if (attachesFile(card, attachmentId)) return scope.vaults.get(card.vaultId)?.name ?? 'a space shared with AI';
+  }
+  return null;
+}
+
 export const READ_TOOLS: Tool[] = [
   {
     name: 'list_vaults',
@@ -70,7 +132,7 @@ export const READ_TOOLS: Tool[] = [
       );
       const closed = scope.all.length - scope.vaults.size;
       if (closed) lines.push(`${closed} other ${closed === 1 ? 'space is' : 'spaces are'} closed to AI.`);
-      return lines.join('\n') || 'No space is open to AI. The user can open one in the app, under Backup & settings → AI apps.';
+      return lines.join('\n') || 'No space is open to AI. The user can open one in the app, under Settings → Privacy and security → AI apps.';
     },
   },
   {
@@ -149,13 +211,6 @@ export const READ_TOOLS: Tool[] = [
       const sort = enumArg(args, 'sort', ['updated', 'created'] as const, 'updated');
       const max = limit(args, 20, 50);
 
-      const base = query.trim()
-        ? buildSearch(scope.index).search(query).map((h) => ({ card: h.card, snippet: h.snippet }))
-        : (sort === 'created' ? [...scope.index.live].sort((a, b) => b.createdAt - a.createdAt) : scope.index.live).map((card) => ({
-            card,
-            snippet: plainText(card.content, titleOf(scope)).slice(0, 140),
-          }));
-
       const matchesType = (card: Card) => {
         if (!type) return true;
         if (type === 'stack') return isStack(card);
@@ -169,18 +224,29 @@ export const READ_TOOLS: Tool[] = [
         const day = toDateKey(new Date(card.createdAt));
         return (!createdAfter || day >= createdAfter) && (!createdBefore || day <= createdBefore);
       };
+      const matchesFilters = (card: Card) =>
+        matchesType(card) &&
+        cardInVault(scope, card, vault) &&
+        (!tagIdsWanted || card.tags.some((id) => tagIdsWanted.has(id))) &&
+        matchesFlag(card.archived, archived) &&
+        matchesFlag(card.template, templates) &&
+        matchesDate(card);
 
-      const shown = base
-        .filter(
-          (h) =>
-            matchesType(h.card) &&
-            cardInVault(scope, h.card, vault) &&
-            (!tagIdsWanted || h.card.tags.some((id) => tagIdsWanted.has(id))) &&
-            matchesFlag(h.card.archived, archived) &&
-            matchesFlag(h.card.template, templates) &&
-            matchesDate(h.card),
-        )
-        .slice(0, max);
+      let shown: { card: Card; snippet: string }[];
+      if (query.trim()) {
+        shown = searchFor(scope.index)
+          .search(query)
+          .filter((h) => matchesFilters(h.card))
+          .slice(0, max)
+          .map((h) => ({ card: h.card, snippet: h.snippet }));
+      } else {
+        const ordered = sort === 'created' ? [...scope.index.live].sort((a, b) => b.createdAt - a.createdAt) : scope.index.live;
+        const title = titleOf(scope);
+        shown = ordered
+          .filter(matchesFilters)
+          .slice(0, max)
+          .map((card) => ({ card, snippet: plainText(card.content, title).slice(0, 140) }));
+      }
       const filtered = !!(type || vault || tagIdsWanted || createdAfter || createdBefore || archived !== 'exclude' || templates !== 'exclude');
       if (!shown.length) return query ? `Nothing matches "${query}".` : filtered ? 'No cards match those filters.' : 'There are no cards yet.';
       return shown.map((h) => `${summary(scope, h.card)}${h.snippet ? `\n  ${h.snippet}` : ''}`).join('\n');
@@ -217,7 +283,7 @@ export const READ_TOOLS: Tool[] = [
     },
     run: async (args, { scope }) => {
       const status = enumArg(args, 'status', ['open', 'waiting', 'done', 'all'] as const, 'open');
-      const includeWaiting = args.include_waiting === true;
+      const includeWaiting = bool(args, 'include_waiting') === true;
       const vaultRef = str(args, 'vault', { optional: true });
       const vault = vaultRef?.trim() ? findVault(scope, vaultRef) : undefined;
       const tagRef = str(args, 'tag', { optional: true });
@@ -225,7 +291,7 @@ export const READ_TOOLS: Tool[] = [
       const after = date(args, 'due_after', true);
       const before = date(args, 'due_before', true);
       const ranged = !!(after || before);
-      const undated = args.include_undated !== false && !ranged;
+      const undated = bool(args, 'include_undated') !== false && !ranged;
 
       const scoped = scope.index.todos
         .filter((t) => cardInVault(scope, t, vault))
@@ -290,12 +356,14 @@ export const READ_TOOLS: Tool[] = [
       const max = limit(args, 20, 100);
       const { results } = await db
         .prepare(
-          `SELECT v.id, v.started_at, v.saved_at, u.name AS author, v.via, v.deleted
-           FROM card_versions v LEFT JOIN users u ON u.id = v.author_id
+          `SELECT v.id, v.started_at, v.saved_at, COALESCE(m.alias, u.name) AS author, v.via, v.deleted
+           FROM card_versions v
+           LEFT JOIN users u ON u.id = v.author_id
+           LEFT JOIN vault_members m ON m.vault_id = ? AND m.user_id = v.author_id
            WHERE v.card_id = ? AND v.payload NOT LIKE 'e1:%'
            ORDER BY v.id DESC LIMIT ?`,
         )
-        .bind(card.id, max)
+        .bind(card.vaultId, card.id, max)
         .all<{ id: number; started_at: number; saved_at: number; author: string | null; via: string | null; deleted: number | null }>();
       if (!results.length) return `No version history is stored yet for "${displayTitle(card)}".`;
       const lines = [`# History of "${displayTitle(card)}" (id: ${card.id})`, ''];
@@ -320,17 +388,16 @@ export const READ_TOOLS: Tool[] = [
     },
     run: async (args, { scope, db }) => {
       const card = visibleCard(scope, str(args, 'id'));
-      const versionId = args.version_id;
-      if (typeof versionId !== 'number' || !Number.isInteger(versionId) || versionId < 1) {
-        throw new ToolError('"version_id" must be a positive whole number.');
-      }
+      const versionId = intArg(args, 'version_id', { min: 1 });
       const row = await db
         .prepare(
-          `SELECT v.id, v.saved_at, v.payload, v.via, v.deleted, u.name AS author
-           FROM card_versions v LEFT JOIN users u ON u.id = v.author_id
+          `SELECT v.id, v.saved_at, v.payload, v.via, v.deleted, COALESCE(m.alias, u.name) AS author
+           FROM card_versions v
+           LEFT JOIN users u ON u.id = v.author_id
+           LEFT JOIN vault_members m ON m.vault_id = ? AND m.user_id = v.author_id
            WHERE v.card_id = ? AND v.id = ? AND v.payload NOT LIKE 'e1:%'`,
         )
-        .bind(card.id, versionId)
+        .bind(card.vaultId, card.id, versionId)
         .first<{ id: number; saved_at: number; payload: string; via: string | null; deleted: number | null; author: string | null }>();
       if (!row) throw new ToolError(`No version ${versionId} was found for "${displayTitle(card)}".`);
       const payload = parsePayload(row.payload);
@@ -390,6 +457,7 @@ export const READ_TOOLS: Tool[] = [
     title: 'Search photos by meaning, description, or visible text',
     description:
       'Searches AI-indexed photos across non-encrypted spaces open to AI by visual descriptions, labels, OCR text, and semantic similarity (catching synonyms and natural-language queries), returning each matching photo’s details and parent card.',
+    cards: false,
     inputSchema: {
       type: 'object',
       properties: {
@@ -480,13 +548,31 @@ export const READ_TOOLS: Tool[] = [
       const matched = [...keywordHits, ...semanticHits].slice(0, max);
       if (!matched.length) return rawQuery ? `No indexed photos match "${rawQuery}".` : 'No indexed photos found in open spaces.';
 
-      // Map each matched photo ID back to its parent card in scope so the AI can jump straight to get_card.
-      const wantedIds = new Set(matched.map((m) => m.photo_id));
+      // Map each matched photo ID back to its parent card with one targeted query (no full-account scan).
+      const wantedIds = [...new Set(matched.map((m) => m.photo_id))];
+      const wantedSet = new Set(wantedIds);
       const cardByPhoto = new Map<string, Card>();
-      for (const card of scope.index.live) {
+      const { results: candidateRows } = await db
+        .prepare(
+          `SELECT id, vault_id, updated_at, deleted, seq, payload
+           FROM cards
+           WHERE deleted = 0 AND vault_id IN ${IN_JSON} AND payload NOT LIKE 'e1:%'
+             AND EXISTS (SELECT 1 FROM json_each(?) WHERE instr(payload, value) > 0)
+           LIMIT 200`,
+        )
+        .bind(JSON.stringify(targetVaultIds), JSON.stringify(wantedIds))
+        .all<RawCardRow>();
+      for (const r of candidateRows) {
+        let card: Card;
+        try {
+          card = rowToCard(r).card;
+        } catch {
+          // A payload that isn't JSON holds no photo.
+          continue;
+        }
         for (const doc of [card.content, ...cardPages(card)]) {
           for (const pid of photoIds(doc)) {
-            if (wantedIds.has(pid) && !cardByPhoto.has(pid)) cardByPhoto.set(pid, card);
+            if (wantedSet.has(pid) && !cardByPhoto.has(pid)) cardByPhoto.set(pid, card);
           }
         }
       }
@@ -524,11 +610,7 @@ export const READ_TOOLS: Tool[] = [
     },
     run: async (args, w) => {
       const id = str(args, 'id', { max: 120 })!.trim();
-      const rawMax = args.max_chars;
-      if (rawMax !== undefined && (typeof rawMax !== 'number' || !Number.isInteger(rawMax) || rawMax < 100 || rawMax > 50_000)) {
-        throw new ToolError('"max_chars" must be a whole number from 100 to 50000.');
-      }
-      const maxChars = rawMax ?? 20_000;
+      const maxChars = intArg(args, 'max_chars', { min: 100, max: 50_000, fallback: 20_000 });
 
       const row = await w.db
         .prepare(
@@ -540,57 +622,8 @@ export const READ_TOOLS: Tool[] = [
         .bind(id)
         .first<{ id: string; owner_id: string; vault_id: string; drive_file_id: string; mime: string; size: number; name: string | null; sealed: number }>();
 
-      const openIds = [...w.scope.vaults.keys()];
-      if (!row || !openIds.length) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
-
-      // Verify at least one live (non-trashed) card currently visible to AI actually attaches this file.
-      // This prevents reading files whose card was moved to a private/closed space or trashed after upload.
-      const closedIds = w.scope.all.map((v) => v.id).filter((vid) => !w.scope.vaults.has(vid));
-      const { results: holders } = await w.db
-        .prepare(
-          `SELECT c.id, c.vault_id, c.payload
-           FROM cards c
-           JOIN vaults v ON v.id = c.vault_id
-           WHERE c.deleted = 0 AND c.payload NOT LIKE 'e1:%' AND instr(c.payload, ?) > 0
-             AND v.encryption IS NULL
-             AND (
-               c.vault_id IN ${IN_JSON}
-               OR (
-                 (v.lock = 'none' OR v.ai_access_override IN ('read', 'write'))
-                 AND c.vault_id NOT IN ${IN_JSON}
-                 AND EXISTS (
-                   SELECT 1 FROM card_shares s
-                   WHERE s.card_id = c.id AND s.target_type = 'vault' AND s.target_id IN ${IN_JSON}
-                 )
-               )
-             )
-           LIMIT 20`,
-        )
-        .bind(row.id, JSON.stringify(openIds), JSON.stringify(closedIds), JSON.stringify(openIds))
-        .all<{ id: string; vault_id: string; payload: string }>();
-
-      let holderVaultName: string | null = null;
-      for (const h of holders) {
-        try {
-          const parsed = parsePayload(h.payload);
-          const card = { ...parsed, id: h.id, vaultId: h.vault_id, updatedAt: 0, deleted: false, seq: 0 } as Card;
-          let attached = false;
-          for (const doc of [card.content, ...cardPages(card)]) {
-            walk(doc, (n) => {
-              if (n.type === 'file' && n.attrs?.id === row.id) attached = true;
-            });
-            if (attached) break;
-          }
-          if (attached) {
-            holderVaultName = w.scope.vaults.get(h.vault_id)?.name ?? w.scope.vaults.get(row.vault_id)?.name ?? 'Open space';
-            break;
-          }
-        } catch {
-          // Ignore malformed payloads.
-        }
-      }
-
-      if (!holderVaultName) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
+      const holderVaultName = row ? await findAttachmentSpace(w.db, w.scope, row.id) : null;
+      if (!row || !holderVaultName) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
       if (!isTextReadableAttachment(row.mime, row.name)) {
         throw new ToolError(`"${row.name ?? row.id}" (${row.mime}) is not a plain-text file. Only text, Markdown, CSV, JSON, YAML, XML, and code files can be read directly.`);
       }
@@ -646,11 +679,7 @@ export const READ_TOOLS: Tool[] = [
       const { scope, db } = w;
       const vaultRef = str(args, 'vault', { optional: true });
       const vault = vaultRef?.trim() ? findVault(scope, vaultRef) : undefined;
-      const rawDays = args.days;
-      if (rawDays !== undefined && (typeof rawDays !== 'number' || !Number.isInteger(rawDays) || rawDays < 1 || rawDays > 30)) {
-        throw new ToolError('"days" must be a whole number from 1 to 30.');
-      }
-      const days = rawDays ?? 7;
+      const days = intArg(args, 'days', { min: 1, max: 30, fallback: 7 });
       const today = serverToday(w);
       const horizon = addDays(today, days);
       const sinceMs = w.now() - days * 86_400_000;
@@ -672,27 +701,16 @@ export const READ_TOOLS: Tool[] = [
       if (visibleIds.size) {
         const openVaultIds = vault ? [vault.id] : [...scope.vaults.keys()];
         const sharedVisibleIds = entries.filter((c) => !scope.vaults.has(c.vaultId)).map((c) => c.id);
-        const { results } = sharedVisibleIds.length
-          ? await db
-              .prepare(
-                `SELECT k.card_id, COUNT(*) AS open
-                 FROM comments k JOIN cards c ON c.id = k.card_id
-                 WHERE k.resolved_at IS NULL AND k.body NOT LIKE 'e1:%' AND c.deleted = 0
-                   AND (c.vault_id IN ${IN_JSON} OR c.id IN ${IN_JSON})
-                 GROUP BY k.card_id ORDER BY open DESC LIMIT 20`,
-              )
-              .bind(JSON.stringify(openVaultIds), JSON.stringify(sharedVisibleIds))
-              .all<{ card_id: string; open: number }>()
-          : await db
-              .prepare(
-                `SELECT k.card_id, COUNT(*) AS open
-                 FROM comments k JOIN cards c ON c.id = k.card_id
-                 WHERE k.resolved_at IS NULL AND k.body NOT LIKE 'e1:%' AND c.deleted = 0
-                   AND c.vault_id IN ${IN_JSON}
-                 GROUP BY k.card_id ORDER BY open DESC LIMIT 20`,
-              )
-              .bind(JSON.stringify(openVaultIds))
-              .all<{ card_id: string; open: number }>();
+        const { results } = await db
+          .prepare(
+            `SELECT k.card_id, COUNT(*) AS open
+             FROM comments k JOIN cards c ON c.id = k.card_id
+             WHERE k.resolved_at IS NULL AND k.body NOT LIKE 'e1:%' AND c.deleted = 0
+               AND (c.vault_id IN ${IN_JSON} OR c.id IN ${IN_JSON})
+             GROUP BY k.card_id ORDER BY open DESC LIMIT 20`,
+          )
+          .bind(JSON.stringify(openVaultIds), JSON.stringify(sharedVisibleIds))
+          .all<{ card_id: string; open: number }>();
         for (const r of results) if (visibleIds.has(r.card_id)) openComments.push(r);
       }
 

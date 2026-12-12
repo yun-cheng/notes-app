@@ -3,7 +3,7 @@ import { cardPages, displayTitle } from '../src/domain/content';
 import { fromMarkdown } from '../src/domain/markdownIn';
 import { changeType, retypePatch } from '../src/domain/retype';
 import { isStack, stackPlan } from '../src/domain/stacks';
-import { isTagGroup, settleTags, withTag } from '../src/domain/tagGroups';
+import { isTagGroup, settleTags } from '../src/domain/tagGroups';
 import { tagNamedIn } from '../src/domain/tagScope';
 import { fromTemplate, isTemplate } from '../src/domain/templates';
 import { completeTodo } from '../src/domain/todos';
@@ -26,6 +26,7 @@ import {
   nullableColorSchema,
   pageNumber,
   pagesArg,
+  patchTags,
   preserveAttachments,
   repeat,
   repeatSchema,
@@ -195,7 +196,7 @@ export const WRITE_TOOLS: Tool[] = [
       if (card.type !== 'todo') throw new ToolError(`"${displayTitle(card)}" is not a todo.`);
       if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
       requireWrite(w.scope, card);
-      const done = args.done !== false;
+      const done = bool(args, 'done') !== false;
       const groups = w.scope.index.tagGroups.groups;
       if (done) {
         const { patch, next } = completeTodo(card, serverToday(w));
@@ -348,20 +349,7 @@ export const WRITE_TOOLS: Tool[] = [
       }
       if (addTags !== undefined || removeTags !== undefined) {
         if (next.type === 'tag') throw new ToolError('A tag card has no tags.');
-        let currentTags = [...next.tags];
-        if (removeTags?.length) {
-          const removeLower = new Set(removeTags.map((t) => t.toLowerCase()));
-          currentTags = currentTags.filter((id) => {
-            if (removeTags.includes(id)) return false;
-            const tagCard = w.scope.index.byId.get(id);
-            return !(tagCard && removeLower.has(tagCard.title.trim().toLowerCase()));
-          });
-        }
-        if (addTags?.length) {
-          const added = tagIds(w, addTags, targetVault, created);
-          for (const id of added) currentTags = withTag(currentTags, id, w.scope.index.tagGroups.groupOf);
-        }
-        next.tags = currentTags;
+        next.tags = patchTags(w, next.tags, { add: addTags, remove: removeTags }, targetVault, created);
         changes.push('tags');
       }
 
@@ -501,7 +489,6 @@ export const WRITE_TOOLS: Tool[] = [
 
       const created: Card[] = [];
       const updated: Card[] = [];
-      const removeLower = new Set((removeTags ?? []).map((t) => t.toLowerCase()));
 
       for (const id of ids) {
         const card = visibleCard(w.scope, id);
@@ -514,18 +501,8 @@ export const WRITE_TOOLS: Tool[] = [
         if (destVault && destVault.id !== next.vaultId) next.vaultId = destVault.id;
         const targetVault = w.scope.vaults.get(next.vaultId)!;
 
-        if (removeTags?.length) {
-          next.tags = next.tags.filter((tid) => {
-            if (removeTags.includes(tid)) return false;
-            const tagCard = w.scope.index.byId.get(tid);
-            return !(tagCard && removeLower.has(tagCard.title.trim().toLowerCase()));
-          });
-        }
-        if (addTags?.length) {
-          const added = tagIds(w, addTags, targetVault, created);
-          let currentTags = [...next.tags];
-          for (const tid of added) currentTags = withTag(currentTags, tid, w.scope.index.tagGroups.groupOf);
-          next.tags = currentTags;
+        if (removeTags?.length || addTags?.length) {
+          next.tags = patchTags(w, next.tags, { add: addTags, remove: removeTags }, targetVault, created);
         }
         if (archived !== undefined) next.archived = archived;
         if (color !== undefined) next.color = color;
@@ -782,6 +759,19 @@ export const WRITE_TOOLS: Tool[] = [
       const addIds = idList(args, 'add_card_ids');
       const removeIds = idList(args, 'remove_card_ids');
       const allStacks = w.scope.index.live.filter((c): c is NoteCard => isStack(c));
+      const applyStackPlan = (plan: Map<string, string[]>, target: NoteCard): Card[] => {
+        const out: Card[] = [];
+        for (const [id, list] of plan) {
+          if (id === target.id) {
+            out.push({ ...target, stack: list });
+          } else {
+            const other = allStacks.find((s) => s.id === id)!;
+            requireWrite(w.scope, other);
+            out.push({ ...other, stack: list });
+          }
+        }
+        return out;
+      };
 
       if (!stackId) {
         if (addIds !== undefined || removeIds !== undefined) throw new ToolError('Pass "card_ids" when creating a new stack.');
@@ -801,17 +791,7 @@ export const WRITE_TOOLS: Tool[] = [
           deleted: false,
           seq: 0,
         };
-        const plan = stackPlan(validIds, stack, allStacks);
-        const toSave: Card[] = [];
-        for (const [id, list] of plan) {
-          if (id === stack.id) toSave.push({ ...stack, stack: list });
-          else {
-            const other = allStacks.find((s) => s.id === id)!;
-            requireWrite(w.scope, other);
-            toSave.push({ ...other, stack: list });
-          }
-        }
-        await save(w, toSave);
+        await save(w, applyStackPlan(stackPlan(validIds, stack, allStacks), stack));
         return `Created stack "${displayTitle(stack)}" with ${validIds.length} ${validIds.length === 1 ? 'card' : 'cards'} (id: ${stack.id}) in ${vault.name}.`;
       }
 
@@ -826,34 +806,19 @@ export const WRITE_TOOLS: Tool[] = [
         throw new ToolError('Give "card_ids", "add_card_ids" or "remove_card_ids".');
       }
 
-      const toSave: Card[] = [];
+      let toSave: Card[];
       if (cardIds !== undefined) {
         const validIds = stackableIds(w.scope, cardIds, existing.id);
-        const plan = stackPlan(validIds, { ...existing, stack: [] }, allStacks);
-        for (const [id, list] of plan) {
-          if (id === existing.id) toSave.push({ ...existing, stack: list });
-          else {
-            const other = allStacks.find((s) => s.id === id)!;
-            requireWrite(w.scope, other);
-            toSave.push({ ...other, stack: list });
-          }
-        }
+        toSave = applyStackPlan(stackPlan(validIds, { ...existing, stack: [] }, allStacks), existing);
       } else {
         const removeSet = new Set(removeIds ?? []);
-        let current = (existing.stack ?? []).filter((id) => !removeSet.has(id));
+        const kept = (existing.stack ?? []).filter((id) => !removeSet.has(id));
         if (addIds?.length) {
           const validAdd = stackableIds(w.scope, addIds, existing.id);
-          const plan = stackPlan(validAdd, { ...existing, stack: current }, allStacks);
-          for (const [id, list] of plan) {
-            if (id === existing.id) current = list;
-            else {
-              const other = allStacks.find((s) => s.id === id)!;
-              requireWrite(w.scope, other);
-              toSave.push({ ...other, stack: list });
-            }
-          }
+          toSave = applyStackPlan(stackPlan(validAdd, { ...existing, stack: kept }, allStacks), existing);
+        } else {
+          toSave = [{ ...existing, stack: kept }];
         }
-        toSave.push({ ...existing, stack: current });
       }
       await save(w, toSave);
       const updated = toSave.find((c) => c.id === existing.id) as NoteCard;

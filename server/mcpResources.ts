@@ -156,6 +156,9 @@ export async function readResource(db: Database, caller: AiCaller, uri: string, 
   if (uri.startsWith('notes://vault/')) {
     const id = decodeSegment(uri.slice('notes://vault/'.length));
     if (!id || id.includes('/')) throw new ResourceNotFoundError('Resource not found.');
+    // Check vault access via lightweight metadata before loading account cards.
+    const metaScope = await loadScope(db, caller.user.id, false);
+    if (!metaScope.vaults.has(id)) throw new ResourceNotFoundError('Resource not found.');
     const scope = await loadScope(db, caller.user.id, true);
     const vault = scope.vaults.get(id);
     if (!vault) throw new ResourceNotFoundError('Resource not found.');

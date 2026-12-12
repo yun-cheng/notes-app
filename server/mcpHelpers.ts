@@ -1,4 +1,4 @@
-import { isGroupName, isTagGroup, settleTags } from '../src/domain/tagGroups';
+import { isGroupName, isTagGroup, settleTags, withTag } from '../src/domain/tagGroups';
 import { tagNamedIn } from '../src/domain/tagScope';
 import type { CardIndex } from '../src/domain/cardIndex';
 import { cardPages, displayTitle, plainText, walk } from '../src/domain/content';
@@ -7,6 +7,7 @@ import { isDateKey, isTimeKey, toDateKey } from '../src/domain/dates';
 import { toMarkdown } from '../src/domain/markdown';
 import { parsePayload } from '../src/domain/payload';
 import { parseRepeat, repeatWord } from '../src/domain/repeat';
+import { buildSearch } from '../src/domain/search';
 import { CARD_COLORS, EMPTY_DOC, isCardColor, type Card, type CardColor, type CardRecord, type JSONNode, type Repeat, type TagCard, type TodoCard, type Vault } from '../src/domain/types';
 import { PUSH_LIMIT } from '../src/sync/protocol';
 import type { Database } from './db';
@@ -136,8 +137,11 @@ export interface CardCommentRow {
 export async function loadCardComments(db: Database, cardId: string): Promise<CardCommentRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT k.id, u.name AS author, k.body, k.created_at, k.resolved_at
-       FROM comments k JOIN users u ON u.id = k.author_id
+      `SELECT k.id, COALESCE(m.alias, u.name) AS author, k.body, k.created_at, k.resolved_at
+       FROM comments k
+       JOIN users u ON u.id = k.author_id
+       JOIN cards c ON c.id = k.card_id
+       LEFT JOIN vault_members m ON m.vault_id = c.vault_id AND m.user_id = k.author_id
        WHERE k.card_id = ? AND k.body NOT LIKE 'e1:%'
        ORDER BY k.created_at, k.id`,
     )
@@ -260,6 +264,22 @@ export function limit(args: Json, fallback: number, max: number): number {
   return Math.min(v, max);
 }
 
+export function intArg(args: Json, key: string, opts: { min: number; max?: number; fallback?: number }): number {
+  const v = args[key];
+  if (v === undefined) {
+    if (opts.fallback !== undefined) return opts.fallback;
+    throw new ToolError(`"${key}" is required.`);
+  }
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < opts.min || (opts.max !== undefined && v > opts.max)) {
+    throw new ToolError(
+      opts.max !== undefined
+        ? `"${key}" must be a whole number from ${opts.min} to ${opts.max}.`
+        : `"${key}" must be a whole number starting at ${opts.min}.`,
+    );
+  }
+  return v;
+}
+
 export function bool(args: Json, key: string): boolean | undefined {
   const v = args[key];
   if (v === undefined) return undefined;
@@ -288,10 +308,7 @@ export function pagesArg(args: Json, key: string): string[] | undefined {
 }
 
 export function pageNumber(args: Json, key: string): number | undefined {
-  const v = args[key];
-  if (v === undefined) return undefined;
-  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 50) throw new ToolError(`"${key}" must be a whole number starting at 1.`);
-  return v;
+  return args[key] === undefined ? undefined : intArg(args, key, { min: 1, max: 50 });
 }
 
 export function idList(args: Json, key: string, max = 100): string[] | undefined {
@@ -320,6 +337,23 @@ export const repeatSchema = {
 };
 
 // Scope lookups & writing
+
+/** Vault IDs this account belongs to that are closed to AI (never stale IDs of deleted vaults). */
+export function closedVaultIds(scope: Scope): string[] {
+  return scope.all.map((v) => v.id).filter((vid) => !scope.vaults.has(vid));
+}
+
+const searchCache = new WeakMap<CardIndex, ReturnType<typeof buildSearch>>();
+
+/** The search index for `index`, built once: a warm scope keeps its `CardIndex` until a write replaces it. */
+export function searchFor(index: CardIndex): ReturnType<typeof buildSearch> {
+  let cached = searchCache.get(index);
+  if (!cached) {
+    cached = buildSearch(index);
+    searchCache.set(index, cached);
+  }
+  return cached;
+}
 
 export function visibleCard(scope: Scope, id: string | undefined): Card {
   const card = id ? scope.index.byId.get(id) : undefined;
@@ -353,7 +387,7 @@ export function writableVault(scope: Scope, name?: string): ScopeVault {
   }
   const writable = [...scope.vaults.values()].filter((v) => v.write);
   const preferred = writable.find((v) => v.id.startsWith('vault-')) ?? writable[0];
-  if (!preferred) throw new ToolError('No space allows AI to write. The user can allow it in the app, under Backup & settings → AI apps.');
+  if (!preferred) throw new ToolError('No space allows AI to write. The user can allow it in the app, under Settings → Privacy and security → AI apps.');
   return preferred;
 }
 
@@ -414,6 +448,33 @@ export function tagIds(w: Writer, wanted: string[], vault: ScopeVault, created: 
       return tag.id;
     });
   return settleTags(ids, groupOf);
+}
+
+/**
+ * `tags` with `remove` taken off (by tag ID or name) and `add` put on (by name, created in `vault` if missing; in a
+ * one-choice group, the new tag replaces its sibling).
+ */
+export function patchTags(
+  w: Writer,
+  tags: readonly string[],
+  change: { add?: readonly string[]; remove?: readonly string[] },
+  vault: ScopeVault,
+  created: Card[],
+): string[] {
+  let next = [...tags];
+  if (change.remove?.length) {
+    const removeIds = new Set(change.remove);
+    const removeNames = new Set(change.remove.map((t) => t.toLowerCase()));
+    next = next.filter((id) => {
+      if (removeIds.has(id)) return false;
+      const tag = w.scope.index.byId.get(id);
+      return !(tag && removeNames.has(tag.title.trim().toLowerCase()));
+    });
+  }
+  if (change.add?.length) {
+    for (const id of tagIds(w, [...change.add], vault, created)) next = withTag(next, id, w.scope.index.tagGroups.groupOf);
+  }
+  return next;
 }
 
 export function appendDoc(content: JSONNode, extra: JSONNode): JSONNode {

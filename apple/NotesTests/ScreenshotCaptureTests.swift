@@ -59,14 +59,10 @@ final class ScreenshotCaptureTests: XCTestCase {
                     .background(Theme.surface)
                     .frame(width: 248)
                 Divider()
-                VStack(spacing: 0) {
-                    MacTabBar()
-                    NavigationStack {
-                        PageView(page: window.page)
-                            .id(window.activeTabId)
-                    }
-                    .sessionBanner()
+                NavigationStack {
+                    PageView(page: window.page, tabId: window.activeTabId)
                 }
+                .sessionBanner()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .id(model.accountId)
@@ -180,79 +176,80 @@ final class ScreenshotCaptureTests: XCTestCase {
         let photoSettleMs: UInt64 = liveDemo ? 1_600 : 500
         let mapSettleMs: UInt64 = 2_200
 
-        let steps: [(id: String, settleMs: UInt64, navigate: @MainActor () -> Void)] = [
-            ("journal", photoSettleMs, {
-                hostState.mode = .main
-                windowState.showPalette = false
+        struct CaptureStep {
+            let id: String
+            let settleMs: UInt64
+            let fullPage: Bool
+            let settingsRoute: SettingsPage.Route?
+            let navigate: @MainActor () -> Void
+
+            init(
+                _ id: String,
+                settleMs: UInt64,
+                fullPage: Bool = false,
+                settingsRoute: SettingsPage.Route? = nil,
+                navigate: @escaping @MainActor () -> Void
+            ) {
+                self.id = id
+                self.settleMs = settleMs
+                self.fullPage = fullPage
+                self.settingsRoute = settingsRoute
+                self.navigate = navigate
+            }
+        }
+
+        let go: @MainActor (Page, SettingsPage.Route?) -> Void = { page, sRoute in
+            hostState.mode = .main
+            windowState.showPalette = false
+            windowState.openEntry = nil
+            m.addingAccount = false
+            windowState.settingsRoute = sRoute
+            windowState.page = page
+        }
+
+        let steps: [CaptureStep] = [
+            CaptureStep("journal", settleMs: photoSettleMs) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+            },
+            CaptureStep("board", settleMs: 700) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId, board: "state")), nil)
+            },
+            CaptureStep("today", settleMs: 700) {
+                go(.journal(StreamFilter(status: .today, across: true)), nil)
+            },
+            CaptureStep("upcoming", settleMs: 700) {
+                go(.journal(StreamFilter(status: .upcoming, across: true)), nil)
+            },
+            CaptureStep("calendar", settleMs: 700) {
+                go(.calendar(), nil)
+            },
+            CaptureStep("timeline", settleMs: 700) {
+                go(.timeline(), nil)
+            },
+            CaptureStep("photos", settleMs: liveDemo ? 2_000 : 600) {
+                go(.photos(), nil)
+            },
+            CaptureStep("links", settleMs: 700) {
+                go(.links(), nil)
+            },
+            CaptureStep("files", settleMs: 700) {
+                go(.files(), nil)
+            },
+            CaptureStep("map", settleMs: mapSettleMs) {
+                go(.map(), nil)
+            },
+            CaptureStep("spaces", settleMs: 600, fullPage: true) {
+                go(.vaults, nil)
+            },
+            CaptureStep("space-settings", settleMs: 700, fullPage: true) {
+                go(.spaceSettings(prepared.personalVaultId), nil)
+            },
+            CaptureStep("tags", settleMs: 600, fullPage: true) {
+                go(.tags, nil)
+            },
+            CaptureStep("search", settleMs: 700) {
                 windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId))
-            }),
-            ("board", 700, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId, board: "state"))
-            }),
-            ("calendar", 700, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .calendar()
-            }),
-            ("timeline", 700, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .timeline()
-            }),
-            ("photos", liveDemo ? 2_000 : 600, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .photos()
-            }),
-            ("links", 700, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .links()
-            }),
-            ("files", 700, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .files()
-            }),
-            ("map", mapSettleMs, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .map()
-            }),
-            ("spaces", 600, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .vaults
-            }),
-            ("tags", 600, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .tags
-            }),
-            ("search", 700, {
-                windowState.openEntry = nil
+                windowState.settingsRoute = nil
                 m.addingAccount = false
                 windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId))
                 #if os(macOS)
@@ -262,48 +259,61 @@ final class ScreenshotCaptureTests: XCTestCase {
                 hostState.mode = .main
                 windowState.showPalette = true
                 #endif
-            }),
-            ("trash", 600, {
+            },
+            CaptureStep("archive", settleMs: 600) {
+                go(.journal(StreamFilter(archived: true, across: true)), nil)
+            },
+            CaptureStep("templates", settleMs: 600) {
+                go(.journal(StreamFilter(template: true, across: true)), nil)
+            },
+            CaptureStep("trash", settleMs: 600) {
+                go(.trash(), nil)
+            },
+            CaptureStep("history", settleMs: 700) {
+                go(.history(), nil)
+            },
+            CaptureStep("settings", settleMs: 700, fullPage: true, settingsRoute: nil) {
+                go(.settings, nil)
+            },
+            CaptureStep("settings-account", settleMs: 700, fullPage: true, settingsRoute: .account) {
+                go(.settings, .account)
+            },
+            CaptureStep("settings-notifications", settleMs: 700, fullPage: true, settingsRoute: .notifications) {
+                go(.settings, .notifications)
+            },
+            CaptureStep("settings-appearance", settleMs: 700, fullPage: true, settingsRoute: .appearance) {
+                go(.settings, .appearance)
+            },
+            CaptureStep("settings-writing", settleMs: 700, fullPage: true, settingsRoute: .writing) {
+                go(.settings, .writing)
+            },
+            CaptureStep("settings-privacy", settleMs: 800, fullPage: true, settingsRoute: .privacy) {
+                go(.settings, .privacy)
+            },
+            CaptureStep("settings-data", settleMs: 800, fullPage: true, settingsRoute: .data) {
+                go(.settings, .data)
+            },
+            CaptureStep("settings-feedback", settleMs: 700, fullPage: true, settingsRoute: .feedback) {
+                go(.settings, .feedback)
+            },
+            CaptureStep("locked-space", settleMs: 600) {
+                go(.journal(StreamFilter(vaultId: prepared.lockedVaultId)), nil)
+            },
+            CaptureStep("entry-sheet", settleMs: liveDemo ? 1_400 : 700) {
                 hostState.mode = .main
                 windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .trash()
-            }),
-            ("history", 700, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .history()
-            }),
-            ("settings", 600, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .settings
-            }),
-            ("locked-space", 600, {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                m.addingAccount = false
-                windowState.page = .journal(StreamFilter(vaultId: prepared.lockedVaultId))
-            }),
-            ("entry-sheet", liveDemo ? 1_400 : 700, {
-                hostState.mode = .main
-                windowState.showPalette = false
+                windowState.settingsRoute = nil
                 m.addingAccount = false
                 windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId))
                 windowState.openEntry = prepared.sampleNoteId
-            }),
-            ("sign-in", 600, {
+            },
+            CaptureStep("sign-in", settleMs: 600) {
                 windowState.showPalette = false
                 windowState.openEntry = nil
+                windowState.settingsRoute = nil
                 m.addingAccount = false
                 hostState.mode = .signIn
-            }),
+            },
         ]
 
         var totalWritten = 0
@@ -327,25 +337,44 @@ final class ScreenshotCaptureTests: XCTestCase {
                 m.toast = nil
                 await pumpRunLoop(milliseconds: 150)
 
-                let png = try screenCapture.capturePNG()
+                let png = try await screenCapture.capturePNG(step.fullPage)
                 XCTAssertGreaterThan(png.count, 512, "Expected non-empty PNG for \(variantPrefix)-\(theme)/\(step.id)")
                 let dest = variantDir.appendingPathComponent("\(step.id).png")
                 try png.write(to: dest, options: .atomic)
                 totalWritten += 1
             }
 
-            // Reset modal state between Light and Dark passes cleanly.
+            // Reset modal & navigation state between Light and Dark passes cleanly.
             windowState.showPalette = false
             windowState.openEntry = nil
+            windowState.settingsRoute = nil
             hostState.mode = .main
             await pumpRunLoop(milliseconds: 300)
 
             let journalBytes = try Data(contentsOf: variantDir.appendingPathComponent("journal.png"))
             let settingsBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings.png"))
+            let accountBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-account.png"))
+            let appearanceBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-appearance.png"))
+            let privacyBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-privacy.png"))
             XCTAssertNotEqual(
                 journalBytes,
                 settingsBytes,
                 "Expected distinct screenshots for \(variantPrefix)-\(theme)/journal.png vs settings.png"
+            )
+            XCTAssertNotEqual(
+                settingsBytes,
+                appearanceBytes,
+                "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings.png vs settings-appearance.png"
+            )
+            XCTAssertNotEqual(
+                accountBytes,
+                appearanceBytes,
+                "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings-account.png vs settings-appearance.png"
+            )
+            XCTAssertNotEqual(
+                appearanceBytes,
+                privacyBytes,
+                "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings-appearance.png vs settings-privacy.png"
             )
         }
 
@@ -474,9 +503,60 @@ final class ScreenshotCaptureTests: XCTestCase {
 
     private struct ScreenCaptureHandle {
         let applyTheme: @MainActor (String) -> Void
-        let capturePNG: @MainActor () throws -> Data
+        let capturePNG: @MainActor (Bool) async throws -> Data
         let tearDown: @MainActor () -> Void
     }
+
+    #if os(iOS)
+    private func collectScrollViews(in root: UIView, out: inout [UIScrollView]) {
+        if let sv = root as? UIScrollView, !sv.isHidden, sv.alpha > 0.01, sv.bounds.width > 120, sv.bounds.height > 120 {
+            out.append(sv)
+        }
+        for sub in root.subviews {
+            collectScrollViews(in: sub, out: &out)
+        }
+    }
+
+    private func findDetailScrollView(in hostWindow: UIWindow) -> UIScrollView? {
+        var all: [UIScrollView] = []
+        collectScrollViews(in: hostWindow, out: &all)
+        let scrollable = all.filter { sv in
+            let minY = -sv.adjustedContentInset.top
+            let maxY = sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height
+            return (maxY - minY) > 16
+        }
+        return scrollable.max { a, b in
+            let fa = a.convert(a.bounds, to: hostWindow)
+            let fb = b.convert(b.bounds, to: hostWindow)
+            if abs(fa.maxX - fb.maxX) > 20 { return fa.maxX < fb.maxX }
+            return (fa.width * fa.height) < (fb.width * fb.height)
+        }
+    }
+    #else
+    private func collectMacScrollViews(in root: NSView, out: inout [NSScrollView]) {
+        if let sv = root as? NSScrollView, !sv.isHidden, sv.bounds.width > 120, sv.bounds.height > 120 {
+            out.append(sv)
+        }
+        for sub in root.subviews {
+            collectMacScrollViews(in: sub, out: &out)
+        }
+    }
+
+    private func findMacDetailScrollView(in contentView: NSView) -> NSScrollView? {
+        var all: [NSScrollView] = []
+        collectMacScrollViews(in: contentView, out: &all)
+        let detailOnly = all.filter { sv in
+            let f = sv.convert(sv.bounds, to: contentView)
+            // Skip the 248pt left sidebar; pick scrollable views inside the detail pane.
+            return f.midX > 260 && (sv.documentView?.frame.height ?? 0) > sv.contentView.bounds.height + 16
+        }
+        return detailOnly.max { a, b in
+            let ha = a.documentView?.frame.height ?? 0
+            let hb = b.documentView?.frame.height ?? 0
+            return ha < hb
+        }
+    }
+    #endif
 
     private func mountHost<V: View>(view: V) throws -> ScreenCaptureHandle {
         #if os(iOS)
@@ -487,6 +567,9 @@ final class ScreenshotCaptureTests: XCTestCase {
             throw NSError(domain: "ScreenshotCaptureTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "No active UIWindowScene"])
         }
 
+        let wasAnimationsEnabled = UIView.areAnimationsEnabled
+        UIView.setAnimationsEnabled(false)
+
         let hostWindow = UIWindow(windowScene: scene)
         hostWindow.frame = scene.coordinateSpace.bounds
         hostWindow.windowLevel = .normal + 10
@@ -494,29 +577,143 @@ final class ScreenshotCaptureTests: XCTestCase {
         hostWindow.rootViewController = controller
         hostWindow.makeKeyAndVisible()
 
+        let renderFrame: @MainActor () -> UIImage = {
+            hostWindow.layoutIfNeeded()
+            let bounds = hostWindow.bounds
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = max(hostWindow.traitCollection.displayScale, 2.0)
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+            return renderer.image { _ in
+                // Draw hostWindow (which includes any presented UIKit sheets such as EntrySheet & CommandPalette).
+                hostWindow.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+        }
+
         return ScreenCaptureHandle(
             applyTheme: { theme in
                 hostWindow.overrideUserInterfaceStyle = (theme == "dark") ? .dark : .light
             },
-            capturePNG: {
-                hostWindow.layoutIfNeeded()
-                let bounds = hostWindow.bounds
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = max(hostWindow.traitCollection.displayScale, 2.0)
-                format.opaque = true
-                let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
-                let image = renderer.image { _ in
-                    // Draw hostWindow (which includes any presented UIKit sheets such as EntrySheet & CommandPalette).
-                    hostWindow.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            capturePNG: { [weak self] fullPage in
+                guard let self else {
+                    throw NSError(domain: "ScreenshotCaptureTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Test deallocated"])
                 }
-                guard let data = image.pngData() else {
-                    throw NSError(domain: "ScreenshotCaptureTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode UIImage as PNG"])
+                if !fullPage {
+                    let image = renderFrame()
+                    guard let data = image.pngData() else {
+                        throw NSError(domain: "ScreenshotCaptureTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode UIImage as PNG"])
+                    }
+                    return data
+                }
+
+                guard let sv = self.findDetailScrollView(in: hostWindow) else {
+                    let image = renderFrame()
+                    guard let data = image.pngData() else {
+                        throw NSError(domain: "ScreenshotCaptureTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode UIImage as PNG"])
+                    }
+                    return data
+                }
+
+                let minY = -sv.adjustedContentInset.top
+                if abs(sv.contentOffset.y - minY) > 2 {
+                    sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: minY), animated: false)
+                    await self.pumpRunLoop(milliseconds: 180)
+                }
+
+                let bounds = hostWindow.bounds
+                let firstImage = renderFrame()
+                let svFrame = sv.convert(sv.bounds, to: hostWindow)
+                let visTop = max(svFrame.minY + sv.adjustedContentInset.top, 0)
+                let visBottom = min(svFrame.maxY - sv.adjustedContentInset.bottom, bounds.height)
+                let visH = visBottom - visTop
+                if visH < 100 {
+                    guard let data = firstImage.pngData() else {
+                        throw NSError(domain: "ScreenshotCaptureTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode UIImage as PNG"])
+                    }
+                    return data
+                }
+
+                let maxExtraPt = min(visH * 4.0, 3_200)
+                var curY = sv.contentOffset.y
+                var totalExtraPt: CGFloat = 0
+                var slices: [(image: UIImage, deltaPt: CGFloat)] = []
+
+                for _ in 0..<8 {
+                    let maxY = sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height
+                    let remaining = min(maxY - curY, maxExtraPt - totalExtraPt)
+                    if remaining <= 4 { break }
+                    let stepPt = min(visH * 0.85, remaining)
+                    sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: curY + stepPt), animated: false)
+                    await self.pumpRunLoop(milliseconds: 220)
+                    let appliedY = sv.contentOffset.y
+                    let deltaPt = appliedY - curY
+                    if deltaPt < 2 { break }
+                    let nextImage = renderFrame()
+                    slices.append((image: nextImage, deltaPt: deltaPt))
+                    curY = appliedY
+                    totalExtraPt += deltaPt
+                    if totalExtraPt >= maxExtraPt { break }
+                }
+
+                // Restore scroll offset cleanly for subsequent captures.
+                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: minY), animated: false)
+
+                guard !slices.isEmpty else {
+                    guard let data = firstImage.pngData() else {
+                        throw NSError(domain: "ScreenshotCaptureTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode UIImage as PNG"])
+                    }
+                    return data
+                }
+
+                let bottomFooterH = max(0, bounds.height - visBottom)
+                let totalH = visBottom + totalExtraPt + bottomFooterH
+                let scale = firstImage.scale
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = scale
+                format.opaque = true
+                let bgColor = UIColor(Theme.bg).resolvedColor(with: hostWindow.traitCollection)
+                let stitched = UIGraphicsImageRenderer(size: CGSize(width: bounds.width, height: totalH), format: format).image { ctx in
+                    bgColor.setFill()
+                    ctx.fill(CGRect(x: 0, y: 0, width: bounds.width, height: totalH))
+
+                    // Top frame up to visBottom.
+                    ctx.cgContext.saveGState()
+                    ctx.cgContext.clip(to: CGRect(x: 0, y: 0, width: bounds.width, height: visBottom))
+                    firstImage.draw(at: .zero)
+                    ctx.cgContext.restoreGState()
+
+                    // Newly revealed scroll slices.
+                    var cursorY = visBottom
+                    let isPad = UIDevice.current.userInterfaceIdiom == .pad
+                    let leftClip = isPad ? max(svFrame.minX, sv.safeAreaInsets.left, sv.adjustedContentInset.left) : 0
+                    for (sliceImg, deltaPt) in slices {
+                        let srcTop = max(visTop, visBottom - deltaPt)
+                        let sliceH = visBottom - srcTop
+                        ctx.cgContext.saveGState()
+                        ctx.cgContext.clip(to: CGRect(x: leftClip, y: cursorY, width: bounds.width - leftClip, height: sliceH))
+                        sliceImg.draw(at: CGPoint(x: 0, y: cursorY - srcTop))
+                        ctx.cgContext.restoreGState()
+                        cursorY += sliceH
+                    }
+
+                    // Bottom safe-area strip (from the last scrolled frame so top-of-page rows never repeat).
+                    if bottomFooterH > 0, let lastImg = slices.last?.image {
+                        ctx.cgContext.saveGState()
+                        ctx.cgContext.clip(to: CGRect(x: leftClip, y: cursorY, width: bounds.width - leftClip, height: bottomFooterH))
+                        lastImg.draw(at: CGPoint(x: 0, y: cursorY - visBottom))
+                        ctx.cgContext.restoreGState()
+                    }
+                }
+
+                guard let data = stitched.pngData() else {
+                    throw NSError(domain: "ScreenshotCaptureTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode stitched UIImage as PNG"])
                 }
                 return data
             },
             tearDown: {
                 hostWindow.isHidden = true
                 hostWindow.rootViewController = nil
+                UIView.setAnimationsEnabled(wasAnimationsEnabled)
             }
         )
         #else
@@ -538,27 +735,47 @@ final class ScreenshotCaptureTests: XCTestCase {
         nsWindow.setContentSize(rect.size)
         nsWindow.makeKeyAndOrderFront(nil)
 
+        let snapshotWindowPNG: @MainActor () throws -> Data = {
+            guard let contentView = nsWindow.contentView else {
+                throw NSError(domain: "ScreenshotCaptureTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Missing NSWindow contentView"])
+            }
+            let targetView = contentView.superview ?? contentView
+            targetView.layoutSubtreeIfNeeded()
+            let bounds = targetView.bounds
+            guard let rep = targetView.bitmapImageRepForCachingDisplay(in: bounds) else {
+                throw NSError(domain: "ScreenshotCaptureTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate NSBitmapImageRep"])
+            }
+            targetView.cacheDisplay(in: bounds, to: rep)
+            guard let data = rep.representation(using: .png, properties: [:]) else {
+                throw NSError(domain: "ScreenshotCaptureTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to encode NSBitmapImageRep as PNG"])
+            }
+            return data
+        }
+
         return ScreenCaptureHandle(
             applyTheme: { theme in
                 let appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)
                 nsWindow.appearance = appearance
                 NSApp?.appearance = appearance
             },
-            capturePNG: {
-                guard let contentView = nsWindow.contentView else {
-                    throw NSError(domain: "ScreenshotCaptureTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Missing NSWindow contentView"])
+            capturePNG: { [weak self] fullPage in
+                guard let self else {
+                    throw NSError(domain: "ScreenshotCaptureTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Test deallocated"])
                 }
-                let targetView = contentView.superview ?? contentView
-                targetView.layoutSubtreeIfNeeded()
-                let bounds = targetView.bounds
-                guard let rep = targetView.bitmapImageRepForCachingDisplay(in: bounds) else {
-                    throw NSError(domain: "ScreenshotCaptureTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate NSBitmapImageRep"])
+                if fullPage, let contentView = nsWindow.contentView, let sv = self.findMacDetailScrollView(in: contentView) {
+                    let docH = sv.documentView?.frame.height ?? 0
+                    let visH = sv.contentView.bounds.height
+                    let extra = min(ceil(docH - visH) + 32, 2_600)
+                    if extra > 20 {
+                        nsWindow.setContentSize(NSSize(width: 1440, height: 900 + extra))
+                        await self.pumpRunLoop(milliseconds: 350)
+                        let data = try snapshotWindowPNG()
+                        nsWindow.setContentSize(NSSize(width: 1440, height: 900))
+                        await self.pumpRunLoop(milliseconds: 150)
+                        return data
+                    }
                 }
-                targetView.cacheDisplay(in: bounds, to: rep)
-                guard let data = rep.representation(using: .png, properties: [:]) else {
-                    throw NSError(domain: "ScreenshotCaptureTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to encode NSBitmapImageRep as PNG"])
-                }
-                return data
+                return try snapshotWindowPNG()
             },
             tearDown: {
                 nsWindow.orderOut(nil)

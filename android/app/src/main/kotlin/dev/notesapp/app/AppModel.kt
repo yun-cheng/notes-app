@@ -599,6 +599,7 @@ class AppModel(private val context: Context, val site: String) {
 
     /** Settings is to open at Your data. */
     var openYourData by mutableStateOf(false)
+    var settingsRoute by mutableStateOf<SettingsRoute?>(null)
     private var shownPage by mutableStateOf<Page>(Page.Journal())
     var page: Page
         get() = shownPage

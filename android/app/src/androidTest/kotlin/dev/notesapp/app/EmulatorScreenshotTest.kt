@@ -3,10 +3,18 @@ package dev.notesapp.app
 import android.app.UiAutomation
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
+import kotlin.math.roundToInt
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -181,24 +189,43 @@ class EmulatorScreenshotTest {
         outRoot.mkdirs()
 
         val photoSettleMs = if (liveDemo) 1_500L else 500L
-        val pages = listOf<Triple<String, Long, () -> Unit>>(
-            Triple("journal", photoSettleMs) { m.addingAccount = false; m.openEntry = null; m.page = Page.Journal(StreamFilter(vaultId = mainVault)) },
-            Triple("board", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Journal(StreamFilter(vaultId = mainVault, board = "state")) },
-            Triple("calendar", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Calendar() },
-            Triple("timeline", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Timeline() },
-            Triple("photos", if (liveDemo) 1_800L else 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Photos() },
-            Triple("links", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Links() },
-            Triple("files", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Files() },
-            Triple("map", 2_000L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Map() },
-            Triple("spaces", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Vaults },
-            Triple("tags", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Tags },
-            Triple("search", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Search },
-            Triple("trash", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Trash() },
-            Triple("history", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.History() },
-            Triple("settings", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Settings },
-            Triple("locked-space", 600L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Journal(StreamFilter(vaultId = lockedVaultId)) },
-            Triple("entry-sheet", if (liveDemo) 1_400L else 700L) { m.addingAccount = false; m.page = Page.Journal(StreamFilter(vaultId = mainVault)); m.openEntry = sampleNoteId },
-            Triple("sign-in", 600L) { m.openEntry = null; m.addingAccount = true },
+        fun go(page: Page, settingsRoute: SettingsRoute? = null) {
+            m.addingAccount = false
+            m.openEntry = null
+            m.settingsRoute = settingsRoute
+            m.page = page
+        }
+
+        val pages = listOf(
+            CaptureStep("journal", photoSettleMs) { go(Page.Journal(StreamFilter(vaultId = mainVault))) },
+            CaptureStep("board", 600L) { go(Page.Journal(StreamFilter(vaultId = mainVault, board = "state"))) },
+            CaptureStep("today", 600L) { go(Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true))) },
+            CaptureStep("upcoming", 600L) { go(Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.upcoming, across = true))) },
+            CaptureStep("calendar", 600L) { go(Page.Calendar()) },
+            CaptureStep("timeline", 600L) { go(Page.Timeline()) },
+            CaptureStep("photos", if (liveDemo) 1_800L else 600L) { go(Page.Photos()) },
+            CaptureStep("links", 600L) { go(Page.Links()) },
+            CaptureStep("files", 600L) { go(Page.Files()) },
+            CaptureStep("map", 2_000L) { go(Page.Map()) },
+            CaptureStep("spaces", 600L, fullPage = true) { go(Page.Vaults) },
+            CaptureStep("space-settings", 600L, fullPage = true) { go(Page.SpaceSettings(mainVault)) },
+            CaptureStep("tags", 600L, fullPage = true) { go(Page.Tags) },
+            CaptureStep("search", 600L) { go(Page.Search) },
+            CaptureStep("archive", 600L) { go(Page.Journal(StreamFilter(archived = true, across = true))) },
+            CaptureStep("templates", 600L) { go(Page.Journal(StreamFilter(template = true, across = true))) },
+            CaptureStep("trash", 600L) { go(Page.Trash()) },
+            CaptureStep("history", 600L) { go(Page.History()) },
+            CaptureStep("settings", 600L, fullPage = true) { go(Page.Settings, null) },
+            CaptureStep("settings-account", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Account) },
+            CaptureStep("settings-notifications", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Notifications) },
+            CaptureStep("settings-appearance", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Appearance) },
+            CaptureStep("settings-writing", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Writing) },
+            CaptureStep("settings-privacy", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Privacy) },
+            CaptureStep("settings-data", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Data) },
+            CaptureStep("settings-feedback", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Feedback) },
+            CaptureStep("locked-space", 600L) { go(Page.Journal(StreamFilter(vaultId = lockedVaultId))) },
+            CaptureStep("entry-sheet", if (liveDemo) 1_400L else 700L) { m.addingAccount = false; m.settingsRoute = null; m.page = Page.Journal(StreamFilter(vaultId = mainVault)); m.openEntry = sampleNoteId },
+            CaptureStep("sign-in", 600L) { m.openEntry = null; m.settingsRoute = null; m.addingAccount = true },
         )
 
         val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
@@ -208,24 +235,21 @@ class EmulatorScreenshotTest {
             composeRule.runOnUiThread { Settings.themeAs(theme) }
             pumpFrames(400L)
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
-            for ((screenId, settleMs, navigate) in pages) {
-                Log.i("EmuShots", "Capturing $variantPrefix-$theme/$screenId")
+            for (step in pages) {
+                Log.i("EmuShots", "Capturing $variantPrefix-$theme/${step.id}")
                 composeRule.runOnUiThread {
                     m.toast = null
-                    navigate()
+                    step.navigate()
                 }
-                pumpFrames(settleMs)
+                pumpFrames(step.settleMs)
                 composeRule.runOnUiThread { m.toast = null }
                 pumpFrames(200L)
-                var shot: Bitmap? = null
-                repeat(3) {
-                    if (shot == null) {
-                        shot = uiAutomation.takeScreenshot()
-                        if (shot == null) Thread.sleep(250L)
-                    }
+                val bmp = if (step.fullPage) {
+                    captureFullPage(uiAutomation, "$variantPrefix-$theme/${step.id}")
+                } else {
+                    takeScreen(uiAutomation, "$variantPrefix-$theme/${step.id}")
                 }
-                val bmp = requireNotNull(shot) { "uiAutomation.takeScreenshot() returned null for $variantPrefix-$theme/$screenId" }
-                FileOutputStream(File(variantDir, "$screenId.png")).use { out ->
+                FileOutputStream(File(variantDir, "${step.id}.png")).use { out ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
                 bmp.recycle()
@@ -252,6 +276,126 @@ class EmulatorScreenshotTest {
             "Expected screenshots copied from ${outRoot.absolutePath} to $exportDir, got:\n$exported",
             exported.contains("journal.png"),
         )
+    }
+
+    private data class CaptureStep(
+        val id: String,
+        val settleMs: Long,
+        val fullPage: Boolean = false,
+        val navigate: () -> Unit,
+    )
+
+    private val verticalScrollMatcher = SemanticsMatcher("verticalScrollable") { node ->
+        node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+            node.config.contains(SemanticsActions.ScrollBy)
+    }
+
+    private fun takeScreen(uiAutomation: UiAutomation, label: String): Bitmap {
+        var shot: Bitmap? = null
+        repeat(3) {
+            if (shot == null) {
+                shot = uiAutomation.takeScreenshot()
+                if (shot == null) Thread.sleep(250L)
+            }
+        }
+        val raw = requireNotNull(shot) { "uiAutomation.takeScreenshot() returned null for $label" }
+        return if (raw.config == Bitmap.Config.HARDWARE) {
+            raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() }
+        } else {
+            raw
+        }
+    }
+
+    private fun findDetailScrollNode(): SemanticsNode? {
+        val nodes = runCatching {
+            composeRule.onAllNodes(verticalScrollMatcher, useUnmergedTree = true).fetchSemanticsNodes()
+        }.getOrDefault(emptyList())
+        return nodes
+            .filter { node ->
+                val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
+                range.maxValue() > 12f && node.boundsInWindow.height > 80f
+            }
+            .maxWithOrNull(
+                compareBy<SemanticsNode> { it.boundsInWindow.right }
+                    .thenBy { it.boundsInWindow.width * it.boundsInWindow.height },
+            )
+    }
+
+    private fun captureFullPage(uiAutomation: UiAutomation, label: String): Bitmap {
+        val first = takeScreen(uiAutomation, label)
+        val initialNode = findDetailScrollNode() ?: return first
+        val w = first.width
+        val h = first.height
+        val bounds = initialNode.boundsInWindow
+        val scrollTop = bounds.top.roundToInt().coerceIn(0, h - 1)
+        val scrollBottom = bounds.bottom.roundToInt().coerceIn(scrollTop + 1, h)
+        val scrollLeft = bounds.left.roundToInt().coerceIn(0, w - 1)
+        val viewportH = scrollBottom - scrollTop
+        if (viewportH < 80) return first
+
+        val maxExtraPx = (viewportH * 4).coerceAtMost(5_200)
+        val strips = mutableListOf<Bitmap>()
+        var cur = initialNode.config[SemanticsProperties.VerticalScrollAxisRange].value()
+        var totalExtraPx = 0
+        val sidebarFillColor = if (scrollLeft > 8) {
+            first.getPixel((scrollLeft / 2).coerceIn(0, w - 1), (scrollBottom - 4).coerceIn(0, h - 1))
+        } else {
+            0
+        }
+
+        for (stepIdx in 0 until 8) {
+            val node = findDetailScrollNode() ?: break
+            val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
+            val max = range.maxValue()
+            val remaining = (max - cur).coerceAtMost((maxExtraPx - totalExtraPx).toFloat())
+            if (remaining <= 4f) break
+            val stepPx = minOf(viewportH * 0.85f, remaining)
+            var scrolled = false
+            composeRule.runOnUiThread {
+                scrolled = node.config[SemanticsActions.ScrollBy].action?.invoke(0f, stepPx) == true
+            }
+            if (!scrolled) break
+            pumpFrames(300L)
+            val afterNode = findDetailScrollNode() ?: break
+            val newCur = afterNode.config[SemanticsProperties.VerticalScrollAxisRange].value()
+            val delta = (newCur - cur).roundToInt()
+            if (delta <= 2) break
+
+            val next = takeScreen(uiAutomation, "$label-scroll-$stepIdx")
+            val stripTop = (scrollBottom - delta).coerceAtLeast(scrollTop)
+            val stripH = (scrollBottom - stripTop).coerceAtLeast(1)
+            val strip = Bitmap.createBitmap(w, stripH, Bitmap.Config.ARGB_8888)
+            val c = Canvas(strip)
+            if (scrollLeft > 0) {
+                val p = Paint().apply { color = sidebarFillColor }
+                c.drawRect(0f, 0f, scrollLeft.toFloat(), stripH.toFloat(), p)
+                c.drawBitmap(next, Rect(scrollLeft, stripTop, w, scrollBottom), Rect(scrollLeft, 0, w, stripH), null)
+            } else {
+                c.drawBitmap(next, Rect(0, stripTop, w, scrollBottom), Rect(0, 0, w, stripH), null)
+            }
+            next.recycle()
+            strips.add(strip)
+            cur = newCur
+            totalExtraPx += stripH
+            if (totalExtraPx >= maxExtraPx) break
+        }
+
+        if (strips.isEmpty()) return first
+        val bottomFooterH = (h - scrollBottom).coerceAtLeast(0)
+        val stitched = Bitmap.createBitmap(w, scrollBottom + totalExtraPx + bottomFooterH, Bitmap.Config.ARGB_8888)
+        val out = Canvas(stitched)
+        out.drawBitmap(first, Rect(0, 0, w, scrollBottom), Rect(0, 0, w, scrollBottom), null)
+        var y = scrollBottom
+        for (strip in strips) {
+            out.drawBitmap(strip, 0f, y.toFloat(), null)
+            y += strip.height
+            strip.recycle()
+        }
+        if (bottomFooterH > 0) {
+            out.drawBitmap(first, Rect(0, scrollBottom, w, h), Rect(0, y, w, y + bottomFooterH), null)
+        }
+        first.recycle()
+        return stitched
     }
 
     private fun initSingletons() {

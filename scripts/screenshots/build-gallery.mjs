@@ -110,15 +110,31 @@ const snapshots = snapshotDirs.map((id) => {
   };
 });
 
+function inferFormFactor(vid) {
+  if (/desktop|macos/i.test(vid)) return 'desktop';
+  if (/tablet|ipad/i.test(vid)) return 'tablet';
+  return 'mobile';
+}
+
 // Include any extra variants discovered on disk that aren't yet listed in screens.json.
 const knownVariantIds = new Set(catalog.variants.map((v) => v.id));
-const variants = [...catalog.variants];
+const variants = catalog.variants.map((v) => ({
+  ...v,
+  formFactor: v.formFactor || inferFormFactor(v.id),
+}));
 for (const snap of snapshots) {
   for (const vid of Object.keys(snap.files)) {
     if (!knownVariantIds.has(vid)) {
       knownVariantIds.add(vid);
       const theme = vid.endsWith('-dark') ? 'dark' : 'light';
-      variants.push({ id: vid, platform: vid.split('-')[0] || 'other', label: vid, size: '', theme });
+      variants.push({
+        id: vid,
+        platform: vid.split('-')[0] || 'other',
+        formFactor: inferFormFactor(vid),
+        label: vid,
+        size: '',
+        theme,
+      });
     }
   }
 }
@@ -152,27 +168,41 @@ const html = `<!doctype html>
     }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
-    header { position: sticky; top: 0; z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-    header h1 { margin: 0; font-size: 18px; font-weight: 700; margin-right: 8px; }
-    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; flex: 1; }
-    select, input[type="search"], button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+    header { position: sticky; top: 0; z-index: 30; background: var(--surface); border-bottom: 1px solid var(--line); padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    header h1 { margin: 0; font-size: 17px; font-weight: 700; margin-right: 4px; }
+    .summary-badge { font-size: 12px; color: var(--muted); background: var(--sunken); padding: 3px 9px; border-radius: 999px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1; }
+    select, input[type="search"], button { font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
     button { cursor: pointer; }
     button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-    .toolbar-row { padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--surface); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
-    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; user-select: none; }
+    .seg { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--bg); }
+    .seg button { border: 0; border-right: 1px solid var(--line); border-radius: 0; padding: 5px 10px; background: transparent; }
+    .seg button:last-child { border-right: 0; }
+    .seg button.active { background: var(--accent); color: #fff; }
+    .toolbar-row { padding: 8px 20px; border-bottom: 1px solid var(--line); background: var(--surface); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; }
+    .filter-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .filter-label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; user-select: none; font-size: 12px; }
     .pill input { margin: 0; }
-    main { padding: 20px; display: flex; flex-direction: column; gap: 28px; }
+    .pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .pill-muted { color: var(--muted); }
+    main { padding: 20px; display: flex; flex-direction: column; gap: 24px; }
     .screen-section { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
-    .screen-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; background: var(--sunken); }
-    .screen-head h2 { margin: 0; font-size: 15px; }
+    .screen-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--sunken); }
+    .screen-head h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
     .screen-head span { font-size: 12px; color: var(--muted); }
-    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; padding: 16px; align-items: start; }
+    .tag-fullpage { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; padding: 16px; align-items: start; }
+    .cards.wide { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); }
     .card { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); display: flex; flex-direction: column; }
-    .card-meta { padding: 8px 10px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); background: var(--surface); }
+    .card-meta { padding: 8px 10px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); background: var(--surface); }
     .card-meta strong { font-weight: 600; }
     .card-meta small { color: var(--muted); }
     .shot-wrap { position: relative; background: repeating-conic-gradient(var(--sunken) 0% 25%, transparent 0% 50%) 50% / 16px 16px; cursor: zoom-in; }
-    .shot-wrap img { display: block; width: 100%; height: auto; max-height: 520px; object-fit: contain; }
+    .shot-wrap img { display: block; width: 100%; height: auto; max-height: 540px; object-fit: contain; }
+    .shot-wrap.scrollable { max-height: 600px; overflow-y: auto; overflow-x: hidden; }
+    .shot-wrap.scrollable img { max-height: none; object-fit: initial; }
+    .scroll-hint { position: sticky; bottom: 8px; float: right; margin-right: 8px; margin-top: -28px; pointer-events: none; font-size: 11px; font-weight: 600; background: rgba(0,0,0,0.68); color: #fff; padding: 2px 8px; border-radius: 999px; }
     .missing { padding: 36px 12px; text-align: center; color: var(--muted); font-size: 12px; }
     .compare-box { position: relative; user-select: none; overflow: hidden; }
     .compare-box img.base { display: block; width: 100%; height: auto; }
@@ -181,20 +211,26 @@ const html = `<!doctype html>
     .compare-box input[type="range"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; margin: 0; }
     .compare-divider { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); pointer-events: none; }
     .compare-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); padding: 4px 8px; border-top: 1px solid var(--line); background: var(--surface); }
-    .lightbox { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.85); display: none; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+    .lightbox { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.88); display: none; flex-direction: column; align-items: center; justify-content: center; padding: 16px; }
     .lightbox.open { display: flex; }
+    .lightbox-stage { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; overflow: auto; }
+    .lightbox-stage.scroll-mode { align-items: flex-start; }
     .lightbox img { max-width: 94vw; max-height: 84vh; border-radius: 8px; box-shadow: 0 12px 48px rgba(0,0,0,0.5); }
-    .lightbox-bar { color: #fff; margin-top: 12px; display: flex; gap: 16px; align-items: center; font-size: 14px; }
+    .lightbox-stage.scroll-mode img { max-height: none; max-width: min(920px, 94vw); width: auto; height: auto; }
+    .lightbox-bar { color: #fff; margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; font-size: 13px; }
+    .lightbox-bar button { background: rgba(255,255,255,0.14); color: #fff; border-color: rgba(255,255,255,0.28); }
+    .lightbox-bar button.active { background: var(--accent); border-color: var(--accent); }
     .empty { padding: 60px 20px; text-align: center; color: var(--muted); }
   </style>
 </head>
 <body>
   <header>
     <h1>Notes Screenshots</h1>
+    <span class="summary-badge" id="summaryBadge"></span>
     <div class="controls">
       <label>Snapshot <select id="snapA"></select></label>
       <label>Compare vs <select id="snapB"></select></label>
-      <div id="themeBtns">
+      <div class="seg" id="themeBtns">
         <button data-theme="both" class="active">Light + Dark</button>
         <button data-theme="light">Light</button>
         <button data-theme="dark">Dark</button>
@@ -202,18 +238,53 @@ const html = `<!doctype html>
       <input id="search" type="search" placeholder="Filter screens…" />
     </div>
   </header>
+  <div class="toolbar-row" id="quickFilterBar">
+    <div class="filter-group">
+      <span class="filter-label">Size</span>
+      <div class="seg" id="sizeBtns">
+        <button data-size="all" class="active">All</button>
+        <button data-size="mobile">Mobile</button>
+        <button data-size="tablet">Tablet</button>
+        <button data-size="desktop">Desktop</button>
+      </div>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Platform</span>
+      <div class="seg" id="platformBtns">
+        <button data-platform="all" class="active">All</button>
+        <button data-platform="web">Web</button>
+        <button data-platform="android-emu">Android Emu</button>
+        <button data-platform="android-jvm">Android JVM</button>
+        <button data-platform="apple">Apple</button>
+      </div>
+    </div>
+    <div class="filter-group" id="groupBar"></div>
+  </div>
   <div class="toolbar-row" id="variantBar"></div>
   <main id="gallery"></main>
   <div class="lightbox" id="lightbox">
-    <img id="lbImg" alt="" />
+    <div class="lightbox-stage" id="lbStage">
+      <img id="lbImg" alt="" />
+    </div>
     <div class="lightbox-bar">
       <span id="lbCaption"></span>
+      <button id="lbToggleMode">Full width (scroll)</button>
       <button id="lbClose">Close (Esc)</button>
     </div>
   </div>
   <script>
     window.__MANIFEST__ = ${embeddedJson};
-    const state = { snapA: '', snapB: '', theme: 'both', query: '', enabledVariants: new Set() };
+    const state = {
+      snapA: '',
+      snapB: '',
+      theme: 'both',
+      formFactor: 'all',
+      platform: 'all',
+      group: 'all',
+      query: '',
+      disabledDevices: new Set(),
+      lbScrollMode: false,
+    };
     let manifest = window.__MANIFEST__;
 
     function snapLabel(s) {
@@ -223,9 +294,19 @@ const html = `<!doctype html>
       return parts.join(' ');
     }
 
+    function deviceBase(v) {
+      return v.id.replace(/-(light|dark)$/, '');
+    }
+
     function activeVariantsForSnap(snap) {
       const present = new Set(Object.keys(snap?.files || {}));
       return manifest.variants.filter((v) => present.has(v.id));
+    }
+
+    function matchesQuickFilters(v) {
+      if (state.formFactor !== 'all' && v.formFactor !== state.formFactor) return false;
+      if (state.platform !== 'all' && v.platform !== state.platform) return false;
+      return true;
     }
 
     function init() {
@@ -241,12 +322,11 @@ const html = `<!doctype html>
       }
       state.snapA = manifest.snapshots[0]?.id || '';
       selA.value = state.snapA;
-      const firstSnap = manifest.snapshots[0];
-      for (const v of activeVariantsForSnap(firstSnap)) state.enabledVariants.add(v.id);
 
       selA.onchange = () => { state.snapA = selA.value; renderVariantBar(); render(); };
       selB.onchange = () => { state.snapB = selB.value; render(); };
       document.getElementById('search').oninput = (e) => { state.query = e.target.value.trim().toLowerCase(); render(); };
+
       document.querySelectorAll('#themeBtns button').forEach((btn) => {
         btn.onclick = () => {
           state.theme = btn.dataset.theme;
@@ -254,48 +334,113 @@ const html = `<!doctype html>
           render();
         };
       });
-      const lb = document.getElementById('lightbox');
-      document.getElementById('lbClose').onclick = () => lb.classList.remove('open');
-      lb.onclick = (e) => { if (e.target === lb) lb.classList.remove('open'); };
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
 
+      document.querySelectorAll('#sizeBtns button').forEach((btn) => {
+        btn.onclick = () => {
+          state.formFactor = btn.dataset.size;
+          document.querySelectorAll('#sizeBtns button').forEach((b) => b.classList.toggle('active', b === btn));
+          renderVariantBar();
+          render();
+        };
+      });
+
+      document.querySelectorAll('#platformBtns button').forEach((btn) => {
+        btn.onclick = () => {
+          state.platform = btn.dataset.platform;
+          document.querySelectorAll('#platformBtns button').forEach((b) => b.classList.toggle('active', b === btn));
+          renderVariantBar();
+          render();
+        };
+      });
+
+      const lb = document.getElementById('lightbox');
+      const lbStage = document.getElementById('lbStage');
+      const lbToggle = document.getElementById('lbToggleMode');
+      const syncLbMode = () => {
+        lbStage.classList.toggle('scroll-mode', state.lbScrollMode);
+        lbToggle.classList.toggle('active', state.lbScrollMode);
+        lbToggle.textContent = state.lbScrollMode ? 'Fit to screen' : 'Full width (scroll)';
+      };
+      lbToggle.onclick = () => { state.lbScrollMode = !state.lbScrollMode; syncLbMode(); };
+      document.getElementById('lbClose').onclick = () => lb.classList.remove('open');
+      lb.onclick = (e) => { if (e.target === lb || e.target === lbStage) lb.classList.remove('open'); };
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
+      window.__syncLbMode = syncLbMode;
+
+      renderGroupBar();
       renderVariantBar();
       render();
+    }
+
+    function renderGroupBar() {
+      const bar = document.getElementById('groupBar');
+      const groups = ['all', ...Array.from(new Set(manifest.screens.map((s) => s.group)))];
+      bar.innerHTML = '<span class="filter-label">Section</span>';
+      for (const g of groups) {
+        const btn = document.createElement('button');
+        btn.className = 'pill' + (state.group === g ? ' active' : '');
+        btn.textContent = g === 'all' ? 'All' : g;
+        btn.onclick = () => {
+          state.group = g;
+          renderGroupBar();
+          render();
+        };
+        bar.appendChild(btn);
+      }
     }
 
     function renderVariantBar() {
       const bar = document.getElementById('variantBar');
       const snap = manifest.snapshots.find((s) => s.id === state.snapA);
-      const present = activeVariantsForSnap(snap);
+      const present = activeVariantsForSnap(snap).filter(matchesQuickFilters);
       const grouped = new Map();
       for (const v of present) {
-        const base = v.id.replace(/-(light|dark)$/, '');
-        if (!grouped.has(base)) grouped.set(base, { label: v.label, size: v.size, ids: [] });
-        grouped.get(base).ids.push(v.id);
+        const base = deviceBase(v);
+        if (!grouped.has(base)) grouped.set(base, { label: v.label, size: v.size, formFactor: v.formFactor });
       }
-      bar.innerHTML = '<strong>Devices:</strong>';
+      bar.innerHTML = '<span class="filter-label">Devices</span>';
       for (const [base, info] of grouped) {
         const lbl = document.createElement('label');
         lbl.className = 'pill';
         const cb = document.createElement('input');
         cb.type = 'checkbox';
-        cb.checked = info.ids.some((id) => state.enabledVariants.has(id));
+        cb.checked = !state.disabledDevices.has(base);
         cb.onchange = () => {
-          for (const id of info.ids) {
-            if (cb.checked) state.enabledVariants.add(id);
-            else state.enabledVariants.delete(id);
-          }
+          if (cb.checked) state.disabledDevices.delete(base);
+          else state.disabledDevices.add(base);
           render();
         };
         lbl.appendChild(cb);
         lbl.appendChild(document.createTextNode(info.size ? info.label + ' (' + info.size + ')' : info.label));
         bar.appendChild(lbl);
       }
+      if (state.disabledDevices.size > 0 || state.formFactor !== 'all' || state.platform !== 'all' || state.group !== 'all' || state.query) {
+        const reset = document.createElement('button');
+        reset.className = 'pill pill-muted';
+        reset.textContent = 'Reset filters';
+        reset.onclick = () => {
+          state.formFactor = 'all';
+          state.platform = 'all';
+          state.group = 'all';
+          state.query = '';
+          state.disabledDevices.clear();
+          document.getElementById('search').value = '';
+          document.querySelectorAll('#sizeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.size === 'all'));
+          document.querySelectorAll('#platformBtns button').forEach((b) => b.classList.toggle('active', b.dataset.platform === 'all'));
+          renderGroupBar();
+          renderVariantBar();
+          render();
+        };
+        bar.appendChild(reset);
+      }
     }
 
-    function openLightbox(src, caption) {
+    function openLightbox(src, caption, preferScroll) {
       document.getElementById('lbImg').src = src;
       document.getElementById('lbCaption').textContent = caption;
+      state.lbScrollMode = Boolean(preferScroll);
+      window.__syncLbMode();
+      document.getElementById('lbStage').scrollTop = 0;
       document.getElementById('lightbox').classList.add('open');
     }
 
@@ -305,22 +450,40 @@ const html = `<!doctype html>
       const snapA = manifest.snapshots.find((s) => s.id === state.snapA);
       if (!snapA) {
         root.innerHTML = '<div class="empty">No screenshots captured yet. Run the Screenshots GitHub Actions workflow.</div>';
+        document.getElementById('summaryBadge').textContent = '0 snapshots';
         return;
       }
       const snapB = state.snapB ? manifest.snapshots.find((s) => s.id === state.snapB) : null;
       const variants = manifest.variants.filter((v) =>
-        state.enabledVariants.has(v.id) &&
+        matchesQuickFilters(v) &&
+        !state.disabledDevices.has(deviceBase(v)) &&
         (state.theme === 'both' || v.theme === state.theme) &&
         ((snapA.files[v.id] && snapA.files[v.id].length) || (snapB && snapB.files[v.id] && snapB.files[v.id].length))
       );
 
-      for (const scr of manifest.screens) {
-        if (state.query && !(scr.title.toLowerCase().includes(state.query) || scr.id.includes(state.query) || scr.group.toLowerCase().includes(state.query))) continue;
+      const visibleScreens = manifest.screens.filter((scr) => {
+        if (state.group !== 'all' && scr.group !== state.group) return false;
+        if (state.query && !(scr.title.toLowerCase().includes(state.query) || scr.id.includes(state.query) || scr.group.toLowerCase().includes(state.query))) return false;
+        return true;
+      });
+
+      document.getElementById('summaryBadge').textContent =
+        visibleScreens.length + ' screens · ' + variants.length + ' variant' + (variants.length === 1 ? '' : 's');
+
+      if (variants.length === 0) {
+        root.innerHTML = '<div class="empty">No variants match the active Size / Platform / Device filters.</div>';
+        return;
+      }
+
+      const wideCards = state.formFactor === 'desktop';
+
+      for (const scr of visibleScreens) {
         const sec = document.createElement('section');
         sec.className = 'screen-section';
-        sec.innerHTML = '<div class="screen-head"><h2>' + scr.title + '</h2><span>' + scr.group + ' · ' + scr.id + '</span></div>';
+        const badge = scr.fullPage ? '<span class="tag-fullpage">Full page</span>' : '';
+        sec.innerHTML = '<div class="screen-head"><h2>' + scr.title + badge + '</h2><span>' + scr.group + ' · ' + scr.id + '</span></div>';
         const grid = document.createElement('div');
-        grid.className = 'cards';
+        grid.className = 'cards' + (wideCards ? ' wide' : '');
 
         for (const v of variants) {
           const card = document.createElement('div');
@@ -354,12 +517,27 @@ const html = `<!doctype html>
             card.appendChild(lbl);
           } else if (hasA) {
             const wrap = document.createElement('div');
-            wrap.className = 'shot-wrap';
+            wrap.className = 'shot-wrap' + (scr.fullPage ? ' scrollable' : '');
             const img = document.createElement('img');
             img.loading = 'lazy';
             img.src = srcA;
             img.alt = scr.title + ' — ' + v.label + ' ' + v.theme;
-            wrap.onclick = () => openLightbox(srcA, scr.title + ' · ' + v.label + ' (' + v.theme + ') · ' + snapA.id);
+            img.onload = () => {
+              const isTall = img.naturalHeight > img.naturalWidth * 2.25;
+              if (isTall || (scr.fullPage && img.naturalHeight > img.naturalWidth * 1.35)) {
+                wrap.classList.add('scrollable');
+                if (!wrap.querySelector('.scroll-hint')) {
+                  const hint = document.createElement('span');
+                  hint.className = 'scroll-hint';
+                  hint.textContent = '↕ Scroll · Click to zoom';
+                  wrap.appendChild(hint);
+                }
+              }
+            };
+            wrap.onclick = () => {
+              const preferScroll = wrap.classList.contains('scrollable') && img.naturalHeight > img.naturalWidth * 1.5;
+              openLightbox(srcA, scr.title + ' · ' + v.label + ' (' + v.theme + ') · ' + snapA.id, preferScroll);
+            };
             wrap.appendChild(img);
             card.appendChild(wrap);
           } else {

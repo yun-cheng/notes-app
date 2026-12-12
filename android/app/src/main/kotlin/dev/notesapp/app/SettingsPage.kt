@@ -73,7 +73,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-private enum class SettingsRoute { Account, Notifications, Appearance, Writing, Privacy, Data, Feedback }
+enum class SettingsRoute { Account, Notifications, Appearance, Writing, Privacy, Data, Feedback }
 
 /**
  * Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to its
@@ -94,6 +94,11 @@ fun SettingsPage(
     LaunchedEffect(model.openYourData) {
         if (model.openYourData && !tab) { model.openYourData = false; route = SettingsRoute.Data }
     }
+    LaunchedEffect(model.settingsRoute) {
+        if (!tab && (model.settingsRoute != null || (!model.openYourData && !Feedback.openPage))) {
+            route = model.settingsRoute
+        }
+    }
     LaunchedEffect(Feedback.openPage) {
         if (Feedback.openPage && !tab) { Feedback.openPage = false; route = SettingsRoute.Feedback }
     }
@@ -107,7 +112,7 @@ fun SettingsPage(
     }
 
     route?.let { current ->
-        val close = { route = null }
+        val close = { route = null; model.settingsRoute = null }
         BackHandler(onBack = close)
         when (current) {
             SettingsRoute.Account -> SettingsAccountPage(back = close, openData = { route = SettingsRoute.Data })

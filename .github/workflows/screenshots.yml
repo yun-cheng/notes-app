@@ -24,7 +24,7 @@ on:
           - 'true'
           - 'false'
       apple_runner:
-        description: 'Where to run Apple screenshots (owner Mac or GitHub-hosted macOS)'
+        description: 'Where to run macOS screenshots (owner Mac or GitHub-hosted macOS; iOS/iPadOS simulators use GitHub macos-26)'
         required: false
         default: 'mac'
         type: choice
@@ -196,9 +196,9 @@ jobs:
 
   apple-ios:
     name: Apple iOS/iPadOS screenshots (${{ matrix.name }})
-    needs: apple-where
     if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
-    runs-on: ${{ fromJSON(needs.apple-where.outputs.runner) }}
+    # CoreSimulator DTServiceHub requires an Aqua GUI session (LaunchDaemon runners hang on test bootstrap).
+    runs-on: macos-26
     timeout-minutes: 35
     strategy:
       fail-fast: false

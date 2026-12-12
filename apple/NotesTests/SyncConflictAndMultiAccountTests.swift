@@ -122,7 +122,9 @@ final class SyncConflictAndMultiAccountTests: XCTestCase {
         model.saveChatFolders([ChatFolder(id: "f-custom", name: "Work", vaultIds: [customVault.id])])
         try await NotesTestEnv.waitUntil { self.model.chatFolders.contains(where: { $0.id == "f-custom" }) }
 
-        model.page = .journal(StreamFilter(vaultId: customVault.id))
+        let window = WindowState(initialPage: .journal(StreamFilter(vaultId: customVault.id)), persistsTabs: false)
+        model.registerWindow(window)
+        defer { model.unregisterWindow(window) }
         _ = try await model.api.deleteVault(customVault.id, fromDrive: false)
         let deletedLocally = try await model.onVaultDeleted(customVault, onServer: true)
 
@@ -130,6 +132,6 @@ final class SyncConflictAndMultiAccountTests: XCTestCase {
         XCTAssertNil(model.vault(customVault.id))
         XCTAssertNil(model.card(doomedId))
         XCTAssertFalse(model.chatFolders.contains(where: { $0.id == "f-custom" }))
-        XCTAssertEqual(model.page, .vaults)
+        XCTAssertEqual(window.page, .vaults)
     }
 }

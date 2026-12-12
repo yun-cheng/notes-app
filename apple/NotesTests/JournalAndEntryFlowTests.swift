@@ -86,8 +86,8 @@ final class JournalAndEntryFlowTests: XCTestCase {
         XCTAssertTrue(model.canRestore(trashed))
 
         try await model.repo.setDeleted(pinLine.id, false)
-        await model.refresh()
-        XCTAssertTrue(model.index.live.contains(where: { $0.id == pinLine.id }))
+        await model.caughtUp()
+        try await NotesTestEnv.waitUntil { self.model.index.live.contains(where: { $0.id == pinLine.id }) }
 
         // Undo the pin (after restoring) or pin another card and verify single-action undo removes both pin + service line.
         let note2Res = await model.save([Entry(kind: .note, title: "", content: Doc.fromText("Bring dessert"), tags: [])], SaveOptions(vaultId: sharedVault.id))

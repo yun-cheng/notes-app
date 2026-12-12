@@ -364,10 +364,12 @@ final class AppModel {
             ChatFolder(id: f.id, name: f.name, vaultIds: f.vaultIds.filter { $0 != vault.id })
         }.filter { !$0.vaultIds.isEmpty }
         if prunedFolders != chatFolders {
-            saveChatFolders(prunedFolders)
+            _ = try? await repo.setChatFoldersLocal(prunedFolders)
+            sync?.schedule(after: 0)
         }
         telegram.unlinkVault(vault.id)
-        await refresh()
+        await caughtUp()
+        if self.vault(vault.id) != nil { await refresh() }
         pruneDeletedVaultInWindows(vault.id)
         return deletedLocally
     }

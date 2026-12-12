@@ -420,6 +420,7 @@ object TelegramStorage {
             extraFields["reactions"] = JsonObject(r.mapValues { jstrings(it.value) })
         }
         if (m.service) extraFields["service"] = j(true)
+        m.call?.let { extraFields["call"] = it.json }
 
         val group = if (s.auto) s.model.repo.action() else s.actionGroup.ifEmpty { s.model.repo.action().also { s.actionGroup = it } }
         s.model.repo.createNote(

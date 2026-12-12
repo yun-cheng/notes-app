@@ -340,6 +340,24 @@ class ServerApi(
 
     suspend fun send(path: String, method: String, body: JsonElement): HttpResponse = send(path, method, body.toString().toByteArray())
 
+    private suspend fun sendPublic(path: String, method: String = "GET", body: JsonElement? = null): HttpResponse {
+        val h = if (body != null) mapOf("Content-Type" to "application/json") else emptyMap()
+        val request = HttpRequest(method, site.trimEnd('/') + "/api" + path, h, body?.toString()?.toByteArray())
+        val response = try {
+            withContext(Dispatchers.IO) { transport.send(request) }
+        } catch (_: IOException) {
+            throw ApiError.Offline()
+        }
+        return ok(response)
+    }
+
+    private suspend fun <T> jsonPublic(ser: KSerializer<T>, path: String, method: String = "GET", body: JsonElement? = null): T {
+        val r = sendPublic(path, method, body)
+        return withContext(Dispatchers.Default) {
+            runCatching { json.decodeFromString(ser, r.body.decodeToString()) }.getOrNull()
+        } ?: throw ApiError.Status(200, "unreadable")
+    }
+
     private fun errorOf(r: HttpResponse) = runCatching { parseJson(r.body.decodeToString())["error"].str }.getOrNull()
 
     private fun ok(r: HttpResponse): HttpResponse {
@@ -782,6 +800,113 @@ class ServerApi(
     }
     suspend fun sendVaultTyping(vaultId: String, typing: Boolean) {
         ok(send(vault(vaultId) + "/typing", "POST", jobj("typing" to j(typing))))
+    }
+
+    // Voice, video & group calls (signed-in spaces + public /call/:token guest links)
+
+    fun callInviteLink(token: String) = "${site.trimEnd('/')}/call/${part(token)}"
+
+    suspend fun callIceServers(): List<IceServerEntry> =
+        json(CallIceResponse.serializer(), "/calls/ice").iceServers
+
+    suspend fun activeCalls(): List<CallSession> =
+        json(ActiveCallsResponse.serializer(), "/calls/active").calls
+
+    suspend fun startCall(vaultId: String, kind: String, peerId: String, invite: Boolean = false): CallSession {
+        val fields = mutableMapOf<String, JsonElement>(
+            "vault_id" to j(vaultId),
+            "kind" to j(kind),
+            "peer_id" to j(peerId),
+        )
+        if (invite) fields["invite"] = j(true)
+        return json(CallSessionResponse.serializer(), "/calls", "POST", JsonObject(fields)).call
+    }
+
+    suspend fun createCallInvite(callId: String): Pair<String, CallSession> {
+        val res = json(CallInviteResponse.serializer(), "/calls/${part(callId)}/invite", "POST", jobj())
+        return res.inviteToken to res.call
+    }
+
+    suspend fun joinCall(callId: String, peerId: String, video: Boolean = false, muted: Boolean = false): CallSession =
+        json(
+            CallSessionResponse.serializer(),
+            "/calls/${part(callId)}/join",
+            "POST",
+            jobj("peer_id" to j(peerId), "video" to j(video), "muted" to j(muted)),
+        ).call
+
+    suspend fun declineCall(callId: String, peerId: String): CallSession =
+        json(CallSessionResponse.serializer(), "/calls/${part(callId)}/decline", "POST", jobj("peer_id" to j(peerId))).call
+
+    suspend fun leaveCall(callId: String, peerId: String): CallSession? =
+        runCatching {
+            json(CallSessionResponse.serializer(), "/calls/${part(callId)}/leave", "POST", jobj("peer_id" to j(peerId))).call
+        }.getOrNull()
+
+    suspend fun updateCallMediaState(
+        callId: String,
+        peerId: String,
+        muted: Boolean? = null,
+        video: Boolean? = null,
+        screen: Boolean? = null,
+    ) {
+        val fields = mutableMapOf<String, JsonElement>("peer_id" to j(peerId))
+        if (muted != null) fields["muted"] = j(muted)
+        if (video != null) fields["video"] = j(video)
+        if (screen != null) fields["screen"] = j(screen)
+        ok(send("/calls/${part(callId)}/state", "POST", JsonObject(fields)))
+    }
+
+    suspend fun postCallSignal(callId: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long {
+        val fields = mutableMapOf<String, JsonElement>(
+            "from_peer" to j(fromPeer),
+            "kind" to j(kind),
+            "payload" to payload,
+        )
+        if (!toPeer.isNullOrBlank()) fields["to_peer"] = j(toPeer)
+        return json(CallSignalPostResponse.serializer(), "/calls/${part(callId)}/signal", "POST", JsonObject(fields)).id
+    }
+
+    suspend fun publicCall(token: String): Pair<PublicCallSession, List<IceServerEntry>> {
+        val res = jsonPublic(PublicCallGetResponse.serializer(), "/public/calls/${part(token)}")
+        return res.call to res.iceServers
+    }
+
+    suspend fun joinPublicCall(token: String, name: String, peerId: String, video: Boolean = false, muted: Boolean = false): PublicCallSession =
+        jsonPublic(
+            PublicCallSessionResponse.serializer(),
+            "/public/calls/${part(token)}/join",
+            "POST",
+            jobj("name" to j(name), "peer_id" to j(peerId), "video" to j(video), "muted" to j(muted)),
+        ).call
+
+    suspend fun leavePublicCall(token: String, peerId: String): PublicCallSession? =
+        runCatching {
+            jsonPublic(PublicCallSessionResponse.serializer(), "/public/calls/${part(token)}/leave", "POST", jobj("peer_id" to j(peerId))).call
+        }.getOrNull()
+
+    suspend fun updatePublicCallState(
+        token: String,
+        peerId: String,
+        muted: Boolean? = null,
+        video: Boolean? = null,
+        screen: Boolean? = null,
+    ) {
+        val fields = mutableMapOf<String, JsonElement>("peer_id" to j(peerId))
+        if (muted != null) fields["muted"] = j(muted)
+        if (video != null) fields["video"] = j(video)
+        if (screen != null) fields["screen"] = j(screen)
+        sendPublic("/public/calls/${part(token)}/state", "POST", JsonObject(fields))
+    }
+
+    suspend fun postPublicCallSignal(token: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long {
+        val fields = mutableMapOf<String, JsonElement>(
+            "from_peer" to j(fromPeer),
+            "kind" to j(kind),
+            "payload" to payload,
+        )
+        if (!toPeer.isNullOrBlank()) fields["to_peer"] = j(toPeer)
+        return jsonPublic(CallSignalPostResponse.serializer(), "/public/calls/${part(token)}/signal", "POST", JsonObject(fields)).id
     }
 
     /** Deletes this account and everything it owns. Throws a sentence saying what went wrong. */

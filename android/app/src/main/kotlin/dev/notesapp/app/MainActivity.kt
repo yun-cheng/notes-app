@@ -151,11 +151,20 @@ class MainActivity : FragmentActivity() {
             if (joinToken != null) {
                 model.pendingJoinToken = joinToken
                 intent.data = null
-            } else if (data.scheme == BuildConfig.APP_SCHEME && data.host == "journal") {
-                val entryId = path.trimStart('/').takeIf { it.isNotEmpty() }
-                if (entryId != null) {
-                    model.openEntry = entryId
+            } else {
+                val callToken = when {
+                    data.scheme == BuildConfig.APP_SCHEME && data.host == "call" -> path.trimStart('/').takeIf { it.isNotEmpty() }
+                    else -> dev.notesapp.core.Calls.parseCallToken(data.toString())
+                }
+                if (callToken != null) {
+                    model.calls.openGuestCall(callToken)
                     intent.data = null
+                } else if (data.scheme == BuildConfig.APP_SCHEME && data.host == "journal") {
+                    val entryId = path.trimStart('/').takeIf { it.isNotEmpty() }
+                    if (entryId != null) {
+                        model.openEntry = entryId
+                        intent.data = null
+                    }
                 }
             }
         }

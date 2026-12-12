@@ -297,6 +297,8 @@ class AppModel(private val context: Context, val site: String) {
     var stickerCollections by mutableStateOf<List<dev.notesapp.core.StickerCollection>>(emptyList()); private set
     var stickerLabels by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var tgStickersEverywhere by mutableStateOf(false); private set
+    /** Voice, video, and group call controller (shared spaces, Telegram invite calls, and `/call/:token` guest links). */
+    val calls = CallController(this, context)
     /** Shared vault IDs where at least one other member is currently online (for sidebar green dots). */
     var onlineSpaces by mutableStateOf<Set<String>>(emptySet()); private set
     private var onlinePollJob: Job? = null
@@ -1046,6 +1048,7 @@ class AppModel(private val context: Context, val site: String) {
             scope = scope,
             getCursor = { repoRef.cursor() },
             onSync = { news ->
+                calls.refreshActive()
                 // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's
                 // newest, there's nothing more to fetch, so it doesn't sync all over again.
                 engine.settled()
@@ -1083,6 +1086,7 @@ class AppModel(private val context: Context, val site: String) {
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
         if (engine.status.value.state != SyncEngine.State.signedOut && liveActiveState) liveClient.start()
         startOnlinePolling()
+        calls.startPolling()
     }
 
     /**
@@ -1127,6 +1131,7 @@ class AppModel(private val context: Context, val site: String) {
         account = null
         vaults = emptyList()
         resetSessionState()
+        calls.cleanup()
         Reminders.cancelAll(context)
         scope.launch {
             // A sync still running, or one about to start, would open the database again after it's deleted.

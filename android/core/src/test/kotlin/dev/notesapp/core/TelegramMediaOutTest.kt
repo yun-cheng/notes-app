@@ -29,7 +29,7 @@ class TelegramMediaOutTest {
                 "id" to j("s1"),
                 "look" to j("sticker"),
                 "emoji" to j("🔥"),
-                "motion" to jobj("id" to j("s1-mot"), "mime" to j(StickerFile.MIME)),
+                "motion" to jobj("id" to j("s1-mot"), "mime" to j(StickerFile.MIME), "size" to j(1024L)),
             ),
         )
         val voice = jobj(

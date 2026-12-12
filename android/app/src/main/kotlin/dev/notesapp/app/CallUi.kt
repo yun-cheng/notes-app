@@ -1,0 +1,695 @@
+package dev.notesapp.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.CallEnd
+import androidx.compose.material.icons.outlined.CallMade
+import androidx.compose.material.icons.outlined.CallMissed
+import androidx.compose.material.icons.outlined.CallReceived
+import androidx.compose.material.icons.outlined.Cameraswitch
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.VideocamOff
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import dev.notesapp.core.Calls
+import dev.notesapp.core.Card
+import dev.notesapp.core.SpacePresence
+import dev.notesapp.core.Vault
+import kotlinx.coroutines.delay
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+import java.text.DateFormat
+import java.util.Date
+
+private val CallGreen = Color(0xFF22C55E)
+private val CallRed = Color(0xFFEF4444)
+private val CallStageBg = Color(0xFF0F1115)
+private val CallTileBg = Color(0xFF1A1E26)
+
+/** Structured call log bubble in the chat stream (both live app calls and imported Telegram calls). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun CallBubble(
+    card: Card,
+    maxWidth: Dp,
+    picked: Boolean,
+    picking: Boolean,
+    mine: Boolean,
+    onPick: () -> Unit,
+) {
+    val model = LocalModel.current
+    val call = card.call ?: return
+    val vault = model.vault(card.vaultId)
+    val locked = card.vaultId in model.lockedVaults
+    val outgoing = if (card.author != null) {
+        SpacePresence.isOwnAuthor(card.author?.id, model.accountId, vault)
+    } else mine
+    val pres = Calls.callPresentation(call, outgoing, card.author?.name)
+    val isShared = (vault?.members ?: 1) > 1
+    val isTelegram = vault?.chat?.telegram != null
+    val canCallBack = vault != null && (isShared || isTelegram) && !vault.isWithheld && !locked && !card.archived && !card.deleted
+    var menu by remember { mutableStateOf(false) }
+
+    val icon: ImageVector = when {
+        call.kind == "video" -> Icons.Outlined.Videocam
+        pres.missed -> Icons.Outlined.CallMissed
+        outgoing -> Icons.Outlined.CallMade
+        else -> Icons.Outlined.CallReceived
+    }
+    val iconTint = if (pres.missed) CallRed else Theme.accent
+    val iconBg = if (pres.missed) CallRed.copy(alpha = 0.14f) else Theme.accentSoft
+    val timeText = remember(card.createdAt) {
+        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(card.createdAt))
+    }
+
+    Box(Modifier.widthIn(max = maxWidth)) {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (mine) Theme.accentSoft.copy(alpha = 0.7f) else Theme.surface)
+                .border(if (picked) 2.dp else 1.dp, if (picked) Theme.accent else Theme.line, RoundedCornerShape(16.dp))
+                .combinedClickable(
+                    onClick = { if (picking) onPick() else menu = true },
+                    onLongClick = onPick,
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(iconBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, Modifier.size(18.dp), tint = iconTint)
+            }
+            Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    pres.title,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (pres.missed) CallRed else Theme.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOfNotNull(pres.subtitle.takeIf { it.isNotBlank() }, timeText).joinToString(" · "),
+                    fontSize = 12.sp,
+                    color = Theme.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (canCallBack) {
+                val busy = model.calls.busy || model.calls.currentCall != null || model.calls.guestCall != null
+                IconButton(
+                    enabled = !busy,
+                    onClick = {
+                        model.calls.startCall(
+                            vaultId = card.vaultId,
+                            kind = call.kind,
+                            invite = !isShared,
+                            postInviteToChat = isTelegram && !isShared,
+                        )
+                    },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        if (call.kind == "video") Icons.Outlined.Videocam else Icons.Outlined.Call,
+                        if (call.kind == "video") "Call back with video" else "Call back",
+                        Modifier.size(18.dp),
+                        tint = if (busy) Theme.muted else Theme.accent,
+                    )
+                }
+            }
+        }
+        EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
+    }
+}
+
+/** Voice & Video call buttons shown in a space's top bar (shared spaces, linked Telegram chats, or unlocked spaces). */
+@Composable
+fun SpaceCallButtons(vault: Vault) {
+    val model = LocalModel.current
+    val calls = model.calls
+    val shared = (vault.members ?: 1) > 1
+    val telegram = vault.chat?.telegram != null
+    val active = calls.activeCallForVault(vault.id)
+    val inThisCall = active != null && calls.currentCall?.id == active.id
+    val inOtherCall = (calls.currentCall != null && !inThisCall) || calls.guestCall != null
+    val context = LocalContext.current
+    var pendingKind by remember { mutableStateOf<String?>(null) }
+
+    fun fire(kind: String) {
+        if (inThisCall) {
+            calls.minimized = false
+            return
+        }
+        if (active != null) {
+            calls.joinCall(active.id, withVideo = kind == "video")
+            return
+        }
+        calls.startCall(vault.id, kind, invite = !shared, postInviteToChat = telegram && !shared)
+    }
+
+    val reqPerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val kind = pendingKind ?: return@rememberLauncherForActivityResult
+        pendingKind = null
+        fire(kind)
+    }
+
+    fun trigger(kind: String) {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (kind == "video" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.CAMERA)
+            }
+        }
+        if (needed.isNotEmpty() && !inThisCall) {
+            pendingKind = kind
+            reqPerms.launch(needed.toTypedArray())
+        } else {
+            fire(kind)
+        }
+    }
+
+    IconButton(enabled = !calls.busy && !inOtherCall, onClick = { trigger("voice") }) {
+        Icon(
+            Icons.Outlined.Call,
+            if (inThisCall) "Return to call" else if (active != null) "Join voice call" else "Voice call",
+            tint = if (inThisCall) CallGreen else Theme.text,
+        )
+    }
+    IconButton(enabled = !calls.busy && !inOtherCall, onClick = { trigger("video") }) {
+        Icon(
+            Icons.Outlined.Videocam,
+            if (inThisCall) "Return to call" else if (active != null) "Join video call" else "Video call",
+            tint = if (inThisCall) CallGreen else Theme.text,
+        )
+    }
+}
+
+/** Slim live banner at the top of a space while a call is ringing or active. */
+@Composable
+fun SpaceCallBanner(vaultId: String) {
+    val model = LocalModel.current
+    val calls = model.calls
+    val active = calls.activeCallForVault(vaultId) ?: return
+    val inThisCall = calls.currentCall?.id == active.id
+    val joinedCount = active.participants.count { it.state == "joined" }
+    val label = when {
+        active.mode == "group" -> "Group ${active.kind} call"
+        active.kind == "video" -> "Video call"
+        else -> "Voice call"
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(CallGreen.copy(alpha = 0.14f))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(CallGreen))
+        Text(
+            if (inThisCall) "You’re in this ${active.kind} call"
+            else if (active.state == "ringing") "$label · ${active.creatorName} is calling"
+            else "$label in progress · $joinedCount ${if (joinedCount == 1) "person" else "people"}",
+            Modifier.weight(1f),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = Theme.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (inThisCall) {
+            TextButton(onClick = { calls.minimized = false }) { Text("Return", fontWeight = FontWeight.SemiBold) }
+        } else {
+            val busy = calls.busy || calls.currentCall != null || calls.guestCall != null
+            TextButton(enabled = !busy, onClick = { calls.joinCall(active.id, withVideo = active.kind == "video") }) {
+                Text("Join", fontWeight = FontWeight.SemiBold, color = CallGreen)
+            }
+        }
+    }
+}
+
+/** Root-level call UI host mounted in `Root()`: incoming ring banner, minimized PiP bar, full call stage, and guest lobby. */
+@Composable
+fun CallOverlayHost() {
+    val model = LocalModel.current
+    val calls = model.calls
+
+    // 1. Incoming ringing call card (when not already in a call)
+    calls.incomingCall?.let { incoming ->
+        Box(Modifier.fillMaxSize().padding(top = statusBarTop() + 8.dp, start = 12.dp, end = 12.dp), contentAlignment = Alignment.TopCenter) {
+            Row(
+                Modifier
+                    .widthIn(max = 460.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Theme.raised)
+                    .border(1.dp, CallGreen.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PersonAvatar(incoming.createdBy.ifEmpty { incoming.id }, incoming.creatorName, incoming.creatorPicture, 40.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        incoming.creatorName.ifBlank { incoming.vaultName },
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = Theme.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Incoming ${incoming.kind} call · ${incoming.vaultName}",
+                        fontSize = 12.5.sp,
+                        color = Theme.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(CallRed).clickable { calls.declineCall(incoming.id) },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Outlined.CallEnd, "Decline", Modifier.size(20.dp), tint = Color.White) }
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(CallGreen).clickable { calls.joinCall(incoming.id, withVideo = false) },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Outlined.Call, "Answer with audio", Modifier.size(20.dp), tint = Color.White) }
+                if (incoming.kind == "video") {
+                    Box(
+                        Modifier.size(38.dp).clip(CircleShape).background(Theme.accent).clickable { calls.joinCall(incoming.id, withVideo = true) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Outlined.Videocam, "Answer with video", Modifier.size(20.dp), tint = Theme.onAccent) }
+                }
+            }
+        }
+    }
+
+    // 2. Guest invite lobby dialog (/call/:token)
+    if (calls.guestToken != null && calls.guestCall == null) {
+        val lobby = calls.guestLobby
+        var guestName by remember(calls.guestToken) { mutableStateOf(model.account?.name ?: "") }
+        AlertDialog(
+            onDismissRequest = { calls.dismissGuestLobby() },
+            title = {
+                Text(
+                    if (lobby != null) "${lobby.hostName}’s ${lobby.kind} call" else "Opening call…",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                if (calls.guestLoading || lobby == null) {
+                    Text("Connecting to call invite…", color = Theme.muted, fontSize = 14.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val count = lobby.participants.count { it.state == "joined" }
+                        Text(
+                            if (count > 0) "$count ${if (count == 1) "person" else "people"} in the call right now."
+                            else "Ready to join this call.",
+                            fontSize = 13.5.sp,
+                            color = Theme.muted,
+                        )
+                        OutlinedTextField(
+                            value = guestName,
+                            onValueChange = { guestName = it.take(40) },
+                            label = { Text("Your name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (lobby != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = !calls.busy, onClick = { calls.joinGuestCall(guestName, withVideo = false) }) {
+                            Text("Audio")
+                        }
+                        Button(enabled = !calls.busy, onClick = { calls.joinGuestCall(guestName, withVideo = true) }) {
+                            Text("Join video")
+                        }
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { calls.dismissGuestLobby() }) { Text("Cancel") } },
+        )
+    }
+
+    // 3. Active call (either signed-in space call or joined guest call)
+    val memberCall = calls.currentCall
+    val pubCall = calls.guestCall
+    if (memberCall == null && pubCall == null) return
+
+    val title = memberCall?.vaultName?.ifBlank { memberCall.creatorName }
+        ?: pubCall?.hostName?.let { "$it’s call" }.orEmpty()
+    val answeredAt = memberCall?.answeredAt ?: pubCall?.answeredAt
+    val callState = memberCall?.state ?: pubCall?.state ?: "active"
+    val myPeer = calls.myPeerId
+
+    data class StagePeer(val peerId: String, val name: String, val picture: String?, val muted: Boolean, val video: Boolean, val isMe: Boolean)
+    val stagePeers = remember(memberCall, pubCall, myPeer, calls.media.muted, calls.media.video) {
+        if (memberCall != null) {
+            memberCall.participants.filter { it.state == "joined" }.map { p ->
+                val isMe = p.peerId == myPeer
+                StagePeer(p.peerId, if (isMe) "You" else p.name, p.picture, if (isMe) calls.media.muted else p.muted, if (isMe) calls.media.video else p.video, isMe)
+            }
+        } else {
+            pubCall?.participants.orEmpty().filter { it.state == "joined" }.map { p ->
+                val isMe = p.peerId == myPeer
+                StagePeer(p.peerId, if (isMe) "You" else p.name, p.picture, if (isMe) calls.media.muted else p.muted, if (isMe) calls.media.video else p.video, isMe)
+            }
+        }
+    }
+
+    var elapsedSec by remember(memberCall?.id, pubCall?.id, answeredAt) { mutableIntStateOf(0) }
+    LaunchedEffect(answeredAt) {
+        if (answeredAt == null) {
+            elapsedSec = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            elapsedSec = maxOf(0, ((System.currentTimeMillis() - answeredAt) / 1000L).toInt())
+            delay(1_000L)
+        }
+    }
+    val statusLine = when {
+        answeredAt != null -> Calls.formatCallTimer(elapsedSec)
+        memberCall?.inviteToken != null && stagePeers.size <= 1 -> "Waiting for someone to join…"
+        callState == "ringing" -> "Ringing…"
+        else -> "Connecting…"
+    }
+    val onLeave = { if (memberCall != null) calls.leaveCall() else calls.leaveGuestCall() }
+
+    if (calls.minimized) {
+        Box(Modifier.fillMaxSize().padding(bottom = 84.dp, start = 14.dp, end = 14.dp), contentAlignment = Alignment.BottomCenter) {
+            Row(
+                Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(CallStageBg)
+                    .border(1.dp, CallGreen.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .clickable { calls.minimized = false }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(CallGreen))
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("$statusLine · ${stagePeers.size} in call", color = Color.White.copy(alpha = 0.72f), fontSize = 11.5.sp)
+                }
+                IconButton(onClick = { calls.toggleMute() }, Modifier.size(34.dp)) {
+                    Icon(if (calls.media.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, "Toggle mute", tint = Color.White)
+                }
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(CallRed).clickable(onClick = onLeave),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Outlined.CallEnd, "End call", Modifier.size(18.dp), tint = Color.White) }
+            }
+        }
+        return
+    }
+
+    // Full-screen call stage
+    Dialog(
+        onDismissRequest = { calls.minimized = true },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(CallStageBg)
+                .padding(top = statusBarTop())
+                .navigationBarsPadding(),
+        ) {
+            // Top bar: minimize, title + timer, E2EE 4-emoji badge, invite link button
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IconButton(onClick = { calls.minimized = true }) {
+                    Icon(Icons.Outlined.KeyboardArrowDown, "Minimize call", tint = Color.White)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(statusLine, color = Color.White.copy(alpha = 0.72f), fontSize = 12.5.sp)
+                }
+                calls.media.safetyEmojis?.let { emojis ->
+                    Text(
+                        emojis.joinToString(" "),
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 15.sp,
+                    )
+                }
+                if (memberCall != null) {
+                    IconButton(onClick = { calls.copyInviteLink() }) {
+                        Icon(Icons.Outlined.Link, "Copy call invite link", tint = Color.White)
+                    }
+                }
+            }
+
+            calls.media.notice?.let { note ->
+                Text(
+                    note,
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = Color(0xFFFBBF24),
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // Video / participant grid
+            val remotes = stagePeers.filterNot { it.isMe }
+            val shownTiles = if (remotes.isNotEmpty()) remotes else stagePeers
+            val cols = if (shownTiles.size <= 1) 1 else 2
+            Box(Modifier.weight(1f).fillMaxWidth().padding(12.dp)) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(cols),
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(shownTiles, key = { it.peerId }) { p ->
+                        val track = if (p.isMe) calls.media.localVideoTrack else calls.media.remoteVideoTracks[p.peerId]
+                        val egl = calls.media.eglContext
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(if (cols == 1) 0.75f else 0.85f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(CallTileBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (track != null && egl != null) {
+                                CallVideoSurface(track = track, eglContext = egl, mirror = p.isMe && calls.media.frontCamera)
+                            } else {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    PersonAvatar(p.peerId, p.name, p.picture, 68.dp)
+                                    Text(p.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    val stateText = calls.media.connectionStates[p.peerId]
+                                    if (!p.isMe && stateText != null && stateText != "connected") {
+                                        Text(stateText, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            Row(
+                                Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(10.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(p.name, color = Color.White, fontSize = 12.sp)
+                                if (p.muted) Icon(Icons.Outlined.MicOff, "Muted", Modifier.size(13.dp), tint = CallRed)
+                            }
+                        }
+                    }
+                }
+
+                // Local camera PiP corner when remote peers are present and local video is active
+                val localTrack = calls.media.localVideoTrack
+                val egl = calls.media.eglContext
+                if (remotes.isNotEmpty() && localTrack != null && egl != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .size(width = 104.dp, height = 144.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .background(Color.Black),
+                    ) {
+                        CallVideoSurface(track = localTrack, eglContext = egl, mirror = calls.media.frontCamera)
+                    }
+                }
+            }
+
+            // Bottom call control bar
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CallControlCircle(
+                    icon = if (calls.media.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                    label = if (calls.media.muted) "Unmute" else "Mute",
+                    active = calls.media.muted,
+                    onClick = { calls.toggleMute() },
+                )
+                CallControlCircle(
+                    icon = if (calls.media.video) Icons.Outlined.Videocam else Icons.Outlined.VideocamOff,
+                    label = if (calls.media.video) "Camera off" else "Camera on",
+                    active = !calls.media.video,
+                    onClick = { calls.toggleVideo() },
+                )
+                if (calls.media.video) {
+                    CallControlCircle(
+                        icon = Icons.Outlined.Cameraswitch,
+                        label = "Flip camera",
+                        active = false,
+                        onClick = { calls.switchCamera() },
+                    )
+                }
+                CallControlCircle(
+                    icon = if (calls.media.speakerOn) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff,
+                    label = if (calls.media.speakerOn) "Earpiece" else "Speaker",
+                    active = calls.media.speakerOn,
+                    onClick = { calls.toggleSpeaker() },
+                )
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(CallRed)
+                        .clickable(onClick = onLeave),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.CallEnd, "End call", Modifier.size(26.dp), tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallControlCircle(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(50.dp)
+            .clip(CircleShape)
+            .background(if (active) Color.White else Color.White.copy(alpha = 0.16f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(22.dp), tint = if (active) CallStageBg else Color.White)
+    }
+}
+
+/** Wraps WebRTC `SurfaceViewRenderer` safely inside Compose and detaches on disposal. */
+@Composable
+private fun CallVideoSurface(track: VideoTrack, eglContext: EglBase.Context, mirror: Boolean) {
+    var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    AndroidView(
+        factory = { ctx ->
+            SurfaceViewRenderer(ctx).apply {
+                init(eglContext, null)
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                setEnableHardwareScaler(true)
+                setMirror(mirror)
+                track.addSink(this)
+                rendererRef = this
+            }
+        },
+        update = { view -> view.setMirror(mirror) },
+        modifier = Modifier.fillMaxSize(),
+    )
+    DisposableEffect(track, rendererRef) {
+        onDispose {
+            rendererRef?.let { r ->
+                runCatching { track.removeSink(r) }
+                runCatching { r.release() }
+            }
+            rendererRef = null
+        }
+    }
+}

@@ -290,6 +290,9 @@ data class Card(
     val editedAt: Long? get() = payload["editedAt"].long?.takeIf { it > 0L }
     val telegram: TelegramSource? get() = TelegramSource.from(payload["telegram"])
     fun withTelegram(source: TelegramSource?) = with("telegram", source?.json)
+    /** Structured voice/video/group call record shared by live app calls and Telegram calls. */
+    val call: CallInfo? get() = if (type == CardType.note) Calls.normalizeCallInfo(payload["call"]) else null
+    fun withCall(info: CallInfo?) = with("call", info?.json)
 
     /** The title, or for a card without one, its first line of text; a pure media entry names itself; a stack is Stack. */
     val displayTitle: String
@@ -297,6 +300,7 @@ data class Card(
             if (type == CardType.note && service == "pinned") {
                 return SpaceEvents.pinLine(author?.name ?: "Someone", replyTo?.preview)
             }
+            call?.let { return Calls.callPresentation(it, outgoing = false, callerName = author?.name).title }
             title.trim().takeIf { it.isNotEmpty() }?.let { return it }
             Doc.firstLine(content).takeIf { it.isNotEmpty() }?.let { return it }
             if (isStack) return "Stack"

@@ -142,6 +142,7 @@ fun Root() {
             }
         }
         UpdateQuestion()
+        CallOverlayHost()
         if (model.phase == AppModel.Phase.signedIn && !model.addingAccount) {
             FeedbackHost()
             model.pendingJoinToken?.let { tok ->

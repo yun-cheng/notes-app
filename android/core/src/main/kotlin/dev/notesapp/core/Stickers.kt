@@ -108,7 +108,10 @@ object Stickers {
             if (card.author != null && card.author?.id != accountId) continue
             val item = stickerOfCard(card) ?: continue
             val key = item.sourceId?.let { "src:$it" } ?: "id:${item.id}"
-            if (!seen.add(key) || !seen.add("id:${item.id}")) continue
+            val idKey = "id:${item.id}"
+            if (key in seen || idKey in seen) continue
+            seen.add(key)
+            seen.add(idKey)
             found.add(item)
             if (found.size >= limit) break
         }

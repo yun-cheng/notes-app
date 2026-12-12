@@ -880,6 +880,7 @@ object TelegramLiveMapper {
                 "messageActionPhoneCall" -> {
                     fields["action"] = j("phone_call")
                     fields["duration_seconds"] = j((act.int("duration") ?: 0).toLong())
+                    if (act.bool("video")) fields["video"] = j(true)
                     val reason = when (act.obj("reason")?.name) {
                         "phoneCallDiscardReasonMissed" -> "missed"
                         "phoneCallDiscardReasonBusy" -> "busy"

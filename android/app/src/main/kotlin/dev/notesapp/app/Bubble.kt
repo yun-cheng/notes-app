@@ -208,6 +208,10 @@ fun BubbleView(
     highlighted: Boolean = false,
     onPick: () -> Unit = {},
 ) {
+    if (card.call != null) {
+        CallBubble(card = card, maxWidth = maxWidth, picked = picked, picking = picking, mine = mine, onPick = onPick)
+        return
+    }
     val model = LocalModel.current
     var page by remember(card.id) { mutableIntStateOf(0) }
     var unfolded by remember(card.id) { mutableStateOf(false) }

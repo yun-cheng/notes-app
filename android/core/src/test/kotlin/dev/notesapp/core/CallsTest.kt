@@ -1,0 +1,110 @@
+package dev.notesapp.core
+
+import kotlinx.serialization.json.JsonArray
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class CallsTest {
+    @Test
+    fun `normalizeCallInfo validates fields and strips invalid values`() {
+        val raw = jobj(
+            "kind" to j("video"),
+            "group" to j(true),
+            "outcome" to j("answered"),
+            "duration" to j(95.4),
+            "callId" to j("call-1"),
+            "participants" to jstrings(listOf("Alice", "Bob")),
+        )
+        val info = Calls.normalizeCallInfo(raw)
+        assertNotNull(info)
+        assertEquals("video", info.kind)
+        assertTrue(info.group)
+        assertEquals("answered", info.outcome)
+        assertEquals(95, info.duration)
+        assertEquals(listOf("Alice", "Bob"), info.participants)
+
+        assertNull(Calls.normalizeCallInfo(jobj("kind" to j("voice"), "outcome" to j("invalid"))))
+    }
+
+    @Test
+    fun `callPresentation formats 1-on-1 and group calls cleanly`() {
+        val missed = Calls.callPresentation(CallInfo("voice", "missed"), outgoing = false)
+        assertEquals("Missed voice call", missed.title)
+        assertEquals("Tap to call back", missed.subtitle)
+        assertTrue(missed.missed)
+
+        val unanswered = Calls.callPresentation(CallInfo("video", "missed"), outgoing = true)
+        assertEquals("Unanswered video call", unanswered.title)
+        assertFalse(unanswered.missed)
+
+        val answered = Calls.callPresentation(CallInfo("voice", "answered", duration = 125), outgoing = true)
+        assertEquals("Outgoing voice call", answered.title)
+        assertEquals("2 min 5 s", answered.subtitle)
+
+        val group = Calls.callPresentation(
+            CallInfo("video", "answered", group = true, duration = 3660, participants = listOf("A", "B", "C")),
+            outgoing = false,
+        )
+        assertEquals("Group video call", group.title)
+        assertEquals("1 h 1 min · 3 people", group.subtitle)
+    }
+
+    @Test
+    fun `deriveCallSafetyEmojis is deterministic and order-independent`() {
+        val fpA = "sha-256 AA:BB:CC:11:22"
+        val fpB = "sha-256 99:88:77:66:55"
+        val e1 = Calls.deriveCallSafetyEmojis(fpA, fpB)
+        val e2 = Calls.deriveCallSafetyEmojis(fpB, fpA.uppercase())
+        assertEquals(4, e1.size)
+        assertEquals(e1, e2)
+        assertTrue(e1.all { it in Calls.SAFETY_EMOJIS })
+    }
+
+    @Test
+    fun `extractSdpFingerprint and parseCallToken extract accurately`() {
+        val sdp = "v=0\r\na=fingerprint:sha-256 12:34:AB:CD\r\na=setup:actpass\r\n"
+        assertEquals("sha-256 12:34:AB:CD", Calls.extractSdpFingerprint(sdp))
+        assertEquals("tok_abc12345", Calls.parseCallToken("https://notes.example.com/call/tok_abc12345"))
+        assertEquals("tok_abc12345", Calls.parseCallToken("notesapp://call/tok_abc12345"))
+        assertNull(Calls.parseCallToken("https://notes.example.com/journal/123"))
+    }
+
+    @Test
+    fun `IceServerEntry urlList accepts both string and array`() {
+        val single = IceServerEntry(j("stun:stun.cloudflare.com:3478"))
+        val multi = IceServerEntry(JsonArray(listOf(j("turn:a:3478"), j("turns:b:5349"))))
+        assertEquals(listOf("stun:stun.cloudflare.com:3478"), single.urlList)
+        assertEquals(listOf("turn:a:3478", "turns:b:5349"), multi.urlList)
+    }
+
+    @Test
+    fun `buildCallInfo summarizes answered session into CallInfo`() {
+        val session = CallSession(
+            id = "s1",
+            vaultId = "v1",
+            kind = "video",
+            mode = "group",
+            createdBy = "u1",
+            creatorName = "Alice",
+            state = "ended",
+            createdAt = 1000L,
+            answeredAt = 2000L,
+            endedAt = 65_000L,
+            participants = listOf(
+                CallParticipant("u1", "p1", "Alice", state = "left"),
+                CallParticipant("u2", "p2", "Bob", state = "left"),
+            ),
+        )
+        val info = Calls.buildCallInfo(session)
+        assertEquals("s1", info.callId)
+        assertEquals("video", info.kind)
+        assertTrue(info.group)
+        assertEquals("answered", info.outcome)
+        assertEquals(63, info.duration)
+        assertEquals(listOf("Alice", "Bob"), info.participants)
+    }
+}

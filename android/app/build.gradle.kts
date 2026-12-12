@@ -165,6 +165,8 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     // Crisp QR code generation for on-device Telegram QR sign-in.
     implementation("com.google.zxing:core:3.5.3")
+    // Native WebRTC peer-to-peer mesh for voice, video, and group calls (compatible with Web & guest links).
+    implementation("io.getstream:stream-webrtc-android:1.3.8")
 
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 

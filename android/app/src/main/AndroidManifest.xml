@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -40,6 +42,9 @@
                 <data android:scheme="${appScheme}" android:host="paired" />
                 <!-- And back here once Google Drive is connected. -->
                 <data android:scheme="${appScheme}" android:host="drive" />
+                <data android:scheme="${appScheme}" android:host="join" />
+                <data android:scheme="${appScheme}" android:host="journal" />
+                <data android:scheme="${appScheme}" android:host="call" />
             </intent-filter>
             <!-- Text shared from another app goes into the journal box. -->
             <intent-filter>

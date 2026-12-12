@@ -334,6 +334,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
                 Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
             }
+            if (openReadableVault != null && !filter.archived && !filter.template) {
+                SpaceCallButtons(openReadableVault)
+            }
             if (liveSharedVault != null) {
                 val silenced = liveSharedVault.notify?.isMuted() == true
                 IconButton(onClick = { showNotify = true }) {
@@ -366,6 +369,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val roomDesc = liveSharedVault?.chat?.description
         if (roomDesc != null && !filter.archived && !filter.template) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
+        }
+        if (openReadableVault != null && !filter.archived && !filter.template) {
+            SpaceCallBanner(openReadableVault.id)
         }
         if (pinnedEntries.isNotEmpty()) {
             val safeIdx = pinnedIndex % pinnedEntries.size

@@ -57,6 +57,7 @@ data class TelegramMessage(
     val location: CardLocation? = null,
     val reactions: Map<String, List<String>>? = null,
     val service: Boolean = false,
+    val call: CallInfo? = null,
     val pins: Long? = null,
     val album: Long? = null,
 )
@@ -523,6 +524,27 @@ object TelegramImport {
         }
     }
 
+    /** Structured call metadata for Telegram phone calls and group video chats, matching Web's `callOfService`. */
+    private fun callOfService(m: JsonObject): CallInfo? {
+        return when (m["action"].str) {
+            "phone_call" -> {
+                val seconds = (numLong(m["duration_seconds"]) ?: 0L).toInt()
+                val video = m["video"].bool == true || m["is_video"].bool == true
+                val outcome = when (m["discard_reason"].str) {
+                    "missed" -> "missed"
+                    "busy" -> "declined"
+                    else -> if (seconds > 0) "answered" else "cancelled"
+                }
+                CallInfo(kind = if (video) "video" else "voice", outcome = outcome, duration = seconds.takeIf { it > 0 })
+            }
+            "group_call" -> {
+                val seconds = (numLong(m["duration"]) ?: numLong(m["duration_seconds"]) ?: 0L).toInt()
+                CallInfo(kind = "video", outcome = if (seconds > 0) "answered" else "started", group = true, duration = seconds.takeIf { it > 0 })
+            }
+            else -> null
+        }
+    }
+
     private fun parseDateMs(m: JsonObject): Long? {
         numLong(m["date_unixtime"])?.takeIf { it > 0L }?.let { return it * 1000L }
         val raw = nonEmpty(m["date"]) ?: return null
@@ -551,8 +573,9 @@ object TelegramImport {
                 val actorId = nonEmpty(m["actor_id"])
                 val author = who(actorId, nonEmpty(m["actor"]))
                 val line = serviceLine(m, if (actorId != null && actorId == me) "You" else author.name) ?: continue
+                val call = callOfService(m)
                 val pins = if (m["action"].str == "pin_message") numLong(m["message_id"]) else null
-                out.add(TelegramMessage(id, at, author, lines(line), service = true, pins = pins))
+                out.add(TelegramMessage(id, at, author, lines(line), service = call == null, call = call, pins = pins))
                 continue
             }
             if (m["type"].str != "message") continue

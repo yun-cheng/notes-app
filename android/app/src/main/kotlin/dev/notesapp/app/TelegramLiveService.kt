@@ -1482,7 +1482,7 @@ object TelegramLiveService {
                 if (card.id in handledBatchCards || card.deleted) continue
                 val link = byVault[card.vaultId] ?: continue
                 if (card.vaultId !in writableVaultIds) continue
-                if (!card.isEntry || card.isService || card.template) continue
+                if (!card.isEntry || card.isService || card.template || card.call != null) continue
                 val peerId = link.chatId.toLongOrNull() ?: continue
                 val peerType = link.peerType ?: "user"
                 val accessHash = link.accessHash ?: 0L

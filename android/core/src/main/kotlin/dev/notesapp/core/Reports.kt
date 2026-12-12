@@ -148,7 +148,8 @@ object Trail {
         val parts = path.substringBefore('?').split('/')
         return parts.mapIndexed { i, seg ->
             val prev = parts.getOrNull(i - 1)
-            if (seg.isNotEmpty() && (prev == "join" || prev == "invite-links")) "[token]" else short(seg)
+            val prev2 = parts.getOrNull(i - 2)
+            if (seg.isNotEmpty() && (prev == "join" || prev == "invite-links" || prev == "call" || (prev == "calls" && prev2 == "public"))) "[token]" else short(seg)
         }.joinToString("/")
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the local Wrangler API + Vite dev server + seeded demo database (`npm run demo`),
+# Starts the local Wrangler API + Vite dev server + seeded demo database,
 # runs the given command while keeping the caller's working directory, and cleans up on exit.
 set -euo pipefail
 
@@ -43,7 +43,8 @@ if ! curl -sf http://127.0.0.1:5191 >/dev/null; then
   exit 1
 fi
 
-npm run demo
+# Retry once in case local Wrangler D1 hits a transient SQLITE_BUSY while booting.
+npm run demo || (sleep 2 && npm run demo)
 
 # Warm up the native app demo session endpoint once so it is ready before tests connect.
 curl -sf -X POST http://127.0.0.1:5191/api/demo-session/app >/dev/null

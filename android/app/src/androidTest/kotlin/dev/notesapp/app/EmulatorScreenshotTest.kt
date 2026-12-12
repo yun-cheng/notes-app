@@ -165,6 +165,7 @@ class EmulatorScreenshotTest {
         }
 
         Log.i("EmuShots", "Mounting Root (liveDemo=$liveDemo, cards=${m.cards.size}, vaults=${m.vaults.size})")
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides m) {
@@ -172,7 +173,7 @@ class EmulatorScreenshotTest {
                 }
             }
         }
-        Thread.sleep(600L)
+        pumpFrames(600L)
 
         val outRoot = args.getString("additionalTestOutputDir")?.takeIf { it.isNotBlank() }?.let(::File)
             ?: context.getExternalFilesDir("screenshots")
@@ -205,7 +206,7 @@ class EmulatorScreenshotTest {
         for (theme in listOf("light", "dark")) {
             Log.i("EmuShots", "Switching theme=$theme")
             composeRule.runOnUiThread { Settings.themeAs(theme) }
-            Thread.sleep(400L)
+            pumpFrames(400L)
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
             for ((screenId, settleMs, navigate) in pages) {
                 Log.i("EmuShots", "Capturing $variantPrefix-$theme/$screenId")
@@ -213,9 +214,9 @@ class EmulatorScreenshotTest {
                     m.toast = null
                     navigate()
                 }
-                Thread.sleep(settleMs)
+                pumpFrames(settleMs)
                 composeRule.runOnUiThread { m.toast = null }
-                Thread.sleep(150L)
+                pumpFrames(200L)
                 var shot: Bitmap? = null
                 repeat(3) {
                     if (shot == null) {
@@ -230,6 +231,12 @@ class EmulatorScreenshotTest {
                 bmp.recycle()
                 saved++
             }
+            val journalBytes = File(variantDir, "journal.png").readBytes()
+            val settingsBytes = File(variantDir, "settings.png").readBytes()
+            assertTrue(
+                "Expected distinct screenshots for $variantPrefix-$theme/journal.png vs settings.png",
+                !journalBytes.contentEquals(settingsBytes),
+            )
         }
         assertEquals("Expected all light+dark emulator screenshots to be written", pages.size * 2, saved)
 
@@ -313,6 +320,16 @@ class EmulatorScreenshotTest {
             m.refresh()
         }
         return m.cards.first { it.title == "Welcome to Notes" }.id
+    }
+
+    private fun pumpFrames(totalMs: Long) {
+        val steps = 6
+        val stepMs = (totalMs / steps).coerceAtLeast(40L)
+        repeat(steps) {
+            composeRule.mainClock.advanceTimeBy(100L)
+            Thread.sleep(stepMs)
+        }
+        composeRule.mainClock.advanceTimeByFrame()
     }
 
     private fun execShell(uiAutomation: UiAutomation, command: String): String =

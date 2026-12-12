@@ -6,6 +6,7 @@ import SwiftUI
 /// own. The sidebar's filter narrows it as it narrows the journal.
 struct HistoryPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     var initialVaultId: String? = nil
     var initialSettings: Bool = false
     @State private var local: [Change] = []
@@ -147,7 +148,7 @@ struct HistoryPage: View {
     /// This device's actions and the changes that came by sync as one history, newest first, narrowed by the filter.
     private func merged() -> [Row] {
         let locked = model.lockedVaults
-        let scoped = model.scoped(filter)
+        let scoped = window.scoped(filter, in: model)
         let shown = { (c: Change) in !locked.contains(c.after.vaultId) && Changes.matches(c, scoped, today: model.today) }
         var rows = Changes.grouped(local.filter(shown)).map { Row(group: $0.group, changes: $0.changes, at: $0.at) }
         // Older changes here wait for the server's versions of their time, so the history has no gaps.
@@ -209,6 +210,7 @@ struct HistoryPage: View {
 /// Undo or Redo.
 struct ChangeRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let change: Change
     let current: Card?
     let revert: (Change, Bool) -> Void
@@ -229,7 +231,7 @@ struct ChangeRow: View {
                 HStack(spacing: 4) {
                     Text(Changes.describe(change)).foregroundStyle(Theme.muted)
                     if let card, !card.deleted, !change.sealed {
-                        Button { model.openEntry = card.id } label: { Text(card.displayTitle).fontWeight(.semibold).foregroundStyle(Theme.text).lineLimit(1) }.buttonStyle(.plain)
+                        Button { window.openEntry = card.id } label: { Text(card.displayTitle).fontWeight(.semibold).foregroundStyle(Theme.text).lineLimit(1) }.buttonStyle(.plain)
                     } else {
                         Text(change.sealed ? "Locked entry" : (card ?? change.after).displayTitle).fontWeight(.semibold).lineLimit(1)
                     }
@@ -245,7 +247,7 @@ struct ChangeRow: View {
                         Button(open ? "Hide changes" : "Show changes") { open.toggle() }.buttonStyle(.plain).underline()
                     }
                     if change.by != nil, let card, !change.sealed {
-                        Button("Version history") { model.panel = .history(card.id) }.buttonStyle(.plain).underline().help("Every version of this entry, with restore")
+                        Button("Version history") { window.panel = .history(card.id) }.buttonStyle(.plain).underline().help("Every version of this entry, with restore")
                     }
                 }
                 .font(.footnote)

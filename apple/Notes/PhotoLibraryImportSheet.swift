@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// 4-stage bulk photo/video importer supporting Google Takeout, iCloud Photos, and local folders.
 struct PhotoLibraryImportSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
 
     var initialVaultId: String? = nil
@@ -289,7 +290,7 @@ struct PhotoLibraryImportSheet: View {
                     Spacer()
                     if let vid = finishedVaultId {
                         Button("Open Photos") {
-                            model.page = .photos(StreamFilter(vaultId: vid))
+                            window.page = .photos(StreamFilter(vaultId: vid))
                             dismiss()
                         }
                         .buttonStyle(.borderedProminent)

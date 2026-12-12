@@ -12,8 +12,8 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
     var id: String { day }
 
     @MainActor
-    static func of(_ model: AppModel, _ filter: StreamFilter, once: Bool, take: (Card) -> [T]) -> [HeldDay<T>] {
-        var f = model.scoped(filter)
+    static func of(_ model: AppModel, _ window: WindowState, _ filter: StreamFilter, once: Bool, take: (Card) -> [T]) -> [HeldDay<T>] {
+        var f = window.scoped(filter, in: model)
         f.sort = .newest
         let cards = Stream.items(model.index, f, today: model.today, sharedInto: model.sharedInto).map(\.card)
             .sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }
@@ -351,6 +351,7 @@ final class PhotoShelf {
 /// A switch shows them all, the photos alone or the videos alone, and the journal's filters narrow it.
 struct PhotosPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     enum Kind: String, CaseIterable { case all = "All", photos = "Photos", videos = "Videos" }
     @State private var kind = Kind.all
     @State private var favoritesOnly = false
@@ -406,7 +407,7 @@ struct PhotosPage: View {
         if let vid = filter.vaultId {
             return unlockedVaults.contains(vid) ? [vid] : []
         }
-        if let scope = model.folderScope {
+        if let scope = window.folderScope(in: model) {
             return scope.ids.intersection(unlockedVaults)
         }
         return unlockedVaults
@@ -478,7 +479,7 @@ struct PhotosPage: View {
         let people = peopleContext(query: q)
         let prefs = DisplayPrefs.shared
         let shown = shelf.content(PhotoShelf.Key(
-            index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, kind: kind,
+            index: model.indexVersion, filter: window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto, kind: kind,
             favoritesOnly: favoritesOnly, query: q, search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
             semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks,
             looks: prefs.photoStacks ? model.looks.version : 0, places: model.photoPlaces, towns: PlaceNames.shared.ready != nil,
@@ -594,27 +595,27 @@ struct PhotosPage: View {
         }
         .placesPhoneTail()
         .onAppear {
-            if let pending = model.pendingPhotosQuery, !pending.isEmpty {
+            if let pending = window.pendingPhotosQuery, !pending.isEmpty {
                 query = pending
                 searching = true
-                model.pendingPhotosQuery = nil
+                window.pendingPhotosQuery = nil
             }
-            if let pid = model.pendingPhotosPersonId {
+            if let pid = window.pendingPhotosPersonId {
                 selectedPersonId = pid
-                model.pendingPhotosPersonId = nil
+                window.pendingPhotosPersonId = nil
             }
         }
-        .onChange(of: model.pendingPhotosQuery) { _, next in
+        .onChange(of: window.pendingPhotosQuery) { _, next in
             if let next, !next.isEmpty {
                 query = next
                 searching = true
-                model.pendingPhotosQuery = nil
+                window.pendingPhotosQuery = nil
             }
         }
-        .onChange(of: model.pendingPhotosPersonId) { _, next in
+        .onChange(of: window.pendingPhotosPersonId) { _, next in
             if let next {
                 selectedPersonId = next
-                model.pendingPhotosPersonId = nil
+                window.pendingPhotosPersonId = nil
             }
         }
         .task(id: query) {
@@ -714,7 +715,7 @@ struct PhotosPage: View {
             guard let start else { return }
             var entries: [String: (card: String, day: String)] = [:]
             for item in all { entries[item.id] = (item.card.id, Stream.entryDay(item.card)) }
-            model.viewer = ViewerRequest(media: all.map(\.media), start: start, vaultId: all.first { $0.id == start }?.card.vaultId ?? "", entries: entries)
+            window.viewer = ViewerRequest(media: all.map(\.media), start: start, vaultId: all.first { $0.id == start }?.card.vaultId ?? "", entries: entries)
             viewing = nil
         }
         .sheet(isPresented: Binding(get: { !sharing.isEmpty }, set: { if !$0 { sharing = [] } })) {
@@ -754,7 +755,7 @@ struct PhotosPage: View {
                     Button {
                         var entries: [String: (card: String, day: String)] = [:]
                         for it in mem.items { entries[it.id] = (it.card.id, Stream.entryDay(it.card)) }
-                        model.viewer = ViewerRequest(
+                        window.viewer = ViewerRequest(
                             media: mem.items.map(\.media),
                             start: mem.cover.id,
                             vaultId: mem.cover.card.vaultId,
@@ -813,7 +814,7 @@ struct PhotosPage: View {
                 } else if let slot = stackSlot {
                     var entries: [String: (card: String, day: String)] = [:]
                     for it in slot.items { entries[it.id] = (it.card.id, Stream.entryDay(it.card)) }
-                    model.viewer = ViewerRequest(
+                    window.viewer = ViewerRequest(
                         media: slot.items.map(\.media),
                         start: slot.top.id,
                         vaultId: slot.top.card.vaultId,

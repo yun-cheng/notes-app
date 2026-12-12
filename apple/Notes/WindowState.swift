@@ -1,0 +1,508 @@
+import Foundation
+import NotesKit
+import Observation
+import SwiftUI
+
+/// Launch payload passed to `WindowGroup(for: WindowRequest.self)` when opening a new Mac window
+/// from File → New Window (`Cmd+Shift+N`), sidebar context menu, or "Move Tab to New Window".
+struct WindowRequest: Codable, Hashable, Sendable {
+    var id: UUID
+    var page: Page?
+    var isPrimary: Bool
+
+    init(id: UUID = UUID(), page: Page? = nil, isPrimary: Bool = false) {
+        self.id = id
+        self.page = page
+        self.isPrimary = isPrimary
+    }
+}
+
+/// Per-window navigation, tab strip, and modal/overlay state. Shared data (`repo`, `sync`, `cards`, `index`,
+/// `vaults`, `openVaults`, `people`, `telegram`) stays on `AppModel`, so every window and tab stays live in sync.
+@MainActor
+@Observable
+final class WindowState: Identifiable {
+    let id = UUID()
+    /// Primary window persists and restores its open tab strip per account; secondary windows start fresh.
+    let persistsTabs: Bool
+    /// Explicit initial page requested when this window was opened (e.g. "Open in New Window" / "Move Tab to New Window").
+    private let requestedPage: Page?
+    @ObservationIgnored private var initializedAccountId: String?
+    @ObservationIgnored private weak var boundModel: AppModel?
+
+    private(set) var tabStrip: TabStrip<Page>
+
+    var tabs: [WindowTab<Page>] { tabStrip.tabs }
+    var activeTabId: UUID { tabStrip.activeId }
+    var closedTabs: [Page] { tabStrip.closed }
+    var canReopenClosedTab: Bool { !tabStrip.closed.isEmpty }
+
+    var page: Page {
+        get { tabStrip.activeValue }
+        set {
+            let old = tabStrip.activeValue
+            guard old != newValue else { return }
+            tabStrip.navigate(to: newValue, place: \.place, isRoot: \.isList)
+            recordLastSpace(for: newValue)
+            persistTabsIfNeeded()
+        }
+    }
+
+    var trail: [Page] { tabStrip.activeTrail }
+
+    func back() {
+        if !tabStrip.goBack() {
+            tabStrip.replaceActive(with: .journal(StreamFilter(sort: page.filter?.sort ?? .written)), clearingTrail: true)
+        }
+        recordLastSpace(for: tabStrip.activeValue)
+        persistTabsIfNeeded()
+    }
+
+    // MARK: - Per-window sidebar & folder scope
+
+    var sidebarHidden: Bool = DisplayPrefs.shared.sidebarHidden {
+        didSet {
+            DisplayPrefs.shared.sidebarHidden = sidebarHidden
+        }
+    }
+
+    var pickedFolderId: String = UserDefaults.standard.string(forKey: "chatFolderTab") ?? FolderTab.all {
+        didSet {
+            UserDefaults.standard.set(pickedFolderId, forKey: "chatFolderTab")
+        }
+    }
+
+    func pickedFolder(in model: AppModel) -> FolderTab {
+        let tabs = model.folderTabs
+        return tabs.first { $0.id == pickedFolderId } ?? tabs[0]
+    }
+
+    func folderScope(in model: AppModel) -> (folder: FolderTab, ids: Set<String>)? {
+        let folder = pickedFolder(in: model)
+        guard folder.id != FolderTab.all else { return nil }
+        return (folder, Set(FolderTab.spaces(in: folder.id, model.shownVaults, model.chatFolders).map(\.id)))
+    }
+
+    func inFolder(_ card: Card, in model: AppModel) -> Bool {
+        guard let ids = folderScope(in: model)?.ids else { return true }
+        return ids.contains(card.vaultId) || (model.sharedInto[card.id]?.contains(where: ids.contains) ?? false)
+    }
+
+    func scoped(_ filter: StreamFilter, in model: AppModel) -> StreamFilter {
+        guard filter.vaultId == nil, let ids = folderScope(in: model)?.ids else { return filter }
+        var copy = filter
+        copy.vaultIds = ids
+        return copy
+    }
+
+    // MARK: - Per-window overlays & interactions
+
+    var openEntry: String?
+    var openStacks: Set<String> = []
+    var panel: EntryPanel?
+    var viewer: ViewerRequest?
+    var preview: URL?
+    var showPalette = false
+    var openYourData = false
+    var focusBox = 0
+    var replyingTo: Card?
+    var jumpToEntry: (id: String, n: Int)?
+    var pastedToBox: String?
+    var pastePictureToBox = 0
+    var turnPage: (id: String, by: Int, n: Int)?
+    var lastSaved: String?
+    var mapFocus: MapFocus?
+    var pendingPhotosPersonId: String?
+    var pendingPhotosQuery: String?
+
+    init(initialPage: Page? = nil, persistsTabs: Bool = true) {
+        self.persistsTabs = persistsTabs
+        self.requestedPage = initialPage
+        self.tabStrip = TabStrip(initial: initialPage ?? .journal(StreamFilter()))
+    }
+
+    // MARK: - Lifecycle & Account Sync
+
+    func attach(to model: AppModel) {
+        boundModel = model
+        model.registerWindow(self)
+        syncAccount(model: model)
+    }
+
+    func detach() {
+        boundModel?.unregisterWindow(self)
+        boundModel = nil
+    }
+
+    func syncAccount(model: AppModel) {
+        let acctId = model.accountId
+        guard !acctId.isEmpty else {
+            initializedAccountId = nil
+            clearOverlays()
+            tabStrip.reset(to: .journal(StreamFilter()))
+            return
+        }
+        guard model.loaded else { return }
+        if initializedAccountId == acctId {
+            #if os(macOS)
+            // If we opened with an empty stream before vaults arrived, land on homeSpace once known.
+            if tabStrip.tabs.count == 1, tabStrip.activeValue.isList, let home = model.homeSpace {
+                tabStrip.replaceActive(with: .journal(StreamFilter(vaultId: home)), clearingTrail: true)
+            }
+            #endif
+            return
+        }
+        initializedAccountId = acctId
+        clearOverlays()
+
+        let fallback = defaultPage(for: model)
+        if let requestedPage {
+            let valid = isPageValid(requestedPage, in: model) ? requestedPage : fallback
+            tabStrip.reset(to: valid)
+        } else if persistsTabs, let launch = model.consumeLaunchPage() {
+            tabStrip.reset(to: launch)
+        } else if persistsTabs, let restored = loadPersistedTabs(accountId: acctId, model: model, fallback: fallback) {
+            tabStrip = restored
+        } else {
+            tabStrip.reset(to: fallback)
+        }
+        persistTabsIfNeeded()
+    }
+
+    private func clearOverlays() {
+        openEntry = nil
+        openStacks = []
+        panel = nil
+        viewer = nil
+        preview = nil
+        showPalette = false
+        replyingTo = nil
+        jumpToEntry = nil
+        pastedToBox = nil
+        turnPage = nil
+        lastSaved = nil
+        mapFocus = nil
+        pendingPhotosPersonId = nil
+        pendingPhotosQuery = nil
+    }
+
+    private func defaultPage(for model: AppModel) -> Page {
+        #if os(macOS)
+        if let home = model.homeSpace {
+            if let v = model.vault(home) {
+                return Page.forSpace(v, locked: model.lockedVaults.contains(v.id))
+            }
+            return .journal(StreamFilter(vaultId: home))
+        }
+        #endif
+        return .journal(StreamFilter())
+    }
+
+    private func clearTabTransientOverlays() {
+        openEntry = nil
+        viewer = nil
+        panel = nil
+        replyingTo = nil
+    }
+
+    // MARK: - Tab Operations
+
+    @discardableResult
+    func openTab(_ target: Page, activate: Bool = true) -> UUID {
+        let id = tabStrip.openTab(target, activate: activate, afterActive: true)
+        if activate {
+            clearTabTransientOverlays()
+            recordLastSpace(for: target)
+        }
+        persistTabsIfNeeded()
+        return id
+    }
+
+    @discardableResult
+    func openNewTab(in model: AppModel) -> UUID {
+        let target: Page
+        if let qn = model.quickNotesVault {
+            target = Page.forSpace(qn, locked: model.lockedVaults.contains(qn.id))
+        } else {
+            target = defaultPage(for: model)
+        }
+        return openTab(target, activate: true)
+    }
+
+    @discardableResult
+    func duplicateTab(_ id: UUID) -> UUID? {
+        let copy = tabStrip.duplicate(id)
+        if copy != nil { clearTabTransientOverlays() }
+        persistTabsIfNeeded()
+        return copy
+    }
+
+    func selectTab(_ id: UUID) {
+        let prev = tabStrip.activeId
+        tabStrip.select(id)
+        if tabStrip.activeId != prev { clearTabTransientOverlays() }
+        recordLastSpace(for: tabStrip.activeValue)
+        persistTabsIfNeeded()
+    }
+
+    func selectTabShortcut(_ number: Int) {
+        let prev = tabStrip.activeId
+        tabStrip.selectShortcut(number)
+        if tabStrip.activeId != prev { clearTabTransientOverlays() }
+        recordLastSpace(for: tabStrip.activeValue)
+        persistTabsIfNeeded()
+    }
+
+    func selectRelativeTab(_ delta: Int) {
+        let prev = tabStrip.activeId
+        tabStrip.selectRelative(delta)
+        if tabStrip.activeId != prev { clearTabTransientOverlays() }
+        recordLastSpace(for: tabStrip.activeValue)
+        persistTabsIfNeeded()
+    }
+
+    /// Closes `id`. Returns `false` if it was the only remaining tab in this window.
+    @discardableResult
+    func closeTab(_ id: UUID) -> Bool {
+        let prev = tabStrip.activeId
+        guard tabStrip.close(id) else { return false }
+        if tabStrip.activeId != prev { clearTabTransientOverlays() }
+        recordLastSpace(for: tabStrip.activeValue)
+        persistTabsIfNeeded()
+        return true
+    }
+
+    func closeOtherTabs(keeping id: UUID) {
+        let prev = tabStrip.activeId
+        tabStrip.closeOthers(keeping: id)
+        if tabStrip.activeId != prev { clearTabTransientOverlays() }
+        recordLastSpace(for: tabStrip.activeValue)
+        persistTabsIfNeeded()
+    }
+
+    func closeTabsToRight(of id: UUID) {
+        let prev = tabStrip.activeId
+        tabStrip.closeRight(of: id)
+        if tabStrip.activeId != prev { clearTabTransientOverlays() }
+        recordLastSpace(for: tabStrip.activeValue)
+        persistTabsIfNeeded()
+    }
+
+    @discardableResult
+    func reopenClosedTab() -> UUID? {
+        let id = tabStrip.reopenClosed()
+        if id != nil {
+            clearTabTransientOverlays()
+            recordLastSpace(for: tabStrip.activeValue)
+            persistTabsIfNeeded()
+        }
+        return id
+    }
+
+    func moveTab(_ id: UUID, to targetId: UUID) {
+        tabStrip.move(id: id, to: targetId)
+        persistTabsIfNeeded()
+    }
+
+    func pruneDeletedVault(_ vaultId: String) {
+        tabStrip.prune(matching: { $0.referencesVault(vaultId) }, fallback: .vaults)
+        persistTabsIfNeeded()
+    }
+
+    // MARK: - Actions
+
+    func newNote(in model: AppModel) {
+        page = .journal(StreamFilter(vaultId: page.filter?.vaultId ?? model.quickNotesVault?.id))
+        focusBox += 1
+    }
+
+    func toggleStack(_ id: String) {
+        if openStacks.contains(id) { openStacks.remove(id) } else { openStacks.insert(id) }
+    }
+
+    func jump(to id: String) {
+        jumpToEntry = (id, (jumpToEntry?.n ?? 0) + 1)
+    }
+
+    // MARK: - Persistence
+
+    private func recordLastSpace(for page: Page) {
+        guard let acctId = boundModel?.accountId, !acctId.isEmpty else { return }
+        if case .journal(let f) = page, let id = f.vaultId, !f.across {
+            UserDefaults.standard.set(id, forKey: "lastSpace:\(acctId)")
+        }
+    }
+
+    private static func storageKey(for accountId: String) -> String {
+        AppBuild.kept("macTabs:\(accountId)")
+    }
+
+    private func persistTabsIfNeeded() {
+        #if os(macOS)
+        guard persistsTabs, let acctId = boundModel?.accountId, !acctId.isEmpty else { return }
+        let snapshot = PersistedTabStrip(from: tabStrip)
+        if let data = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey(for: acctId))
+        }
+        #endif
+    }
+
+    private func loadPersistedTabs(accountId: String, model: AppModel, fallback: Page) -> TabStrip<Page>? {
+        #if os(macOS)
+        guard let data = UserDefaults.standard.data(forKey: Self.storageKey(for: accountId)),
+              let persisted = try? JSONDecoder().decode(PersistedTabStrip<Page>.self, from: data) else {
+            return nil
+        }
+        var validValues: [Page] = []
+        var adjustedActive = 0
+        for (idx, value) in persisted.values.enumerated() where isPageValid(value, in: model) {
+            if idx == persisted.activeIndex { adjustedActive = validValues.count }
+            validValues.append(value)
+        }
+        guard !validValues.isEmpty else { return nil }
+        return TabStrip(values: validValues, activeIndex: adjustedActive, fallback: fallback)
+        #else
+        return nil
+        #endif
+    }
+
+    private func isPageValid(_ page: Page, in model: AppModel) -> Bool {
+        if let vid = page.spaceVaultId {
+            guard let v = model.vault(vid) else { return false }
+            if v.hidden && model.lockedVaults.contains(v.id) { return false }
+        }
+        return true
+    }
+
+    static func forgetSavedTabs(accountId: String) {
+        UserDefaults.standard.removeObject(forKey: storageKey(for: accountId))
+    }
+}
+
+// MARK: - Focused Scene Value (for macOS Menu Bar Commands)
+
+private struct FocusedWindowStateKey: FocusedValueKey {
+    typealias Value = WindowState
+}
+
+extension FocusedValues {
+    var windowState: WindowState? {
+        get { self[FocusedWindowStateKey.self] }
+        set { self[FocusedWindowStateKey.self] = newValue }
+    }
+}
+
+// MARK: - Page Tab Metadata
+
+extension Page {
+    /// Vault ID when this page belongs to a specific space (not a cross-space view).
+    var spaceVaultId: String? {
+        switch self {
+        case .journal(let f), .trash(let f), .history(let f),
+             .calendar(let f), .timeline(let f), .map(let f),
+             .photos(let f), .links(let f), .files(let f):
+            return (!f.across) ? f.vaultId : nil
+        case .spaceSettings(let id):
+            return id
+        case .tags, .vaults, .settings:
+            return nil
+        }
+    }
+
+    func referencesVault(_ vaultId: String) -> Bool {
+        switch self {
+        case .journal(let f), .trash(let f), .history(let f),
+             .calendar(let f), .timeline(let f), .map(let f),
+             .photos(let f), .links(let f), .files(let f):
+            return f.vaultId == vaultId
+        case .spaceSettings(let id):
+            return id == vaultId
+        case .tags, .vaults, .settings:
+            return false
+        }
+    }
+
+    struct TabMeta {
+        let title: String
+        let icon: String
+        let unread: Int
+    }
+
+    @MainActor
+    func tabMeta(in model: AppModel) -> TabMeta {
+        switch self {
+        case .journal(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                let locked = model.lockedVaults.contains(vid)
+                let baseIcon: String = {
+                    if locked { return "lock.fill" }
+                    if f.archived { return "archivebox" }
+                    if f.board != nil { return "rectangle.split.3x1" }
+                    if v.isQuickNotes(of: model.accountId) { return "note.text" }
+                    if v.isChatSpace { return "bubble.left.and.bubble.right" }
+                    return "folder"
+                }()
+                let title = f.archived ? "\(v.name) · Archive" : v.name
+                return TabMeta(title: title, icon: baseIcon, unread: f.archived ? 0 : model.unreadCount(for: v))
+            }
+            if f.archived { return TabMeta(title: "Archive", icon: "archivebox", unread: 0) }
+            if f.template { return TabMeta(title: "Templates", icon: "doc.on.doc", unread: 0) }
+            if f.status == .today { return TabMeta(title: "Today", icon: "sun.max", unread: 0) }
+            if f.status == .upcoming { return TabMeta(title: "Upcoming", icon: "calendar.badge.clock", unread: 0) }
+            if let tid = f.tagId, let tag = model.card(tid) {
+                return TabMeta(title: "#\(tag.displayTitle)", icon: "tag", unread: 0)
+            }
+            if let when = f.when { return TabMeta(title: when, icon: "calendar", unread: 0) }
+            return TabMeta(title: "Journal", icon: "doc.text", unread: 0)
+        case .trash(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                return TabMeta(title: "\(v.name) · Trash", icon: "trash", unread: 0)
+            }
+            return TabMeta(title: "Trash", icon: "trash", unread: 0)
+        case .history(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                return TabMeta(title: "\(v.name) · History", icon: "clock.arrow.circlepath", unread: 0)
+            }
+            return TabMeta(title: "History", icon: "clock.arrow.circlepath", unread: 0)
+        case .calendar(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                return TabMeta(title: v.name, icon: "calendar", unread: model.unreadCount(for: v))
+            }
+            return TabMeta(title: "Calendar", icon: "calendar", unread: 0)
+        case .timeline(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                return TabMeta(title: v.name, icon: "align.horizontal.left", unread: model.unreadCount(for: v))
+            }
+            return TabMeta(title: "Timeline", icon: "align.horizontal.left", unread: 0)
+        case .map(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                return TabMeta(title: v.name, icon: "map", unread: model.unreadCount(for: v))
+            }
+            return TabMeta(title: "Map", icon: "map", unread: 0)
+        case .photos(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                return TabMeta(title: v.name, icon: "photo", unread: model.unreadCount(for: v))
+            }
+            return TabMeta(title: "Photos", icon: "photo", unread: 0)
+        case .links(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                return TabMeta(title: v.name, icon: "link", unread: model.unreadCount(for: v))
+            }
+            return TabMeta(title: "Links", icon: "link", unread: 0)
+        case .files(let f):
+            if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
+                return TabMeta(title: v.name, icon: "doc", unread: model.unreadCount(for: v))
+            }
+            return TabMeta(title: "Files", icon: "doc", unread: 0)
+        case .spaceSettings(let id):
+            let name = model.vault(id)?.name ?? "Space"
+            return TabMeta(title: "\(name) · Settings", icon: "slider.horizontal.3", unread: 0)
+        case .tags:
+            return TabMeta(title: "All tags", icon: "tag", unread: 0)
+        case .vaults:
+            return TabMeta(title: "Spaces and folders", icon: "square.stack.3d.up", unread: 0)
+        case .settings:
+            return TabMeta(title: "Settings", icon: "slider.horizontal.3", unread: 0)
+        }
+    }
+}

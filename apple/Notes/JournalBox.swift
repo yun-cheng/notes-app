@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 /// saves. What's typed but not saved is kept as a draft, one for each view of the journal.
 struct JournalBox: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let filter: StreamFilter
     @State private var text = ""
     @State private var unlock: Vault?
@@ -83,7 +84,7 @@ struct JournalBox: View {
         put(TodoLines.toggled(text, at: cursor))
         focused = true
         #if os(iOS)
-        model.focusBox += 1
+        window.focusBox += 1
         #endif
     }
 
@@ -110,7 +111,7 @@ struct JournalBox: View {
                 TypeaheadMenu(title: mark == "#" ? "Tags" : "Due date", items: typeahead(mark, query)) { pickTypeahead($0) }
             }
             if recording.isRecording { VoiceRecordingBar(recording: recording) }
-            if let target = model.replyingTo {
+            if let target = window.replyingTo {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Replying to \(target.author?.name ?? "entry")")
@@ -124,7 +125,7 @@ struct JournalBox: View {
                     }
                     .quoteBar()
                     Spacer(minLength: 0)
-                    Button { model.replyingTo = nil } label: {
+                    Button { window.replyingTo = nil } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Theme.muted)
@@ -208,7 +209,7 @@ struct JournalBox: View {
                 #else
                 IOSBoxTextView(
                     text: $text,
-                    focusTrigger: model.focusBox,
+                    focusTrigger: window.focusBox,
                     onFocusChange: { focused = $0 },
                     onPasteImage: { addImageData($0) },
                     onPasteImageUrls: { urls, fallback in
@@ -286,13 +287,13 @@ struct JournalBox: View {
             Drafts.shared.set("journal", draftKey, Drafts.doc(new), onlyHere: encrypted)
         }
         #if os(macOS)
-        .onChange(of: model.pastePictureToBox) { _, _ in pasteFromClipboard() }
+        .onChange(of: window.pastePictureToBox) { _, _ in pasteFromClipboard() }
         #endif
         .onChange(of: Drafts.shared.arrived["journal:\(draftKey)"]) {
             // From another device: taken in while the box here is empty.
             if TodoLines.isBlank(text), let doc = Drafts.shared.get("journal", draftKey) { text = Drafts.text(doc) }
         }
-        .onChange(of: model.focusBox) { focused = true }
+        .onChange(of: window.focusBox) { focused = true }
         #if os(macOS)
         // A field taking the keyboard selects all it holds, so the first key would replace the draft or the checkbox.
         .onChange(of: focused) { _, on in
@@ -303,12 +304,12 @@ struct JournalBox: View {
             }
         }
         #endif
-        .onChange(of: model.replyingTo?.id) { _, id in if id != nil { focused = true } }
+        .onChange(of: window.replyingTo?.id) { _, id in if id != nil { focused = true } }
         // Gone from the page while recording: thrown away, as on the web.
         .onDisappear { recording.finish(keep: false) }
-        .onChange(of: model.pastedToBox) { _, pasted in takePasted(pasted) }
+        .onChange(of: window.pastedToBox) { _, pasted in takePasted(pasted) }
         // Shown again for it, as picking stopped.
-        .onAppear { takePasted(model.pastedToBox) }
+        .onAppear { takePasted(window.pastedToBox) }
         .onChange(of: picking) { _, items in
             guard !items.isEmpty else { return }
             picking = []
@@ -356,7 +357,7 @@ struct JournalBox: View {
     /// Text pasted in the journal outside a text field, taken as if pasted here.
     private func takePasted(_ pasted: String?) {
         guard let pasted else { return }
-        model.pastedToBox = nil
+        window.pastedToBox = nil
         if let url = Doc.standaloneImageUrl(pasted) {
             let fallback = TodoLines.isBlank(text) ? text + pasted : text + "\n" + pasted
             addImageUrl(url, fallback: fallback)
@@ -507,7 +508,7 @@ struct JournalBox: View {
             sendProgress = (i + 1, drafts.count)
         }
         guard !ready.isEmpty else { return }
-        let target = model.replyingTo
+        let target = window.replyingTo
         let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
         let loc = location
         let ids = await model.savePureMedia(
@@ -523,7 +524,7 @@ struct JournalBox: View {
             pastedBox = nil
             Drafts.shared.set("journal", draftKey, nil)
             if location == loc { location = nil }
-            if model.replyingTo?.id == target?.id { model.replyingTo = nil }
+            if window.replyingTo?.id == target?.id { window.replyingTo = nil }
             stagedMedia = []
             // Not waited for: the box is free again meanwhile.
             Task { await Attachments.shared.tellKept(ready.map(\.node), vaultId: vault, model: model, sent: true) }
@@ -704,7 +705,7 @@ struct JournalBox: View {
            let kind = MediaEntry.detectPureMediaKind(["type": "doc", "content": .array(added)]),
            !words.contains("#"), !words.contains("@"), !Self.startsTodo(words),
            let cap = words.isEmpty ? "" : Drafts.doc(words).flatMap({ MediaEntry.extractShortCaption($0) }) {
-            let target = model.replyingTo
+            let target = window.replyingTo
             let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
             Task {
                 let ids = await model.savePureMedia(
@@ -718,7 +719,7 @@ struct JournalBox: View {
                 if !ids.isEmpty {
                     if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
                     if location == loc { location = nil }
-                    if model.replyingTo?.id == target?.id { model.replyingTo = nil }
+                    if window.replyingTo?.id == target?.id { window.replyingTo = nil }
                     let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                     attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 }
@@ -753,7 +754,7 @@ struct JournalBox: View {
                 ? Entry(kind: .todo, diary: false, title: loc.displayName, content: Doc.empty, tags: [], due: nil)
                 : Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)]
         }
-        let target = model.replyingTo
+        let target = window.replyingTo
         let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
         let opts = SaveOptions(journal: filter, today: model.today, location: loc, replyTo: reply)
         Task {
@@ -761,12 +762,12 @@ struct JournalBox: View {
             case .saved(let ids, _):
                 if text == typed { text = start; pastedBox = nil }
                 if location == loc { location = nil }
-                if model.replyingTo?.id == target?.id { model.replyingTo = nil }
+                if window.replyingTo?.id == target?.id { window.replyingTo = nil }
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                 attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 // Once the stream has it, so there's somewhere to scroll to.
                 await model.caughtUp()
-                model.lastSaved = ids.last
+                window.lastSaved = ids.last
             case .unlock(let vaultId):
                 unlock = model.vault(vaultId)
             case .nothing:
@@ -782,6 +783,7 @@ struct JournalBox: View {
 /// stack, copy, archive or trash them, and × to stop.
 struct BatchBar: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Binding var picked: Set<String>
     let all: [String]
     enum Panel { case tags, due }
@@ -992,13 +994,14 @@ struct BatchBar: View {
         let ids = ordered.map(\.id)
         let vault = ordered.first?.vaultId
         let group = model.repo.action()
+        let window = window
         model.perform { repo in
             let target: Card
             if let into { target = into } else { target = try await repo.createNote(stack: [], vaultId: vault, group: group) }
             for (stackId, list) in stackPlan(ids, into: target, stacks: stacks + [target]) {
                 try await repo.update(stackId, group: group) { $0.stack = list }
             }
-            await MainActor.run { model.openStacks.insert(target.id) }
+            await MainActor.run { window.openStacks.insert(target.id) }
         }
         picked = []
         model.say("Stacked \(ids.count)", undoable: true)

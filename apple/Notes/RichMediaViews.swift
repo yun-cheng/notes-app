@@ -360,6 +360,7 @@ private struct AlbumRowLayout: Layout {
 /// Centered system event line for space lifecycle events, pins, and Telegram service messages.
 struct ServiceLineView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
 
     private var iconName: String {
@@ -415,7 +416,7 @@ struct ServiceLineView: View {
 
         Group {
             if let targetId {
-                Button { model.jump(to: targetId) } label: { label }
+                Button { window.jump(to: targetId) } label: { label }
                     .buttonStyle(.plain)
                     .help("Jump to pinned message")
             } else {

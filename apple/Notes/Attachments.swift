@@ -762,6 +762,7 @@ struct PhotoThumb: View {
 /// links as cards.
 struct EntryAttachments: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @AppStorage("photoStyle") private var deviceStyle = "large"
     let card: Card
     @State private var viewing: String?
@@ -806,7 +807,7 @@ struct EntryAttachments: View {
             .padding(.top, 2)
             .onChange(of: viewing) { _, start in
                 guard let start else { return }
-                model.viewer = ViewerRequest(media: media, start: start, vaultId: card.vaultId)
+                window.viewer = ViewerRequest(media: media, start: start, vaultId: card.vaultId)
                 viewing = nil
             }
         }
@@ -925,6 +926,7 @@ struct LiveBadge: View {
 /// A photo's right-click menu: favorite, copy, download original, open entry, show in journal, trash.
 struct PhotoMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let id: String
     let card: Card
     /// Whether it says where it was taken: not under its entry's own menu, which does.
@@ -953,10 +955,10 @@ struct PhotoMenu: View {
             }
         }
         Button(facts?.original != nil ? "Download original" : "Download photo") {
-            Task { await saveMediaAttachment(id: id, facts: facts, fallbackName: "Photo-\(id.prefix(8)).jpg", model: model) }
+            Task { await saveMediaAttachment(id: id, facts: facts, fallbackName: "Photo-\(id.prefix(8)).jpg", model: model, window: window) }
         }
-        Button("Open entry") { model.openEntry = liveCard.id }
-        Button("Show in journal") { model.page = .journal(StreamFilter(vaultId: liveCard.vaultId)); model.lastSaved = liveCard.id }
+        Button("Open entry") { window.openEntry = liveCard.id }
+        Button("Show in journal") { window.page = .journal(StreamFilter(vaultId: liveCard.vaultId)); window.lastSaved = liveCard.id }
         if places, let place = model.place(ofPhoto: id, facts: facts) { LocationItems(place: place, cardId: liveCard.id, photoId: id) }
         if MediaEntry.isPureMedia(liveCard) && model.canManage(liveCard) {
             Divider()
@@ -967,7 +969,7 @@ struct PhotoMenu: View {
 
 /// Saves a photo's original (when present) or display copy to Downloads on Mac, or opens the share preview on iOS.
 @MainActor
-func saveMediaAttachment(id: String, facts: PhotoFacts?, fallbackName: String, model: AppModel) async {
+func saveMediaAttachment(id: String, facts: PhotoFacts?, fallbackName: String, model: AppModel, window: WindowState? = nil) async {
     let targetId = facts?.original?.id ?? Doc.displayPhotoId(id, facts: facts)
     let fileName = facts?.original?.name ?? fallbackName
     guard let url = await Attachments.shared.fileURL(targetId, name: fileName, model: model) else {
@@ -992,7 +994,7 @@ func saveMediaAttachment(id: String, facts: PhotoFacts?, fallbackName: String, m
         model.say("It couldn't be saved to Downloads.")
     }
     #else
-    model.preview = url
+    (window ?? model.activeWindow)?.preview = url
     #endif
 }
 
@@ -1001,6 +1003,7 @@ func saveMediaAttachment(id: String, facts: PhotoFacts?, fallbackName: String, m
 /// copy (to Downloads on a Mac; a phone offers where). A sound plays where it is instead.
 struct FileChip: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let file: Doc.FileInfo
     let vaultId: String
     @State private var opening = false
@@ -1100,7 +1103,7 @@ struct FileChip: View {
                 model.say("It couldn't be saved to Downloads.")
             }
             #else
-            model.preview = url
+            window.preview = url
             #endif
         }
     }
@@ -1116,7 +1119,7 @@ struct FileChip: View {
             #if os(macOS)
             NSWorkspace.shared.open(url)
             #else
-            model.preview = url
+            window.preview = url
             #endif
         }
     }
@@ -1141,6 +1144,7 @@ struct ViewerRequest: Identifiable {
 /// entries, info panel for caption/date/EXIF/original download, and a close. Arrows page, Esc closes.
 struct MediaViewer: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let request: ViewerRequest
     let close: () -> Void
     @State private var current: String = ""
@@ -1207,7 +1211,7 @@ struct MediaViewer: View {
                             }()
                             Button {
                                 close()
-                                model.openEntry = card.id
+                                window.openEntry = card.id
                             } label: {
                                 HStack(spacing: 6) {
                                     Text(label).fontWeight(.semibold).lineLimit(1)
@@ -1413,19 +1417,19 @@ struct MediaViewer: View {
             if infoOpen, let m = currentMedia, let card = currentCard {
                 PhotoInfoPanel(media: m, card: card, facts: currentFacts, dark: true, openEntry: {
                     close()
-                    model.openEntry = card.id
+                    window.openEntry = card.id
                 }, showInSpace: {
                     close()
-                    model.page = .journal(StreamFilter(vaultId: card.vaultId))
-                    model.lastSaved = card.id
+                    window.page = .journal(StreamFilter(vaultId: card.vaultId))
+                    window.lastSaved = card.id
                 }, searchLabel: { label in
                     close()
-                    model.pendingPhotosQuery = label
-                    model.page = .photos()
+                    window.pendingPhotosQuery = label
+                    window.page = .photos()
                 }, selectPerson: { personId in
                     close()
-                    model.pendingPhotosPersonId = personId
-                    model.page = .photos()
+                    window.pendingPhotosPersonId = personId
+                    window.page = .photos()
                 }, dismiss: {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         infoOpen = false
@@ -1444,22 +1448,22 @@ struct MediaViewer: View {
                     PhotoInfoPanel(media: m, card: card, facts: currentFacts, dark: false, openEntry: {
                         infoOpen = false
                         close()
-                        model.openEntry = card.id
+                        window.openEntry = card.id
                     }, showInSpace: {
                         infoOpen = false
                         close()
-                        model.page = .journal(StreamFilter(vaultId: card.vaultId))
-                        model.lastSaved = card.id
+                        window.page = .journal(StreamFilter(vaultId: card.vaultId))
+                        window.lastSaved = card.id
                     }, searchLabel: { label in
                         infoOpen = false
                         close()
-                        model.pendingPhotosQuery = label
-                        model.page = .photos()
+                        window.pendingPhotosQuery = label
+                        window.page = .photos()
                     }, selectPerson: { personId in
                         infoOpen = false
                         close()
-                        model.pendingPhotosPersonId = personId
-                        model.page = .photos()
+                        window.pendingPhotosPersonId = personId
+                        window.page = .photos()
                     }, dismiss: { infoOpen = false })
                     .navigationTitle("Details")
                     .navigationBarTitleDisplayMode(.inline)
@@ -1537,6 +1541,7 @@ struct MediaViewer: View {
 /// camera/EXIF metadata, original resolution & download, and entry/space links.
 struct PhotoInfoPanel: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let media: Doc.Media
     let card: Card
     let facts: PhotoFacts?
@@ -1879,7 +1884,7 @@ struct PhotoInfoPanel: View {
                             if case .video(let f) = media { return f.name }
                             return "Photo-\(media.id.prefix(8)).jpg"
                         }()
-                        await saveMediaAttachment(id: media.id, facts: liveFacts, fallbackName: fallback, model: model)
+                        await saveMediaAttachment(id: media.id, facts: liveFacts, fallbackName: fallback, model: model, window: window)
                     }
                 } label: {
                     Label(liveFacts?.original != nil ? "Download original" : (isVideo ? "Download video" : "Download photo"), systemImage: "arrow.down.to.line")

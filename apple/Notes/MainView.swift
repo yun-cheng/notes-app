@@ -1,11 +1,15 @@
 import NotesKit
 import QuickLook
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// The app's frame, as the web app's: a sidebar of spaces, pages and tags beside the page on a wide screen, and on a
 /// phone the list of spaces, with no tab bar, a space or a view opening over it.
 struct MainView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     #if DEBUG
     /// `-wide` at launch shows a phone the wide layout, to check the computer's pages in the simulator.
     static let forcedWide = ProcessInfo.processInfo.arguments.contains("-wide")
@@ -18,8 +22,9 @@ struct MainView: View {
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var window = window
         // Read here, in the body, so a change shows: a binding's own closures aren't watched.
-        let panelHere = Self.panelHere(model) ? model.panel : nil
+        let panelHere = Self.panelHere(window) ? window.panel : nil
         Group {
             #if os(iOS)
             if sizeClass == .compact && !Self.forcedWide { PhoneFrame().sessionBanner() } else { WideFrame().environment(\.horizontalSizeClass, .regular) }
@@ -31,19 +36,19 @@ struct MainView: View {
         // the end of a shorter list or short of the newest entries in a longer one.
         .id(model.accountId)
         #if os(macOS)
-        .overlay { if let id = model.openEntry { EntryOverlay(id: id) } }
-        .overlay { if let request = model.viewer { MediaViewer(request: request) { model.viewer = nil } } }
+        .overlay { if let id = window.openEntry { EntryOverlay(id: id) } }
+        .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil } } }
         #else
-        .fullScreenCover(item: $model.viewer) { request in MediaViewer(request: request) { model.viewer = nil }.presentationBackground(.clear) }
-        .sheet(id: $model.openEntry) { id in EntrySheet(id: id) }
+        .fullScreenCover(item: $window.viewer) { request in MediaViewer(request: request) { window.viewer = nil }.presentationBackground(.clear) }
+        .sheet(id: $window.openEntry) { id in EntrySheet(id: id) }
         #endif
-        .sheet(isPresented: $model.showPalette) { CommandPalette() }
+        .sheet(isPresented: $window.showPalette) { CommandPalette() }
         .sheet(isPresented: $model.addingAccount) { SignInView() }
         // While an entry is open on a phone its panels (tags, dates, sharing) open from it: iOS shows one sheet at a time
         // from a view, so from here they never showed.
-        .sheet(item: Binding(get: { panelHere }, set: { model.panel = $0 })) { panel in EntryPanelView(panel: panel) }
+        .sheet(item: Binding(get: { panelHere }, set: { window.panel = $0 })) { panel in EntryPanelView(panel: panel) }
         #if os(iOS)
-        .quickLookPreview($model.preview)
+        .quickLookPreview($window.preview)
         #endif
         .overlay(alignment: .bottom) { ToastView() }
         .modifier(FeedbackHost())
@@ -52,9 +57,9 @@ struct MainView: View {
 }
 
 extension MainView {
-    static func panelHere(_ model: AppModel) -> Bool {
+    static func panelHere(_ window: WindowState) -> Bool {
         #if os(iOS)
-        model.openEntry == nil
+        window.openEntry == nil
         #else
         true
         #endif
@@ -74,11 +79,12 @@ private struct SheetID: Identifiable {
 
 struct WideFrame: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
 
     private var columnVisibility: Binding<NavigationSplitViewVisibility> {
         Binding(
-            get: { DisplayPrefs.shared.sidebarHidden ? .detailOnly : .all },
-            set: { DisplayPrefs.shared.sidebarHidden = ($0 == .detailOnly) }
+            get: { window.sidebarHidden ? .detailOnly : .all },
+            set: { window.sidebarHidden = ($0 == .detailOnly) }
         )
     }
 
@@ -87,7 +93,16 @@ struct WideFrame: View {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
         } detail: {
-            NavigationStack { PageView(page: model.page) }.sessionBanner()
+            VStack(spacing: 0) {
+                #if os(macOS)
+                MacTabBar()
+                #endif
+                NavigationStack {
+                    PageView(page: window.page)
+                        .id(window.activeTabId)
+                }
+                .sessionBanner()
+            }
         }
     }
 }
@@ -161,7 +176,8 @@ struct PageStatus: View {
 /// back arrow to it.
 struct PhoneFrame: View {
     @Environment(AppModel.self) private var model
-    /// What shows over the list: the pages it was opened through (`AppModel.trail`), then the page the app shows, each
+    @Environment(WindowState.self) private var window
+    /// What shows over the list: the pages it was opened through (`WindowState.trail`), then the page the app shows, each
     /// by its depth.
     enum Over: Hashable { case page(Int) }
     @State private var query = ""
@@ -172,10 +188,10 @@ struct PhoneFrame: View {
 
     var body: some View {
         // Read here, in the body, so a change shows: a binding's own closures aren't watched.
-        let shownOver: [Over] = Self.onList(model.page) ? [] : (0...model.trail.count).map(Over.page)
+        let shownOver: [Over] = Self.onList(window.page) ? [] : (0...window.trail.count).map(Over.page)
         // Back (the arrow or the swipe from the edge) goes to the page under, as the web's: to where it was opened from.
         let over = Binding<[Over]>(get: { shownOver }, set: { path in
-            for _ in 0..<max(0, shownOver.count - path.count) { model.back() }
+            for _ in 0..<max(0, shownOver.count - path.count) { window.back() }
         })
         NavigationStack(path: over) {
             Group {
@@ -193,7 +209,7 @@ struct PhoneFrame: View {
             .toolbar {
                 if savedTab != "account" {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(action: model.newNote) { Label("New note", systemImage: "square.and.pencil") }
+                        Button { window.newNote(in: model) } label: { Label("New note", systemImage: "square.and.pencil") }
                     }
                 }
             }
@@ -207,13 +223,13 @@ struct PhoneFrame: View {
 /// A page over the list of spaces on a phone, with the back arrow to it; a space, which fills the screen as a chat does,
 /// has no Tags and spaces.
 private struct OverSpaces: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     /// How deep: the pages it was opened through first, the page shown on top.
     let depth: Int
 
     var body: some View {
-        let trail = model.trail
-        let shown: Page? = depth == trail.count ? model.page : depth < trail.count ? trail[depth] : nil
+        let trail = window.trail
+        let shown: Page? = depth == trail.count ? window.page : depth < trail.count ? trail[depth] : nil
         // Going back, the page is the one under while this one slides away: it draws nothing then, as the bare journal
         // would open the last space again on its way out.
         if let page = shown, !PhoneFrame.onList(page) {
@@ -233,14 +249,14 @@ extension View {
 
 /// The phone's Tags and vaults button, for a page that places it itself.
 struct PhoneHeaderButtons: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let header: PhoneHeader
     /// With the sync state and the eye first, for a page that has none of its own.
     var status = false
 
     var body: some View {
         if status { PageStatus(eye: header.eye) }
-        let narrowed = model.page.filter.map { $0.tagId != nil || $0.vaultId != nil } ?? false
+        let narrowed = window.page.filter.map { $0.tagId != nil || $0.vaultId != nil } ?? false
         if header.filters {
             Button(action: header.openFilters) { Label("Tags and spaces", systemImage: "line.3.horizontal.decrease") }
                 .tint(narrowed ? Theme.accent : nil)
@@ -344,6 +360,7 @@ struct SpaceSettingsPage: View {
 /// Quick notes, as the web's `SpaceOrSpaces`. (A phone shows its list of spaces instead.)
 struct HomeSpace: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let filter: StreamFilter
 
     var body: some View {
@@ -352,9 +369,9 @@ struct HomeSpace: View {
             .pageBackground()
             .task(id: home) {
                 if let home, let vault = model.vault(home) {
-                    model.page = Page.forSpace(vault, locked: model.lockedVaults.contains(home))
+                    window.page = Page.forSpace(vault, locked: model.lockedVaults.contains(home))
                 } else if let home {
-                    model.page = .journal(filter.with { $0.vaultId = home })
+                    window.page = .journal(filter.with { $0.vaultId = home })
                 }
             }
     }
@@ -364,6 +381,10 @@ struct HomeSpace: View {
 /// the account at the foot.
 struct Sidebar: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     var onPick: () -> Void = {}
     /// On a phone, as the web's Tags and spaces sheet: only the pages, groups, tags and spaces (New note, Search, the
     /// settings and the account are the list of spaces' Account tab).
@@ -373,7 +394,14 @@ struct Sidebar: View {
     var home = false
 
     private func go(_ page: Page) {
-        model.page = page
+        #if os(macOS)
+        if NSEvent.modifierFlags.contains(.command) {
+            _ = window.openTab(page, activate: true)
+            onPick()
+            return
+        }
+        #endif
+        window.page = page
         onPick()
     }
 
@@ -416,7 +444,23 @@ struct Sidebar: View {
     }
 
     private func row(_ d: Page.Destination, count: Int = 0, quiet: Bool = false) -> some View {
-        row(d.title, quiet ? "" : d.icon, quiet: quiet, selected: model.page == d.page, count: count) { go(d.page) }
+        row(d.title, quiet ? "" : d.icon, quiet: quiet, selected: window.page == d.page, count: count) { go(d.page) }
+            #if os(macOS)
+            .contextMenu {
+                Button {
+                    _ = window.openTab(d.page, activate: true)
+                    onPick()
+                } label: {
+                    Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
+                }
+                Button {
+                    openWindow(value: WindowRequest(page: d.page))
+                    onPick()
+                } label: {
+                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                }
+            }
+            #endif
     }
 
     var body: some View {
@@ -435,7 +479,7 @@ struct Sidebar: View {
                 #endif
             } else if pages {
                 #if os(iOS)
-                TabView(selection: Binding(get: { model.pickedFolder.id }, set: { id in withAnimation { model.pickedFolderId = id } })) {
+                TabView(selection: Binding(get: { window.pickedFolder(in: model).id }, set: { id in withAnimation { window.pickedFolderId = id } })) {
                     ForEach(model.folderTabs) { f in
                         List { spacesSection(f.id) }.tag(f.id)
                     }
@@ -469,7 +513,7 @@ struct Sidebar: View {
                             }
                         }
                     } else {
-                        spacesSection(model.pickedFolder.id)
+                        spacesSection(window.pickedFolder(in: model).id)
                     }
                 }
             }
@@ -504,9 +548,9 @@ struct Sidebar: View {
                         } label: {
                             Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: 15))
-                                .foregroundStyle(model.page == .settings ? Theme.accent : Theme.muted)
+                                .foregroundStyle(window.page == .settings ? Theme.accent : Theme.muted)
                                 .frame(width: 32, height: 32)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(model.page == .settings ? Theme.accentSoft : .clear))
+                                .background(RoundedRectangle(cornerRadius: 8).fill(window.page == .settings ? Theme.accentSoft : .clear))
                         }
                         .buttonStyle(.plain)
                         .help("Settings")
@@ -534,10 +578,10 @@ struct Sidebar: View {
                 if ta != tb { return ta > tb }
                 return false
             }
-            // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
+            // The folder picked also keeps the views across spaces to its spaces (`WindowState.scoped`).
             let filteredVaults = FolderTab.spaces(in: folderId, sortedVaults, model.chatFolders)
             ForEach(filteredVaults) { vault in
-                let selected = model.page.place == "space:\(vault.id)"
+                let selected = window.page.place == "space:\(vault.id)"
                 // Opens the space on its default layout (or List when locked).
                 chatVaultRow(vault, preview: previews[vault.id], selected: selected) {
                     go(Page.forSpace(vault, locked: model.lockedVaults.contains(vault.id)))
@@ -590,7 +634,7 @@ struct Sidebar: View {
 
     private func sidebarTabs(tab: String, totalUnread: Int) -> some View {
         HStack(spacing: 4) {
-            sidebarTabButton("vaults", "Spaces", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
+            sidebarTabButton("vaults", "Spaces", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && window.page.filter?.vaultId != nil)
             sidebarTabButton("views", "More", "ellipsis.circle", selected: tab == "views", badge: 0, dot: false)
             // The phone's list of spaces' third tab, the account and its settings, with the account's photo for its icon.
             if home { sidebarTabButton("account", "Account", "person.crop.circle", selected: tab == "account", badge: 0, dot: Feedback.shared.unread > 0) }
@@ -603,14 +647,14 @@ struct Sidebar: View {
     private var newNoteAndSearch: some View {
         VStack(spacing: 6) {
             Button {
-                model.newNote()
+                window.newNote(in: model)
                 onPick()
             } label: {
                 Text("New note").frame(maxWidth: .infinity).padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
             Button {
-                model.showPalette = true
+                window.showPalette = true
                 onPick()
             } label: {
                 HStack {
@@ -634,7 +678,7 @@ struct Sidebar: View {
     /// All, Shared, Personal and the account's own folders (with more than one space), and Edit, to the page that edits
     /// the spaces and the folders, as the web's.
     private var folderTabs: some View {
-        let picked = model.pickedFolder.id
+        let picked = window.pickedFolder(in: model).id
         return HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
@@ -695,7 +739,7 @@ struct Sidebar: View {
     }
 
     private func folderPill(_ id: String, _ label: String, active: Bool) -> some View {
-        Button { model.pickedFolderId = id } label: {
+        Button { window.pickedFolderId = id } label: {
             Text(label)
                 .font(.system(size: 11, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? Theme.onAccent : Theme.muted)
@@ -774,6 +818,22 @@ struct Sidebar: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            #if os(macOS)
+            let target = Page.forSpace(vault, locked: isLocked)
+            Button {
+                _ = window.openTab(target, activate: true)
+                onPick()
+            } label: {
+                Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
+            }
+            Button {
+                openWindow(value: WindowRequest(page: target))
+                onPick()
+            } label: {
+                Label("Open in New Window", systemImage: "macwindow.badge.plus")
+            }
+            Divider()
+            #endif
             Button(action: togglePin) {
                 Label(pinned ? "Unpin space" : "Pin space", systemImage: pinned ? "pin.slash" : "pin")
             }
@@ -795,6 +855,7 @@ struct Sidebar: View {
 /// The account at the foot of the sidebar: who's signed in, with Settings and signing out behind it.
 struct AccountBadge: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     var onPick: () -> Void = {}
 
     var body: some View {
@@ -809,7 +870,7 @@ struct AccountBadge: View {
                 Button("Add another account") { model.addingAccount = true }
                 Divider()
                 Button("Settings") {
-                    model.page = .settings
+                    window.page = .settings
                     onPick()
                 }
                 // Once the menu is gone from the picture.
@@ -873,6 +934,7 @@ struct Avatar: View {
 /// A short message at the foot of the window, with Undo when it can be taken back.
 struct ToastView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
 
     var body: some View {
         if let toast = model.toast {
@@ -881,7 +943,7 @@ struct ToastView: View {
                 if let id = toast.open {
                     Button("Open") {
                         model.toast = nil
-                        model.openEntry = id
+                        window.openEntry = id
                     }
                     .fontWeight(.semibold)
                     .buttonStyle(.plain)
@@ -890,8 +952,8 @@ struct ToastView: View {
                 if toast.settings {
                     Button("Settings") {
                         model.toast = nil
-                        model.openYourData = true
-                        model.page = .settings
+                        window.openYourData = true
+                        window.page = .settings
                     }
                     .fontWeight(.semibold)
                     .buttonStyle(.plain)

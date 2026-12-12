@@ -13,6 +13,7 @@ import UIKit
 /// this account may.
 struct EntryMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let card: Card
     var revealHidden: () -> Void = {}
 
@@ -54,12 +55,12 @@ struct EntryMenu: View {
     private var menu: some View {
         let edit = model.canEdit(card)
         Section {
-            Button { model.openEntry = card.id } label: { Label(edit ? "Edit" : "Open", systemImage: edit ? "pencil" : "arrow.up.forward.square") }
+            Button { window.openEntry = card.id } label: { Label(edit ? "Edit" : "Open", systemImage: edit ? "pencil" : "arrow.up.forward.square") }
             if !model.viewOnly && !card.archived {
                 Button {
-                    model.replyingTo = card
-                    model.openEntry = nil
-                    model.focusBox += 1
+                    window.replyingTo = card
+                    window.openEntry = nil
+                    window.focusBox += 1
                 } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
             }
             if model.canPin(card) && !card.archived && !card.template {
@@ -69,12 +70,12 @@ struct EntryMenu: View {
                 } label: { Label(pinning ? "Pin" : "Unpin", systemImage: pinning ? "pin" : "pin.slash") }
             }
             if card.template && !model.viewOnly {
-                Button { model.startFrom(card) } label: { Label("Use this template", systemImage: "doc.on.doc") }
+                Button { model.startFrom(card, window: window) } label: { Label("Use this template", systemImage: "doc.on.doc") }
             }
             if edit {
-                Button { model.panel = .tags(card.id) } label: { Label("Tags…", systemImage: "tag") }
-                if card.type == .todo { Button { model.panel = .due(card.id) } label: { Label("Due date…", systemImage: "calendar") } }
-                Button { model.panel = .place(card.id) } label: { Label(card.location == nil ? "Add location…" : "Location…", systemImage: "mappin.and.ellipse") }
+                Button { window.panel = .tags(card.id) } label: { Label("Tags…", systemImage: "tag") }
+                if card.type == .todo { Button { window.panel = .due(card.id) } label: { Label("Due date…", systemImage: "calendar") } }
+                Button { window.panel = .place(card.id) } label: { Label(card.location == nil ? "Add location…" : "Location…", systemImage: "mappin.and.ellipse") }
                 Button {
                     let id = card.id
                     let to: CardType = card.type == .todo ? .note : .todo
@@ -105,14 +106,14 @@ struct EntryMenu: View {
             if !card.template && card.isEntry && edit {
                 Button { model.saveAsTemplate(card) } label: { Label("Save as template", systemImage: "doc.on.doc") }
             }
-            if model.canManage(card) { Button { model.panel = .share(card.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") } }
+            if model.canManage(card) { Button { window.panel = .share(card.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") } }
             if model.canWrite(card) && !model.viewOnly {
                 Toggle(isOn: Binding(get: { card.viewOnly }, set: { on in model.update(card.id) { $0.viewOnly = on } })) { Label("View only", systemImage: "eye") }
             }
         }
         if let at = model.place(of: card) { LocationItems(place: at.place, cardId: card.id, photoId: at.photoId) }
         Section {
-            if model.canManage(card) { Button { model.panel = .vaults(card.id) } label: { Label("Spaces…", systemImage: "tray.2") } }
+            if model.canManage(card) { Button { window.panel = .vaults(card.id) } label: { Label("Spaces…", systemImage: "tray.2") } }
             let currentStack = model.index.stackOf[card.id]
             let targetStacks = (!card.isStack && !card.deleted && !model.viewOnly)
                 ? model.index.live.filter { $0.isStack && !$0.archived && $0.id != currentStack && model.canEdit($0) }
@@ -290,7 +291,7 @@ extension AppModel {
     }
 
     /// A new entry from a template: its words with the date filled in and its checklists unticked.
-    func startFrom(_ template: Card) {
+    func startFrom(_ template: Card, window: WindowState? = nil) {
         let fields = template.fromTemplate(today: today)
         let vault = template.vaultId
         perform { repo in
@@ -302,7 +303,7 @@ extension AppModel {
             let card = try await repo.createEntry(
                 todo: fields["type"] == "todo", title: fields["title"]?.stringValue ?? "", content: fields["content"] ?? Doc.empty, pages: pages, tags: tags,
                 vaultId: vault, extra: extra)
-            await MainActor.run { self.openEntry = card.id }
+            await MainActor.run { (window ?? self.activeWindow)?.openEntry = card.id }
         }
     }
 }

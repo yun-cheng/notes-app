@@ -218,15 +218,16 @@ func screenPicture() async -> Shot? {
 /// so it stays over open notes, sheets and photos, and drags along either edge, out of the way.
 struct FeedbackHost: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
 
     func body(content: Content) -> some View {
         let feedback = Feedback.shared
         let prefs = DisplayPrefs.shared
         content
             .background(FeedbackButton(model: model, shown: feedback.asked == nil && !prefs.feedbackOff, left: prefs.feedbackLeft, y: prefs.feedbackY, scheme: prefs.theme))
-            .onChange(of: model.page, initial: true) { _, page in Trail.shared.note("page", plainPage(page)) }
-            .onChange(of: model.openEntry) { _, id in if let id { Trail.shared.note("page", "Open entry \(Trail.short(id))") } }
-            .onChange(of: model.panel?.id) { _, _ in if let p = model.panel { Trail.shared.note("page", "Entry’s \(String(describing: p).prefix { $0.isLetter }) panel") } }
+            .onChange(of: window.page, initial: true) { _, page in Trail.shared.note("page", plainPage(page)) }
+            .onChange(of: window.openEntry) { _, id in if let id { Trail.shared.note("page", "Open entry \(Trail.short(id))") } }
+            .onChange(of: window.panel?.id) { _, _ in if let p = window.panel { Trail.shared.note("page", "Entry’s \(String(describing: p).prefix { $0.isLetter }) panel") } }
             // Each sync that worked means there's a connection for what waits.
             .task(id: "\(model.accountId) \(model.sync?.lastSyncedAt?.timeIntervalSince1970 ?? 0)") { await feedback.look(model) }
             .alert("Notes closed by itself", isPresented: Binding(get: { feedback.crash != nil && feedback.asked == nil }, set: { _ in })) {
@@ -757,7 +758,8 @@ func reportDetails(_ model: AppModel, crash: Crashes.Crash?) async -> ReportDeta
     let font: String? = UIApplication.shared.preferredContentSizeCategory.rawValue
     #endif
     let free = (try? URL.homeDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
-    let here = model.page.filter?.vaultId.flatMap { id in model.vaults.first { $0.id == id } }
+    let activePage = model.activeWindow?.page ?? .journal(StreamFilter())
+    let here = activePage.filter?.vaultId.flatMap { id in model.vaults.first { $0.id == id } }
     let space = here.map { v in
         [
             v.role.map { "\($0)" } ?? "owner", (v.members ?? 1) > 1 ? "shared" : "not shared", v.encryption != nil ? "encrypted" : "not encrypted",
@@ -774,7 +776,7 @@ func reportDetails(_ model: AppModel, crash: Crashes.Crash?) async -> ReportDeta
             "theme": prefs.theme, "textSize": prefs.textSize, "weekStart": prefs.weekStart, "lockAfter": prefs.lockAfter, "addPlace": prefs.addPlace, "photoStacks": prefs.photoStacks, "photoSearch": prefs.photoSearch,
             "mapLook": prefs.mapLook.rawValue, "photoStyle": d.string(forKey: "photoStyle"), "linkStyle": d.string(forKey: "linkStyle"), "copyStyle": d.string(forKey: "copyStyle"), "pasteStyle": d.string(forKey: "pasteStyle"),
         ]),
-        "Page": rows(["page": plainPage(model.page), "entry open": model.openEntry != nil, "view only": model.viewOnly, "sidebar hidden": prefs.sidebarHidden, "space": space]),
+        "Page": rows(["page": plainPage(activePage), "entry open": model.activeWindow?.openEntry != nil, "view only": model.viewOnly, "sidebar hidden": model.activeWindow?.sidebarHidden ?? prefs.sidebarHidden, "space": space]),
         "Account": rows([
             "spaces": model.vaults.count, "shared spaces": model.vaults.count { ($0.members ?? 1) > 1 }, "encrypted spaces": model.vaults.count { $0.encryption != nil }, "locked now": model.lockedVaults.count,
             "entries and tags": model.cards.count,

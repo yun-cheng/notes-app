@@ -472,6 +472,7 @@ struct VolumeButton: View {
 /// and what's being said, the time, the speed and the volume, a close, and a line along its foot to seek in.
 struct VoiceBar: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
 
     var body: some View {
         let playback = VoicePlayback.shared
@@ -487,7 +488,7 @@ struct VoiceBar: View {
                         .accessibilityLabel(playback.playing ? "Pause" : "Play")
                     Button { playback.skip(after: true) } label: { Image(systemName: "forward.fill") }
                         .disabled(playback.beside(after: true) == nil).help("Next voice message").accessibilityLabel("Next voice message")
-                    Button { if let id = item.cardId { model.lastSaved = id } } label: {
+                    Button { if let id = item.cardId { window.lastSaved = id } } label: {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(name).fontWeight(.semibold).lineLimit(1)
                             if let saying { Text(saying).font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }

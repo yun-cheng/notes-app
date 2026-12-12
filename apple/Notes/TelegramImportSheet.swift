@@ -34,6 +34,7 @@ struct TelegramChatTabBar: View {
 /// Guided Telegram Desktop JSON export importer (single chat or full account export, folder or ZIP).
 struct TelegramImportSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
 
     private enum Stage { case pick, review, importing, done }
@@ -364,7 +365,7 @@ struct TelegramImportSheet: View {
             Section {
                 if let vid = firstVaultId {
                     Button("Open imported space") {
-                        model.page = .journal(StreamFilter(vaultId: vid))
+                        window.page = .journal(StreamFilter(vaultId: vid))
                         dismiss()
                     }
                     .buttonStyle(.borderedProminent)

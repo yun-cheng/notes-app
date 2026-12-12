@@ -124,6 +124,7 @@ enum TagEdits {
 /// A tag's row: its name, leading to its entries, with a rename in place, its vaults, pinning and the Trash.
 struct TagRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let tag: Card
     var group: TagGroup? = nil
     var rank: Int? = nil
@@ -143,7 +144,7 @@ struct TagRow: View {
                     }
             } else {
                 TagColorDot(tag: tag)
-                Button { model.page = .journal(StreamFilter(tagId: tag.id)) } label: {
+                Button { window.page = .journal(StreamFilter(tagId: tag.id)) } label: {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(tag.displayTitle).fontWeight(.semibold)
                         Text(count == 1 ? "1 entry" : "\(count) entries").font(.caption).foregroundStyle(Theme.muted)

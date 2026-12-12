@@ -6,11 +6,12 @@ import SwiftUI
 /// columns to change their tag and up or down to set their order, or added straight into a column.
 struct BoardView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let filter: StreamFilter
     let board: String
 
     var body: some View {
-        let items = Stream.items(model.index, model.scoped(filter).with { $0.board = nil }, today: model.today, sharedInto: model.sharedInto)
+        let items = Stream.items(model.index, window.scoped(filter, in: model).with { $0.board = nil }, today: model.today, sharedInto: model.sharedInto)
         let group = model.index.tagGroups.groups.first { $0.id == board }
         let columns = board == Board.state ? Board.stateColumns(items) : group.map { Board.columns(items, group: $0) } ?? []
         if columns.isEmpty {

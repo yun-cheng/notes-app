@@ -130,7 +130,7 @@ struct FeedbackForm: View {
                     said = done
                     try? await Task.sleep(for: .seconds(1.4))
                 } else {
-                    model.toast = Toast(message: done, undo: false, action: went ? .init(name: "See it") { [model] in Feedback.shared.openPage = true; model.page = .settings } : nil)
+                    model.toast = Toast(message: done, undo: false, action: went ? .init(name: "See it") { [model] in Feedback.shared.openPage = true; model.activeWindow?.page = .settings } : nil)
                 }
                 Feedback.shared.close()
             } catch {

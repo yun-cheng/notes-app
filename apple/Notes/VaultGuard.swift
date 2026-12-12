@@ -91,10 +91,18 @@ enum VaultActivity {
             return event
         }
         let lock: @Sendable (Notification) -> Void = { [weak model] _ in Task { @MainActor in model?.lockAll() } }
+        let lockIfAllMinimized: @Sendable (Notification) -> Void = { [weak model] _ in
+            Task { @MainActor in
+                let anyVisibleMain = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
+                if !anyVisibleMain {
+                    model?.lockAll()
+                }
+            }
+        }
         let center = NotificationCenter.default
         let workspace = NSWorkspace.shared.notificationCenter
         hidden = [
-            center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: nil, queue: .main, using: lock),
+            center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: nil, queue: .main, using: lockIfAllMinimized),
             center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main, using: lock),
             workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: lock),
             workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main, using: lock),

@@ -1,43 +1,94 @@
 name: Apple CI
 
+# Runs on the owner's own Mac, a self-hosted runner labelled notes-mac (scripts/mac-runner.sh), where the build caches
+# stay warm between runs: pushes, and pull requests from branches of this repository, which only people with write
+# access can push. A pull request from someone else's copy of the repository runs on GitHub's machines and never
+# reaches that Mac; so does a run on such a copy (it has no such runner), and one started by hand with "github" picked
+# (for when the Mac is off; its runs otherwise wait in the queue until it's back). Nothing is signed, so the runner
+# needs no Apple account or certificate.
+#
+# This choice isn't what keeps strangers' code off the Mac, as a pull request can change this file. The repository's
+# settings are: pull requests from collaborators only, and workflows for anyone else held for the owner's approval.
+
 on:
   pull_request:
     paths:
       - 'apple/**'
       - '.github/workflows/apple-ci.yml'
       - '.github/workflows/mac-release.yml'
+      - 'scripts/ci/**'
   push:
     branches: [main, online-agent-apple]
     paths:
       - 'apple/**'
       - '.github/workflows/apple-ci.yml'
+      - 'scripts/ci/**'
   workflow_dispatch:
+    inputs:
+      where:
+        description: Run on the owner's Mac or on GitHub's machines
+        type: choice
+        options: [mac, github]
+        default: mac
 
 concurrency:
   group: apple-ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  where:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          WHERE: ${{ inputs.where }}
+        run: |
+          if [ "$REPO" != yun-cheng/notes-app ] || [ "$HEAD_REPO" != "$REPO" ] || [ "$WHERE" = github ]; then
+            echo 'runner="macos-26"' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runner=["self-hosted","macOS","ARM64","notes-mac"]' >> "$GITHUB_OUTPUT"
+          fi
+
   test-noteskit:
-    runs-on: macos-26
+    needs: where
+    runs-on: ${{ fromJSON(needs.where.outputs.runner) }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
         with:
-          path: apple/NotesKit/.build
+          persist-credentials: false
+      - name: Cache folder
+        run: scripts/ci/cache-dir.sh
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: /tmp/noteskit-build
           key: noteskit-build-${{ hashFiles('apple/NotesKit/Package.swift', 'apple/NotesKit/Sources/**') }}
           restore-keys: noteskit-build-
       - name: Test NotesKit
         working-directory: apple/NotesKit
-        run: swift test
+        run: swift test --scratch-path "$CACHE/noteskit-build"
 
   build-macos:
-    runs-on: macos-26
+    needs: where
+    runs-on: ${{ fromJSON(needs.where.outputs.runner) }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Cache folder
+        run: scripts/ci/cache-dir.sh
       - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
         with:
           path: |
             /tmp/xcodegen
@@ -46,15 +97,7 @@ jobs:
           key: apple-macos-${{ hashFiles('apple/project.yml', 'apple/NotesKit/Package.swift') }}
           restore-keys: apple-macos-
       - name: Install XcodeGen
-        run: |
-          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
-            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
-            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
-            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
-            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
-            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
-          fi
-          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+        run: scripts/ci/install-xcodegen.sh
       - name: Generate Xcode project
         working-directory: apple
         run: xcodegen -q
@@ -63,18 +106,24 @@ jobs:
         run: |
           xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
             -destination 'generic/platform=macOS' \
-            -derivedDataPath /tmp/dd-macos \
-            -clonedSourcePackagesDirPath /tmp/spm-cache \
+            -derivedDataPath "$CACHE/dd-macos" \
+            -clonedSourcePackagesDirPath "$CACHE/spm-cache" \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO \
             build
 
   build-ios-sim:
-    runs-on: macos-26
+    needs: where
+    runs-on: ${{ fromJSON(needs.where.outputs.runner) }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Cache folder
+        run: scripts/ci/cache-dir.sh
       - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
         with:
           path: |
             /tmp/xcodegen
@@ -83,15 +132,7 @@ jobs:
           key: apple-ios-${{ hashFiles('apple/project.yml', 'apple/NotesKit/Package.swift') }}
           restore-keys: apple-ios-
       - name: Install XcodeGen
-        run: |
-          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
-            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
-            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
-            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
-            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
-            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
-          fi
-          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+        run: scripts/ci/install-xcodegen.sh
       - name: Generate Xcode project
         working-directory: apple
         run: xcodegen -q
@@ -106,15 +147,19 @@ jobs:
               for dev in d[runtime]:
                   if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
                       print(dev["udid"]); sys.exit(0)
-          sys.exit("No available iPhone simulator found")
-          ')
+          sys.exit(1)
+          ') || SIM_ID=$(xcrun simctl create "CI iPhone" "iPhone 17 Pro")
           echo "Using iOS Simulator UDID: $SIM_ID"
           xcrun simctl boot "$SIM_ID" || true
           xcodebuild test -project Notes.xcodeproj -scheme Notes -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
-            -derivedDataPath /tmp/dd-ios \
-            -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
+            -derivedDataPath "$CACHE/dd-ios" \
+            -clonedSourcePackagesDirPath "$CACHE/spm-cache-ios" \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" \
             -only-testing:NotesTests \
             -only-testing:NotesUITests
+      - name: Shut the simulator down
+        # On the owner's Mac a booted simulator would otherwise keep its memory until the next run.
+        if: always() && runner.environment == 'self-hosted'
+        run: xcrun simctl shutdown all || true

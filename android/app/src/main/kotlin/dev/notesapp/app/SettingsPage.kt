@@ -380,7 +380,6 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Account and sync", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-            ProfileAvatarSection()
             FormSection("Account") {
                 model.account?.let { account ->
                     val synced = model.sync?.let { val s = model.syncStatus; " " + s.summary + (s.lastSyncedAt?.let { ", last synced at " + formatMillis(it, date = null) } ?: "") + "." } ?: ""
@@ -394,6 +393,7 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                 model.sync?.let { sync -> FormButton("Sync now", enabled = model.syncStatus.state != SyncEngine.State.syncing && model.syncStatus.state != SyncEngine.State.signedOut) { model.scope.launch { sync.sync() } } }
                 FormButton("Sign out", color = Theme.alert) { model.signOut() }
             }
+            ProfileAvatarSection()
             FormSection("Google Drive storage") {
                 val status = drive
                 val storage = status?.storage

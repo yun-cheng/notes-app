@@ -16,7 +16,7 @@ struct MacTabBar: View {
 
     var body: some View {
         let tabs = window.tabs
-        let scrollMax = max(120, maxWidth - 32)
+        let scrollMax = max(84, maxWidth - 32)
         let scrollWidth = contentWidth > 0 ? min(contentWidth, scrollMax) : min(CGFloat(tabs.count) * 136, scrollMax)
 
         HStack(spacing: 4) {
@@ -66,8 +66,12 @@ struct MacTabBar: View {
             .onHover { hoveredAdd = $0 }
             .help("New Tab (⌘T)")
             .accessibilityLabel("New Tab")
+
+            Spacer(minLength: 0)
         }
-        .frame(height: 28)
+        // Keep the toolbar item's outer width stable as tabs are added or closed so right-aligned
+        // toolbar icons never shift or reflow.
+        .frame(width: maxWidth, height: 28, alignment: .leading)
     }
 
     @ViewBuilder

@@ -23,6 +23,14 @@ on:
         options:
           - 'true'
           - 'false'
+      apple_runner:
+        description: 'Where to run Apple screenshots (owner Mac or GitHub-hosted macOS)'
+        required: false
+        default: 'mac'
+        type: choice
+        options:
+          - 'mac'
+          - 'github'
       publish_branch:
         description: 'Publish gallery to the orphan screenshots branch'
         required: false
@@ -86,15 +94,25 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Cache Robolectric Android SDK JARs
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ hashFiles('android/gradle/libs.versions.toml', 'android/app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-m2-
       - name: Seed demo DB and capture Robolectric Native Graphics screenshots
         working-directory: android
         run: |
-          bash ../scripts/screenshots/with-demo-server.sh \
-            ./gradlew :app:testDebugUnitTest \
-            -DcaptureScreenshotsDir="$GITHUB_WORKSPACE/screenshots-android-jvm" \
-            -DdemoServerUrl=http://127.0.0.1:5191 \
-            --tests dev.notesapp.app.PhoneScreenshotCaptureTest \
-            --tests dev.notesapp.app.TabletScreenshotCaptureTest
+          run_shots() {
+            bash ../scripts/screenshots/with-demo-server.sh \
+              ./gradlew :app:testDebugUnitTest \
+              -DcaptureScreenshotsDir="$GITHUB_WORKSPACE/screenshots-android-jvm" \
+              -DdemoServerUrl=http://127.0.0.1:5191 \
+              --tests dev.notesapp.app.PhoneScreenshotCaptureTest \
+              --tests dev.notesapp.app.TabletScreenshotCaptureTest
+          }
+          run_shots || (sleep 5 && run_shots)
       - uses: actions/upload-artifact@v6
         with:
           name: screenshots-android-jvm
@@ -157,10 +175,30 @@ jobs:
           path: screenshots-android-emu-${{ matrix.name }}/
           retention-days: 7
 
+  apple-where:
+    name: Select Apple runner
+    if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        env:
+          REPO: ${{ github.repository }}
+          WHERE: ${{ inputs.apple_runner || 'mac' }}
+        run: |
+          if [ "$REPO" != yun-cheng/notes-app ] || [ "$WHERE" = github ]; then
+            echo 'runner="macos-26"' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runner=["self-hosted","macOS","ARM64","notes-mac"]' >> "$GITHUB_OUTPUT"
+          fi
+
   apple-ios:
     name: Apple iOS/iPadOS screenshots (${{ matrix.name }})
+    needs: apple-where
     if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(needs.apple-where.outputs.runner) }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -174,13 +212,18 @@ jobs:
             variant: ipados-ipad
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache folder
+        run: scripts/ci/cache-dir.sh
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
       - run: npm ci
-      - run: npm run db:migrate:local
+      - run: rm -rf .wrangler/state && npm run db:migrate:local
       - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
         with:
           path: |
             /tmp/xcodegen
@@ -191,15 +234,7 @@ jobs:
             apple-ios-shots-
             apple-ios-
       - name: Install XcodeGen
-        run: |
-          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
-            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
-            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
-            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
-            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
-            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
-          fi
-          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+        run: scripts/ci/install-xcodegen.sh
       - name: Generate Xcode project
         working-directory: apple
         run: xcodegen -q
@@ -222,17 +257,28 @@ jobs:
                   if d.get("isAvailable") and family in d.get("name", ""):
                       candidates.append((runtime, d["name"], d["udid"]))
           if not candidates:
-              sys.exit("No available simulator found for " + family)
+              sys.exit(1)
           # Prefer Pro models (e.g. iPhone 16 Pro / iPad Pro 13-inch) on the newest runtime.
           preferred = [c for c in candidates if "Pro" in c[1]] or candidates
           print(preferred[0][2])
+          ') || {
+            DEV_TYPE=$(xcrun simctl list devicetypes -j | python3 -c '
+          import json, os, sys
+          family = os.environ["SIM_FAMILY"]
+          dts = [d for d in json.load(sys.stdin)["devicetypes"] if family in d.get("name", "")]
+          preferred = [d for d in dts if "Pro" in d["name"]] or dts
+          if not preferred:
+              sys.exit("No simulator device type found for " + family)
+          print(preferred[-1]["identifier"])
           ')
+            SIM_ID=$(xcrun simctl create "CI $SIM_FAMILY" "$DEV_TYPE")
+          }
           echo "Using $SIM_FAMILY simulator UDID: $SIM_ID"
           # Build before booting the Simulator or starting Wrangler so compilation doesn't contend with demo seeding.
           xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
-            -derivedDataPath /tmp/dd-ios \
-            -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
+            -derivedDataPath "$CACHE/dd-ios" \
+            -clonedSourcePackagesDirPath "$CACHE/spm-cache-ios" \
             -only-testing:NotesTests/ScreenshotCaptureTests \
             CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
             build-for-testing
@@ -240,6 +286,7 @@ jobs:
           xcrun simctl bootstatus "$SIM_ID" -b
           xcrun simctl status_bar "$SIM_ID" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
           sleep 3
+          rm -rf "$SHOT_OUT"
           mkdir -p "$SHOT_OUT"
           bash ../scripts/screenshots/with-demo-server.sh \
             env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
@@ -247,12 +294,15 @@ jobs:
                 TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:5191" \
             xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
               -destination "platform=iOS Simulator,id=$SIM_ID" \
-              -derivedDataPath /tmp/dd-ios \
-              -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
+              -derivedDataPath "$CACHE/dd-ios" \
+              -clonedSourcePackagesDirPath "$CACHE/spm-cache-ios" \
               -only-testing:NotesTests/ScreenshotCaptureTests \
               CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
               test-without-building || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; exit 1; }
           find "$SHOT_OUT" -maxdepth 3 -type f | sort
+      - name: Shut down simulators on self-hosted Mac
+        if: always() && runner.environment == 'self-hosted'
+        run: xcrun simctl shutdown all || true
       - uses: actions/upload-artifact@v6
         with:
           name: screenshots-apple-${{ matrix.name }}
@@ -261,18 +311,24 @@ jobs:
 
   apple-macos:
     name: Apple macOS screenshots (Desktop)
+    needs: apple-where
     if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(needs.apple-where.outputs.runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache folder
+        run: scripts/ci/cache-dir.sh
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
       - run: npm ci
-      - run: npm run db:migrate:local
+      - run: rm -rf .wrangler/state && npm run db:migrate:local
       - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
         with:
           path: |
             /tmp/xcodegen
@@ -283,15 +339,7 @@ jobs:
             apple-macos-shots-
             apple-macos-
       - name: Install XcodeGen
-        run: |
-          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
-            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
-            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
-            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
-            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
-            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
-          fi
-          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+        run: scripts/ci/install-xcodegen.sh
       - name: Generate Xcode project
         working-directory: apple
         run: xcodegen -q
@@ -300,11 +348,12 @@ jobs:
         env:
           SHOT_OUT: ${{ github.workspace }}/screenshots-apple-macos
         run: |
+          rm -rf "$SHOT_OUT"
           mkdir -p "$SHOT_OUT"
           xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
             -destination 'platform=macOS' \
-            -derivedDataPath /tmp/dd-macos \
-            -clonedSourcePackagesDirPath /tmp/spm-cache \
+            -derivedDataPath "$CACHE/dd-macos" \
+            -clonedSourcePackagesDirPath "$CACHE/spm-cache" \
             -only-testing:NotesTests/ScreenshotCaptureTests \
             -skip-testing:NotesUITests \
             'CODE_SIGN_IDENTITY[sdk=macosx*]=-' \
@@ -319,8 +368,8 @@ jobs:
                 TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:5191" \
             xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
               -destination 'platform=macOS' \
-              -derivedDataPath /tmp/dd-macos \
-              -clonedSourcePackagesDirPath /tmp/spm-cache \
+              -derivedDataPath "$CACHE/dd-macos" \
+              -clonedSourcePackagesDirPath "$CACHE/spm-cache" \
               -only-testing:NotesTests/ScreenshotCaptureTests \
               -skip-testing:NotesUITests \
               'CODE_SIGN_IDENTITY[sdk=macosx*]=-' \

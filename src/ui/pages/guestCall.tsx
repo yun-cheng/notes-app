@@ -1,0 +1,655 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router';
+import {
+  CallEventStream,
+  fetchPublicCall,
+  joinPublicCall,
+  leavePublicCall,
+  postPublicCallSignal,
+  updatePublicCallState,
+} from '../../calls/api';
+import type { IceServerEntry, PublicCallParticipant, PublicCallSession } from '../../calls/protocol';
+import type { CallEngine, CallMediaSnapshot } from '../../calls/webrtc';
+import { formatCallTimer } from '../../domain/calls';
+import { Icon } from '../Icon';
+
+const HEARTBEAT_MS = 12_000;
+const NAME_STORAGE_KEY = 'notes-app:guest-call-name';
+
+const EMPTY_MEDIA: CallMediaSnapshot = {
+  localStream: null,
+  remoteStreams: new Map(),
+  connectionStates: new Map(),
+  speakingPeers: new Set(),
+  muted: false,
+  video: false,
+  screen: false,
+  hasMic: false,
+  hasCamera: false,
+  safetyEmojis: null,
+  devices: { audioInputs: [], videoInputs: [], audioOutputs: [] },
+  selectedAudioIn: '',
+  selectedVideoIn: '',
+  selectedAudioOut: '',
+  notice: null,
+};
+
+function makePeerId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `g-${crypto.randomUUID().slice(0, 12)}`;
+  }
+  return `g-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function StreamVideo({
+  stream,
+  muted,
+  mirror,
+  className,
+}: {
+  stream: MediaStream | null;
+  muted?: boolean;
+  mirror?: boolean;
+  className?: string;
+}) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.srcObject !== stream) el.srcObject = stream;
+    if (stream) void el.play().catch(() => undefined);
+  }, [stream]);
+  return (
+    <video
+      ref={ref}
+      className={`${className ?? 'call-tile__video'}${mirror ? ' is-mirrored' : ''}`}
+      autoPlay
+      playsInline
+      muted={muted}
+    />
+  );
+}
+
+function RemoteAudio({ stream, sinkId }: { stream: MediaStream; sinkId: string }) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.srcObject !== stream) el.srcObject = stream;
+    void el.play().catch(() => undefined);
+  }, [stream]);
+  useEffect(() => {
+    const el = ref.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (el && sinkId && typeof el.setSinkId === 'function') {
+      void el.setSinkId(sinkId).catch(() => undefined);
+    }
+  }, [sinkId]);
+  return <audio ref={ref} autoPlay playsInline />;
+}
+
+function AvatarCircle({ name, picture, size = 72 }: { name: string; picture?: string; size?: number }) {
+  const [broken, setBroken] = useState(false);
+  const initial = (name.trim()[0] || '?').toUpperCase();
+  if (picture && !broken) {
+    return (
+      <img
+        className="call-avatar"
+        src={picture}
+        alt=""
+        width={size}
+        height={size}
+        style={{ width: size, height: size }}
+        referrerPolicy="no-referrer"
+        onError={() => setBroken(true)}
+      />
+    );
+  }
+  return (
+    <span className="call-avatar call-avatar--initial" style={{ width: size, height: size, fontSize: Math.round(size * 0.4) }} aria-hidden="true">
+      {initial}
+    </span>
+  );
+}
+
+function hasLiveVideo(stream: MediaStream | null | undefined): boolean {
+  if (!stream) return false;
+  return stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled);
+}
+
+function PeerTile({
+  participant,
+  stream,
+  speaking,
+  connectionState,
+  isLocal,
+  mirror,
+}: {
+  participant: Pick<PublicCallParticipant, 'name' | 'picture' | 'muted' | 'video' | 'screen' | 'isGuest'>;
+  stream: MediaStream | null;
+  speaking: boolean;
+  connectionState?: RTCPeerConnectionState;
+  isLocal?: boolean;
+  mirror?: boolean;
+}) {
+  const showVideo = (participant.video || participant.screen) && hasLiveVideo(stream);
+  const statusLabel =
+    connectionState === 'connecting' || connectionState === 'new'
+      ? 'Connecting…'
+      : connectionState === 'disconnected'
+        ? 'Reconnecting…'
+        : null;
+
+  return (
+    <div className={`call-tile${speaking ? ' is-speaking' : ''}${showVideo ? ' has-video' : ''}`}>
+      {showVideo ? (
+        <StreamVideo stream={stream} muted mirror={mirror && !participant.screen} />
+      ) : (
+        <div className="call-tile__avatar-wrap">
+          <AvatarCircle name={participant.name} picture={participant.picture} size={84} />
+          {statusLabel && <span className="call-tile__status">{statusLabel}</span>}
+        </div>
+      )}
+      <div className="call-tile__label">
+        <span>{isLocal ? 'You' : participant.name}</span>
+        {participant.screen && <span className="call-tile__badge">Screen</span>}
+        {participant.muted && (
+          <span className="call-tile__muted" aria-label="Muted" title="Muted">
+            <Icon name="micOff" size={13} />
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function useElapsedSeconds(since: number | undefined): number {
+  const [secs, setSecs] = useState(() => (since ? Math.max(0, Math.floor((Date.now() - since) / 1000)) : 0));
+  useEffect(() => {
+    if (!since) {
+      setSecs(0);
+      return;
+    }
+    const tick = () => setSecs(Math.max(0, Math.floor((Date.now() - since) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [since]);
+  return secs;
+}
+
+/** Public guest call page (`/call/:token`): lets anyone with the invite link join without signing in. */
+export function GuestCallPage() {
+  const { token = '' } = useParams();
+  const [phase, setPhase] = useState<'loading' | 'lobby' | 'incall' | 'ended' | 'error'>('loading');
+  const [call, setCall] = useState<PublicCallSession | null>(null);
+  const [iceServers, setIceServers] = useState<IceServerEntry[]>([{ urls: 'stun:stun.cloudflare.com:3478' }]);
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [name, setName] = useState(() => {
+    try {
+      return localStorage.getItem(NAME_STORAGE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [wantVideo, setWantVideo] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [media, setMedia] = useState<CallMediaSnapshot>(EMPTY_MEDIA);
+  const [showSafety, setShowSafety] = useState(false);
+  const [showDevices, setShowDevices] = useState(false);
+
+  const peerIdRef = useRef<string>(makePeerId());
+  const engineRef = useRef<CallEngine | null>(null);
+  const streamRef = useRef<CallEventStream<PublicCallSession> | null>(null);
+  const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const inCallRef = useRef(false);
+  inCallRef.current = phase === 'incall';
+
+  const teardown = useCallback(() => {
+    if (heartbeatRef.current) {
+      clearInterval(heartbeatRef.current);
+      heartbeatRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.stop();
+      streamRef.current = null;
+    }
+    if (engineRef.current) {
+      engineRef.current.destroy();
+      engineRef.current = null;
+    }
+    setMedia(EMPTY_MEDIA);
+  }, []);
+
+  // Load lobby metadata.
+  useEffect(() => {
+    let active = true;
+    setPhase('loading');
+    fetchPublicCall(token)
+      .then((res) => {
+        if (!active) return;
+        setCall(res.call);
+        setIceServers(res.iceServers);
+        setWantVideo(res.call.kind === 'video');
+        setPhase(res.call.state === 'ended' ? 'ended' : 'lobby');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setErrorMsg(err instanceof Error ? err.message : 'This call link is invalid or has expired.');
+        setPhase('error');
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  // Leave cleanly on tab close / unmount.
+  useEffect(() => {
+    const onUnload = () => {
+      if (inCallRef.current && token) {
+        void leavePublicCall(token, peerIdRef.current, true);
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      if (inCallRef.current && token) void leavePublicCall(token, peerIdRef.current, true);
+      teardown();
+    };
+  }, [teardown, token]);
+
+  const onJoin = async (joinWithVideo: boolean) => {
+    const cleanName = name.trim();
+    if (!cleanName || joining || !token) return;
+    setJoining(true);
+    setErrorMsg('');
+    try {
+      localStorage.setItem(NAME_STORAGE_KEY, cleanName);
+    } catch {
+      // Ignore storage failures.
+    }
+    const myPeer = makePeerId();
+    peerIdRef.current = myPeer;
+    try {
+      const session = await joinPublicCall(token, cleanName, myPeer, { video: joinWithVideo });
+      setCall(session);
+      setPhase('incall');
+
+      const { CallEngine } = await import('../../calls/webrtc');
+      const webrtc = new CallEngine(
+        myPeer,
+        iceServers,
+        async (toPeer, kind, payload) => {
+          await postPublicCallSignal(token, { fromPeer: myPeer, toPeer, kind, payload });
+        },
+        (snap) => setMedia(snap),
+      );
+      engineRef.current = webrtc;
+
+      const actual = await webrtc.initMedia(joinWithVideo);
+      void updatePublicCallState(token, myPeer, { muted: actual.muted, video: actual.video, screen: false }).catch(() => undefined);
+      webrtc.syncParticipants(session.participants);
+
+      const stream = CallEventStream.forGuest(
+        token,
+        myPeer,
+        (next) => {
+          setCall(next);
+          if (next.state === 'ended') {
+            teardown();
+            setPhase('ended');
+            return;
+          }
+          webrtc.syncParticipants(next.participants);
+        },
+        (sig) => {
+          void webrtc.handleSignal(sig);
+        },
+      );
+      streamRef.current = stream;
+      stream.start();
+
+      heartbeatRef.current = setInterval(() => {
+        void updatePublicCallState(token, myPeer, {}).catch(() => undefined);
+      }, HEARTBEAT_MS);
+    } catch (err) {
+      teardown();
+      setErrorMsg(err instanceof Error ? err.message : 'Could not join the call.');
+      setPhase('lobby');
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const onLeave = async () => {
+    teardown();
+    setPhase('ended');
+    if (token) {
+      await leavePublicCall(token, peerIdRef.current).catch(() => undefined);
+    }
+  };
+
+  const toggleMute = async () => {
+    const webrtc = engineRef.current;
+    if (!webrtc || !token) return;
+    const muted = await webrtc.setMuted(!webrtc.snapshot().muted);
+    void updatePublicCallState(token, peerIdRef.current, { muted }).catch(() => undefined);
+  };
+
+  const toggleVideo = async () => {
+    const webrtc = engineRef.current;
+    if (!webrtc || !token) return;
+    const video = await webrtc.setVideo(!webrtc.snapshot().video);
+    void updatePublicCallState(token, peerIdRef.current, { video }).catch(() => undefined);
+  };
+
+  const toggleScreen = async () => {
+    const webrtc = engineRef.current;
+    if (!webrtc || !token) return;
+    const screen = await webrtc.toggleScreenShare();
+    void updatePublicCallState(token, peerIdRef.current, { screen }).catch(() => undefined);
+  };
+
+  const elapsed = useElapsedSeconds(call?.answeredAt);
+  const joinedPeers = useMemo(() => (call ? call.participants.filter((p) => p.state === 'joined') : []), [call]);
+  const remotePeers = useMemo(() => joinedPeers.filter((p) => p.peerId !== peerIdRef.current), [joinedPeers]);
+
+  if (phase === 'loading') {
+    return (
+      <div className="guest-call">
+        <div className="guest-call__card">
+          <div className="guest-call__sub">Connecting to call…</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'error' || !call) {
+    return (
+      <div className="guest-call">
+        <div className="guest-call__card">
+          <h1 className="guest-call__title">Call not found</h1>
+          <p className="guest-call__sub">{errorMsg || 'This call link is invalid or has expired.'}</p>
+          <Link className="btn btn--primary" to="/">
+            Open Notes
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'ended') {
+    return (
+      <div className="guest-call">
+        <div className="guest-call__card">
+          <AvatarCircle name={call.hostName} picture={call.hostPicture} size={72} />
+          <h1 className="guest-call__title">Call ended</h1>
+          <p className="guest-call__sub">Your {call.kind} call with {call.hostName} has ended.</p>
+          <div className="guest-call__actions">
+            {call.state !== 'ended' && (
+              <button type="button" className="btn btn--primary" onClick={() => setPhase('lobby')}>
+                Rejoin call
+              </button>
+            )}
+            <Link className="btn" to="/">
+              Open Notes
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'lobby') {
+    const joinedCount = call.participants.filter((p) => p.state === 'joined').length;
+    return (
+      <div className="guest-call">
+        <form
+          className="guest-call__card"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onJoin(wantVideo);
+          }}
+        >
+          <AvatarCircle name={call.hostName} picture={call.hostPicture} size={80} />
+          <h1 className="guest-call__title">
+            {call.hostName} invited you to a {call.kind} call
+          </h1>
+          <p className="guest-call__sub">
+            {joinedCount === 1 ? '1 person waiting in the call' : `${joinedCount} people in the call`} · End-to-end encrypted
+          </p>
+
+          <label className="guest-call__field">
+            <span>Your name</span>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Enter your name"
+              maxLength={40}
+              required
+              autoFocus
+            />
+          </label>
+
+          <div className="guest-call__toggles">
+            <button
+              type="button"
+              className={`call-ctrl${!wantVideo ? ' is-off' : ' is-active'}`}
+              aria-pressed={wantVideo}
+              onClick={() => setWantVideo((v) => !v)}
+            >
+              <Icon name={wantVideo ? 'video' : 'videoOff'} size={20} />
+              <span>{wantVideo ? 'Video on' : 'Voice only'}</span>
+            </button>
+          </div>
+
+          {errorMsg && (
+            <div className="guest-call__err" role="alert">
+              {errorMsg}
+            </div>
+          )}
+
+          <button type="submit" className="call-btn call-btn--accept guest-call__join" disabled={joining || !name.trim()}>
+            <Icon name={wantVideo ? 'video' : 'phone'} size={18} />
+            <span>{joining ? 'Joining…' : wantVideo ? 'Join video call' : 'Join voice call'}</span>
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  // Active guest call stage (mirrors CallOverlay).
+  const isGroup = remotePeers.length > 1;
+  const localParticipant = {
+    name: name.trim() || 'You',
+    isGuest: true,
+    muted: media.muted,
+    video: media.video,
+    screen: media.screen,
+  };
+  const showSelfPip = !isGroup && (media.video || media.screen) && hasLiveVideo(media.localStream);
+  const gridClass = joinedPeers.length <= 2 ? 'call-grid--2' : joinedPeers.length <= 4 ? 'call-grid--4' : 'call-grid--many';
+
+  return (
+    <div className="call-overlay" role="dialog" aria-modal="true" aria-label={`Call with ${call.hostName}`}>
+      <div className="sr-only" aria-hidden="true">
+        {remotePeers.map((p) => {
+          const s = media.remoteStreams.get(p.peerId);
+          return s ? <RemoteAudio key={p.peerId} stream={s} sinkId={media.selectedAudioOut} /> : null;
+        })}
+      </div>
+
+      <header className="call-overlay__top">
+        <div className="call-overlay__heading">
+          <strong className="call-overlay__space">Call with {call.hostName}</strong>
+          <span className="call-overlay__status">
+            <span className="call-dot is-live" aria-hidden="true" />
+            {call.answeredAt ? formatCallTimer(elapsed) : 'Connecting…'}
+            {joinedPeers.length > 1 && ` · ${joinedPeers.length} in call`}
+          </span>
+        </div>
+        <div className="call-overlay__top-actions">
+          {media.safetyEmojis && (
+            <div className="call-popover-anchor">
+              <button
+                type="button"
+                className="call-safety-pill"
+                aria-expanded={showSafety}
+                aria-label={`End-to-end encryption code: ${media.safetyEmojis.join(' ')}`}
+                onClick={() => {
+                  setShowSafety((v) => !v);
+                  setShowDevices(false);
+                }}
+              >
+                <Icon name="shield" size={15} />
+                <span className="call-safety-pill__emojis">{media.safetyEmojis.join(' ')}</span>
+              </button>
+              {showSafety && (
+                <div className="call-popover" role="dialog" aria-label="Call encryption verification">
+                  <div className="call-popover__emojis">{media.safetyEmojis.join(' ')}</div>
+                  <p className="call-popover__text">
+                    End-to-end encrypted via DTLS-SRTP. If these 4 emoji match on both devices, your call is verified.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </header>
+
+      {media.notice && (
+        <div className="call-notice" role="status">
+          {media.notice}
+        </div>
+      )}
+
+      <div className="call-stage">
+        {!isGroup && remotePeers.length === 1 ? (
+          <div className="call-stage__single">
+            <PeerTile
+              participant={remotePeers[0]}
+              stream={media.remoteStreams.get(remotePeers[0].peerId) ?? null}
+              speaking={media.speakingPeers.has(remotePeers[0].peerId)}
+              connectionState={media.connectionStates.get(remotePeers[0].peerId)}
+            />
+          </div>
+        ) : (
+          <div className={`call-grid ${gridClass}`}>
+            {remotePeers.map((p) => (
+              <PeerTile
+                key={p.peerId}
+                participant={p}
+                stream={media.remoteStreams.get(p.peerId) ?? null}
+                speaking={media.speakingPeers.has(p.peerId)}
+                connectionState={media.connectionStates.get(p.peerId)}
+              />
+            ))}
+            <PeerTile
+              participant={localParticipant}
+              stream={media.localStream}
+              speaking={media.speakingPeers.has('local')}
+              isLocal
+              mirror
+            />
+          </div>
+        )}
+
+        {showSelfPip && (
+          <div className={`call-self-pip${media.speakingPeers.has('local') ? ' is-speaking' : ''}`}>
+            <StreamVideo stream={media.localStream} muted mirror={!media.screen} className="call-self-pip__video" />
+            <span className="call-self-pip__tag">{media.screen ? 'Sharing screen' : 'You'}</span>
+          </div>
+        )}
+      </div>
+
+      <footer className="call-controls">
+        <button
+          type="button"
+          className={`call-ctrl${media.muted ? ' is-off' : ''}`}
+          aria-pressed={media.muted}
+          aria-label={media.muted ? 'Unmute microphone' : 'Mute microphone'}
+          onClick={() => void toggleMute()}
+        >
+          <Icon name={media.muted ? 'micOff' : 'mic'} size={22} />
+          <span>{media.muted ? 'Unmute' : 'Mute'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`call-ctrl${media.video ? ' is-on' : ''}`}
+          aria-pressed={media.video}
+          aria-label={media.video ? 'Turn camera off' : 'Turn camera on'}
+          onClick={() => void toggleVideo()}
+        >
+          <Icon name={media.video ? 'video' : 'videoOff'} size={22} />
+          <span>{media.video ? 'Camera' : 'Camera off'}</span>
+        </button>
+
+        {media.devices.videoInputs.length > 1 && media.video && (
+          <button type="button" className="call-ctrl" aria-label="Switch camera" onClick={() => void engineRef.current?.switchCamera()}>
+            <Icon name="repeat" size={22} />
+            <span>Flip</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className={`call-ctrl${media.screen ? ' is-active' : ''}`}
+          aria-pressed={media.screen}
+          aria-label={media.screen ? 'Stop screen sharing' : 'Share screen'}
+          onClick={() => void toggleScreen()}
+        >
+          <Icon name="screenShare" size={22} />
+          <span>{media.screen ? 'Stop share' : 'Share'}</span>
+        </button>
+
+        <div className="call-popover-anchor">
+          <button
+            type="button"
+            className={`call-ctrl${showDevices ? ' is-active' : ''}`}
+            aria-expanded={showDevices}
+            aria-label="Audio and video devices"
+            onClick={() => {
+              setShowDevices((v) => !v);
+              setShowSafety(false);
+            }}
+          >
+            <Icon name="settings" size={22} />
+            <span>Devices</span>
+          </button>
+          {showDevices && (
+            <div className="call-popover call-popover--up" role="dialog" aria-label="Call devices">
+              <label className="call-device-field">
+                <span>Microphone</span>
+                <select value={media.selectedAudioIn} onChange={(e) => void engineRef.current?.selectDevice('audioinput', e.target.value)}>
+                  {media.devices.audioInputs.length === 0 && <option value="">Default microphone</option>}
+                  {media.devices.audioInputs.map((d, i) => (
+                    <option key={d.deviceId || i} value={d.deviceId}>
+                      {d.label || `Microphone ${i + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="call-device-field">
+                <span>Camera</span>
+                <select value={media.selectedVideoIn} onChange={(e) => void engineRef.current?.selectDevice('videoinput', e.target.value)}>
+                  {media.devices.videoInputs.length === 0 && <option value="">Default camera</option>}
+                  {media.devices.videoInputs.map((d, i) => (
+                    <option key={d.deviceId || i} value={d.deviceId}>
+                      {d.label || `Camera ${i + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+        </div>
+
+        <button type="button" className="call-ctrl call-ctrl--end" aria-label="Leave call" onClick={() => void onLeave()}>
+          <Icon name="phoneOff" size={22} />
+          <span>Leave</span>
+        </button>
+      </footer>
+    </div>
+  );
+}

@@ -202,7 +202,7 @@ export class CallEngine {
   }
 
   /** Synchronizes the WebRTC peer mesh with the server's joined participants list. */
-  syncParticipants(participants: CallParticipant[]): void {
+  syncParticipants(participants: Pick<CallParticipant, 'peerId' | 'state'>[]): void {
     if (this.destroyed) return;
     const remoteJoined = new Set(
       participants.filter((p) => p.state === 'joined' && p.peerId !== this.myPeerId).map((p) => p.peerId),
@@ -280,13 +280,14 @@ export class CallEngine {
       try {
         slot.makingOffer = true;
         await pc.setLocalDescription();
-        if (pc.localDescription) {
-          await this.sendSignal(remotePeerId, 'offer', pc.localDescription.toJSON());
-        }
       } catch (err) {
         console.error('Negotiation failed', err);
+        return;
       } finally {
         slot.makingOffer = false;
+      }
+      if (pc.localDescription) {
+        await this.sendSignal(remotePeerId, 'offer', pc.localDescription.toJSON()).catch(() => undefined);
       }
     };
 

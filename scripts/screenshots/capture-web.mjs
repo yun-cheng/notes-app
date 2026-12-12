@@ -38,11 +38,20 @@ const THEMES = ['light', 'dark'];
 async function settle(page, extraMs = 450) {
   await page.waitForFunction(() => document.querySelectorAll('.boot').length === 0, { timeout: 15_000 }).catch(() => {});
   await page.evaluate(() => document.fonts?.ready).catch(() => {});
+  await page
+    .waitForFunction(
+      () => Array.from(document.images).every((img) => img.complete),
+      { timeout: 8_000 },
+    )
+    .catch(() => {});
   await page.waitForTimeout(extraMs);
 }
 
-async function capturePage(page, variantDir, screenId, path, extraMs = 450) {
+async function capturePage(page, variantDir, screenId, path, extraMs = 450, waitForSelector = null) {
   await page.goto(`${baseURL}${path}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+  if (waitForSelector) {
+    await page.waitForSelector(waitForSelector, { state: 'visible', timeout: 15_000 });
+  }
   await settle(page, extraMs);
   await page.screenshot({ path: join(variantDir, `${screenId}.png`), animations: 'disabled' });
 }
@@ -90,17 +99,25 @@ async function main() {
         await page.waitForURL((u) => !u.pathname.startsWith('/demo'), { timeout: 20_000 });
         await settle(page, 900);
 
-        // Discover one unlocked note ID (for entry-sheet) and one PIN-locked vault ID (for locked-space).
-        const { sampleCardId, lockedVaultId } = await page.evaluate(async () => {
-          const vaultsRes = await fetch('/api/vaults').then((r) => r.json()).catch(() => ({ vaults: [] }));
-          const vaults = Array.isArray(vaultsRes) ? vaultsRes : vaultsRes.vaults ?? [];
-          const locked = vaults.find((v) => v.lock === 'pin');
+        // Discover canonical demo vaults and note ID from `/api/me` + `/api/sync/pull`
+        // so Web, Android Fast JVM, and Android Emulator all capture the exact same space & entry.
+        const { personalVaultId, lockedVaultId, sampleCardId } = await page.evaluate(async () => {
+          const me = await fetch('/api/me').then((r) => r.json()).catch(() => ({ vaults: [] }));
+          const vaults = Array.isArray(me?.vaults) ? me.vaults : [];
+          const personal =
+            vaults.find((v) => v.name === 'Personal' && v.lock !== 'pin') ??
+            vaults.find((v) => v.lock !== 'pin');
+          const locked =
+            vaults.find((v) => v.name === 'Diary' && v.lock === 'pin') ??
+            vaults.find((v) => v.lock === 'pin');
           const lockedIds = new Set(vaults.filter((v) => v.lock === 'pin').map((v) => v.id));
 
           const pull = await fetch('/api/sync/pull?since=0').then((r) => r.json()).catch(() => ({ records: [] }));
           const records = pull.records ?? [];
-          const candidate = records.find((r) => {
+          const preferred = records.find((r) => r.id === 'demo-note-launch' && !r.deleted);
+          const fallback = records.find((r) => {
             if (r.deleted || lockedIds.has(r.vault_id)) return false;
+            if (personal && r.vault_id !== personal.id) return false;
             try {
               const p = JSON.parse(r.payload);
               return (p.type === 'note' || p.type === 'todo') && !p.archived && !p.template && p.title;
@@ -108,36 +125,55 @@ async function main() {
               return false;
             }
           });
-          return { sampleCardId: candidate?.id ?? null, lockedVaultId: locked?.id ?? null };
+          return {
+            personalVaultId: personal?.id ?? null,
+            lockedVaultId: locked?.id ?? null,
+            sampleCardId: preferred?.id ?? fallback?.id ?? null,
+          };
         });
 
+        if (!personalVaultId) throw new Error('Could not find unlocked Personal demo vault from /api/me');
+        if (!lockedVaultId) throw new Error('Could not find PIN-locked Diary demo vault from /api/me');
+        if (!sampleCardId) throw new Error('Could not find sample demo card from /api/sync/pull');
+
+        const vaultParam = encodeURIComponent(personalVaultId);
         const routes = [
-          ['journal', '/journal', 600],
-          ['board', '/journal?board=state', 600],
-          ['calendar', '/calendar', 500],
-          ['timeline', '/timeline', 500],
-          ['photos', '/photos', 700],
-          ['links', '/links', 500],
-          ['files', '/files', 500],
-          ['map', '/map', 1600],
-          ['spaces', '/vaults', 500],
-          ['tags', '/tags', 500],
-          ['search', '/search', 500],
-          ['trash', '/trash', 500],
-          ['history', '/history', 500],
-          ['settings', '/settings', 500],
+          ['journal', `/journal?vault=${vaultParam}`, 700, null],
+          ['board', `/journal?vault=${vaultParam}&board=state`, 600, null],
+          ['calendar', '/calendar', 500, null],
+          ['timeline', '/timeline', 500, null],
+          ['photos', '/photos', 900, null],
+          ['links', '/links', 500, null],
+          ['files', '/files', 500, null],
+          ['map', '/map', 1600, null],
+          ['spaces', '/vaults', 500, null],
+          ['tags', '/tags', 500, null],
+          ['search', '/search', 500, null],
+          ['trash', '/trash', 500, null],
+          ['history', '/history', 500, null],
+          ['settings', '/settings', 500, null],
         ];
 
-        for (const [id, route, delayMs] of routes) {
-          await capturePage(page, variantDir, id, route, delayMs);
+        for (const [id, route, delayMs, selector] of routes) {
+          await capturePage(page, variantDir, id, route, delayMs, selector);
         }
 
-        if (sampleCardId) {
-          await capturePage(page, variantDir, 'entry-sheet', `/journal/${sampleCardId}`, 600);
-        }
-        if (lockedVaultId) {
-          await capturePage(page, variantDir, 'locked-space', `/journal?vault=${lockedVaultId}`, 600);
-        }
+        await capturePage(
+          page,
+          variantDir,
+          'entry-sheet',
+          `/journal/${encodeURIComponent(sampleCardId)}`,
+          700,
+          '.note-sheet',
+        );
+        await capturePage(
+          page,
+          variantDir,
+          'locked-space',
+          `/journal?vault=${encodeURIComponent(lockedVaultId)}`,
+          600,
+          null,
+        );
 
         await ctx.close();
       }

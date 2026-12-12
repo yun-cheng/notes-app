@@ -40,6 +40,8 @@ interface AuthValue {
   signOut: () => Promise<void>;
   /** Deletes this account for good, given its email, then its copy on this device, and opens the next signed-in account. */
   deleteAccount: (email: string) => Promise<void>;
+  /** Updates the signed-in account's displayed avatar/photo locally after saving on the server. */
+  updateProfilePicture: (picture: string | null) => void;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
@@ -141,12 +143,27 @@ export function AuthGate({ children }: { children: ReactNode }) {
     [account, open],
   );
 
+  const updateProfilePicture = useCallback(
+    (picture: string | null) => {
+      if (!account) return;
+      const next: Account = { ...account, picture };
+      save(ACCOUNT_KEY, next);
+      setAccount(next);
+      setSignedIn((prev) => {
+        const updated = prev.map((a) => (a.id === account.id ? next : a));
+        save(ACCOUNTS_KEY, updated);
+        return updated;
+      });
+    },
+    [account],
+  );
+
   const value = useMemo<AuthValue | null>(
     () =>
       account
-        ? { account, others: signedIn.filter((a) => a.id !== account.id), switchTo: open, addAccount: () => setAdding(true), signOut, deleteAccount }
+        ? { account, others: signedIn.filter((a) => a.id !== account.id), switchTo: open, addAccount: () => setAdding(true), signOut, deleteAccount, updateProfilePicture }
         : null,
-    [account, signedIn, open, signOut, deleteAccount],
+    [account, signedIn, open, signOut, deleteAccount, updateProfilePicture],
   );
 
   if (!value || adding) {

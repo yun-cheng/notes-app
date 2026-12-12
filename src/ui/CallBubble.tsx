@@ -19,9 +19,11 @@ export function CallBubble({ note, at, mine }: { note: NoteCard; at: number; min
   const { selected, handlers } = useSelectable(note.id, NO_OPEN, menu.onContextMenu);
 
   const call = note.call!;
-  const outgoing = mine ?? note.author?.id === accountId;
+  const outgoing = note.author ? note.author.id === accountId : !!mine;
   const pres = callPresentation(call, outgoing, note.author?.name);
-  const canCallBack = !!vault && (vault.members ?? 1) > 1 && !vault.withheld && !locked && !note.archived && !note.deleted;
+  const isShared = (vault?.members ?? 1) > 1;
+  const isTelegram = !!vault?.chat?.telegram;
+  const canCallBack = !!vault && (isShared || isTelegram) && !vault.withheld && !locked && !note.archived && !note.deleted;
 
   const iconName: IconName =
     call.kind === 'video'
@@ -56,10 +58,10 @@ export function CallBubble({ note, at, mine }: { note: NoteCard; at: number; min
           className="icon-btn call-card__back"
           disabled={busy || !!currentCall}
           aria-label={call.kind === 'video' ? 'Call back with video' : 'Call back'}
-          title={call.kind === 'video' ? 'Video call back' : 'Voice call back'}
+          title={isShared ? (call.kind === 'video' ? 'Video call back' : 'Voice call back') : 'Start call & send invite link'}
           onClick={(e) => {
             e.stopPropagation();
-            void startCall(note.vaultId, call.kind);
+            void startCall(note.vaultId, call.kind, isShared ? undefined : { invite: true, postInviteToChat: isTelegram });
           }}
         >
           <Icon name={call.kind === 'video' ? 'video' : 'phone'} size={16} />

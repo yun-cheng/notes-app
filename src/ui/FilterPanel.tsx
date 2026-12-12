@@ -48,6 +48,8 @@ import { LONG_PRESS_MS } from './selection';
 import { DatesDialog } from './DatesDialog';
 import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
+import { SpaceAvatar } from './Avatar';
+import { useOnlineSpaces } from './spacePresence';
 import { lastBoard } from './pages/board';
 import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, mapShownIn, PHOTOS_PATH, rememberSpace, spacePath, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
 import { hasPlace, type Bounds } from '../domain/mapPoints';
@@ -1116,6 +1118,8 @@ export const FilterPanel = memo(function FilterPanel({
   const [spaceMenu, setSpaceMenu] = useState<{ vault: Vault; at: Point } | null>(null);
   const hold = useHoldForMenu<Vault>((vault, at) => setSpaceMenu({ vault, at }));
   const notifyDefault = useNotifyDefault();
+  const hasSharedSpaces = shownVaults.some((v) => (v.members ?? 1) > 1);
+  const onlineSpaces = useOnlineSpaces(hasSharedSpaces);
   const now = Date.now();
   const tz = deviceTimeZone();
 
@@ -1197,7 +1201,12 @@ export const FilterPanel = memo(function FilterPanel({
                     {...hold(v)}
                   >
                     <i className="nav-item__icon">
-                      <Icon name={icon} />
+                      <SpaceAvatar
+                        vault={v}
+                        fallbackIcon={icon}
+                        size={30}
+                        online={shared && !locked.has(v.id) && onlineSpaces.has(v.id)}
+                      />
                     </i>
                     <span className="nav-chat__body">
                       <span className="nav-chat__top">

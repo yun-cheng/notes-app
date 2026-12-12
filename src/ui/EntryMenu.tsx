@@ -50,7 +50,8 @@ import {
 } from '../domain/stickers';
 import { saveStickerCollections, saveStickerFavorites } from '../state/stickerSync';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
-import { authorForVault } from './spaceMembers';
+import { authorForVault, isOwnAuthor } from './spaceMembers';
+import { formatSeenBy, seenByForEntry, useSpacePresenceContext } from './spacePresence';
 
 type Entry = NoteCard | TodoCard;
 
@@ -769,6 +770,12 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const to = card.type === 'note' ? 'todo' : 'note';
   const useIt = !viewOnly && !!card.template;
   const saveIt = can.edit && !card.template && !isStack(card);
+  const presence = useSpacePresenceContext();
+  const homeVaultForRead = vaults.find((v) => v.id === card.vaultId);
+  const seenReaders =
+    presence && presence.shareRead && !card.service && isOwnAuthor(card.author?.id, accountId, homeVaultForRead)
+      ? seenByForEntry(card.createdAt, presence.members)
+      : [];
   const copyEntryLink = async () => {
     const ok = await writeClipboard(entryLink(card.id));
     if (!ok) return toast("Couldn't copy here.");
@@ -937,6 +944,14 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               Delete for everyone
             </Item>
           )}
+        </div>
+      )}
+      {seenReaders.length > 0 && (
+        <div className="style-menu__group">
+          <span className="context-menu__seen">
+            <Icon name="checkDouble" size={14} />
+            <span>{formatSeenBy(seenReaders)}</span>
+          </span>
         </div>
       )}
     </ContextMenu>

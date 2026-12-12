@@ -72,9 +72,9 @@ _Last updated 2026-12-12._
 |---|---|---|
 | Live message delivery | ✅ | Server-Sent Events stream (`/api/sync/events`) delivers new messages and comments live while active in the foreground (<10ms within the same Worker isolate, ≤1s across isolates, works on Cloudflare Workers Free & Paid without Durable Objects). |
 | Push notifications for new messages / replies | ✅ | Server sends Web Push notifications (VAPID) for new shared-vault messages, replies, and comments even when the browser is closed (suppressing duplicates when that vault is focused; encrypted vaults send a privacy-preserving "New encrypted message"). Mac, iPhone, and Android fire local OS notifications on live/background sync and open the vault on tap. |
-| Delivery & read receipts (`✓` / `✓✓`, "Seen by") | ⚠️ | Sync icon shows local-unsynced vs. synced to server; no per-recipient read receipts (`✓✓`) or "Seen by…" list. |
-| Typing & recording indicators ("Sam is typing…") | ❌ | Not supported (would need lightweight ephemeral presence or WebSockets). |
-| Online status / Last seen | ❌ | Not supported. |
+| Delivery & read receipts (`✓` / `✓✓`, "Seen by") | ✅ | In shared spaces, synced own messages show `✓` (Sent) and upgrade to `✓✓` (with `"Seen by …"` tooltip and context-menu row, using aliases for anonymous members) once read by another member. Controlled by a reciprocal **Share read status** toggle in Settings → Privacy and security (default On, like Telegram); never shown in personal spaces (web & server). |
+| Typing & recording indicators ("Sam is typing…") | ✅ | Throttled live `"Sam is typing…"` / `"Silver Fox is typing…"` indicator above the composer in shared spaces (6-second TTL, clears immediately on send/blur, pauses when tab is hidden; web & server). |
+| Online status / Last seen | ✅ | Green online dots on shared space avatars in the sidebar/header, `"Online"` / `"Last seen Xm ago"` in 1-on-1 headers, and `"N online · M members"` in group headers. Controlled by a reciprocal **Share online status** toggle in Settings → Privacy and security (default On, like Telegram; web & server). |
 | Per-chat mute / notification level | ✅ | Per-member per-vault notification settings (synced offline-first across all devices): **All messages / Replies to me / Off**, **temporary mute** (15m, 1h, 8h, 24h, 1w + Unmute), **throttle cooldown** (every message up to at most once per hour), and **scheduled quiet hours** (start–end supporting overnight windows like `22:00–08:00`, optional weekdays, local time zone). |
 
 ---
@@ -100,12 +100,12 @@ _Last updated 2026-12-12._
 | Telegram feature | Status | How `notes-app` handles it today |
 |---|---|---|
 | Group chats, broadcast channels & admin controls | ✅ | Shared vaults with `Owner` / `Admin` / `Editor` / `Viewer` roles and inline role switching in People. Owners and admins control room description, **Only admins can post** (broadcast channel mode), **Only admins can pin messages**, and **Slow mode** (10s–1h cooldown enforced on the server for non-admins); admins can also rename rooms and manage editors/viewers. |
-| Room member header & room info | ✅ | Header shows member count (linking straight to the room's detail/controls page on Web; info button opens Room info & controls sheet/dialog on Mac, iPhone, and Android) plus the room description when set. |
+| Room member header & room info | ✅ | Header shows the space's custom icon or 1-on-1 peer avatar, live `"Online"` / `"Last seen …"` / `"N online · M members"` status (linking to Space settings → People with member avatars), plus the room description when set. Users can also customize their own profile photo/emoji in Settings → Account and space icons in Space settings (web & server; anonymous members keep random colored alias badges). |
 | Join room via invite link / QR code | ✅ | Owners and admins can create revocable invite links under Space settings → People (`Can edit` or `Can view and comment`, optional expiration, usage cap, and opt-in **Allow joining anonymously** on standard spaces); opening `/join/<token>` previews the space and lets signed-in users join (picking a persistent per-space alias when anonymous, while hiding real name/email/ID). |
 | 1-on-1 Direct Messages | ⚠️ | Works by creating a 2-member vault, though there is no dedicated "New DM" flow or contact/username directory. |
 | End-to-end encryption (E2EE) | ✅ | Stronger than Telegram: full **multi-device, multi-member E2EE shared vaults** (messages, comments, photos, videos, voice, and files) with PIN unlock, recovery key, and key-verification codes. |
 | Passcode lock & auto-lock | ✅ | Per-vault PIN + biometrics, 5-minute idle auto-lock, lock-on-background, and optional hidden vaults. |
-| Voice & video calls / screen sharing | 🟡 | Live WebRTC P2P mesh voice, video, and group calls + screen sharing on Web & Server (since 2026-12-12): incoming call rings via SSE + Web Push, active-call join banner, mute/camera/camera-flip/screen-share/device-picker controls, 4-emoji DTLS-SRTP E2EE verification, floating PiP minimize pill, and structured `CallBubble` call-log cards (shared with imported/linked Telegram calls). Native Apple and Android call UIs not built yet. |
+| Voice & video calls / screen sharing | 🟡 | Live WebRTC P2P mesh voice, video, and group calls + screen sharing on Web & Server (since 2026-12-12): incoming call rings via SSE + Web Push, active-call join banner, **Invite to Call** guest links (`/call/:token`, no account needed — automatically posted into linked Telegram chats when calling from them), mute/camera/camera-flip/screen-share/device-picker controls, 4-emoji DTLS-SRTP E2EE verification, floating PiP minimize pill, and structured `CallBubble` call-log cards (shared with imported/linked Telegram calls). Native Apple and Android call UIs not built yet. |
 | Bots & external automation | ⚠️ | MCP server connects Claude and other AI apps to read/write vaults (with per-vault access control); no Telegram-style bot API. |
 
 ---
@@ -141,9 +141,9 @@ Grouped by impact and effort if we want to push the chat side closer to Telegram
 9. ~~**Push notifications for new chat messages & replies**~~ — **Done:** Web Push + native OS notifications with per-vault mode, temporary silence, throttle, and scheduled quiet hours.
 10. ~~**Invite links for vaults**~~ — **Done (web & server):** Shareable, revocable `/join/<token>` links with role (`editor`/`viewer`), optional expiry, and max-use cap under Space settings → People.
 11. ~~**Quote a selected text snippet**~~ — **Done (web):** Highlight text in a bubble and choose **Reply to selection** (`CardReply.quote`).
-12. **Read receipts (`✓✓` / "Seen by")** — intentionally omitted for a calm, notes-first experience (read state stays private to each user's own devices).
+12. ~~**Read receipts (`✓✓` / "Seen by")**~~ — **Done (web & server):** `✓` sent / `✓✓` read marks + `"Seen by …"` tooltip/menu in shared spaces, with a reciprocal **Share read status** toggle in Settings → Privacy and security (default On).
 
 ### Heavier / real-time infra (Durable Objects or WebSockets)
 13. ~~**Instant push delivery (<100ms)** replacing 4-second polling.~~ — **Done:** Server-Sent Events (`/api/sync/events`) with instant in-isolate wakeups and 1s cross-isolate fallback.
-14. **Typing & voice-recording indicators** ("Sam is typing…") and optional online presence.
+14. ~~**Typing indicators & online status / last seen**~~ — **Done (web & server):** Live `"Sam is typing…"` bar, green online dots, `"Online"` / `"Last seen …"` / `"N online"` headers, and custom user/space avatars, with reciprocal **Share online status** privacy controls (default On).
 15. **GIF / sticker picker** or **live location sharing**.

@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { SHARED_WITH } from './access';
 import type { AppEnv, Database } from './db';
+import { touchLastSeen } from './presence';
 
 /**
  * Live message delivery via Server-Sent Events (`GET /api/sync/events`).
@@ -152,6 +153,8 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
     const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, MAX_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS;
     const db = c.env.DB;
     const signal = c.req.raw.signal;
+    // Piggyback lightweight online/last-seen presence whenever an account opens its live stream.
+    void touchLastSeen(db, userId, now());
 
     let cleanup: (() => void) | null = null;
     const stream = new ReadableStream<Uint8Array>({

@@ -34,6 +34,7 @@ const EntrySheet = lazy(() => import('./EntrySheet').then((m) => ({ default: m.E
 const PairPage = lazy(() => import('../auth/PairPage').then((m) => ({ default: m.PairPage })));
 const ConnectPage = lazy(() => import('./pages/ai').then((m) => ({ default: m.ConnectPage })));
 const PublicPage = lazy(() => import('./pages/public').then((m) => ({ default: m.PublicPage })));
+const GuestCallPage = lazy(() => import('./pages/guestCall').then((m) => ({ default: m.GuestCallPage })));
 const CardPage = lazy(() => import('./pages/cards').then((m) => ({ default: m.CardPage })));
 const DayPage = lazy(() => import('./pages/cards').then((m) => ({ default: m.DayPage })));
 const ChangesPage = lazy(() => import('./pages/changes').then((m) => ({ default: m.ChangesPage })));
@@ -263,8 +264,9 @@ export function App() {
       <CrashScreen>
         <Suspense fallback={null}>
           <Routes>
-            {/* A public link needs no account, so it sits outside sign-in. */}
+            {/* Public card links and guest call links need no account, so they sit outside sign-in. */}
             <Route path="s/:token" element={<PublicPage />} />
+            <Route path="call/:token" element={<GuestCallPage />} />
             <Route path="*" element={<SignedInApp />} />
           </Routes>
         </Suspense>

@@ -1,5 +1,35 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { latestSeq, signInDemo, watchPageErrors } from './helpers';
+
+async function cleanupCallCards(page: Page, since: number) {
+  await page
+    .evaluate(async (after) => {
+      let cursor = after;
+      const matches: { id: string; vault_id: string; updated_at: number; deleted: boolean; seq: number; payload: string }[] = [];
+      for (let i = 0; i < 20; i++) {
+        const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
+          records: { id: string; vault_id: string; updated_at: number; deleted: boolean; seq: number; payload: string }[];
+          next: number;
+          more: boolean;
+        };
+        for (const r of pull.records) {
+          if (!r.deleted && r.id.startsWith('call-')) matches.push(r);
+        }
+        cursor = pull.next;
+        if (!pull.more) break;
+      }
+      if (!matches.length) return;
+      const now = Date.now();
+      await fetch('/api/sync/push', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          records: matches.map((r) => ({ ...r, deleted: true, updated_at: Math.max(now, r.updated_at + 1) })),
+        }),
+      });
+    }, since)
+    .catch(() => undefined);
+}
 
 test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji match, mute, PiP minimize, hangup, call log bubble, and decline', async ({
   browser,
@@ -46,13 +76,13 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
 
     since = await latestSeq(demoPage);
 
-    // 1. Both users open the shared space.
+    // 1. Both users open the shared space and finish initial sync.
     const url = `/journal?vault=${encodeURIComponent(sharedVaultId)}`;
     await Promise.all([demoPage.goto(url), samPage.goto(url)]);
     await expect(demoPage.locator('[aria-label="Start voice call"]')).toBeVisible();
     await expect(samPage.locator('[aria-label="Start voice call"]')).toBeVisible();
-
-    const demoCallsBefore = await demoPage.locator('.bubble--call').count();
+    await expect(demoPage.locator('.bubble').first()).toBeVisible({ timeout: 15_000 });
+    const beforeCalls = await demoPage.locator('.bubble--call').count();
 
     // 2. Demo starts a voice call.
     await demoPage.locator('[aria-label="Start voice call"]').click();
@@ -89,7 +119,7 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
     await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
     await expect(samPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
 
-    await expect(demoPage.locator('.bubble--call')).toHaveCount(demoCallsBefore + 1, { timeout: 15_000 });
+    await expect(demoPage.locator('.bubble--call')).toHaveCount(beforeCalls + 1, { timeout: 15_000 });
     await expect(demoPage.locator('.bubble--call').last()).toContainText('Outgoing voice call');
     await expect(samPage.locator('.bubble--call').last()).toContainText('Incoming voice call', { timeout: 15_000 });
 
@@ -103,50 +133,84 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
 
     await expect(incomingVideo).toBeHidden();
     await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
-    await expect(demoPage.locator('.bubble--call')).toHaveCount(demoCallsBefore + 2, { timeout: 15_000 });
+    await expect(demoPage.locator('.bubble--call')).toHaveCount(beforeCalls + 2, { timeout: 15_000 });
     await expect(demoPage.locator('.bubble--call').last()).toContainText('Declined');
 
     demoGuard.assertClean();
     samGuard.assertClean();
   } finally {
-    // Clean up any call-log cards created during this test run.
-    if (sharedVaultId) {
-      await demoPage
-        .evaluate(async (after) => {
-          let cursor = after;
-          const toDelete: { id: string; vault_id: string }[] = [];
-          for (let i = 0; i < 20; i++) {
-            const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
-              records: { id: string; vault_id: string; deleted: boolean }[];
-              next: number;
-              more: boolean;
-            };
-            for (const r of pull.records) {
-              if (!r.deleted && r.id.startsWith('call-')) toDelete.push({ id: r.id, vault_id: r.vault_id });
-            }
-            cursor = pull.next;
-            if (!pull.more) break;
-          }
-          if (toDelete.length) {
-            await fetch('/api/sync/push', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                records: toDelete.map((r) => ({
-                  id: r.id,
-                  vault_id: r.vault_id,
-                  updated_at: Date.now() + 10_000,
-                  deleted: true,
-                  seq: 0,
-                  payload: '',
-                })),
-              }),
-            });
-          }
-        }, since)
-        .catch(() => undefined);
-    }
+    if (sharedVaultId) await cleanupCallCards(demoPage, since);
     await demoCtx.close();
     await samCtx.close();
+  }
+});
+
+test('invite-to-call: host starts call link from solo space, unauthenticated guest joins /call/:token with E2EE match, host ends', async ({
+  browser,
+}) => {
+  const hostCtx = await browser.newContext();
+  const guestCtx = await browser.newContext();
+  const hostPage = await hostCtx.newPage();
+  const guestPage = await guestCtx.newPage();
+  const hostGuard = watchPageErrors(hostPage);
+  const guestGuard = watchPageErrors(guestPage);
+
+  let since = 0;
+  let personalVaultId = '';
+
+  try {
+    await signInDemo(hostPage, 'demo');
+    const vaults = await hostPage.evaluate(async () => {
+      const me = (await (await fetch('/api/me')).json()) as {
+        vaults: { id: string; name: string; members?: number; encryption?: unknown; lock?: string; withheld?: boolean }[];
+      };
+      return me.vaults;
+    });
+    const solo = vaults.find((v) => (v.members ?? 1) === 1 && !v.encryption && v.lock !== 'pin' && !v.withheld);
+    expect(solo, 'expected a solo unlocked space for Demo').toBeTruthy();
+    personalVaultId = solo!.id;
+    since = await latestSeq(hostPage);
+
+    // 1. Host opens solo space and starts an invite-link voice call.
+    await hostPage.goto(`/journal?vault=${encodeURIComponent(personalVaultId)}`);
+    await expect(hostPage.locator('[aria-label="Start voice call"]')).toBeVisible();
+    await hostPage.locator('[aria-label="Start voice call"]').click();
+
+    await expect(hostPage.locator('.call-overlay')).toBeVisible();
+    const linkEl = hostPage.locator('.call-waiting__link');
+    await expect(linkEl).toBeVisible();
+    const inviteUrl = ((await linkEl.textContent()) ?? '').trim();
+    expect(inviteUrl).toContain('/call/');
+
+    // 2. Unauthenticated guest opens the invite URL directly (no sign-in).
+    await guestPage.goto(inviteUrl);
+    await expect(guestPage.locator('.guest-call__title')).toContainText('invited you to a voice call');
+    await guestPage.locator('.guest-call__field input').fill('Alex Telegram');
+    await guestPage.locator('.guest-call__join').click();
+
+    // 3. Both connect live, host sees Guest badge, and 4-emoji E2EE verification shield matches on both!
+    await expect(guestPage.locator('.call-overlay')).toBeVisible();
+    await expect(hostPage.locator('.call-overlay')).toContainText('2 in call', { timeout: 15_000 });
+    await expect(hostPage.locator('.call-overlay')).toContainText('Alex Telegram');
+    await expect(hostPage.locator('.call-tile__badge--guest')).toHaveText('Guest');
+
+    const hostEmojis = hostPage.locator('.call-safety-pill__emojis');
+    const guestEmojis = guestPage.locator('.call-safety-pill__emojis');
+    await expect(hostEmojis).toBeVisible({ timeout: 15_000 });
+    await expect(guestEmojis).toBeVisible({ timeout: 15_000 });
+    expect((await hostEmojis.textContent())?.trim()).toBe((await guestEmojis.textContent())?.trim());
+
+    // 4. Host ends call -> guest sees "Call ended" and host gets a CallBubble in the space.
+    await hostPage.locator('[aria-label="End call"]').click();
+    await expect(hostPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
+    await expect(guestPage.locator('.guest-call__title')).toHaveText('Call ended', { timeout: 10_000 });
+    await expect(hostPage.locator('.bubble--call').last()).toContainText('Outgoing voice call', { timeout: 15_000 });
+
+    hostGuard.assertClean();
+    guestGuard.assertClean();
+  } finally {
+    if (personalVaultId) await cleanupCallCards(hostPage, since);
+    await hostCtx.close();
+    await guestCtx.close();
   }
 });

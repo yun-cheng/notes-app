@@ -62,22 +62,7 @@ jobs:
       - run: npm run build
       - run: npm run db:migrate:local
       - name: Seed demo DB and capture Web screenshots
-        run: |
-          npm run dev:api -- --local > /tmp/wrangler-shots.log 2>&1 &
-          API_PID=$!
-          npm run dev > /tmp/vite-shots.log 2>&1 &
-          WEB_PID=$!
-          trap 'kill $API_PID $WEB_PID 2>/dev/null || true' EXIT
-          for i in $(seq 1 30); do
-            if curl -sf http://localhost:8788/api/config >/dev/null && curl -sf http://localhost:5191 >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-          curl -sf http://localhost:8788/api/config >/dev/null || { cat /tmp/wrangler-shots.log; exit 1; }
-          curl -sf http://localhost:5191 >/dev/null || { cat /tmp/vite-shots.log; exit 1; }
-          npm run demo
-          node scripts/screenshots/capture-web.mjs --out screenshots-web --base-url http://localhost:5191
+        run: bash scripts/screenshots/with-demo-server.sh node scripts/screenshots/capture-web.mjs --out screenshots-web --base-url http://localhost:5191
       - uses: actions/upload-artifact@v6
         with:
           name: screenshots-web
@@ -87,19 +72,27 @@ jobs:
   android-jvm:
     name: Android Fast JVM screenshots (Phone, Tablet)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run db:migrate:local
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - name: Capture Robolectric Native Graphics screenshots
+      - name: Seed demo DB and capture Robolectric Native Graphics screenshots
         working-directory: android
         run: |
-          ./gradlew :app:testDebugUnitTest \
+          bash ../scripts/screenshots/with-demo-server.sh \
+            ./gradlew :app:testDebugUnitTest \
             -DcaptureScreenshotsDir="$GITHUB_WORKSPACE/screenshots-android-jvm" \
+            -DdemoServerUrl=http://127.0.0.1:5191 \
             --tests dev.notesapp.app.PhoneScreenshotCaptureTest \
             --tests dev.notesapp.app.TabletScreenshotCaptureTest
       - uses: actions/upload-artifact@v6
@@ -125,6 +118,12 @@ jobs:
             variant: android-emu-tablet
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run db:migrate:local
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -142,10 +141,13 @@ jobs:
           target: default
           arch: x86_64
           profile: ${{ matrix.profile }}
+          ram-size: 4096M
+          heap-size: 1024M
           disable-animations: true
           working-directory: android
           script: |
-            ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }}
+            adb reverse tcp:5191 tcp:5191
+            bash ../scripts/screenshots/with-demo-server.sh ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }} -Pandroid.testInstrumentationRunnerArguments.demoServerUrl=http://127.0.0.1:5191 || (adb logcat -d -s EmuShots | tail -n 50; adb logcat -d -b crash | tail -n 80; cat app/build/outputs/androidTest-results/connected/debug/*.xml 2>/dev/null || true; exit 1)
             rm -rf "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
             adb pull /data/local/tmp/notes-screenshots "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
             find "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}" -maxdepth 3 -type f | sort

@@ -9,7 +9,7 @@ import { formatClock } from '../domain/dates';
 import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type ServiceKind, type TelegramComing, type TodoCard } from '../domain/types';
 import { nearestTown, townLabel } from '../domain/placeNames';
 import { loadGazetteer } from './placeNames';
-import { useCards, useCardsSelect, useServices } from '../state/CardsContext';
+import { useCards, useCardsSelect, useIsUnsynced, useServices } from '../state/CardsContext';
 import { setViewOnly, useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { ScrollJump } from './ScrollJump';
 import { useCanComment } from './Comments';
@@ -51,6 +51,8 @@ import { bigEmojiOf } from '../domain/bigEmoji';
 import { MENTION_TOKEN } from '../domain/aliases';
 import { senderColor } from '../domain/senderColor';
 import { isOwnAuthor, useSpaceMentionMap, type SpaceMemberItem } from './spaceMembers';
+import { isImageAvatar } from './Avatar';
+import { formatSeenBy, seenByForEntry, useSpacePresenceContext } from './spacePresence';
 
 /** The circle at the right of an entry (or grouped media batch) that picks it: shown while picking. */
 export function PickCircle({ id }: { id: string | string[] }) {
@@ -99,10 +101,16 @@ export const OneOnOneProvider = OneOnOneContext.Provider;
 function SenderHeader({ author }: { author: CardAuthor }) {
   const [broken, setBroken] = useState<string | null>(null);
   const initial = (author.name.trim()[0] || '?').toUpperCase();
+  const isImg = isImageAvatar(author.picture) && broken !== author.picture;
+  const isEmoji = !!author.picture && !isImageAvatar(author.picture);
   return (
     <span className={`bubble__sender sender--${senderColor(author.id)}`}>
-      {author.picture && broken !== author.picture ? (
-        <img className="bubble__avatar" src={author.picture} alt="" referrerPolicy="no-referrer" onError={() => setBroken(author.picture!)} />
+      {isImg ? (
+        <img className="bubble__avatar" src={author.picture!} alt="" referrerPolicy="no-referrer" onError={() => setBroken(author.picture!)} />
+      ) : isEmoji ? (
+        <span className="bubble__avatar bubble__avatar--emoji" aria-hidden="true">
+          {author.picture}
+        </span>
       ) : (
         <span className="bubble__avatar" aria-hidden="true">
           {initial}
@@ -234,9 +242,37 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
             </span>
           )}
           <time dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
+          <ReadReceiptMark card={card} />
         </span>
       </span>
     </>
+  );
+}
+
+/**
+ * Sent (`✓`) or read (`✓✓`) mark on one's own messages in a shared space when read receipts are enabled.
+ * Hovering `✓✓` reveals who has seen the message (using aliases for anonymous members).
+ */
+function ReadReceiptMark({ card }: { card: NoteCard | TodoCard }) {
+  const presence = useSpacePresenceContext();
+  const unsynced = useIsUnsynced(card.id);
+  const { accountId } = useServices();
+  const myAliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
+  if (!presence || !presence.shareRead || unsynced || card.service) return null;
+  if (!isOwnAuthor(card.author?.id, accountId, myAliasId ? { my_alias_id: myAliasId } : undefined)) return null;
+  const readers = seenByForEntry(card.createdAt, presence.members);
+  if (readers.length > 0) {
+    const label = formatSeenBy(readers);
+    return (
+      <span className="read-mark read-mark--seen" role="img" aria-label={label} title={label}>
+        <Icon name="checkDouble" size={14} />
+      </span>
+    );
+  }
+  return (
+    <span className="read-mark" role="img" aria-label="Sent" title="Sent">
+      <Icon name="check" size={12} />
+    </span>
   );
 }
 

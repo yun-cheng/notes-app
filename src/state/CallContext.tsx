@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   CallEventStream,
+  callInviteUrl,
+  createCallInvite,
   declineCallSession,
   fetchActiveCalls,
   fetchIceServers,
@@ -61,9 +63,12 @@ export interface CallContextValue {
   busy: boolean;
   /** Transient error message (e.g., network failure starting a call). */
   error: string | null;
+  /** Active invite URL if invite-to-call is enabled on `currentCall`. */
+  inviteLink: string | null;
   setMinimized: (next: boolean) => void;
   dismissError: () => void;
-  startCall: (vaultId: string, kind: CallKind) => Promise<void>;
+  startCall: (vaultId: string, kind: CallKind, opts?: { invite?: boolean; postInviteToChat?: boolean }) => Promise<void>;
+  copyInviteLink: () => Promise<string | null>;
   joinCall: (callId: string, withVideo: boolean) => Promise<void>;
   declineCall: (callId: string) => Promise<void>;
   leaveCall: () => Promise<void>;
@@ -265,10 +270,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     );
   }, [activeCalls, accountId, currentCall, declinedIds]);
 
-  // Ringtone lifecycle: incoming ring vs outgoing ringback vs silent when active/idle.
+  // Ringtone lifecycle: incoming ring vs outgoing ringback (silent while waiting on an invite link).
   useEffect(() => {
     if (currentCall) {
-      if (currentCall.state === 'ringing' && currentCall.createdBy === accountId) {
+      if (currentCall.state === 'ringing' && currentCall.createdBy === accountId && !currentCall.inviteToken) {
         void playRingtone('outgoing');
       } else {
         stopRingtone();
@@ -335,7 +340,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       );
       webrtc.syncParticipants(session.participants);
 
-      const stream = new CallEventStream(
+      const stream = CallEventStream.forMember(
         accountId,
         session.id,
         myPeer,
@@ -364,14 +369,51 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [accountId, recordCallCard, refreshActive, teardownMedia],
   );
 
+  const postInviteMessage = useCallback(
+    async (session: CallSession, url: string) => {
+      let cards;
+      try {
+        cards = latest();
+      } catch {
+        return;
+      }
+      const vault = cards.vaults.find((v) => v.id === session.vaultId);
+      if (!vault || !canWriteIn(vault, cards.locked)) return;
+      const emoji = session.kind === 'video' ? '📹' : '📞';
+      const label = session.kind === 'video' ? 'video call' : 'voice call';
+      const text = `${emoji} Join my ${label}: ${url}`;
+      repo.action({ auto: true });
+      await repo
+        .createNote({
+          title: '',
+          content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+          tags: [],
+          vaultId: session.vaultId,
+          author: {
+            id: session.createdBy,
+            name: session.creatorName,
+            ...(session.creatorPicture ? { picture: session.creatorPicture } : {}),
+          },
+        })
+        .catch(() => undefined);
+      void syncEngine.sync().catch(() => undefined);
+    },
+    [latest, repo, syncEngine],
+  );
+
   const startCall = useCallback(
-    async (vaultId: string, kind: CallKind) => {
+    async (vaultId: string, kind: CallKind, opts?: { invite?: boolean; postInviteToChat?: boolean }) => {
       if (busy || currentCallRef.current) return;
       setBusy(true);
       setError(null);
       peerIdRef.current = makePeerId();
       try {
-        const session = await startCallSession(accountId, vaultId, kind, peerIdRef.current);
+        const session = await startCallSession(accountId, vaultId, kind, peerIdRef.current, !!opts?.invite);
+        if (session.inviteToken) {
+          const url = callInviteUrl(session.inviteToken);
+          void navigator.clipboard?.writeText?.(url).catch(() => undefined);
+          if (opts?.postInviteToChat) void postInviteMessage(session, url);
+        }
         await attachCallSession(session, kind === 'video');
         void refreshActive();
       } catch (err) {
@@ -382,8 +424,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
         setBusy(false);
       }
     },
-    [accountId, attachCallSession, busy, refreshActive, teardownMedia],
+    [accountId, attachCallSession, busy, postInviteMessage, refreshActive, teardownMedia],
   );
+
+  const copyInviteLink = useCallback(async (): Promise<string | null> => {
+    const call = currentCallRef.current;
+    if (!call) return null;
+    try {
+      let token = call.inviteToken;
+      if (!token) {
+        const res = await createCallInvite(accountId, call.id);
+        token = res.inviteToken;
+        setCurrentCall(res.call);
+      }
+      const url = callInviteUrl(token);
+      await navigator.clipboard?.writeText?.(url).catch(() => undefined);
+      return url;
+    } catch {
+      return null;
+    }
+  }, [accountId]);
 
   const joinCall = useCallback(
     async (callId: string, withVideo: boolean) => {
@@ -476,6 +536,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [activeCalls],
   );
 
+  const inviteLink = currentCall?.inviteToken ? callInviteUrl(currentCall.inviteToken) : null;
+
   const value = useMemo<CallContextValue>(
     () => ({
       activeCalls,
@@ -486,9 +548,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       minimized,
       busy,
       error,
+      inviteLink,
       setMinimized,
       dismissError: () => setError(null),
       startCall,
+      copyInviteLink,
       joinCall,
       declineCall,
       leaveCall,
@@ -507,7 +571,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       minimized,
       busy,
       error,
+      inviteLink,
       startCall,
+      copyInviteLink,
       joinCall,
       declineCall,
       leaveCall,

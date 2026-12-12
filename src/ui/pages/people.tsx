@@ -18,6 +18,7 @@ import type { VaultInviteLink, VaultPeople } from '../../sync/protocol';
 import { formatDate } from '../../domain/dates';
 import { canManageRole, isVaultAdmin, type MemberRole } from '../../domain/chatSettings';
 import { Empty, Section } from '../components';
+import { PersonAvatar } from '../Avatar';
 import { writeClipboard } from '../entryActions';
 import { joinLink } from '../paths';
 import { useToast } from '../Toast';
@@ -90,6 +91,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
             const canManageMember = !vault.withheld && !isSelf && canManageRole(myRole, m.role);
             return (
               <div className="row" key={m.user_id}>
+                <PersonAvatar id={m.user_id} name={m.name} picture={m.picture} size={32} />
                 <span className="row__body">
                   <span className="row__title">
                     {m.name}

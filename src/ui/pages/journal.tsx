@@ -41,6 +41,9 @@ import type { ShowState } from '../showInJournal';
 import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
 import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen';
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
+import { SpaceAvatar } from '../Avatar';
+import { reportVaultRead } from '../../sync/http';
+import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
 import { isEventLine, withEvents } from '../../domain/spaceEvents';
 import { useSpaceEvents } from '../useSpaceEvents';
 
@@ -226,7 +229,9 @@ function JournalStream() {
     return isOneOnOne(vault, others.size);
   }, [vault, index, accountId]);
   const openReadableVaultId = vault && !vaultLocked && !vault.withheld ? vault.id : null;
+  const isSharedOpen = !!openReadableVaultId && (vault!.members ?? 1) > 1;
   const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
+  const spacePresence = useSpacePresence(openReadableVaultId, isSharedOpen);
   // Always show sender aliases when any member in the space is anonymous (even in a 2-member space) so people know who to @mention.
   const hasAnonymousMember = spaceMembers.some((m) => m.anonymous);
   const effectiveOneOnOne = oneOnOne && !hasAnonymousMember;
@@ -270,6 +275,7 @@ function JournalStream() {
       ? unreadSnap.current.divider
       : null;
   // Mark a shared/Telegram chat space (or any space manually marked unread) read up to its newest visible entry on open.
+  const reportedReadRef = useRef<{ vaultId: string; at: number }>({ vaultId: '', at: 0 });
   useEffect(() => {
     if (!openReadableVaultId) return;
     const manual = isVaultManuallyUnread(accountId, openReadableVaultId);
@@ -277,7 +283,13 @@ function JournalStream() {
     let latestAt = 0;
     for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
     if (latestAt > 0 || manual) markVaultSeen(accountId, openReadableVaultId, latestAt || Date.now());
-  }, [openReadableVaultId, trackRead, listed, accountId]);
+    if (isSharedOpen && latestAt > 0) {
+      if (reportedReadRef.current.vaultId !== openReadableVaultId || latestAt > reportedReadRef.current.at) {
+        reportedReadRef.current = { vaultId: openReadableVaultId, at: latestAt };
+        void reportVaultRead(openReadableVaultId, latestAt).catch(() => undefined);
+      }
+    }
+  }, [openReadableVaultId, isSharedOpen, trackRead, listed, accountId]);
   // The space open here, for the journal to open at next time (`SpaceOrSpaces`).
   const openSpace = location.pathname === '/journal' ? vault?.id : undefined;
   useEffect(() => {
@@ -358,16 +370,31 @@ function JournalStream() {
           Diary for this day
         </Link>
       )}
-      {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
+      {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
         <>
-          <SpaceCallButtons vaultId={vault.id} />
-          <VaultNotifyButton vault={vault} />
+          <SpaceCallButtons vaultId={vault.id} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
+          {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} />}
         </>
       )}
       {/* A space's own: its Archive, Trash, History and settings. */}
       {!selecting && <SpaceMenuFor filter={filter} />}
     </>
   );
+
+  const { presenceLabel, presenceOnline } = useMemo(() => {
+    if (!vault || (vault.members ?? 1) <= 1) return { presenceLabel: '', presenceOnline: false };
+    const total = vault.members ?? 1;
+    const others = spacePresence ? spacePresence.members.filter((m) => !m.isYou) : [];
+    if (total === 2 && others.length === 1) {
+      const peer = others[0];
+      if (peer.online === true) return { presenceLabel: 'Online', presenceOnline: true };
+      const last = formatLastSeen(peer.lastSeenAt);
+      if (last) return { presenceLabel: last, presenceOnline: false };
+    }
+    const onlineCount = others.filter((m) => m.online === true).length;
+    if (onlineCount > 0) return { presenceLabel: `${onlineCount} online · ${total} members`, presenceOnline: true };
+    return { presenceLabel: `${total} members`, presenceOnline: false };
+  }, [vault, spacePresence]);
 
   return (
     <SelectionProvider value={selection}>
@@ -378,6 +405,11 @@ function JournalStream() {
         back={filter.archived ? spaceBack : undefined}
         title={
           <>
+            {!selecting && !filter.archived && !filter.template && vault && (vault.chat?.icon || vault.peer) && (
+              <span className="page__title-avatar">
+                <SpaceAvatar vault={vault} fallbackIcon="comment" size={26} online={presenceOnline} />
+              </span>
+            )}
             {selecting
               ? `${selection.ids.length} selected`
               : filter.archived
@@ -396,8 +428,13 @@ function JournalStream() {
                           : 'Journal'}
             {count}
             {!selecting && vault && !filter.archived && (vault.members ?? 1) > 1 && (
-              <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} state={{ fromSpace: true }} title="Shared space · Manage people & notifications">
-                {vault.members} members
+              <Link
+                className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
+                to={`/vault/${encodeURIComponent(vault.id)}`}
+                state={{ fromSpace: true }}
+                title="Shared space · Manage people & notifications"
+              >
+                {presenceLabel}
               </Link>
             )}
           </>
@@ -443,6 +480,7 @@ function JournalStream() {
         ) : (
           <StreamChatProvider value={chatActions}>
             <SpaceMembersProvider members={spaceMembers}>
+            <SpacePresenceProvider value={spacePresence}>
             <OneOnOneProvider value={effectiveOneOnOne}>
             <Stream
               key={`stream:${journalPath(filter)}`}
@@ -481,6 +519,16 @@ function JournalStream() {
               </>
             ) : (
               <div className="journal-dock">
+                {!selecting && !viewOnly && spacePresence && spacePresence.typing.length > 0 && (
+                  <div className="composer__typing" role="status" aria-live="polite">
+                    <span className="typing-dots" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span>{formatTyping(spacePresence.typing)}</span>
+                  </div>
+                )}
                 {selecting && <BatchBar selection={selection} />}
                 {viewOnly && !selecting && <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />}
                 {!viewOnly && !selecting && vault && !canPostWithRole(vault.role, vault.chat) && (
@@ -499,11 +547,13 @@ function JournalStream() {
                     onSent={() => setUnreadDismissed(unreadSnap.current.visit)}
                     members={spaceMembers}
                     vaultAlias={vault?.my_alias}
+                    typingVaultId={isSharedOpen ? openReadableVaultId : null}
                   />
                 </div>
               </div>
             )}
             </OneOnOneProvider>
+            </SpacePresenceProvider>
             </SpaceMembersProvider>
           </StreamChatProvider>
         )}
@@ -745,8 +795,8 @@ export function Stream({
 /** How close in time entries are written to be grouped, as a chat app groups a run of messages. */
 const GROUP_WITHIN = 5 * 60_000;
 
-/** Voice and video call buttons in a shared space's header. */
-function SpaceCallButtons({ vaultId }: { vaultId: string }) {
+/** Voice and video call buttons in a space's header (direct/group in shared spaces, invite-to-call link in solo/Telegram spaces). */
+function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shared: boolean; telegram: boolean }) {
   const { startCall, joinCall, activeCallForVault, currentCall, setMinimized, busy } = useCalls();
   const active = activeCallForVault(vaultId);
   const inThisCall = !!active && currentCall?.id === active.id;
@@ -761,8 +811,27 @@ function SpaceCallButtons({ vaultId }: { vaultId: string }) {
       void joinCall(active.id, kind === 'video');
       return;
     }
-    void startCall(vaultId, kind);
+    void startCall(vaultId, kind, shared ? undefined : { invite: true, postInviteToChat: telegram });
   };
+
+  const voiceTitle = inThisCall
+    ? 'Return to call'
+    : active
+      ? 'Join voice call'
+      : shared
+        ? 'Voice call'
+        : telegram
+          ? 'Start voice call & send invite link to chat'
+          : 'Start voice call with invite link';
+  const videoTitle = inThisCall
+    ? 'Return to call'
+    : active
+      ? 'Join video call'
+      : shared
+        ? 'Video call'
+        : telegram
+          ? 'Start video call & send invite link to chat'
+          : 'Start video call with invite link';
 
   return (
     <>
@@ -771,7 +840,7 @@ function SpaceCallButtons({ vaultId }: { vaultId: string }) {
         className={`icon-btn${inThisCall ? ' is-on' : ''}`}
         disabled={busy || inOtherCall}
         aria-label={inThisCall ? 'Return to call' : active ? 'Join voice call' : 'Start voice call'}
-        title={inThisCall ? 'Return to call' : active ? 'Join voice call' : 'Voice call'}
+        title={voiceTitle}
         onClick={() => trigger('voice')}
       >
         <Icon name="phone" size={18} />
@@ -781,7 +850,7 @@ function SpaceCallButtons({ vaultId }: { vaultId: string }) {
         className={`icon-btn${inThisCall ? ' is-on' : ''}`}
         disabled={busy || inOtherCall}
         aria-label={inThisCall ? 'Return to call' : active ? 'Join video call' : 'Start video call'}
-        title={inThisCall ? 'Return to call' : active ? 'Join video call' : 'Video call'}
+        title={videoTitle}
         onClick={() => trigger('video')}
       >
         <Icon name="video" size={18} />

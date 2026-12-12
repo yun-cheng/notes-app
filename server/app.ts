@@ -24,6 +24,7 @@ import { photoVisionRoutes } from './photoVision';
 import { commentRoutes } from './comments';
 import { memberRoutes } from './members';
 import { inviteLinkPublicRoutes, inviteLinkSessionRoutes } from './inviteLinks';
+import { presenceRoutes } from './presence';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
 import { publicRoutes, shareRoutes } from './shares';
 import { syncRoutes } from './sync';
@@ -35,7 +36,7 @@ import { transcribeRoutes } from './transcribe';
 import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
 import { reportRoutes } from './reports';
-import { callRoutes } from './calls';
+import { callPublicRoutes, callRoutes } from './calls';
 import { imageRoutes, unfurlRoutes, type WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import { settingsLogRoutes } from './settingsLog';
@@ -164,6 +165,7 @@ export function createApp({
   aiPublicRoutes(app, now, sendPush, googleFetch);
   drivePublicRoutes(app, googleFetch, now);
   publicRoutes(app, googleFetch, now);
+  callPublicRoutes(app, now, webFetch);
   inviteLinkPublicRoutes(app, now);
   pairingPublicRoutes(app, sendSessionCookie, now);
 
@@ -224,6 +226,7 @@ export function createApp({
   transcribeRoutes(app, now);
   memberRoutes(app, now);
   inviteLinkSessionRoutes(app, now);
+  presenceRoutes(app, now);
   shareRoutes(app, now);
   commentRoutes(app, now, sendPush);
   pairingSessionRoutes(app, now);

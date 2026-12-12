@@ -288,10 +288,10 @@ jobs:
           sleep 3
           rm -rf "$SHOT_OUT"
           mkdir -p "$SHOT_OUT"
-          bash ../scripts/screenshots/with-demo-server.sh \
+          NOTES_API_PORT=18788 NOTES_WEB_PORT=15191 bash ../scripts/screenshots/with-demo-server.sh \
             env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
                 TEST_RUNNER_NOTES_SCREENSHOT_VARIANT="$SHOT_VARIANT" \
-                TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:5191" \
+                TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:15191" \
             xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
               -destination "platform=iOS Simulator,id=$SIM_ID" \
               -derivedDataPath "$CACHE/dd-ios" \
@@ -362,10 +362,10 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO ENABLE_APP_SANDBOX=NO \
             build-for-testing
-          bash ../scripts/screenshots/with-demo-server.sh \
+          NOTES_API_PORT=18788 NOTES_WEB_PORT=15191 bash ../scripts/screenshots/with-demo-server.sh \
             env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
                 TEST_RUNNER_NOTES_SCREENSHOT_VARIANT="macos-desktop" \
-                TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:5191" \
+                TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:15191" \
             xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
               -destination 'platform=macOS' \
               -derivedDataPath "$CACHE/dd-macos" \

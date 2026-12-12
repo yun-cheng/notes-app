@@ -14,6 +14,8 @@ import { demoEmbed } from './scripts/demoEmbed.mjs';
  * other side of what it shares), and /api/demo-session/app signs in a native dev build, and the demo's photos and files are served from scripts/demoPhotos and
  * scripts/demoFiles.
  */
+const API_PORT = Number(process.env.NOTES_API_PORT || 8788);
+const WEB_PORT = Number(process.env.NOTES_WEB_PORT || 5191);
 const DEMO_FILE_TYPES: Record<string, string> = { pdf: 'application/pdf', csv: 'text/csv', txt: 'text/plain', mp4: 'video/mp4', m4a: 'audio/mp4', jpg: 'image/jpeg' };
 
 function demoSignIn(): Plugin {
@@ -59,7 +61,7 @@ function demoSignIn(): Plugin {
           return;
         }
         const token = `${demo.token}-app`;
-        const me = () => fetch('http://localhost:8788/api/me', { headers: { authorization: `Bearer ${token}` } });
+        const me = () => fetch(`http://localhost:${API_PORT}/api/me`, { headers: { authorization: `Bearer ${token}` } });
         let reply = await me().catch(() => null);
         if (reply?.status === 401) {
           const hash = createHash('sha256').update(token).digest('base64url');
@@ -319,9 +321,9 @@ export default defineConfig(({ command }) => ({
   worker: { format: 'es' },
   // Telegram's library finds its WebAssembly next to its own file, which pre-bundling in development would move.
   optimizeDeps: { exclude: ['@mtcute/wasm'] },
-  // Google sign-in allows this origin, so the port is fixed.
-  server: { port: 5191, strictPort: true, proxy: { '/api': 'http://localhost:8788' } },
-  preview: { proxy: { '/api': 'http://localhost:8788' } },
+  // Google sign-in allows this origin, so the port is fixed by default (overridable via NOTES_WEB_PORT / NOTES_API_PORT for CI).
+  server: { port: WEB_PORT, strictPort: true, proxy: { '/api': `http://localhost:${API_PORT}` } },
+  preview: { proxy: { '/api': `http://localhost:${API_PORT}` } },
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'server/**/*.test.ts'],

@@ -93,7 +93,7 @@ async function blobFingerprint(id: string, blob: Blob): Promise<string> {
   return digest;
 }
 
-/** Tracks whether an element is visible inside the picker viewport AND the window is focused. */
+/** Tracks whether an element is strictly visible inside the picker viewport AND the window is focused. */
 function useVisible(ref: React.RefObject<HTMLElement | null>, enabled: boolean): boolean {
   const focused = useWindowFocused();
   const [seen, setSeen] = useState(false);
@@ -104,7 +104,8 @@ function useVisible(ref: React.RefObject<HTMLElement | null>, enabled: boolean):
     }
     const el = ref.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
-    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), { rootMargin: '80px' });
+    const root = el.closest('.sticker-picker__body');
+    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), { root, rootMargin: '0px' });
     watch.observe(el);
     return () => watch.disconnect();
   }, [ref, enabled]);
@@ -143,7 +144,6 @@ function LocalStickerTile({
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const fallbackVideoRef = useRef<HTMLVideoElement>(null);
-  const focused = useWindowFocused();
   const thumbId = sticker.isVideo && sticker.poster ? sticker.poster : sticker.id;
   const { url: thumbUrl } = usePhotoUrl(thumbId, sticker.isVideo && !sticker.poster ? undefined : 160);
   const visible = useVisible(btnRef, !!sticker.isVideo);
@@ -157,9 +157,9 @@ function LocalStickerTile({
   useEffect(() => {
     const v = fallbackVideoRef.current;
     if (!v || prefersReducedMotion()) return;
-    if (focused) void v.play().catch(() => undefined);
+    if (visible) void v.play().catch(() => undefined);
     else v.pause();
-  }, [focused, thumbUrl]);
+  }, [visible, thumbUrl]);
 
   const title = [label, sticker.emoji].filter(Boolean).join(' · ') || 'Send sticker';
 
@@ -187,7 +187,7 @@ function LocalStickerTile({
       >
         {thumbUrl ? (
           sticker.isVideo && !sticker.poster ? (
-            <video ref={fallbackVideoRef} src={thumbUrl} muted playsInline loop autoPlay={focused && !prefersReducedMotion()} className="sticker-tile__img" />
+            <video ref={fallbackVideoRef} src={thumbUrl} muted playsInline loop autoPlay={visible} className="sticker-tile__img" />
           ) : (
             <img src={thumbUrl} alt={label || sticker.emoji || 'Sticker'} className="sticker-tile__img" loading="lazy" />
           )

@@ -134,7 +134,7 @@ export function InlineLoop({ file }: { file: { id: string } }) {
   useEffect(() => {
     const el = ref.current;
     if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), { rootMargin: '100px' });
+    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), { rootMargin: '0px' });
     watch.observe(el);
     return () => watch.disconnect();
   }, []);

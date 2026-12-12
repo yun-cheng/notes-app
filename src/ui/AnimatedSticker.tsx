@@ -36,7 +36,8 @@ export function AnimatedSticker({ file }: { file: { id: string } }) {
   useEffect(() => {
     const el = ref.current;
     if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), { rootMargin: '100px' });
+    const root = el.closest('.sticker-picker__body');
+    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), { root, rootMargin: '0px' });
     watch.observe(el);
     return () => watch.disconnect();
   }, []);

@@ -58,15 +58,16 @@ export function stickerOfCard(card: Card | undefined): Omit<FavoriteSticker, 'ad
 }
 
 /**
- * Collects unique stickers from non-deleted entries across open (unlocked) spaces, newest first.
- * Excludes locked vaults so stickers from locked private spaces never appear in the picker.
+ * Collects unique stickers recently sent by `accountId` across open (unlocked) spaces, newest first.
+ * Excludes other people's stickers and locked vaults so Recent reflects only what the user themselves recently used.
  */
-export function recentStickers(cards: readonly Card[], lockedVaults: ReadonlySet<string>, limit = 40): FavoriteSticker[] {
+export function recentStickers(cards: readonly Card[], accountId: string, lockedVaults: ReadonlySet<string>, limit = 40): FavoriteSticker[] {
   const found: FavoriteSticker[] = [];
   const seen = new Set<string>();
   const sorted = [...cards].sort((a, b) => b.createdAt - a.createdAt);
   for (const card of sorted) {
     if (card.deleted || lockedVaults.has(card.vaultId)) continue;
+    if (card.author && card.author.id !== accountId) continue;
     const item = stickerOfCard(card);
     if (!item || seen.has(item.id)) continue;
     seen.add(item.id);

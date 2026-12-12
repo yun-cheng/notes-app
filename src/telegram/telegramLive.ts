@@ -149,6 +149,7 @@ export async function signOut(client: TelegramClient, accountId: string, repo: C
   await repo.setMeta(LINKED_KEY, {});
   // Those still to come can't be had without a sign-in: their entries keep saying they're in Telegram.
   await repo.setMeta(COMING_KEY, {});
+  void import('./stickers').then((m) => m.clearTelegramStickerCache(accountId)).catch(() => undefined);
 }
 
 /** A chat in the person's list, with what it shows there. */

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } fr
 import { clipLength, type FileInfo } from '../domain/content';
 import { useServices } from '../state/CardsContext';
 import { UNREADABLE, usePhotoUrl } from './editor/photo';
+import { useWindowFocused } from './useWindowFocused';
 import { SealedUnreadable } from '../photos/service';
 import { Icon } from './Icon';
 
@@ -126,8 +127,10 @@ export function HoverPlay({ file, on }: { file: { id: string }; on: boolean }) {
  */
 export function InlineLoop({ file }: { file: { id: string } }) {
   const ref = useRef<HTMLSpanElement>(null);
+  const focused = useWindowFocused();
   const [seen, setSeen] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const active = seen && focused;
   useEffect(() => {
     const el = ref.current;
     if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -135,10 +138,13 @@ export function InlineLoop({ file }: { file: { id: string } }) {
     watch.observe(el);
     return () => watch.disconnect();
   }, []);
-  const { address } = useVideoAddress(seen ? file.id : '');
+  useEffect(() => {
+    if (!active) setPlaying(false);
+  }, [active]);
+  const { address } = useVideoAddress(active ? file.id : '');
   return (
     <span ref={ref} className="inline-loop" aria-hidden="true">
-      {seen && address && (
+      {active && address && (
         <video
           className={`hover-play${playing ? ' is-playing' : ''}`}
           src={address}

@@ -10,7 +10,15 @@ import {
 } from './stickers';
 import type { Card } from './types';
 
-const stickerCard = (id: string, vaultId: string, createdAt: number, block: object, media: 'photo' | 'video' = 'photo', deleted = false): Card =>
+const stickerCard = (
+  id: string,
+  vaultId: string,
+  createdAt: number,
+  block: object,
+  media: 'photo' | 'video' = 'photo',
+  deleted = false,
+  authorId = 'u-me',
+): Card =>
   ({
     id,
     vaultId,
@@ -18,6 +26,7 @@ const stickerCard = (id: string, vaultId: string, createdAt: number, block: obje
     title: '',
     tags: [],
     media,
+    author: { id: authorId, name: authorId === 'u-me' ? 'Me' : 'Other' },
     content: { type: 'doc', content: [block] },
     createdAt,
     updatedAt: createdAt,
@@ -49,15 +58,16 @@ describe('stickers domain helpers', () => {
     expect(stickerOfCard(vidSt)).toEqual({ id: 'v-st', isVideo: true, poster: 'v-st-poster', emoji: '😎' });
   });
 
-  it('collects recent stickers newest first, deduplicated, and hides locked/deleted vaults', () => {
+  it('collects only the user’s own recent stickers newest first, deduplicated, and hides others’ stickers and locked/deleted vaults', () => {
     const cards: Card[] = [
       stickerCard('old', 'v-open', 100, { type: 'photo', attrs: { id: 'st-1', look: 'sticker', emoji: '😊' } }),
       stickerCard('dup', 'v-open', 300, { type: 'photo', attrs: { id: 'st-1', look: 'sticker', emoji: '😊' } }),
       stickerCard('new', 'v-open', 200, { type: 'photo', attrs: { id: 'st-2', look: 'sticker', emoji: '🚀' } }),
+      stickerCard('theirs', 'v-open', 450, { type: 'photo', attrs: { id: 'st-other', look: 'sticker', emoji: '👋' } }, 'photo', false, 'telegram:user9'),
       stickerCard('locked', 'v-secret', 500, { type: 'photo', attrs: { id: 'st-secret', look: 'sticker', emoji: '🤫' } }),
       stickerCard('trashed', 'v-open', 400, { type: 'photo', attrs: { id: 'st-trash', look: 'sticker' } }, 'photo', true),
     ];
-    const recent = recentStickers(cards, new Set(['v-secret']));
+    const recent = recentStickers(cards, 'u-me', new Set(['v-secret']));
     expect(recent.map((s) => s.id)).toEqual(['st-1', 'st-2']);
   });
 

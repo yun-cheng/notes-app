@@ -11,9 +11,11 @@ import {
 import { useCards } from '../state/CardsContext';
 import { LINKED_KEY } from '../telegram/deleting';
 import type { TelegramStickerItem, TelegramStickerPack } from '../telegram/stickers';
+import { AnimatedSticker } from './AnimatedSticker';
 import { Icon } from './Icon';
 import { StickerMaker, type MadeSticker } from './StickerMaker';
 import { usePhotoUrl } from './editor/photo';
+import { useWindowFocused } from './useWindowFocused';
 
 export type PickedSticker =
   | { kind: 'local'; sticker: FavoriteSticker }
@@ -22,7 +24,27 @@ export type PickedSticker =
 
 type Tab = 'favorites' | 'recent' | `tg:${string}`;
 
-/** One tile for a local (favorite or recent) sticker using `PhotoService`'s cached thumbnail URL. */
+const prefersReducedMotion = () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Tracks whether an element is visible inside the picker viewport AND the window is focused. */
+function useVisible(ref: React.RefObject<HTMLElement | null>, enabled: boolean): boolean {
+  const focused = useWindowFocused();
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (!enabled || prefersReducedMotion()) {
+      setSeen(false);
+      return;
+    }
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), { rootMargin: '80px' });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [ref, enabled]);
+  return seen && focused;
+}
+
+/** One tile for a local (favorite or recent) sticker — animates `.tgs` Lottie and `.webm` video stickers while visible. */
 function LocalStickerTile({
   sticker,
   favorite,
@@ -36,25 +58,56 @@ function LocalStickerTile({
   onPick: () => void;
   onToggleFavorite: () => void;
 }) {
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const fallbackVideoRef = useRef<HTMLVideoElement>(null);
+  const focused = useWindowFocused();
   const thumbId = sticker.isVideo && sticker.poster ? sticker.poster : sticker.id;
-  const { url } = usePhotoUrl(thumbId, 160);
+  const { url: thumbUrl } = usePhotoUrl(thumbId, 160);
+  const visible = useVisible(btnRef, !!sticker.isVideo);
+  const { url: videoUrl } = usePhotoUrl(visible && sticker.isVideo && !!sticker.poster ? sticker.id : '');
+  const [videoPlaying, setVideoPlaying] = useState(false);
+
+  useEffect(() => {
+    if (!visible) setVideoPlaying(false);
+  }, [visible]);
+
+  useEffect(() => {
+    const v = fallbackVideoRef.current;
+    if (!v || prefersReducedMotion()) return;
+    if (focused) void v.play().catch(() => undefined);
+    else v.pause();
+  }, [focused, thumbUrl]);
+
   return (
     <div className="sticker-tile">
       <button
+        ref={btnRef}
         type="button"
         className="sticker-tile__btn"
         disabled={busy}
         title={sticker.emoji ? `Send sticker ${sticker.emoji}` : 'Send sticker'}
         onClick={onPick}
       >
-        {url ? (
+        {thumbUrl ? (
           sticker.isVideo && !sticker.poster ? (
-            <video src={url} muted playsInline loop autoPlay className="sticker-tile__img" />
+            <video ref={fallbackVideoRef} src={thumbUrl} muted playsInline loop autoPlay={focused && !prefersReducedMotion()} className="sticker-tile__img" />
           ) : (
-            <img src={url} alt={sticker.emoji || 'Sticker'} className="sticker-tile__img" loading="lazy" />
+            <img src={thumbUrl} alt={sticker.emoji || 'Sticker'} className="sticker-tile__img" loading="lazy" />
           )
         ) : (
           <span className="sticker-tile__placeholder">{sticker.emoji || '…'}</span>
+        )}
+        {sticker.motionId && <AnimatedSticker file={{ id: sticker.motionId }} />}
+        {visible && sticker.isVideo && sticker.poster && videoUrl && (
+          <video
+            src={videoUrl}
+            muted
+            playsInline
+            loop
+            autoPlay
+            onPlaying={() => setVideoPlaying(true)}
+            className={`sticker-tile__video${videoPlaying ? ' is-playing' : ''}`}
+          />
         )}
       </button>
       <button
@@ -73,7 +126,10 @@ function LocalStickerTile({
   );
 }
 
-/** One tile for a Telegram pack sticker, lazily downloading its small thumbnail on mount. */
+/**
+ * One tile for a Telegram pack sticker: shows its raster thumbnail immediately, and animates `.tgs` Lottie or
+ * `.webm` video stickers smoothly while scrolled into view (respecting `prefers-reduced-motion`).
+ */
 function TelegramStickerTile({
   item,
   busy,
@@ -83,14 +139,24 @@ function TelegramStickerTile({
   busy: boolean;
   onPick: () => void;
 }) {
-  const [url, setUrl] = useState<string | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const animRef = useRef<HTMLSpanElement>(null);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [animPlaying, setAnimPlaying] = useState(false);
+  const [videoPlaying, setVideoPlaying] = useState(false);
+
+  const animated = item.sourceType === 'animated';
+  const video = item.sourceType === 'video';
+  const visible = useVisible(btnRef, animated || video);
+
   useEffect(() => {
     let alive = true;
     let objectUrl: string | null = null;
     void item.downloadThumb().then((blob) => {
       if (!alive || !blob) return;
       objectUrl = URL.createObjectURL(blob);
-      setUrl(objectUrl);
+      setThumbUrl(objectUrl);
     });
     return () => {
       alive = false;
@@ -98,28 +164,128 @@ function TelegramStickerTile({
     };
   }, [item]);
 
+  // Play Lottie `.tgs` animation while visible in the picker viewport.
+  useEffect(() => {
+    const el = animRef.current;
+    if (!animated || !visible || !el) {
+      setAnimPlaying(false);
+      return;
+    }
+    let alive = true;
+    let stop: (() => void) | null = null;
+    void (async () => {
+      const [json, { playSticker }] = await Promise.all([item.loadAnimationJson(), import('./stickerAnimation')]);
+      if (!alive || !json) return;
+      stop = playSticker(el, json, () => alive && setAnimPlaying(true));
+    })().catch(() => undefined);
+    return () => {
+      alive = false;
+      stop?.();
+      setAnimPlaying(false);
+    };
+  }, [animated, visible, item]);
+
+  // Play muted looping `.webm` video sticker while visible in the picker viewport.
+  useEffect(() => {
+    if (!video || !visible) {
+      setVideoUrl(null);
+      setVideoPlaying(false);
+      return;
+    }
+    let alive = true;
+    let objectUrl: string | null = null;
+    void item.downloadFull().then((blob) => {
+      if (!alive || !blob) return;
+      objectUrl = URL.createObjectURL(blob);
+      setVideoUrl(objectUrl);
+    });
+    return () => {
+      alive = false;
+      setVideoPlaying(false);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [video, visible, item]);
+
   return (
     <div className="sticker-tile">
       <button
+        ref={btnRef}
         type="button"
         className="sticker-tile__btn"
         disabled={busy}
         title={item.emoji ? `Send Telegram sticker ${item.emoji}` : 'Send Telegram sticker'}
         onClick={onPick}
       >
-        {url ? (
-          <img src={url} alt={item.emoji || 'Sticker'} className="sticker-tile__img" loading="lazy" />
+        {thumbUrl ? (
+          <img src={thumbUrl} alt={item.emoji || 'Sticker'} className="sticker-tile__img" loading="lazy" />
         ) : (
           <span className="sticker-tile__placeholder">{item.emoji || '…'}</span>
+        )}
+        {animated && <span ref={animRef} className={`sticker-anim${animPlaying ? ' is-playing' : ''}`} aria-hidden="true" />}
+        {video && videoUrl && (
+          <video
+            src={videoUrl}
+            muted
+            playsInline
+            loop
+            autoPlay
+            onPlaying={() => setVideoPlaying(true)}
+            className={`sticker-tile__video${videoPlaying ? ' is-playing' : ''}`}
+          />
         )}
       </button>
     </div>
   );
 }
 
+/** Icon-only tab button for a Telegram sticker pack, showing its cover or first sticker just like Telegram. */
+function TelegramPackTab({
+  pack,
+  active,
+  onSelect,
+}: {
+  pack: TelegramStickerPack;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const [iconUrl, setIconUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let objectUrl: string | null = null;
+    void pack.downloadIcon().then((blob) => {
+      if (!alive || !blob) return;
+      objectUrl = URL.createObjectURL(blob);
+      setIconUrl(objectUrl);
+    });
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [pack]);
+
+  const fallbackLetter = pack.title.trim().slice(0, 1).toUpperCase() || '•';
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      aria-label={pack.title}
+      className={`sticker-picker__tab sticker-picker__tab--pack${active ? ' is-active' : ''}`}
+      title={`${pack.title} (${pack.count})`}
+      onClick={onSelect}
+    >
+      {iconUrl ? (
+        <img src={iconUrl} alt="" className="sticker-picker__pack-icon" loading="lazy" />
+      ) : (
+        <span className="sticker-picker__pack-fallback" aria-hidden="true">{fallbackLetter}</span>
+      )}
+    </button>
+  );
+}
+
 /**
  * Unified sticker picker popover anchored above the composer:
- * - Favorites & Recent (plus "+ Make sticker" from a photo) work in every space.
+ * - Favorites & Recent (user's own recently sent stickers, plus "+ Make" from a photo) work in every space.
  * - Telegram's installed sticker packs appear ONLY inside a linked Telegram chat (never copied into other spaces).
  */
 export function StickerPicker({
@@ -135,7 +301,9 @@ export function StickerPicker({
 }) {
   const { index, vaults, repo, accountId, locked } = useCards();
   const rootRef = useRef<HTMLDivElement>(null);
+  const pickedTabManually = useRef(false);
   const [favorites, setFavorites] = useState<FavoriteSticker[]>([]);
+  const [favsLoaded, setFavsLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>('favorites');
   const [query, setQuery] = useState('');
   const [making, setMaking] = useState(false);
@@ -144,13 +312,19 @@ export function StickerPicker({
   const [isLinkedTelegram, setIsLinkedTelegram] = useState(false);
   const [tgPacks, setTgPacks] = useState<TelegramStickerPack[] | null>(null);
   const [tgLoading, setTgLoading] = useState(false);
+  const [tgError, setTgError] = useState<string | null>(null);
   const [tgItems, setTgItems] = useState<Record<string, TelegramStickerItem[]>>({});
   const [tgPackLoading, setTgPackLoading] = useState(false);
 
   const activeVault = vaultId ? vaults.find((v) => v.id === vaultId) : undefined;
   const tgChatId = activeVault?.chat?.telegram?.chat;
 
-  const recents = useMemo(() => recentStickers(index.live, locked), [index.live, locked]);
+  const recents = useMemo(() => recentStickers(index.live, accountId, locked), [index.live, accountId, locked]);
+
+  const selectTab = (next: Tab) => {
+    pickedTabManually.current = true;
+    setTab(next);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -158,7 +332,8 @@ export function StickerPicker({
       if (!alive) return;
       const favs = readFavoriteStickers(raw);
       setFavorites(favs);
-      if (!favs.length && recents.length) setTab('recent');
+      setFavsLoaded(true);
+      if (!pickedTabManually.current && !favs.length && recents.length) setTab('recent');
     });
     return () => {
       alive = false;
@@ -170,6 +345,7 @@ export function StickerPicker({
     let alive = true;
     setIsLinkedTelegram(false);
     setTgPacks(null);
+    setTgError(null);
     if (!tgChatId) return;
     void repo.getMeta(LINKED_KEY).then(async (raw) => {
       const linked = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -177,11 +353,23 @@ export function StickerPicker({
       setIsLinkedTelegram(true);
       setTgLoading(true);
       try {
-        const { listTelegramStickerPacks } = await import('../telegram/stickers');
-        const packs = await listTelegramStickerPacks(accountId);
-        if (alive) setTgPacks(packs);
-      } catch {
-        if (alive) setTgPacks([]);
+        const mod = await import('../telegram/stickers');
+        const cached = mod.cachedTelegramStickerPacks(accountId);
+        if (cached && alive) {
+          setTgPacks(cached);
+          setTgLoading(false);
+          return;
+        }
+        const packs = await mod.listTelegramStickerPacks(accountId);
+        if (!alive) return;
+        setTgPacks(packs ?? []);
+        if (packs === null) setTgError('Connect Telegram in Settings to load your sticker packs.');
+      } catch (err) {
+        console.warn('Telegram stickers:', err);
+        if (alive) {
+          setTgPacks([]);
+          setTgError('Couldn’t load Telegram sticker packs right now.');
+        }
       } finally {
         if (alive) setTgLoading(false);
       }
@@ -190,6 +378,14 @@ export function StickerPicker({
       alive = false;
     };
   }, [tgChatId, repo, accountId]);
+
+  // If Favorites & Recent are empty inside a linked Telegram chat, jump right to the first Telegram pack once loaded.
+  useEffect(() => {
+    if (pickedTabManually.current || !favsLoaded || favorites.length > 0 || recents.length > 0) return;
+    if (isLinkedTelegram && tgPacks && tgPacks.length > 0 && tab === 'favorites') {
+      setTab(`tg:${tgPacks[0].id}`);
+    }
+  }, [favsLoaded, favorites.length, recents.length, isLinkedTelegram, tgPacks, tab]);
 
   // Load stickers for the selected Telegram pack on demand.
   useEffect(() => {
@@ -205,7 +401,8 @@ export function StickerPicker({
       .then((items) => {
         if (alive) setTgItems((prev) => ({ ...prev, [packId]: items }));
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn('Telegram sticker pack:', err);
         if (alive) setTgItems((prev) => ({ ...prev, [packId]: [] }));
       })
       .finally(() => {
@@ -246,6 +443,7 @@ export function StickerPicker({
   const shownFavs = useMemo(() => filterStickersByEmoji(favorites, query), [favorites, query]);
   const shownRecents = useMemo(() => filterStickersByEmoji(recents, query), [recents, query]);
   const activeTgPackId = tab.startsWith('tg:') ? tab.slice(3) : null;
+  const activeTgPack = activeTgPackId ? (tgPacks ?? []).find((p) => p.id === activeTgPackId) : undefined;
   const shownTg = useMemo(
     () => (activeTgPackId ? filterStickersByEmoji(tgItems[activeTgPackId] ?? [], query) : []),
     [activeTgPackId, tgItems, query],
@@ -260,35 +458,37 @@ export function StickerPicker({
               type="button"
               role="tab"
               aria-selected={tab === 'favorites'}
-              className={`sticker-picker__tab${tab === 'favorites' ? ' is-active' : ''}`}
-              onClick={() => setTab('favorites')}
+              aria-label="Favorites"
+              title="Favorites"
+              className={`sticker-picker__tab sticker-picker__tab--icon${tab === 'favorites' ? ' is-active' : ''}`}
+              onClick={() => selectTab('favorites')}
             >
-              <Icon name="star" size={14} />
-              <span>Favorites</span>
+              <Icon name="star" size={18} />
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={tab === 'recent'}
-              className={`sticker-picker__tab${tab === 'recent' ? ' is-active' : ''}`}
-              onClick={() => setTab('recent')}
+              aria-label="Recent"
+              title="Recent"
+              className={`sticker-picker__tab sticker-picker__tab--icon${tab === 'recent' ? ' is-active' : ''}`}
+              onClick={() => selectTab('recent')}
             >
-              <Icon name="clock" size={14} />
-              <span>Recent</span>
+              <Icon name="clock" size={18} />
             </button>
+            {isLinkedTelegram && tgLoading && (
+              <span className="sticker-picker__tab sticker-picker__tab--loading" aria-live="polite" title="Loading Telegram sticker packs">
+                …
+              </span>
+            )}
             {isLinkedTelegram &&
               (tgPacks ?? []).map((p) => (
-                <button
+                <TelegramPackTab
                   key={p.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === `tg:${p.id}`}
-                  className={`sticker-picker__tab${tab === `tg:${p.id}` ? ' is-active' : ''}`}
-                  title={`${p.title} (${p.count})`}
-                  onClick={() => setTab(`tg:${p.id}`)}
-                >
-                  <span>{p.title}</span>
-                </button>
+                  pack={p}
+                  active={tab === `tg:${p.id}`}
+                  onSelect={() => selectTab(`tg:${p.id}`)}
+                />
               ))}
           </div>
           <button
@@ -358,7 +558,7 @@ export function StickerPicker({
               </div>
             ) : (
               <div className="sticker-picker__empty">
-                <p>{query ? 'No recent stickers match.' : 'Stickers sent or received in your spaces appear here.'}</p>
+                <p>{query ? 'No recent stickers match.' : 'Stickers you send appear here.'}</p>
               </div>
             )
           )}
@@ -368,6 +568,7 @@ export function StickerPicker({
               <div className="sticker-picker__empty"><p>Loading Telegram pack…</p></div>
             ) : shownTg.length ? (
               <>
+                {activeTgPack && <div className="sticker-picker__pack-title">{activeTgPack.title}</div>}
                 <div className="sticker-picker__grid">
                   {shownTg.map((item) => (
                     <TelegramStickerTile
@@ -385,8 +586,8 @@ export function StickerPicker({
             )
           )}
 
-          {isLinkedTelegram && tgLoading && !activeTgPackId && (
-            <p className="sticker-picker__note">Loading your Telegram sticker packs…</p>
+          {isLinkedTelegram && tgError && !activeTgPackId && (
+            <p className="sticker-picker__note">{tgError}</p>
           )}
         </div>
       </div>

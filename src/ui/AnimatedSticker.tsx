@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { readSticker } from '../domain/stickerFile';
 import type { PhotoService } from '../photos/service';
 import { useServices } from '../state/CardsContext';
+import { useWindowFocused } from './useWindowFocused';
 
 /** Stickers' animations read lately, by attachment ID, so one sent again and again is fetched and unzipped once. */
 const read = new Map<string, Promise<string | null>>();
@@ -28,8 +29,10 @@ function animationOf(photos: PhotoService, id: string): Promise<string | null> {
 export function AnimatedSticker({ file }: { file: { id: string } }) {
   const ref = useRef<HTMLSpanElement>(null);
   const { photos } = useServices();
+  const focused = useWindowFocused();
   const [seen, setSeen] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const active = seen && focused;
   useEffect(() => {
     const el = ref.current;
     if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -39,7 +42,7 @@ export function AnimatedSticker({ file }: { file: { id: string } }) {
   }, []);
   useEffect(() => {
     const el = ref.current;
-    if (!seen || !el) return;
+    if (!active || !el) return;
     let live = true;
     let stop: (() => void) | null = null;
     void (async () => {
@@ -52,6 +55,6 @@ export function AnimatedSticker({ file }: { file: { id: string } }) {
       stop?.();
       setPlaying(false);
     };
-  }, [seen, file.id, photos]);
+  }, [active, file.id, photos]);
   return <span ref={ref} className={`sticker-anim${playing ? ' is-playing' : ''}`} aria-hidden="true" />;
 }

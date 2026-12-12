@@ -1,10 +1,12 @@
 import type { Sticker, StickerSet } from '@mtcute/web';
+import { readSticker } from '../domain/stickerFile';
 import { signedInAs, telegramClient } from './telegramLive';
 
 /**
  * Reading the user's installed Telegram sticker packs (since 2026-12-11), strictly for use inside linked Telegram
  * chats (`PLAN.md`): Telegram's packs are artists' work published for Telegram and are never copied into the app's
- * own spaces. Loaded lazily only when the Sticker Picker opens inside a linked Telegram chat.
+ * own spaces. Loaded lazily only when the Sticker Picker opens inside a linked Telegram chat, and cached in memory
+ * per session so reopening the picker and animating/sending stickers is instant.
  */
 
 export interface TelegramStickerPack {
@@ -14,6 +16,8 @@ export interface TelegramStickerPack {
   count: number;
   /** Internal handle passed back to `loadTelegramStickerPack`. */
   raw: StickerSet;
+  /** Downloads a small raster icon (pack thumbnail or first sticker's thumbnail) for the pack tab. */
+  downloadIcon: () => Promise<Blob | null>;
 }
 
 export interface TelegramStickerItem {
@@ -25,12 +29,64 @@ export interface TelegramStickerItem {
   mime: string;
   downloadThumb: () => Promise<Blob | null>;
   downloadFull: () => Promise<Blob | null>;
+  /** Unzipped Lottie JSON for animated `.tgs` stickers, cached across previews. */
+  loadAnimationJson: () => Promise<string | null>;
 }
 
+const MAX_BLOBS = 120;
+const packsCache = new Map<string, TelegramStickerPack[]>();
+const packItemsCache = new Map<string, Promise<TelegramStickerItem[]>>();
 const thumbCache = new Map<string, Promise<Blob | null>>();
+const fullCache = new Map<string, Promise<Blob | null>>();
+const jsonCache = new Map<string, Promise<string | null>>();
+
+const isGzipBytes = (buf: Uint8Array) => buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+
+/** Caps concurrent sticker-pack/thumbnail fetches so accounts with dozens of packs don't hit Telegram FLOOD_WAIT. */
+const MAX_CONCURRENT_ICON_FETCHES = 4;
+let activeIconFetches = 0;
+const iconQueue: (() => void)[] = [];
+async function withIconSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeIconFetches >= MAX_CONCURRENT_ICON_FETCHES) {
+    await new Promise<void>((resolve) => iconQueue.push(resolve));
+  }
+  activeIconFetches++;
+  try {
+    return await fn();
+  } finally {
+    activeIconFetches--;
+    iconQueue.shift()?.();
+  }
+}
+
+function lruGet<V>(map: Map<string, Promise<V | null>>, key: string, make: () => Promise<V | null>): Promise<V | null> {
+  const hit = map.get(key);
+  if (hit) {
+    map.delete(key);
+    map.set(key, hit);
+    return hit;
+  }
+  const p = make().then((val) => {
+    if (val === null) map.delete(key);
+    return val;
+  });
+  map.set(key, p);
+  while (map.size > MAX_BLOBS) map.delete(map.keys().next().value!);
+  return p;
+}
 
 function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s: Sticker, emoji: string): TelegramStickerItem {
   const mime = s.mimeType || (s.sourceType === 'animated' ? 'application/x-tgsticker' : s.sourceType === 'video' ? 'video/webm' : 'image/webp');
+  const downloadFull = () =>
+    lruGet(fullCache, `f:${s.fileId}`, async () => {
+      try {
+        const buf = await client.downloadAsBuffer(s);
+        return new Blob([new Uint8Array(buf)], { type: mime });
+      } catch {
+        return null;
+      }
+    });
+
   return {
     fileId: s.fileId,
     emoji: emoji || s.emoji || '',
@@ -38,59 +94,100 @@ function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s
     width: s.width || 512,
     height: s.height || 512,
     mime,
-    downloadThumb: () => {
-      const key = `t:${s.fileId}`;
-      let hit = thumbCache.get(key);
-      if (!hit) {
-        hit = (async () => {
-          try {
-            // Prefer a small raster thumbnail so the picker grid stays fast (works for static, animated, and video).
-            const thumb = s.thumbnails.find((t) => t.type !== 'i' && t.type !== 'j') ?? s.thumbnails[0];
-            const loc = thumb ?? (s.sourceType === 'static' ? s : null);
-            if (!loc) return null;
-            const buf = await client.downloadAsBuffer(loc);
-            return new Blob([new Uint8Array(buf)], { type: thumb ? 'image/webp' : mime });
-          } catch {
-            return null;
-          }
-        })();
-        thumbCache.set(key, hit);
-      }
-      return hit;
-    },
-    downloadFull: async () => {
-      try {
-        const buf = await client.downloadAsBuffer(s);
-        return new Blob([new Uint8Array(buf)], { type: mime });
-      } catch {
-        return null;
-      }
+    downloadThumb: () =>
+      lruGet(thumbCache, `t:${s.fileId}`, async () => {
+        try {
+          // Prefer a small raster thumbnail so the picker grid shows immediately while full animation loads.
+          const thumb = s.thumbnails.find((t) => t.type !== 'i' && t.type !== 'j') ?? s.thumbnails[0];
+          const loc = thumb ?? (s.sourceType === 'static' ? s : null);
+          if (!loc) return null;
+          const buf = await client.downloadAsBuffer(loc);
+          return new Blob([new Uint8Array(buf)], { type: thumb ? 'image/webp' : mime });
+        } catch {
+          return null;
+        }
+      }),
+    downloadFull,
+    loadAnimationJson: () => {
+      if (s.sourceType !== 'animated') return Promise.resolve(null);
+      return lruGet(jsonCache, `j:${s.fileId}`, async () => {
+        const blob = await downloadFull();
+        return blob ? readSticker(blob) : null;
+      });
     },
   };
 }
 
+/** Synchronously returns cached Telegram sticker packs for `accountId` if loaded this session. */
+export function cachedTelegramStickerPacks(accountId: string): TelegramStickerPack[] | null {
+  return packsCache.get(accountId) ?? null;
+}
+
+/** Clears cached sticker packs for an account (e.g. after Telegram sign-out). */
+export function clearTelegramStickerCache(accountId: string): void {
+  packsCache.delete(accountId);
+  for (const key of packItemsCache.keys()) {
+    if (key.startsWith(`${accountId}:`)) packItemsCache.delete(key);
+  }
+}
+
 /** Lists installed regular Telegram sticker packs for the signed-in Telegram account, or null if not connected. */
-export async function listTelegramStickerPacks(accountId: string): Promise<TelegramStickerPack[] | null> {
+export async function listTelegramStickerPacks(accountId: string, refresh = false): Promise<TelegramStickerPack[] | null> {
+  if (!refresh && packsCache.has(accountId)) return packsCache.get(accountId)!;
   const client = telegramClient(accountId);
   if (!client) return null;
   const me = await signedInAs(client).catch(() => null);
   if (!me) return null;
   const sets = await client.getInstalledStickers();
-  return sets
+  const packs: TelegramStickerPack[] = sets
     .filter((s) => s.type === 'sticker' && !s.isArchived)
-    .map((s) => ({
-      id: s.brief.id.toString(),
-      shortName: s.shortName,
-      title: s.title,
-      count: s.count,
-      raw: s,
-    }));
+    .map((s) => {
+      const packId = s.brief.id.toString();
+      const pack: TelegramStickerPack = {
+        id: packId,
+        shortName: s.shortName,
+        title: s.title,
+        count: s.count,
+        raw: s,
+        downloadIcon: () =>
+          lruGet(thumbCache, `pack:${accountId}:${packId}`, () =>
+            withIconSlot(async () => {
+              try {
+                // Use the pack's small raster thumbnail when available (skipping stripped/outline/video/gzipped TGS thumbs).
+                const thumb = s.thumbnails.find((t) => !t.isVideo && (t.type === 's' || t.type === 'm'));
+                if (thumb) {
+                  const buf = new Uint8Array(await client.downloadAsBuffer(thumb));
+                  if (buf.length && !isGzipBytes(buf)) return new Blob([buf], { type: 'image/webp' });
+                }
+                // Fall back to the first sticker in the pack (standard Telegram behavior when a pack has no custom thumb).
+                const items = await loadTelegramStickerPack(accountId, pack);
+                return (await items[0]?.downloadThumb()) ?? null;
+              } catch {
+                return null;
+              }
+            }),
+          ),
+      };
+      return pack;
+    });
+  packsCache.set(accountId, packs);
+  return packs;
 }
 
-/** Loads all stickers inside one installed Telegram sticker pack. */
-export async function loadTelegramStickerPack(accountId: string, pack: TelegramStickerPack): Promise<TelegramStickerItem[]> {
+/** Loads all stickers inside one installed Telegram sticker pack (deduplicated & cached per session). */
+export function loadTelegramStickerPack(accountId: string, pack: TelegramStickerPack): Promise<TelegramStickerItem[]> {
+  const key = `${accountId}:${pack.id}`;
+  const cached = packItemsCache.get(key);
+  if (cached) return cached;
   const client = telegramClient(accountId);
-  if (!client) return [];
-  const full = await client.getStickerSet(pack.raw);
-  return full.stickers.map((info) => stickerToItem(client, info.sticker, info.alt || info.emoji));
+  if (!client) return Promise.resolve([]);
+  const p = client
+    .getStickerSet(pack.raw)
+    .then((full) => full.stickers.map((info) => stickerToItem(client, info.sticker, info.alt || info.emoji)))
+    .catch((err) => {
+      packItemsCache.delete(key);
+      throw err;
+    });
+  packItemsCache.set(key, p);
+  return p;
 }

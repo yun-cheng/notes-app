@@ -123,10 +123,12 @@ final class WindowState: Identifiable {
 
     // MARK: - Lifecycle & Account Sync
 
-    func attach(to model: AppModel) {
+    func bind(to model: AppModel) {
         boundModel = model
+    }
+
+    func attach(to model: AppModel) {
         model.registerWindow(self)
-        syncAccount(model: model)
     }
 
     func detach() {

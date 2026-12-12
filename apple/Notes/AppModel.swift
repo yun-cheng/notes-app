@@ -558,6 +558,8 @@ final class AppModel {
         openWindows.removeAll { $0.value == nil || $0.value === window }
         openWindows.append(WeakWindow(value: window))
         if lastActiveWindow == nil { lastActiveWindow = window }
+        window.bind(to: self)
+        window.syncAccount(model: self)
     }
 
     func unregisterWindow(_ window: WindowState) {

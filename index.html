@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Notes App — Cross-Platform Screenshot Gallery</title>
+  <style>
+    :root {
+      --bg: #f5f2ea; --surface: #fffefb; --sunken: #e8e3d8; --line: #d6cfc1;
+      --text: #22262a; --muted: #5f6563; --accent: #1f5c57; --accent-soft: #c6e1d7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111312; --surface: #1a1e1d; --sunken: #242a28; --line: #2d3431;
+        --text: #f0eee9; --muted: #a1aba7; --accent: #5db5a6; --accent-soft: #1c3833;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    header { position: sticky; top: 0; z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    header h1 { margin: 0; font-size: 18px; font-weight: 700; margin-right: 8px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; flex: 1; }
+    select, input[type="search"], button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+    button { cursor: pointer; }
+    button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .toolbar-row { padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--surface); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; user-select: none; }
+    .pill input { margin: 0; }
+    main { padding: 20px; display: flex; flex-direction: column; gap: 28px; }
+    .screen-section { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+    .screen-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; background: var(--sunken); }
+    .screen-head h2 { margin: 0; font-size: 15px; }
+    .screen-head span { font-size: 12px; color: var(--muted); }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; padding: 16px; align-items: start; }
+    .card { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); display: flex; flex-direction: column; }
+    .card-meta { padding: 8px 10px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); background: var(--surface); }
+    .card-meta strong { font-weight: 600; }
+    .card-meta small { color: var(--muted); }
+    .shot-wrap { position: relative; background: repeating-conic-gradient(var(--sunken) 0% 25%, transparent 0% 50%) 50% / 16px 16px; cursor: zoom-in; }
+    .shot-wrap img { display: block; width: 100%; height: auto; max-height: 520px; object-fit: contain; }
+    .missing { padding: 36px 12px; text-align: center; color: var(--muted); font-size: 12px; }
+    .compare-box { position: relative; user-select: none; overflow: hidden; }
+    .compare-box img.base { display: block; width: 100%; height: auto; }
+    .compare-box .overlay { position: absolute; inset: 0; overflow: hidden; }
+    .compare-box .overlay img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .compare-box input[type="range"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; margin: 0; }
+    .compare-divider { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); pointer-events: none; }
+    .compare-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); padding: 4px 8px; border-top: 1px solid var(--line); background: var(--surface); }
+    .lightbox { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.85); display: none; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+    .lightbox.open { display: flex; }
+    .lightbox img { max-width: 94vw; max-height: 84vh; border-radius: 8px; box-shadow: 0 12px 48px rgba(0,0,0,0.5); }
+    .lightbox-bar { color: #fff; margin-top: 12px; display: flex; gap: 16px; align-items: center; font-size: 14px; }
+    .empty { padding: 60px 20px; text-align: center; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Notes Screenshots</h1>
+    <div class="controls">
+      <label>Snapshot <select id="snapA"></select></label>
+      <label>Compare vs <select id="snapB"></select></label>
+      <div id="themeBtns">
+        <button data-theme="both" class="active">Light + Dark</button>
+        <button data-theme="light">Light</button>
+        <button data-theme="dark">Dark</button>
+      </div>
+      <input id="search" type="search" placeholder="Filter screens…" />
+    </div>
+  </header>
+  <div class="toolbar-row" id="variantBar"></div>
+  <main id="gallery"></main>
+  <div class="lightbox" id="lightbox">
+    <img id="lbImg" alt="" />
+    <div class="lightbox-bar">
+      <span id="lbCaption"></span>
+      <button id="lbClose">Close (Esc)</button>
+    </div>
+  </div>
+  <script>
+    window.__MANIFEST__ = {"generatedAt":"2026-12-12T14:13:22.926Z","screens":[{"id":"journal","title":"Journal","group":"Core"},{"id":"board","title":"Board","group":"Core"},{"id":"calendar","title":"Calendar","group":"Planning"},{"id":"timeline","title":"Timeline","group":"Planning"},{"id":"photos","title":"Photos","group":"Library"},{"id":"links","title":"Links","group":"Library"},{"id":"files","title":"Files","group":"Library"},{"id":"map","title":"Map","group":"Library"},{"id":"entry-sheet","title":"Entry Sheet","group":"Editor"},{"id":"spaces","title":"Spaces & Folders","group":"Organize"},{"id":"tags","title":"Tags","group":"Organize"},{"id":"search","title":"Search","group":"Organize"},{"id":"trash","title":"Trash","group":"Organize"},{"id":"history","title":"History","group":"Organize"},{"id":"settings","title":"Settings","group":"Account"},{"id":"locked-space","title":"Locked Space","group":"Security"},{"id":"sign-in","title":"Sign In","group":"Account"}],"variants":[{"id":"web-desktop-light","platform":"web","label":"Web Desktop","size":"1440×900","theme":"light"},{"id":"web-desktop-dark","platform":"web","label":"Web Desktop","size":"1440×900","theme":"dark"},{"id":"web-tablet-light","platform":"web","label":"Web Tablet","size":"840×1180","theme":"light"},{"id":"web-tablet-dark","platform":"web","label":"Web Tablet","size":"840×1180","theme":"dark"},{"id":"web-mobile-light","platform":"web","label":"Web Mobile","size":"390×844","theme":"light"},{"id":"web-mobile-dark","platform":"web","label":"Web Mobile","size":"390×844","theme":"dark"},{"id":"android-jvm-phone-light","platform":"android-jvm","label":"Android Phone (Fast JVM)","size":"412×915dp","theme":"light"},{"id":"android-jvm-phone-dark","platform":"android-jvm","label":"Android Phone (Fast JVM)","size":"412×915dp","theme":"dark"},{"id":"android-jvm-tablet-light","platform":"android-jvm","label":"Android Tablet (Fast JVM)","size":"900×1200dp","theme":"light"},{"id":"android-jvm-tablet-dark","platform":"android-jvm","label":"Android Tablet (Fast JVM)","size":"900×1200dp","theme":"dark"},{"id":"android-emu-phone-light","platform":"android-emu","label":"Android Phone (Emulator)","size":"Pixel 6","theme":"light"},{"id":"android-emu-phone-dark","platform":"android-emu","label":"Android Phone (Emulator)","size":"Pixel 6","theme":"dark"},{"id":"android-emu-tablet-light","platform":"android-emu","label":"Android Tablet (Emulator)","size":"Pixel Tablet","theme":"light"},{"id":"android-emu-tablet-dark","platform":"android-emu","label":"Android Tablet (Emulator)","size":"Pixel Tablet","theme":"dark"},{"id":"ios-iphone-light","platform":"apple","label":"iPhone","size":"iOS","theme":"light"},{"id":"ios-iphone-dark","platform":"apple","label":"iPhone","size":"iOS","theme":"dark"},{"id":"ipados-ipad-light","platform":"apple","label":"iPad","size":"iPadOS","theme":"light"},{"id":"ipados-ipad-dark","platform":"apple","label":"iPad","size":"iPadOS","theme":"dark"},{"id":"macos-desktop-light","platform":"apple","label":"macOS","size":"Desktop","theme":"light"},{"id":"macos-desktop-dark","platform":"apple","label":"macOS","size":"Desktop","theme":"dark"}],"snapshots":[{"id":"2026-12-12_141322_bf93c27","timestamp":"2026-12-12T14:13:22.923Z","sha":"bf93c2778e7bc502663d2066e1bc4141a139c4dc","ref":"main","label":"full-20-variant-baseline","files":{"android-emu-phone-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-emu-phone-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-emu-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-emu-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-phone-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-phone-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"ios-iphone-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"ios-iphone-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"ipados-ipad-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"ipados-ipad-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"macos-desktop-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"macos-desktop-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-desktop-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-desktop-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-mobile-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-mobile-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"]}},{"id":"2026-12-12_093646_060a423","timestamp":"2026-12-12T09:36:47.010Z","sha":"060a423e8d3e6e6d222fd8bff5fdd724dc5dc1b4","ref":"main","label":"full-baseline","files":{"android-emu-phone-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-emu-phone-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-emu-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-emu-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-phone-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-phone-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-desktop-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-desktop-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-mobile-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-mobile-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"]}},{"id":"2026-12-12_091726_8669bf0","timestamp":"2026-12-12T09:17:26.262Z","sha":"8669bf0a3a620067d24a5f4f5b9a95bf6e4726bb","ref":"main","label":"initial-baseline-full","files":{"android-jvm-phone-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-phone-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-desktop-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-desktop-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-mobile-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-mobile-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"]}},{"id":"2026-12-12_090800_feac074","timestamp":"2026-12-12T09:08:00.784Z","sha":"feac074c70025c34fd5f138b89faa90cefc79d79","ref":"main","label":"initial-baseline","files":{"android-jvm-phone-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-phone-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"android-jvm-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","locked-space","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-desktop-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-desktop-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-mobile-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-mobile-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-tablet-dark":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"],"web-tablet-light":["board","calendar","entry-sheet","files","history","journal","links","map","photos","search","settings","sign-in","spaces","tags","timeline","trash"]}}]};
+    const state = { snapA: '', snapB: '', theme: 'both', query: '', enabledVariants: new Set() };
+    let manifest = window.__MANIFEST__;
+
+    function snapLabel(s) {
+      const parts = [s.id];
+      if (s.label) parts.push('(' + s.label + ')');
+      if (s.sha) parts.push(s.sha.slice(0, 7));
+      return parts.join(' ');
+    }
+
+    function activeVariantsForSnap(snap) {
+      const present = new Set(Object.keys(snap?.files || {}));
+      return manifest.variants.filter((v) => present.has(v.id));
+    }
+
+    function init() {
+      const selA = document.getElementById('snapA');
+      const selB = document.getElementById('snapB');
+      selA.innerHTML = '';
+      selB.innerHTML = '<option value="">None (cross-platform grid)</option>';
+      for (const s of manifest.snapshots) {
+        const o1 = document.createElement('option');
+        o1.value = s.id; o1.textContent = snapLabel(s); selA.appendChild(o1);
+        const o2 = document.createElement('option');
+        o2.value = s.id; o2.textContent = snapLabel(s); selB.appendChild(o2);
+      }
+      state.snapA = manifest.snapshots[0]?.id || '';
+      selA.value = state.snapA;
+      const firstSnap = manifest.snapshots[0];
+      for (const v of activeVariantsForSnap(firstSnap)) state.enabledVariants.add(v.id);
+
+      selA.onchange = () => { state.snapA = selA.value; renderVariantBar(); render(); };
+      selB.onchange = () => { state.snapB = selB.value; render(); };
+      document.getElementById('search').oninput = (e) => { state.query = e.target.value.trim().toLowerCase(); render(); };
+      document.querySelectorAll('#themeBtns button').forEach((btn) => {
+        btn.onclick = () => {
+          state.theme = btn.dataset.theme;
+          document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b === btn));
+          render();
+        };
+      });
+      const lb = document.getElementById('lightbox');
+      document.getElementById('lbClose').onclick = () => lb.classList.remove('open');
+      lb.onclick = (e) => { if (e.target === lb) lb.classList.remove('open'); };
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
+
+      renderVariantBar();
+      render();
+    }
+
+    function renderVariantBar() {
+      const bar = document.getElementById('variantBar');
+      const snap = manifest.snapshots.find((s) => s.id === state.snapA);
+      const present = activeVariantsForSnap(snap);
+      const grouped = new Map();
+      for (const v of present) {
+        const base = v.id.replace(/-(light|dark)$/, '');
+        if (!grouped.has(base)) grouped.set(base, { label: v.label, size: v.size, ids: [] });
+        grouped.get(base).ids.push(v.id);
+      }
+      bar.innerHTML = '<strong>Devices:</strong>';
+      for (const [base, info] of grouped) {
+        const lbl = document.createElement('label');
+        lbl.className = 'pill';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = info.ids.some((id) => state.enabledVariants.has(id));
+        cb.onchange = () => {
+          for (const id of info.ids) {
+            if (cb.checked) state.enabledVariants.add(id);
+            else state.enabledVariants.delete(id);
+          }
+          render();
+        };
+        lbl.appendChild(cb);
+        lbl.appendChild(document.createTextNode(info.size ? info.label + ' (' + info.size + ')' : info.label));
+        bar.appendChild(lbl);
+      }
+    }
+
+    function openLightbox(src, caption) {
+      document.getElementById('lbImg').src = src;
+      document.getElementById('lbCaption').textContent = caption;
+      document.getElementById('lightbox').classList.add('open');
+    }
+
+    function render() {
+      const root = document.getElementById('gallery');
+      root.innerHTML = '';
+      const snapA = manifest.snapshots.find((s) => s.id === state.snapA);
+      if (!snapA) {
+        root.innerHTML = '<div class="empty">No screenshots captured yet. Run the Screenshots GitHub Actions workflow.</div>';
+        return;
+      }
+      const snapB = state.snapB ? manifest.snapshots.find((s) => s.id === state.snapB) : null;
+      const variants = manifest.variants.filter((v) =>
+        state.enabledVariants.has(v.id) &&
+        (state.theme === 'both' || v.theme === state.theme) &&
+        ((snapA.files[v.id] && snapA.files[v.id].length) || (snapB && snapB.files[v.id] && snapB.files[v.id].length))
+      );
+
+      for (const scr of manifest.screens) {
+        if (state.query && !(scr.title.toLowerCase().includes(state.query) || scr.id.includes(state.query) || scr.group.toLowerCase().includes(state.query))) continue;
+        const sec = document.createElement('section');
+        sec.className = 'screen-section';
+        sec.innerHTML = '<div class="screen-head"><h2>' + scr.title + '</h2><span>' + scr.group + ' · ' + scr.id + '</span></div>';
+        const grid = document.createElement('div');
+        grid.className = 'cards';
+
+        for (const v of variants) {
+          const card = document.createElement('div');
+          card.className = 'card';
+          card.innerHTML = '<div class="card-meta"><strong>' + v.label + ' · ' + v.theme + '</strong><small>' + v.size + '</small></div>';
+          const hasA = (snapA.files[v.id] || []).includes(scr.id);
+          const hasB = snapB ? (snapB.files[v.id] || []).includes(scr.id) : false;
+          const srcA = 'snapshots/' + snapA.id + '/' + v.id + '/' + scr.id + '.png';
+          const srcB = snapB ? 'snapshots/' + snapB.id + '/' + v.id + '/' + scr.id + '.png' : '';
+
+          if (snapB && hasA && hasB) {
+            const box = document.createElement('div');
+            box.className = 'compare-box';
+            box.innerHTML =
+              '<img class="base" loading="lazy" src="' + srcA + '" alt="' + scr.title + '" />' +
+              '<div class="overlay" style="clip-path: inset(0 50% 0 0)"><img loading="lazy" src="' + srcB + '" alt="" /></div>' +
+              '<div class="compare-divider" style="left:50%"></div>' +
+              '<input type="range" min="0" max="100" value="50" aria-label="Compare slider" />';
+            const slider = box.querySelector('input');
+            const ov = box.querySelector('.overlay');
+            const div = box.querySelector('.compare-divider');
+            slider.oninput = () => {
+              const pct = Number(slider.value);
+              ov.style.clipPath = 'inset(0 ' + (100 - pct) + '% 0 0)';
+              div.style.left = pct + '%';
+            };
+            card.appendChild(box);
+            const lbl = document.createElement('div');
+            lbl.className = 'compare-labels';
+            lbl.innerHTML = '<span>← ' + snapB.id + '</span><span>' + snapA.id + ' →</span>';
+            card.appendChild(lbl);
+          } else if (hasA) {
+            const wrap = document.createElement('div');
+            wrap.className = 'shot-wrap';
+            const img = document.createElement('img');
+            img.loading = 'lazy';
+            img.src = srcA;
+            img.alt = scr.title + ' — ' + v.label + ' ' + v.theme;
+            wrap.onclick = () => openLightbox(srcA, scr.title + ' · ' + v.label + ' (' + v.theme + ') · ' + snapA.id);
+            wrap.appendChild(img);
+            card.appendChild(wrap);
+          } else {
+            const miss = document.createElement('div');
+            miss.className = 'missing';
+            miss.textContent = 'Not captured for this variant';
+            card.appendChild(miss);
+          }
+          grid.appendChild(card);
+        }
+        sec.appendChild(grid);
+        root.appendChild(sec);
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>

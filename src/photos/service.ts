@@ -506,6 +506,14 @@ export class PhotoService {
    * have it yet, or it's sealed in a vault locked here; `SealedUnreadable` if it's sealed and its key doesn't open it. One fetched is kept here as it came, sealed if it was, unless
    * it's bigger than `KEEP_BYTES`.
    */
+  /** Reads a blob only if already kept on this device (never hits the network). */
+  async cachedBlob(id: string): Promise<Blob | null> {
+    const local = await this.store.getPhoto(id);
+    if (!local) return null;
+    const got = local.sealed ? ((await this.open(local.blob, id))?.blob ?? null) : local.blob;
+    return got && this.restore ? this.restore(id, got) : got;
+  }
+
   async blob(id: string): Promise<Blob | null> {
     const got = await this.blobAsKept(id);
     return got && this.restore ? this.restore(id, got) : got;

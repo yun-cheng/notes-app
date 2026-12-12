@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { drawStickerCanvas, exportStickerBlob, STICKER_SIZE, type StickerRenderOptions, type StickerShape } from '../photos/stickerCutout';
 import { Icon } from './Icon';
 import { useBackToClose } from './backStack';
+import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
 
 export interface MadeSticker {
@@ -24,10 +26,16 @@ const SHAPES: { value: StickerShape; label: string }[] = [
  */
 export function StickerMaker({
   busy,
+  submitLabel = 'Save sticker',
+  busyLabel = 'Saving…',
+  showSaveFavorite = false,
   onCreate,
   onClose,
 }: {
   busy: boolean;
+  submitLabel?: string;
+  busyLabel?: string;
+  showSaveFavorite?: boolean;
   onCreate: (sticker: MadeSticker) => Promise<void>;
   onClose: () => void;
 }) {
@@ -49,6 +57,9 @@ export function StickerMaker({
 
   useDialogFocus(dialogRef, true);
   useBackToClose(onClose);
+  const backdrop = useBackdropClose(() => {
+    if (!busy) onClose();
+  });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -100,16 +111,11 @@ export function StickerMaker({
     }
   };
 
-  return (
-    <div
-      className="sheet-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose();
-      }}
-    >
+  return createPortal(
+    <div className="dialog-backdrop" {...backdrop}>
       <div
         ref={dialogRef}
-        className="sheet sticker-maker"
+        className="dialog sticker-maker"
         role="dialog"
         aria-modal="true"
         aria-label="Make a sticker"
@@ -189,14 +195,16 @@ export function StickerMaker({
                 />
                 <span>White outline</span>
               </label>
-              <label className="sticker-maker__check">
-                <input
-                  type="checkbox"
-                  checked={saveFavorite}
-                  onChange={(e) => setSaveFavorite(e.target.checked)}
-                />
-                <span>Save to favorites</span>
-              </label>
+              {showSaveFavorite && (
+                <label className="sticker-maker__check">
+                  <input
+                    type="checkbox"
+                    checked={saveFavorite}
+                    onChange={(e) => setSaveFavorite(e.target.checked)}
+                  />
+                  <span>Save to favorites</span>
+                </label>
+              )}
             </div>
 
             <div className="sticker-maker__row">
@@ -250,10 +258,11 @@ export function StickerMaker({
             Cancel
           </button>
           <button type="button" className="btn btn--primary" disabled={!source || busy} onClick={() => void send()}>
-            {busy ? 'Sending…' : 'Send sticker'}
+            {busy ? busyLabel : submitLabel}
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

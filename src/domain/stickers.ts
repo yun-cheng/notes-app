@@ -21,6 +21,8 @@ const MAX_COLLECTION_NAME = 40;
 export interface FavoriteSticker {
   /** Primary attachment ID for local stickers, or `fileId` for Telegram pack stickers (when `tgPackId` is set). */
   id: string;
+  /** Canonical sticker identity shared across sent copies (`tg:<fileId>` or original sticker ID) for deduplication. */
+  sourceId?: string;
   /** Companion `.tgs` Lottie animation attachment ID for animated stickers. */
   motionId?: string;
   /** True for WebM video stickers. */
@@ -59,12 +61,16 @@ export function stickerOfCard(card: Card | undefined): Omit<FavoriteSticker, 'ad
 
   const firstBlock = (card.content.content ?? []).find((n) => n.type === 'photo' || n.type === 'file');
   const emoji = typeof firstBlock?.attrs?.emoji === 'string' && firstBlock.attrs.emoji ? firstBlock.attrs.emoji : undefined;
+  const tgFileId = typeof firstBlock?.attrs?.tgFileId === 'string' && firstBlock.attrs.tgFileId ? firstBlock.attrs.tgFileId : undefined;
+  const stickerKey = typeof firstBlock?.attrs?.stickerKey === 'string' && firstBlock.attrs.stickerKey ? firstBlock.attrs.stickerKey : undefined;
+  const sourceId = tgFileId ? `tg:${tgFileId}` : stickerKey;
 
   if (media.video) {
     const file = fileAttachments(card.content)[0];
     if (!file || !isVideo(file)) return null;
     return {
       id: file.id,
+      ...(sourceId ? { sourceId } : {}),
       isVideo: true,
       ...(file.poster ? { poster: file.poster } : {}),
       ...(emoji ? { emoji } : {}),
@@ -74,9 +80,27 @@ export function stickerOfCard(card: Card | undefined): Omit<FavoriteSticker, 'ad
   const motionId = isStickerAnimation(media.facts?.motion) ? media.facts!.motion!.id : undefined;
   return {
     id: media.id,
+    ...(sourceId ? { sourceId } : {}),
     ...(motionId ? { motionId } : {}),
     ...(emoji ? { emoji } : {}),
   };
+}
+
+/** Computes a deduplication key for a sticker card so resending the same sticker never creates duplicates in Recent. */
+function recentStickerKey(card: Card, item: Omit<FavoriteSticker, 'addedAt'>): string {
+  if (item.sourceId) return `src:${item.sourceId}`;
+  const firstBlock = (card.content.content ?? []).find((n) => n.type === 'photo' || n.type === 'file');
+  const attrs = firstBlock?.attrs;
+  const w = typeof attrs?.width === 'number' ? attrs.width : 0;
+  const h = typeof attrs?.height === 'number' ? attrs.height : 0;
+  if (item.isVideo) {
+    const file = fileAttachments(card.content)[0];
+    if (file?.size && file.size > 0) return `vid:${file.size}:${w}x${h}:${item.emoji ?? ''}`;
+  }
+  const media = mediaItems(card.content)[0];
+  const motionSize = isStickerAnimation(media?.facts?.motion) ? media!.facts!.motion!.size : 0;
+  if (motionSize && motionSize > 0) return `tgs:${motionSize}:${w}x${h}:${item.emoji ?? ''}`;
+  return `id:${item.id}`;
 }
 
 /**
@@ -91,8 +115,11 @@ export function recentStickers(cards: readonly Card[], accountId: string, locked
     if (card.deleted || lockedVaults.has(card.vaultId)) continue;
     if (card.author && card.author.id !== accountId) continue;
     const item = stickerOfCard(card);
-    if (!item || seen.has(item.id)) continue;
-    seen.add(item.id);
+    if (!item) continue;
+    const key = recentStickerKey(card, item);
+    if (seen.has(key) || seen.has(`id:${item.id}`)) continue;
+    seen.add(key);
+    seen.add(`id:${item.id}`);
     found.push({ ...item, addedAt: card.createdAt });
     if (found.length >= limit) break;
   }
@@ -111,6 +138,7 @@ export function readFavoriteStickers(raw: unknown): FavoriteSticker[] {
     seen.add(r.id);
     out.push({
       id: r.id,
+      ...(typeof r.sourceId === 'string' && r.sourceId ? { sourceId: r.sourceId } : {}),
       ...(typeof r.motionId === 'string' && r.motionId ? { motionId: r.motionId } : {}),
       ...(r.isVideo === true ? { isVideo: true } : {}),
       ...(typeof r.poster === 'string' && r.poster ? { poster: r.poster } : {}),

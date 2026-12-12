@@ -30,6 +30,7 @@ import { DeleteAccountSection } from '../DeleteAccountSection';
 import { useTelegramStatus } from '../../telegram/status';
 
 const PhotoLibraryImport = lazy(() => import('../PhotoLibraryImport').then((m) => ({ default: m.PhotoLibraryImport })));
+const StickersSettingsSection = lazy(() => import('../StickersSettingsSection').then((m) => ({ default: m.StickersSettingsSection })));
 const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ default: m.TelegramConnect })));
 const TelegramImport = lazy(() => import('../TelegramImport').then((m) => ({ default: m.TelegramImport })));
 
@@ -68,6 +69,7 @@ const GROUPS: readonly Group[] = [
   { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
   { to: '/settings/appearance', icon: 'image', title: 'Appearance', about: 'Theme, text size, previews, photo stacks, map, calendar' },
   { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as, location' },
+  { to: '/settings/stickers', icon: 'sticker', title: 'Stickers', about: 'Make stickers from photos, manage saved favorites' },
   { to: '/settings/privacy', icon: 'lock', title: 'Privacy and security', about: 'Online & read status, locks, hidden spaces, AI apps' },
   { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, export, import, Google Drive' },
 ];
@@ -125,6 +127,14 @@ const GROUP_PAGES: Record<string, { title: string; body: () => ReactNode }> = {
         <ClipboardSection />
         <LocationSection />
       </>
+    ),
+  },
+  stickers: {
+    title: 'Stickers',
+    body: () => (
+      <Suspense fallback={null}>
+        <StickersSettingsSection />
+      </Suspense>
     ),
   },
   privacy: { title: 'Privacy and security', body: () => <PrivacySettings /> },

@@ -88,6 +88,45 @@ describe('stickers domain helpers', () => {
     expect(recent.map((s) => s.id)).toEqual(['st-1', 'st-2']);
   });
 
+  it('deduplicates recent stickers across resends by tgFileId, stickerKey, and motion/video size', () => {
+    const cards: Card[] = [
+      // Same Telegram sticker sent twice (different attachment IDs, same tgFileId) -> keep newest only.
+      stickerCard('tg-1', 'v1', 100, { type: 'photo', attrs: { id: 'att-tg-old', look: 'sticker', tgFileId: 'CAAC_A', emoji: '😺' } }),
+      stickerCard('tg-2', 'v1', 400, { type: 'photo', attrs: { id: 'att-tg-new', look: 'sticker', tgFileId: 'CAAC_A', emoji: '😺' } }),
+      // Same local favorite sent twice (different attachment IDs, same stickerKey) -> keep newest only.
+      stickerCard('loc-1', 'v1', 150, { type: 'photo', attrs: { id: 'att-loc-old', look: 'sticker', stickerKey: 'fav-1', emoji: '🚀' } }),
+      stickerCard('loc-2', 'v1', 350, { type: 'photo', attrs: { id: 'att-loc-new', look: 'sticker', stickerKey: 'fav-1', emoji: '🚀' } }),
+      // Same animated .tgs sticker imported twice (different attachment IDs, same motion size + dimensions + emoji) -> keep newest only.
+      stickerCard('tgs-1', 'v1', 200, {
+        type: 'photo',
+        attrs: { id: 'att-tgs-old', look: 'sticker', width: 512, height: 512, emoji: '🎉', motion: { id: 'm1', mime: STICKER_ANIMATION_MIME, size: 12345 } },
+      }),
+      stickerCard('tgs-2', 'v1', 300, {
+        type: 'photo',
+        attrs: { id: 'att-tgs-new', look: 'sticker', width: 512, height: 512, emoji: '🎉', motion: { id: 'm2', mime: STICKER_ANIMATION_MIME, size: 12345 } },
+      }),
+      // Same video .webm sticker sent twice (different attachment IDs, same file size + emoji) -> keep newest only.
+      stickerCard(
+        'vid-1',
+        'v1',
+        50,
+        { type: 'file', attrs: { id: 'att-vid-old', name: 's.webm', mime: 'video/webm', size: 9999, look: 'sticker', emoji: '😎' } },
+        'video',
+      ),
+      stickerCard(
+        'vid-2',
+        'v1',
+        250,
+        { type: 'file', attrs: { id: 'att-vid-new', name: 's.webm', mime: 'video/webm', size: 9999, look: 'sticker', emoji: '😎' } },
+        'video',
+      ),
+    ];
+    const recent = recentStickers(cards, 'u-me', new Set());
+    expect(recent.map((s) => s.id)).toEqual(['att-tg-new', 'att-loc-new', 'att-tgs-new', 'att-vid-new']);
+    expect(recent[0].sourceId).toBe('tg:CAAC_A');
+    expect(recent[1].sourceId).toBe('fav-1');
+  });
+
   it('toggles favorite stickers, normalizes stored meta, and supports custom labels & keyword/emoji matching', () => {
     const a = toggleFavoriteSticker([], { id: 'st-1', emoji: '🔥' }, 10);
     expect(a.added).toBe(true);

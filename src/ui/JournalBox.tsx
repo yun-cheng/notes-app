@@ -9,8 +9,6 @@ import { StarterKit } from '@tiptap/starter-kit';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { diaryVault, quickNotesVault } from '../domain/access';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
-import { FAVORITE_STICKERS_KEY, readFavoriteStickers, readStickerLabels, STICKER_LABELS_KEY, toggleFavoriteSticker, withStickerLabel } from '../domain/stickers';
-import { saveStickerFavorites, saveStickerLabels } from '../state/stickerSync';
 import { readSticker } from '../domain/stickerFile';
 import type { PickedSticker } from './StickerPicker';
 
@@ -155,7 +153,7 @@ export function JournalBox({
   vaultAlias?: string | null;
   typingVaultId?: string | null;
 }) {
-  const { index, vaults, accountId, locked, drafts, sharedInto, photos, repo } = useCards();
+  const { index, vaults, accountId, locked, drafts, sharedInto, photos } = useCards();
   const today = useToday();
   const keptHere = useKeptHere();
   useKeyboardLift();
@@ -371,39 +369,25 @@ export function JournalBox({
     try {
       let node: JSONNode;
       let mediaKind: 'photo' | 'video' = 'photo';
-      if (picked.kind === 'made') {
-        const file = new File([picked.sticker.blob], 'Sticker.webp', { type: picked.sticker.blob.type || 'image/webp' });
-        const added = await photos.addBlock('photo', file, vault);
-        node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', ...(picked.sticker.emoji ? { emoji: picked.sticker.emoji } : {}) } };
-        if (typeof added.node.attrs?.id === 'string') {
-          if (picked.sticker.saveFavorite) {
-            const prev = readFavoriteStickers(await repo.getMeta(FAVORITE_STICKERS_KEY));
-            const { list } = toggleFavoriteSticker(prev, { id: added.node.attrs.id, ...(picked.sticker.emoji ? { emoji: picked.sticker.emoji } : {}) });
-            await saveStickerFavorites(repo, drafts, list);
-          }
-          if (picked.sticker.label) {
-            const prevLabels = readStickerLabels(await repo.getMeta(STICKER_LABELS_KEY));
-            await saveStickerLabels(repo, drafts, withStickerLabel(prevLabels, added.node.attrs.id, picked.sticker.label));
-          }
-        }
-      } else if (picked.kind === 'local') {
+      if (picked.kind === 'local') {
         const { sticker } = picked;
         const blob = await photos.blob(sticker.id);
         if (!blob) {
           toast('That sticker isn’t available on this device yet.');
           return;
         }
+        const stickerKey = sticker.sourceId ?? sticker.id;
         if (sticker.isVideo) {
           mediaKind = 'video';
           const file = new File([blob], 'Sticker.webm', { type: blob.type || 'video/webm' });
           const added = await photos.addBlock('video', file, vault);
-          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', ...(sticker.emoji ? { emoji: sticker.emoji } : {}) } };
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', stickerKey, ...(sticker.emoji ? { emoji: sticker.emoji } : {}) } };
         } else {
           const motionBlob = sticker.motionId ? await photos.blob(sticker.motionId).catch(() => null) : null;
           const motionVideo = motionBlob ? new File([motionBlob], 'sticker.tgs', { type: STICKER_ANIMATION_MIME }) : undefined;
           const file = new File([blob], 'Sticker.webp', { type: blob.type || 'image/webp' });
           const added = await photos.addBlock('photo', file, vault, { motionVideo });
-          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', ...(sticker.emoji ? { emoji: sticker.emoji } : {}) } };
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', stickerKey, ...(sticker.emoji ? { emoji: sticker.emoji } : {}) } };
         }
       } else {
         const { item } = picked;

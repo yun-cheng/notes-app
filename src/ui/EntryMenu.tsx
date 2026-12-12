@@ -454,6 +454,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | null>(null);
   const [forwardQuery, setForwardQuery] = useState('');
   const [newStickerCol, setNewStickerCol] = useState('');
+  const [newStickerColOpen, setNewStickerColOpen] = useState(false);
   const forwardTo = useForwardEntries();
   const forwardSpaces = forwardDestinations(vaults, locked);
   // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
@@ -721,38 +722,51 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           {stickerCols.map((col) => (
             <Item
               key={col.id}
-              icon="tag"
+              icon="folder"
               checked={isStickerInCollection(col, sticker.id)}
               onClick={() => void toggleStickerCollection(col)}
             >
               {col.name}
             </Item>
           ))}
-          {stickerCols.length === 0 && <span className="style-menu__label">No collections yet</span>}
-        </div>
-        <form
-          className="style-menu__search sticker-menu__new-col"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void createStickerCollectionFromBubble();
-          }}
-        >
-          <input
-            type="text"
-            className="pick-menu__search"
-            placeholder="New collection…"
-            aria-label="New sticker collection name"
-            maxLength={40}
-            autoFocus={stickerCols.length === 0}
-            value={newStickerCol}
-            onChange={(e) => setNewStickerCol(e.target.value)}
-          />
-          {newStickerCol.trim() && (
-            <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
-              Add
-            </button>
+          {!newStickerColOpen && (
+            <Item
+              icon="plus"
+              onClick={() => {
+                setNewStickerCol('');
+                setNewStickerColOpen(true);
+              }}
+            >
+              New collection…
+            </Item>
           )}
-        </form>
+        </div>
+        {newStickerColOpen && (
+          <form
+            className="style-menu__search sticker-menu__new-col"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void createStickerCollectionFromBubble();
+              setNewStickerColOpen(false);
+            }}
+          >
+            <input
+              type="text"
+              className="pick-menu__search"
+              placeholder="Collection name…"
+              aria-label="New sticker collection name"
+              maxLength={40}
+              autoFocus
+              value={newStickerCol}
+              onChange={(e) => setNewStickerCol(e.target.value)}
+            />
+            {newStickerCol.trim() && (
+              <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
+                Add
+              </button>
+            )}
+          </form>
+        )}
       </ContextMenu>
     );
   }

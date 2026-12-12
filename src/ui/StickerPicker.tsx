@@ -35,13 +35,11 @@ import { AnimatedSticker } from './AnimatedSticker';
 import { emojisIn } from '../domain/reactions';
 import { EMOJI_GROUP_ICON, EMOJI_GROUPS, readRecentEmojis, rememberRecentEmoji, searchEmoji, searchEmojiEntries } from './emojiData';
 import { Icon } from './Icon';
-import { StickerMaker, type MadeSticker } from './StickerMaker';
 import { usePhotoUrl } from './editor/photo';
 import { useWindowFocused } from './useWindowFocused';
 
 export type PickedSticker =
   | { kind: 'local'; sticker: FavoriteSticker }
-  | { kind: 'made'; sticker: MadeSticker }
   | { kind: 'telegram'; item: TelegramStickerItem };
 
 type Tab = 'favorites' | 'recent' | `col:${string}` | `tg:${string}`;
@@ -70,6 +68,27 @@ function savePickerMode(mode: PickerMode) {
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😍', '🔥', '😢', '😡', '🤔', '🎉', '🙏', '😎', '😴'] as const;
 
 const prefersReducedMotion = () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Session cache of attachment ID -> content fingerprint so pre-existing duplicate static stickers are collapsed once. */
+const stickerDigestCache = new Map<string, string>();
+
+async function blobFingerprint(id: string, blob: Blob): Promise<string> {
+  const cached = stickerDigestCache.get(id);
+  if (cached) return cached;
+  const buf = await blob.arrayBuffer();
+  let digest: string;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+    digest = Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
+  } else {
+    const bytes = new Uint8Array(buf);
+    const head = Array.from(bytes.slice(0, 16)).join(',');
+    const tail = Array.from(bytes.slice(-16)).join(',');
+    digest = `${bytes.byteLength}:${head}:${tail}`;
+  }
+  stickerDigestCache.set(id, digest);
+  return digest;
+}
 
 /** Tracks whether an element is visible inside the picker viewport AND the window is focused. */
 function useVisible(ref: React.RefObject<HTMLElement | null>, enabled: boolean): boolean {
@@ -537,12 +556,13 @@ export function StickerPicker({
   onPickEmoji?: (emoji: string) => void;
   onClose: () => void;
 }) {
-  const { index, vaults, repo, drafts, accountId, locked } = useCards();
+  const { index, vaults, repo, drafts, photos, accountId, locked } = useCards();
   const rootRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const emojiBodyRef = useRef<HTMLDivElement>(null);
   const pickedTabManually = useRef(false);
   const [mode, setMode] = useState<PickerMode>(() => readPickerMode(!!onPickEmoji));
+  const [emojiSearchOpen, setEmojiSearchOpen] = useState(false);
   const [emojiQuery, setEmojiQuery] = useState('');
   const [emojiGroup, setEmojiGroup] = useState<string>('recent');
   const [recentEmojis, setRecentEmojis] = useState<string[]>(() => readRecentEmojis());
@@ -550,7 +570,10 @@ export function StickerPicker({
   const [collections, setCollections] = useState<StickerCollection[]>([]);
   const [favsLoaded, setFavsLoaded] = useState(false);
   const [labels, setLabels] = useState<Record<string, string>>({});
-  const [editing, setEditing] = useState<{ item: Omit<FavoriteSticker, 'addedAt'>; value: string } | null>(null);
+  const [editing, setEditing] = useState<Omit<FavoriteSticker, 'addedAt'> | null>(null);
+  const [labelEditing, setLabelEditing] = useState(false);
+  const [labelDraft, setLabelDraft] = useState('');
+  const [newColOpen, setNewColOpen] = useState(false);
   const [newColName, setNewColName] = useState('');
   const [renamingCol, setRenamingCol] = useState<{ id: string; value: string } | null>(null);
   const [draggingCol, setDraggingCol] = useState<string | null>(null);
@@ -558,8 +581,8 @@ export function StickerPicker({
   const [draggingTile, setDraggingTile] = useState<string | null>(null);
   const [dropTile, setDropTile] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('favorites');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [making, setMaking] = useState(false);
 
   // Telegram packs are strictly restricted to linked Telegram spaces on this device.
   const [isLinkedTelegram, setIsLinkedTelegram] = useState(false);
@@ -573,7 +596,44 @@ export function StickerPicker({
   const activeVault = vaultId ? vaults.find((v) => v.id === vaultId) : undefined;
   const tgChatId = activeVault?.chat?.telegram?.chat;
 
-  const recents = useMemo(() => recentStickers(index.live, accountId, locked), [index.live, accountId, locked]);
+  const rawRecents = useMemo(() => recentStickers(index.live, accountId, locked), [index.live, accountId, locked]);
+  const [dedupedRecentIds, setDedupedRecentIds] = useState<Set<string> | null>(null);
+
+  // Content-hash deduplication for older sent/imported stickers already cached on this device that predate `stickerKey` / `tgFileId`.
+  useEffect(() => {
+    if (mode !== 'stickers' || rawRecents.length < 2) {
+      setDedupedRecentIds(null);
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      const seenHashes = new Set<string>();
+      const drop = new Set<string>();
+      for (const s of rawRecents) {
+        const blobId = s.motionId ?? s.id;
+        let fp = stickerDigestCache.get(blobId);
+        if (!fp) {
+          const blob = await photos.cachedBlob(blobId).catch(() => null);
+          if (!alive) return;
+          if (blob) fp = await blobFingerprint(blobId, blob);
+        }
+        if (!alive) return;
+        if (fp) {
+          if (seenHashes.has(fp)) drop.add(s.id);
+          else seenHashes.add(fp);
+        }
+      }
+      if (alive) setDedupedRecentIds(drop.size ? drop : null);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [mode, rawRecents, photos]);
+
+  const recents = useMemo(
+    () => (dedupedRecentIds ? rawRecents.filter((s) => !dedupedRecentIds.has(s.id)) : rawRecents),
+    [rawRecents, dedupedRecentIds],
+  );
 
   const selectTab = (next: Tab) => {
     pickedTabManually.current = true;
@@ -800,9 +860,69 @@ export function StickerPicker({
     };
   }, [referencedTgPackIds, tgPacks, accountId]);
 
-  // Close on outside click or Escape (when StickerMaker modal isn't open on top).
+  // Prevent wheel/trackpad scrolling inside the picker from chaining to the background page — including at scroll
+  // boundaries, on short/empty tabs, or when scrolling over the tab bar, search row, manage bar, or mode switcher.
   useEffect(() => {
-    if (making) return;
+    const root = rootRef.current;
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      const target = e.target instanceof Element ? e.target : null;
+
+      const hStrip = target?.closest<HTMLElement>('.sticker-picker__tabs, .sticker-picker__quick');
+      if (hStrip) {
+        const maxX = hStrip.scrollWidth - hStrip.clientWidth;
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+          const atLeft = e.deltaX < 0 && hStrip.scrollLeft <= 0;
+          const atRight = e.deltaX > 0 && hStrip.scrollLeft >= maxX - 1;
+          if (maxX <= 1 || atLeft || atRight) e.preventDefault();
+          return;
+        }
+        if (maxX > 1 && e.deltaY !== 0) hStrip.scrollLeft += e.deltaY;
+        e.preventDefault();
+        return;
+      }
+
+      const body = target?.closest<HTMLElement>('.sticker-picker__body, .sticker-picker__sheet-list');
+      if (!body) {
+        e.preventDefault();
+        return;
+      }
+      const maxY = body.scrollHeight - body.clientHeight;
+      if (maxY <= 1) {
+        e.preventDefault();
+        return;
+      }
+      const atTop = e.deltaY < 0 && body.scrollTop <= 0;
+      const atBottom = e.deltaY > 0 && body.scrollTop >= maxY - 1;
+      if (atTop || atBottom || (e.deltaY === 0 && e.deltaX !== 0)) {
+        e.preventDefault();
+      }
+    };
+    root.addEventListener('wheel', onWheel, { passive: false });
+    return () => root.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setQuery('');
+  };
+
+  const closeEmojiSearch = () => {
+    setEmojiSearchOpen(false);
+    setEmojiQuery('');
+  };
+
+  const closeManage = () => {
+    setEditing(null);
+    setLabelEditing(false);
+    setLabelDraft('');
+    setNewColOpen(false);
+    setNewColName('');
+  };
+
+  // Close on outside click or Escape (stepwise: sub-editor -> organize sheet -> search bar -> picker).
+  useEffect(() => {
     const onDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('.composer')) return;
@@ -812,8 +932,14 @@ export function StickerPicker({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (renamingCol) setRenamingCol(null);
-        else if (editing) setEditing(null);
+        if (labelEditing) setLabelEditing(false);
+        else if (newColOpen) {
+          setNewColOpen(false);
+          setNewColName('');
+        } else if (editing) closeManage();
+        else if (renamingCol) setRenamingCol(null);
+        else if (mode === 'emoji' && emojiSearchOpen) closeEmojiSearch();
+        else if (mode === 'stickers' && searchOpen) closeSearch();
         else onClose();
       }
     };
@@ -823,7 +949,7 @@ export function StickerPicker({
       document.removeEventListener('pointerdown', onDown);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [making, editing, renamingCol, onClose]);
+  }, [editing, labelEditing, newColOpen, renamingCol, mode, emojiSearchOpen, searchOpen, onClose]);
 
   const tgDescriptor = (item: TelegramStickerItem, packId: string): Omit<FavoriteSticker, 'addedAt'> => ({
     id: item.fileId,
@@ -860,10 +986,11 @@ export function StickerPicker({
     e?.preventDefault();
     const name = newColName.trim();
     if (!name) return;
-    const { list, collection } = createStickerCollection(collections, name, editing?.item);
+    const { list, collection } = createStickerCollection(collections, name, editing ?? undefined);
     if (!collection) return;
     setCollections(list);
     setNewColName('');
+    setNewColOpen(false);
     await saveStickerCollections(repo, drafts, list);
   };
 
@@ -946,24 +1073,28 @@ export function StickerPicker({
   });
 
   const openManage = (item: Omit<FavoriteSticker, 'addedAt'>) => {
-    setEditing({ item, value: labels[item.id] ?? '' });
+    setEditing(item);
+    setLabelEditing(false);
+    setLabelDraft(labels[item.id] ?? '');
+    setNewColOpen(false);
     setNewColName('');
   };
 
   const saveLabel = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!editing) return;
-    const next = withStickerLabel(labels, editing.item.id, editing.value);
+    const next = withStickerLabel(labels, editing.id, labelDraft);
     setLabels(next);
-    setEditing(null);
+    setLabelEditing(false);
     await saveStickerLabels(repo, drafts, next);
   };
 
   const clearLabel = async () => {
     if (!editing) return;
-    const next = withStickerLabel(labels, editing.item.id, '');
+    const next = withStickerLabel(labels, editing.id, '');
     setLabels(next);
-    setEditing(null);
+    setLabelDraft('');
+    setLabelEditing(false);
     await saveStickerLabels(repo, drafts, next);
   };
 
@@ -983,9 +1114,10 @@ export function StickerPicker({
     const tgHits: { item: TelegramStickerItem; packId: string }[] = [];
 
     const considerLocal = (s: FavoriteSticker, packTitle?: string) => {
-      if (s.tgPackId || localSeen.has(s.id)) return;
-      if (matchesStickerQuery({ emoji: s.emoji, label: labels[s.id], packTitle }, trimmedQuery, matchingEmojis)) {
+      if (s.tgPackId || localSeen.has(s.id) || (s.sourceId && localSeen.has(s.sourceId))) return;
+      if (matchesStickerQuery({ emoji: s.emoji, label: labels[s.id] ?? (s.sourceId ? labels[s.sourceId] : undefined), packTitle }, trimmedQuery, matchingEmojis)) {
         localSeen.add(s.id);
+        if (s.sourceId) localSeen.add(s.sourceId);
         localHits.push(s);
       }
     };
@@ -1026,45 +1158,70 @@ export function StickerPicker({
         {mode === 'emoji' && onPickEmoji ? (
           <>
             <div className="sticker-picker__bar">
-              <div className="sticker-picker__tabs" role="tablist" aria-label="Emoji categories">
-                {recentEmojis.length > 0 && (
+              {emojiSearchOpen ? (
+                <div className="sticker-picker__search-pill">
+                  <Icon name="search" size={15} />
+                  <input
+                    type="search"
+                    className="sticker-picker__search-field"
+                    placeholder="Search emoji…"
+                    aria-label="Search emoji"
+                    autoFocus
+                    value={emojiQuery}
+                    onChange={(e) => setEmojiQuery(e.target.value)}
+                  />
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={!trimmedEmojiQuery && emojiGroup === 'recent'}
-                    aria-label="Recent emoji"
-                    title="Recent"
-                    className={`sticker-picker__tab sticker-picker__tab--icon${!trimmedEmojiQuery && emojiGroup === 'recent' ? ' is-active' : ''}`}
-                    onClick={() => jumpEmojiGroup('recent')}
+                    className="sticker-picker__search-close"
+                    aria-label="Close emoji search"
+                    title="Close search"
+                    onClick={closeEmojiSearch}
                   >
-                    <Icon name="clock" size={17} />
+                    <Icon name="close" size={14} />
                   </button>
-                )}
-                {EMOJI_GROUPS.map((g) => (
+                </div>
+              ) : (
+                <>
+                  <div className="sticker-picker__tabs" role="tablist" aria-label="Emoji categories">
+                    {recentEmojis.length > 0 && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={!trimmedEmojiQuery && emojiGroup === 'recent'}
+                        aria-label="Recent emoji"
+                        title="Recent"
+                        className={`sticker-picker__tab sticker-picker__tab--icon${!trimmedEmojiQuery && emojiGroup === 'recent' ? ' is-active' : ''}`}
+                        onClick={() => jumpEmojiGroup('recent')}
+                      >
+                        <Icon name="clock" size={17} />
+                      </button>
+                    )}
+                    {EMOJI_GROUPS.map((g) => (
+                      <button
+                        key={g.name}
+                        type="button"
+                        role="tab"
+                        aria-selected={!trimmedEmojiQuery && emojiGroup === g.name}
+                        aria-label={g.name}
+                        title={g.name}
+                        className={`sticker-picker__tab sticker-picker__tab--icon sticker-picker__tab--emoji${!trimmedEmojiQuery && emojiGroup === g.name ? ' is-active' : ''}`}
+                        onClick={() => jumpEmojiGroup(g.name)}
+                      >
+                        <span aria-hidden="true">{EMOJI_GROUP_ICON[g.name] ?? g.emoji[0]?.char ?? '😀'}</span>
+                      </button>
+                    ))}
+                  </div>
                   <button
-                    key={g.name}
                     type="button"
-                    role="tab"
-                    aria-selected={!trimmedEmojiQuery && emojiGroup === g.name}
-                    aria-label={g.name}
-                    title={g.name}
-                    className={`sticker-picker__tab sticker-picker__tab--icon sticker-picker__tab--emoji${!trimmedEmojiQuery && emojiGroup === g.name ? ' is-active' : ''}`}
-                    onClick={() => jumpEmojiGroup(g.name)}
+                    className="sticker-picker__tab sticker-picker__tab--icon sticker-picker__search-toggle"
+                    aria-label="Search emoji"
+                    title="Search emoji"
+                    onClick={() => setEmojiSearchOpen(true)}
                   >
-                    <span aria-hidden="true">{EMOJI_GROUP_ICON[g.name] ?? g.emoji[0]?.char ?? '😀'}</span>
+                    <Icon name="search" size={16} />
                   </button>
-                ))}
-              </div>
-            </div>
-            <div className="sticker-picker__search">
-              <input
-                type="search"
-                className="field__input sticker-picker__search-input sticker-picker__search-input--full"
-                placeholder="Search emoji…"
-                aria-label="Search emoji"
-                value={emojiQuery}
-                onChange={(e) => setEmojiQuery(e.target.value)}
-              />
+                </>
+              )}
             </div>
             <div ref={emojiBodyRef} className="sticker-picker__body emoji-picker__body">
               {emojiMatches ? (
@@ -1138,222 +1295,306 @@ export function StickerPicker({
         ) : (
           <>
         <div className="sticker-picker__bar">
-          <div className="sticker-picker__tabs" role="tablist" aria-label="Sticker sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!trimmedQuery && tab === 'favorites'}
-              aria-label="Favorites"
-              title="Favorites"
-              className={`sticker-picker__tab sticker-picker__tab--icon${!trimmedQuery && tab === 'favorites' ? ' is-active' : ''}`}
-              onClick={() => {
-                setQuery('');
-                selectTab('favorites');
-              }}
-            >
-              <Icon name="star" size={18} />
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!trimmedQuery && tab === 'recent'}
-              aria-label="Recent"
-              title="Recent"
-              className={`sticker-picker__tab sticker-picker__tab--icon${!trimmedQuery && tab === 'recent' ? ' is-active' : ''}`}
-              onClick={() => {
-                setQuery('');
-                selectTab('recent');
-              }}
-            >
-              <Icon name="clock" size={18} />
-            </button>
-            {shownCollections.map((c) => {
-              const first = c.stickers[0];
-              const tgCover = first?.tgPackId ? findTgItem(first.id, first.tgPackId) : undefined;
-              return (
-                <CustomCollectionTab
-                  key={c.id}
-                  collection={c}
-                  tgItem={tgCover}
-                  active={!trimmedQuery && tab === `col:${c.id}`}
-                  dropTarget={dropCol === c.id && draggingCol !== c.id}
-                  onDragStart={() => setDraggingCol(c.id)}
-                  onDragOver={() => {
-                    if (draggingCol && draggingCol !== c.id) setDropCol(c.id);
-                  }}
-                  onDragLeave={() => {
-                    if (dropCol === c.id) setDropCol(null);
-                  }}
-                  onDrop={() => {
-                    if (draggingCol) void dropCollectionOn(draggingCol, c.id);
-                  }}
-                  onDragEnd={() => {
-                    setDraggingCol(null);
-                    setDropCol(null);
-                  }}
-                  onSelect={() => {
-                    setQuery('');
-                    setRenamingCol(null);
-                    selectTab(`col:${c.id}`);
-                  }}
-                />
-              );
-            })}
-            {isLinkedTelegram && tgLoading && (
-              <span className="sticker-picker__tab sticker-picker__tab--loading" aria-live="polite" title="Loading Telegram sticker packs">
-                …
-              </span>
-            )}
-            {isLinkedTelegram &&
-              (tgPacks ?? []).map((p) => (
-                <TelegramPackTab
-                  key={p.id}
-                  pack={p}
-                  active={!trimmedQuery && tab === `tg:${p.id}`}
-                  onSelect={() => {
-                    setQuery('');
-                    selectTab(`tg:${p.id}`);
-                  }}
-                />
-              ))}
-          </div>
-          <button
-            type="button"
-            className="sticker-picker__make"
-            title="Make a sticker from a photo"
-            onClick={() => setMaking(true)}
-          >
-            <Icon name="plus" size={14} />
-            <span>Make</span>
-          </button>
-        </div>
-
-        <div className="sticker-picker__search">
-          <input
-            type="search"
-            className="field__input sticker-picker__search-input"
-            placeholder="Search…"
-            aria-label="Search stickers"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <div className="sticker-picker__quick" role="group" aria-label="Quick emoji filters">
-            {QUICK_EMOJIS.map((em) => {
-              const active = trimmedQuery === em;
-              return (
-                <button
-                  key={em}
-                  type="button"
-                  aria-pressed={active}
-                  aria-label={`Filter by ${em}`}
-                  title={`Filter by ${em}`}
-                  className={`sticker-picker__quick-btn${active ? ' is-active' : ''}`}
-                  onClick={() => setQuery(active ? '' : em)}
-                >
-                  {em}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {editing && (
-          <div className="sticker-picker__manage" role="region" aria-label="Organize sticker">
-            <form className="sticker-picker__label-bar" onSubmit={(e) => void saveLabel(e)}>
+          {searchOpen ? (
+            <div className="sticker-picker__search-pill">
+              <Icon name="search" size={15} />
               <input
-                type="text"
-                className="field__input"
-                placeholder={`Custom label${editing.item.emoji ? ` for ${editing.item.emoji}` : ''} (e.g. ok, cat)…`}
-                aria-label="Sticker label"
-                maxLength={80}
+                type="search"
+                className="sticker-picker__search-field"
+                placeholder="Search stickers…"
+                aria-label="Search stickers"
                 autoFocus
-                value={editing.value}
-                onChange={(e) => setEditing((prev) => prev && { ...prev, value: e.target.value })}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
               />
-              <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
-                Save
-              </button>
-              {labels[editing.item.id] && (
-                <button type="button" className="sticker-picker__label-btn" onClick={() => void clearLabel()}>
-                  Clear
-                </button>
-              )}
-              <button type="button" className="icon-btn" aria-label="Close sticker options" onClick={() => setEditing(null)}>
-                <Icon name="close" size={14} />
-              </button>
-            </form>
-            <div className="sticker-picker__collections-bar">
               <button
                 type="button"
-                aria-pressed={isFavoriteSticker(favorites, editing.item.id)}
-                className={`sticker-picker__col-chip${isFavoriteSticker(favorites, editing.item.id) ? ' is-on' : ''}`}
-                onClick={() => void toggleFav(editing.item)}
+                className="sticker-picker__search-close"
+                aria-label="Close sticker search"
+                title="Close search"
+                onClick={closeSearch}
               >
-                <Icon name="star" size={12} />
-                <span>Favorites</span>
+                <Icon name="close" size={14} />
               </button>
-              {shownCollections.map((c) => {
-                const inCol = isStickerInCollection(c, editing.item.id);
+            </div>
+          ) : (
+            <>
+              <div className="sticker-picker__tabs" role="tablist" aria-label="Sticker sections">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!trimmedQuery && tab === 'favorites'}
+                  aria-label="Favorites"
+                  title="Favorites"
+                  className={`sticker-picker__tab sticker-picker__tab--icon${!trimmedQuery && tab === 'favorites' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setQuery('');
+                    selectTab('favorites');
+                  }}
+                >
+                  <Icon name="star" size={18} />
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!trimmedQuery && tab === 'recent'}
+                  aria-label="Recent"
+                  title="Recent"
+                  className={`sticker-picker__tab sticker-picker__tab--icon${!trimmedQuery && tab === 'recent' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setQuery('');
+                    selectTab('recent');
+                  }}
+                >
+                  <Icon name="clock" size={18} />
+                </button>
+                {shownCollections.map((c) => {
+                  const first = c.stickers[0];
+                  const tgCover = first?.tgPackId ? findTgItem(first.id, first.tgPackId) : undefined;
+                  return (
+                    <CustomCollectionTab
+                      key={c.id}
+                      collection={c}
+                      tgItem={tgCover}
+                      active={!trimmedQuery && tab === `col:${c.id}`}
+                      dropTarget={dropCol === c.id && draggingCol !== c.id}
+                      onDragStart={() => setDraggingCol(c.id)}
+                      onDragOver={() => {
+                        if (draggingCol && draggingCol !== c.id) setDropCol(c.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dropCol === c.id) setDropCol(null);
+                      }}
+                      onDrop={() => {
+                        if (draggingCol) void dropCollectionOn(draggingCol, c.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingCol(null);
+                        setDropCol(null);
+                      }}
+                      onSelect={() => {
+                        setQuery('');
+                        setRenamingCol(null);
+                        selectTab(`col:${c.id}`);
+                      }}
+                    />
+                  );
+                })}
+                {isLinkedTelegram && tgLoading && (
+                  <span className="sticker-picker__tab sticker-picker__tab--loading" aria-live="polite" title="Loading Telegram sticker packs">
+                    …
+                  </span>
+                )}
+                {isLinkedTelegram &&
+                  (tgPacks ?? []).map((p) => (
+                    <TelegramPackTab
+                      key={p.id}
+                      pack={p}
+                      active={!trimmedQuery && tab === `tg:${p.id}`}
+                      onSelect={() => {
+                        setQuery('');
+                        selectTab(`tg:${p.id}`);
+                      }}
+                    />
+                  ))}
+              </div>
+              <button
+                type="button"
+                className="sticker-picker__tab sticker-picker__tab--icon sticker-picker__search-toggle"
+                aria-label="Search stickers"
+                title="Search stickers"
+                onClick={() => setSearchOpen(true)}
+              >
+                <Icon name="search" size={16} />
+              </button>
+            </>
+          )}
+        </div>
+
+        {searchOpen && (
+          <div className="sticker-picker__search">
+            <div className="sticker-picker__quick" role="group" aria-label="Quick emoji filters">
+              {QUICK_EMOJIS.map((em) => {
+                const active = trimmedQuery === em;
                 return (
                   <button
-                    key={c.id}
+                    key={em}
                     type="button"
-                    aria-pressed={inCol}
-                    className={`sticker-picker__col-chip${inCol ? ' is-on' : ''}`}
-                    onClick={() => void toggleInCollection(c.id, editing.item)}
+                    aria-pressed={active}
+                    aria-label={`Filter by ${em}`}
+                    title={`Filter by ${em}`}
+                    className={`sticker-picker__quick-btn${active ? ' is-active' : ''}`}
+                    onClick={() => setQuery(active ? '' : em)}
                   >
-                    {inCol && <Icon name="check" size={12} />}
-                    <span>{c.name}</span>
+                    {em}
                   </button>
                 );
               })}
-              <form className="sticker-picker__new-col" onSubmit={(e) => void addNewCollection(e)}>
-                <input
-                  type="text"
-                  className="field__input sticker-picker__new-col-input"
-                  placeholder="+ New collection…"
-                  aria-label="New collection name"
-                  maxLength={40}
-                  value={newColName}
-                  onChange={(e) => setNewColName(e.target.value)}
-                />
-                {newColName.trim() && (
-                  <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
-                    Add
+            </div>
+          </div>
+        )}
+
+        {editing && (
+          <div className="sticker-picker__sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) closeManage(); }}>
+            <div className="sticker-picker__sheet" role="region" aria-label="Organize sticker">
+              <div className="sticker-picker__sheet-head">
+                <span className="sticker-picker__sheet-title">
+                  {editing.emoji ? `${editing.emoji} ` : ''}Organize sticker
+                </span>
+                <button type="button" className="icon-btn" aria-label="Close sticker options" onClick={closeManage}>
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+              <div className="sticker-picker__sheet-list">
+                <button
+                  type="button"
+                  aria-pressed={isFavoriteSticker(favorites, editing.id)}
+                  className={`sticker-picker__sheet-row${isFavoriteSticker(favorites, editing.id) ? ' is-on' : ''}`}
+                  onClick={() => void toggleFav(editing)}
+                >
+                  <Icon name="star" size={15} />
+                  <span className="sticker-picker__sheet-label">Favorites</span>
+                  {isFavoriteSticker(favorites, editing.id) && <Icon name="check" size={14} />}
+                </button>
+
+                {labelEditing ? (
+                  <form className="sticker-picker__sheet-form" onSubmit={(e) => void saveLabel(e)}>
+                    <input
+                      type="text"
+                      className="sticker-picker__sheet-input"
+                      placeholder="Custom search label…"
+                      aria-label="Sticker label"
+                      maxLength={80}
+                      autoFocus
+                      value={labelDraft}
+                      onChange={(e) => setLabelDraft(e.target.value)}
+                    />
+                    <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
+                      Save
+                    </button>
+                    {labels[editing.id] && (
+                      <button type="button" className="sticker-picker__label-btn" onClick={() => void clearLabel()}>
+                        Clear
+                      </button>
+                    )}
+                    <button type="button" className="sticker-picker__label-btn" onClick={() => setLabelEditing(false)}>
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    className="sticker-picker__sheet-row"
+                    onClick={() => {
+                      setLabelDraft(labels[editing.id] ?? '');
+                      setLabelEditing(true);
+                    }}
+                  >
+                    <Icon name="tag" size={15} />
+                    <span className="sticker-picker__sheet-label">
+                      {labels[editing.id] ? 'Label' : 'Add label…'}
+                    </span>
+                    {labels[editing.id] && <span className="sticker-picker__sheet-value">{labels[editing.id]}</span>}
                   </button>
                 )}
-              </form>
-              {(() => {
-                if (trimmedQuery) return null;
-                const list = activeCollection ? activeCollection.stickers : tab === 'favorites' ? shownFavorites : null;
-                if (!list || list.length < 2) return null;
-                const idx = list.findIndex((x) => x.id === editing.item.id);
-                if (idx < 0) return null;
-                return (
-                  <div className="sticker-picker__reorder" role="group" aria-label="Reorder sticker">
+
+                <div className="sticker-picker__sheet-divider" />
+
+                {shownCollections.map((c) => {
+                  const inCol = isStickerInCollection(c, editing.id);
+                  return (
                     <button
+                      key={c.id}
                       type="button"
-                      className="sticker-picker__reorder-btn"
-                      disabled={idx === 0}
-                      aria-label="Move sticker earlier"
-                      title="Move earlier (first sticker is the collection icon)"
-                      onClick={() => void shiftActiveSticker(editing.item.id, -1)}
+                      aria-pressed={inCol}
+                      className={`sticker-picker__sheet-row${inCol ? ' is-on' : ''}`}
+                      onClick={() => void toggleInCollection(c.id, editing)}
                     >
-                      <Icon name="left" size={12} />
+                      <Icon name="folder" size={15} />
+                      <span className="sticker-picker__sheet-label">{c.name}</span>
+                      {inCol && <Icon name="check" size={14} />}
+                    </button>
+                  );
+                })}
+
+                {newColOpen ? (
+                  <form className="sticker-picker__sheet-form" onSubmit={(e) => void addNewCollection(e)}>
+                    <input
+                      type="text"
+                      className="sticker-picker__sheet-input"
+                      placeholder="Collection name…"
+                      aria-label="New collection name"
+                      maxLength={40}
+                      autoFocus
+                      value={newColName}
+                      onChange={(e) => setNewColName(e.target.value)}
+                    />
+                    <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save" disabled={!newColName.trim()}>
+                      Add
                     </button>
                     <button
                       type="button"
-                      className="sticker-picker__reorder-btn"
-                      disabled={idx === list.length - 1}
-                      aria-label="Move sticker later"
-                      title="Move later"
-                      onClick={() => void shiftActiveSticker(editing.item.id, 1)}
+                      className="sticker-picker__label-btn"
+                      onClick={() => {
+                        setNewColOpen(false);
+                        setNewColName('');
+                      }}
                     >
-                      <Icon name="right" size={12} />
+                      Cancel
                     </button>
-                  </div>
-                );
-              })()}
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    className="sticker-picker__sheet-row sticker-picker__sheet-row--accent"
+                    onClick={() => {
+                      setNewColName('');
+                      setNewColOpen(true);
+                    }}
+                  >
+                    <Icon name="plus" size={15} />
+                    <span className="sticker-picker__sheet-label">New collection…</span>
+                  </button>
+                )}
+
+                {(() => {
+                  if (trimmedQuery) return null;
+                  const list = activeCollection ? activeCollection.stickers : tab === 'favorites' ? shownFavorites : null;
+                  if (!list || list.length < 2) return null;
+                  const idx = list.findIndex((x) => x.id === editing.id);
+                  if (idx < 0) return null;
+                  return (
+                    <>
+                      <div className="sticker-picker__sheet-divider" />
+                      <div className="sticker-picker__sheet-order">
+                        <span>Position</span>
+                        <div className="sticker-picker__reorder" role="group" aria-label="Reorder sticker">
+                          <button
+                            type="button"
+                            className="sticker-picker__reorder-btn"
+                            disabled={idx === 0}
+                            aria-label="Move sticker earlier"
+                            title="Move earlier (first sticker is the collection icon)"
+                            onClick={() => void shiftActiveSticker(editing.id, -1)}
+                          >
+                            <Icon name="left" size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="sticker-picker__reorder-btn"
+                            disabled={idx === list.length - 1}
+                            aria-label="Move sticker later"
+                            title="Move later"
+                            onClick={() => void shiftActiveSticker(editing.id, 1)}
+                          >
+                            <Icon name="right" size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
             </div>
           </div>
         )}
@@ -1460,9 +1701,7 @@ export function StickerPicker({
                 ) : (
                   <div className="sticker-picker__empty">
                     <p>No favorite stickers yet.</p>
-                    <button type="button" className="btn btn--ghost" onClick={() => setMaking(true)}>
-                      Make a sticker from a photo
-                    </button>
+                    <p className="sticker-picker__hint">Star any sticker to pin it here, or create one in Settings → Stickers.</p>
                   </div>
                 )
               )}
@@ -1675,17 +1914,6 @@ export function StickerPicker({
           </div>
         )}
       </div>
-
-      {making && (
-        <StickerMaker
-          busy={busy}
-          onCreate={async (made) => {
-            await onSend({ kind: 'made', sticker: made });
-            setMaking(false);
-          }}
-          onClose={() => setMaking(false)}
-        />
-      )}
     </>
   );
 }

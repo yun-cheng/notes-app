@@ -51,6 +51,7 @@ final class PresenceAndAvatarIntegrationTests: XCTestCase {
         let shared = FakeNotesHttpServer.makeVault(id: "v-chat-\(acctId)", name: "Duo", ownerId: acctId, members: 2)
         server.withState { s in
             s.vaults.append(shared)
+            s.onlineVaultIds = [shared.id]
             s.presenceByVault[shared.id] = SpacePresenceResponse(
                 shareOnline: true,
                 shareRead: true,

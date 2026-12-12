@@ -10,16 +10,19 @@
 # a program running in the background, with no one there to allow it, out of external disks altogether (privacy
 # settings, Removable Volumes), whatever the file permissions say.
 #
-# The runner runs as its own macOS user, notes-runner, which has no password (it can't be logged in to), no admin
-# rights, and none of your files, Keychain or Apple account. It starts with the Mac, with no one logged in. It needs
-# the GitHub CLI signed in as the repository's owner, and asks for your Mac password (sudo) for the system steps.
-# GitHub's registration token goes straight from the CLI to the runner and is never shown.
+# The runner runs as its own macOS user, notes-runner, with no admin rights and none of your files, Keychain or Apple
+# account. It starts when that user logs in, and runs in its login session while you switch back to yours (fast user
+# switching): the iOS Simulator runs tests only for a user who is logged in. You give it a password of its own,
+# typed here and not shown; log in to it again after each restart. The script needs the GitHub CLI signed in as the
+# repository's owner, and asks for your Mac password (sudo) for the system steps. GitHub's registration token goes
+# straight from the CLI to the runner and is never shown.
 set -eu
 cd "$(dirname "$0")/.."
 
 RUNNER_USER=notes-runner
 LABEL=notes-mac
-PLIST=/Library/LaunchDaemons/dev.notesapp.runner.plist
+AGENT=dev.notesapp.runner
+OLD_DAEMON=/Library/LaunchDaemons/$AGENT.plist   # where the first version ran it, with no one logged in
 MIN_FREE_GB=12
 
 say() { printf '\n== %s\n' "$1"; }
@@ -30,6 +33,7 @@ yes_no() { # yes_no "question" default(y|n)
   case "${reply:-$2}" in [yY]*) return 0 ;; *) return 1 ;; esac
 }
 user_home() { dscl . -read "/Users/$RUNNER_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}'; }
+user_id() { id -u "$RUNNER_USER" 2>/dev/null; }
 
 [ "$(id -u)" -ne 0 ] || fail "run it as yourself, not with sudo; it asks for your password when it needs it."
 command -v gh >/dev/null || fail "the GitHub CLI isn't installed (brew install gh)."
@@ -65,7 +69,7 @@ make_user() {
     echo "The user $RUNNER_USER is already there."
     return
   fi
-  say "Making the user $RUNNER_USER in $home (no password, hidden from the login window)"
+  say "Making the user $RUNNER_USER in $home"
   uid=$(dscl . -list /Users UniqueID | awk '$2 >= 501 && $2 < 1000 {print $2}' | sort -n | tail -1)
   uid=$((uid + 1))
   sudo dscl . -create "/Users/$RUNNER_USER"
@@ -75,10 +79,18 @@ make_user() {
   sudo dscl . -create "/Users/$RUNNER_USER" UserShell /bin/zsh
   sudo dscl . -create "/Users/$RUNNER_USER" NFSHomeDirectory "$home"
   sudo dscl . -create "/Users/$RUNNER_USER" Password '*'
-  sudo dscl . -create "/Users/$RUNNER_USER" IsHidden 1
   sudo mkdir -p "$home"
   sudo chown "$RUNNER_USER:staff" "$home"
   sudo chmod 700 "$home"
+}
+
+give_password() {
+  # A user made by the first version had none, so it couldn't be logged in to; it was also hidden from the menus.
+  sudo dscl . -delete "/Users/$RUNNER_USER" IsHidden 2>/dev/null || true
+  # dscl says "No such key" yet succeeds, so look for the key in what it prints.
+  dscl . -read "/Users/$RUNNER_USER" AuthenticationAuthority 2>/dev/null | grep -q ShadowHash && return
+  say "A password for $RUNNER_USER, to log in to it (choose a new one; it isn't shown as you type)"
+  until sudo passwd "$RUNNER_USER"; do echo "Try again."; done
 }
 
 guard_home() {
@@ -96,6 +108,17 @@ guard_home() {
 }
 
 install_runner() {
+  home=$1
+  dir=$home/actions-runner
+  if sudo test -f "$dir/.runner"; then
+    echo "The runner is already registered."
+  else
+    download_and_register "$home"
+  fi
+  start_in_session "$home"
+}
+
+download_and_register() {
   home=$1
   dir=$home/actions-runner
   say "Downloading GitHub's runner"
@@ -123,21 +146,27 @@ print(m.group(1) if m else "")')
   token=
   echo "Registered as $LABEL."
 
-  say "Starting it with the Mac"
-  sudo tee "$PLIST" >/dev/null <<PLIST
+}
+
+start_in_session() {
+  home=$1
+  dir=$home/actions-runner
+  say "Starting it whenever $RUNNER_USER is logged in"
+  sudo launchctl bootout system "$OLD_DAEMON" 2>/dev/null || true
+  sudo rm -f "$OLD_DAEMON"
+  plist=$home/Library/LaunchAgents/$AGENT.plist
+  sudo -u "$RUNNER_USER" mkdir -p "$home/Library/LaunchAgents"
+  sudo -u "$RUNNER_USER" tee "$plist" >/dev/null <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>dev.notesapp.runner</string>
-  <key>UserName</key><string>$RUNNER_USER</string>
-  <key>GroupName</key><string>staff</string>
+  <key>Label</key><string>$AGENT</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>WorkingDirectory</key><string>$dir</string>
   <key>ProgramArguments</key><array><string>$dir/run.sh</string></array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>HOME</key><string>$home</string>
-    <key>USER</key><string>$RUNNER_USER</string>
     <key>LANG</key><string>en_US.UTF-8</string>
     <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
   </dict>
@@ -149,18 +178,26 @@ print(m.group(1) if m else "")')
 </dict>
 </plist>
 PLIST
-  sudo chown root:wheel "$PLIST"
-  sudo chmod 644 "$PLIST"
-  sudo launchctl bootout system "$PLIST" 2>/dev/null || true
-  sudo launchctl bootstrap system "$PLIST"
-  echo "Started. Its log is $home/runner.log (sudo to read it)."
+  if sudo launchctl print "gui/$(user_id)" >/dev/null 2>&1; then
+    sudo launchctl bootout "gui/$(user_id)/$AGENT" 2>/dev/null || true
+    sudo launchctl bootstrap "gui/$(user_id)" "$plist"
+    echo "Started in its login session. Its log is $home/runner.log (sudo to read it)."
+  else
+    echo "It starts when $RUNNER_USER logs in:"
+    echo "  1. Control Center (or the Apple menu), your name, then Notes runner; give its password."
+    echo "  2. Skip the setup screens (no Apple Account). Turn off its screen lock and sleep if asked."
+    echo "  3. Switch back to your own account the same way. Don't log it out: it keeps running."
+    echo "  After a restart, log it in again the same way."
+  fi
 }
 
 status() {
-  if sudo launchctl print system/dev.notesapp.runner >/dev/null 2>&1; then
-    echo "On this Mac: $(sudo launchctl print system/dev.notesapp.runner | awk -F'= ' '/^\tstate/ {print $2; exit}'), in $(user_home)"
-  else
+  if [ -z "$(user_id)" ]; then
     echo "On this Mac: not set up."
+  elif sudo launchctl print "gui/$(user_id)/$AGENT" >/dev/null 2>&1; then
+    echo "On this Mac: $(sudo launchctl print "gui/$(user_id)/$AGENT" | awk -F'= ' '/^\tstate/ {print $2; exit}'), in $(user_home)"
+  else
+    echo "On this Mac: waiting for $RUNNER_USER to log in (Control Center, your name, Notes runner)."
   fi
   echo "GitHub sees:"
   gh api "repos/$REPO/actions/runners" --jq '.runners[] | "  \(.name): \(.status)\(if .busy then ", busy" else "" end)"'
@@ -169,8 +206,10 @@ status() {
 remove() {
   home=$(user_home)
   say "Stopping it"
-  sudo launchctl bootout system "$PLIST" 2>/dev/null || true
-  sudo rm -f "$PLIST"
+  sudo launchctl bootout system "$OLD_DAEMON" 2>/dev/null || true
+  sudo rm -f "$OLD_DAEMON"
+  [ -z "$(user_id)" ] || sudo launchctl bootout "gui/$(user_id)/$AGENT" 2>/dev/null || true
+  [ -z "$home" ] || sudo rm -f "$home/Library/LaunchAgents/$AGENT.plist"
   if [ -n "$home" ] && sudo test -x "$home/actions-runner/config.sh"; then
     say "Unregistering it from $REPO"
     token=$(gh api -X POST "repos/$REPO/actions/runners/remove-token" --jq .token)
@@ -178,6 +217,7 @@ remove() {
     token=
   fi
   if [ -n "$home" ] && yes_no "Delete the user $RUNNER_USER and $home, build caches included? [y/N]" n; then
+    echo "Log $RUNNER_USER out first if it's logged in."
     sudo dscl . -delete "/Users/$RUNNER_USER"
     sudo rm -rf "$home"
     echo "Deleted."
@@ -188,10 +228,11 @@ remove() {
 case "${1:-}" in
   install)
     free=$(df -g /System/Volumes/Data | awk 'NR==2 {print $4}')
-    [ "$free" -ge "$MIN_FREE_GB" ] ||
+    [ -n "$(user_id)" ] || [ "$free" -ge "$MIN_FREE_GB" ] ||
       fail "only $free GB free; the runner's builds need at least $MIN_FREE_GB. Free some space first."
     lock_pull_requests
     make_user "/Users/$RUNNER_USER"
+    give_password
     guard_home
     install_runner "/Users/$RUNNER_USER"
     say "Ready"

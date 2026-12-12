@@ -131,7 +131,7 @@ Apple CI (`.github/workflows/apple-ci.yml`) runs on the owner's own Mac, a self-
 
 A pull request can change the workflow, so what keeps strangers' code off the Mac is the repository's settings: pull requests from collaborators only, and workflows for anyone outside them held for the owner's approval. `sh scripts/mac-runner.sh install`, run by the owner in their own terminal, sets both, then:
 
-- makes the runner its own macOS user, `notes-runner`: no password (it can't be logged in to), no admin rights, hidden from the login window, started with the Mac;
+- makes the runner its own macOS user, `notes-runner`, with no admin rights and a password of its own, typed by the owner. The runner starts when that user logs in and keeps running in its session after the owner switches back to their own (fast user switching), as the iOS Simulator runs tests only for a user who is logged in. After a restart the owner logs it in again; until then runs wait;
 - offers to close the owner's home folder to other users, which macOS leaves readable to every account through the staff group;
 - downloads GitHub's runner, checks it against its published checksum, and registers it, the registration token going from the GitHub CLI to the runner without being shown.
 

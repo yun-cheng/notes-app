@@ -536,13 +536,13 @@ struct VaultDetail: View {
                 TextField("Custom emoji…", text: $customSpaceIcon)
                 Button("Set") {
                     let trimmed = customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, trimmed.count <= 16 else { return }
+                    guard !trimmed.isEmpty, trimmed.utf16.count <= 16 else { return }
                     var updated = vault.chat ?? Vault.ChatSettings()
                     updated.icon = trimmed
                     customSpaceIcon = ""
                     change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Space icon updated")
                 }
-                .disabled(customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines).count > 16)
+                .disabled(customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 16)
             }
         }
     }
@@ -810,7 +810,8 @@ struct VaultPeopleSection: View {
     @State private var creatingLink = false
 
     var body: some View {
-        Section {
+        Group {
+            Section {
             if offline { Text("Connect to the internet to see who can see this space.").foregroundStyle(Theme.muted) }
             let presenceMembers = Dictionary((model.presence.presence(for: vault.id)?.members ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             ForEach(people?.members ?? []) { m in
@@ -922,9 +923,11 @@ struct VaultPeopleSection: View {
                         .buttonStyle(.bordered)
                         Button("Revoke", role: .destructive) {
                             Task {
-                                if let next = try? await model.api.revokeVaultInviteLink(vault.id, token: link.token) {
-                                    inviteLinks = next
+                                do {
+                                    inviteLinks = try await model.api.revokeVaultInviteLink(vault.id, token: link.token)
                                     model.say("Invite link revoked")
+                                } catch {
+                                    model.say("Couldn't revoke invite link.")
                                 }
                             }
                         }
@@ -962,13 +965,15 @@ struct VaultPeopleSection: View {
                     : "Share a revocable link so people can join without emailing them first.")
             }
         }
-        EmptyView()
-        .task(id: "\(vault.id)|\(vault.isWithheld)|\(vault.lock)") {
+        }
+        .task(id: "\(vault.id)|\(vault.isAdmin)|\(vault.isWithheld)|\(vault.lock)") {
             run { try await $0.vaultPeople(vault.id) }
             if vault.isAdmin && !vault.isWithheld {
                 if let links = try? await model.api.vaultInviteLinks(vault.id) {
                     inviteLinks = links
                 }
+            } else {
+                inviteLinks = []
             }
         }
         .confirmationDialog("Share \(vault.name)?", isPresented: $confirmFirst) {

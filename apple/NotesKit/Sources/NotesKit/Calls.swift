@@ -306,9 +306,11 @@ public enum Calls {
         site.appending(path: "call").appending(path: token)
     }
 
-    /// Redacts `/call/<token>` invite tokens before writing feedback trails or diagnostics.
+    /// Redacts `/call/<token>` and `/public/calls/<token>` invite tokens before writing feedback trails or diagnostics.
     public static func redactCallTokens(in text: String) -> String {
-        text.replacing(/\/call\/[A-Za-z0-9_-]{8,}/, with: "/call/…")
+        text
+            .replacing(/\/public\/calls\/[A-Za-z0-9_-]+/, with: "/public/calls/…")
+            .replacing(/\/call\/[A-Za-z0-9_-]+/, with: "/call/…")
     }
 
     /// Human-readable call duration: `"42 s"`, `"3 min 15 s"`, `"1 h 4 min"`.
@@ -528,7 +530,7 @@ extension ServerAPI {
 
     public func fetchPublicCall(token: String) async throws -> (call: PublicCallSession, iceServers: [IceServerEntry]) {
         struct Resp: Decodable { let call: PublicCallSession; let iceServers: [IceServerEntry] }
-        let res = try await json(Resp.self, "/public/calls/\(Self.part(token))")
+        let res = try await json(Resp.self, "/public/calls/\(Self.part(token))", authenticated: false)
         return (res.call, res.iceServers)
     }
 
@@ -545,14 +547,21 @@ extension ServerAPI {
             Resp.self,
             "/public/calls/\(Self.part(token))/join",
             method: "POST",
-            body: Body(name: name, peer_id: peerId, video: video, muted: muted)
+            body: Body(name: name, peer_id: peerId, video: video, muted: muted),
+            authenticated: false
         ).call
     }
 
     public func leavePublicCall(token: String, peerId: String) async throws -> PublicCallSession {
         struct Body: Encodable { let peer_id: String }
         struct Resp: Decodable { let call: PublicCallSession }
-        return try await json(Resp.self, "/public/calls/\(Self.part(token))/leave", method: "POST", body: Body(peer_id: peerId)).call
+        return try await json(
+            Resp.self,
+            "/public/calls/\(Self.part(token))/leave",
+            method: "POST",
+            body: Body(peer_id: peerId),
+            authenticated: false
+        ).call
     }
 
     public func updatePublicCallState(
@@ -566,7 +575,8 @@ extension ServerAPI {
         _ = try await send(
             "/public/calls/\(Self.part(token))/state",
             method: "POST",
-            body: Body(peer_id: peerId, muted: muted, video: video, screen: screen)
+            body: Body(peer_id: peerId, muted: muted, video: video, screen: screen),
+            authenticated: false
         )
     }
 
@@ -589,7 +599,8 @@ extension ServerAPI {
             Resp.self,
             "/public/calls/\(Self.part(token))/signal",
             method: "POST",
-            body: Body(from_peer: fromPeer, to_peer: toPeer, kind: kind.rawValue, payload: payload)
+            body: Body(from_peer: fromPeer, to_peer: toPeer, kind: kind.rawValue, payload: payload),
+            authenticated: false
         ).id
     }
 }
@@ -699,12 +710,18 @@ public actor CallEventStream<TState: Decodable & Sendable> {
             do {
                 let (bytes, response) = try await session.bytes(for: req)
                 if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 {
+                        stopped = true
+                        break
+                    }
                     throw APIError.status(http.statusCode)
                 }
+                // Parse raw bytes rather than `bytes.lines`, because `AsyncLineSequence` silently skips blank lines
+                // which SSE relies on as event frame terminators.
+                var lineBuffer: [UInt8] = []
                 var currentEvent = ""
                 var dataLines: [String] = []
-                for try await line in bytes.lines {
-                    if stopped || Task.isCancelled { break }
+                func processLine(_ line: String) async -> Bool {
                     if line.isEmpty {
                         if !dataLines.isEmpty {
                             let joined = dataLines.joined(separator: "\n")
@@ -713,23 +730,38 @@ public actor CallEventStream<TState: Decodable & Sendable> {
                             dataLines = []
                             sawEvent = true
                             backoffMs = 400
-                            let ended = await dispatch(event: ev, data: joined)
-                            if ended {
-                                stopped = true
-                                break
-                            }
+                            return await dispatch(event: ev, data: joined)
                         }
-                        continue
+                        return false
                     }
-                    if line.hasPrefix(":") { continue }
+                    if line.hasPrefix(":") { return false }
                     if line.hasPrefix("event:") {
                         currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
                     } else if line.hasPrefix("data:") {
                         let d = line.dropFirst(5)
                         dataLines.append(d.hasPrefix(" ") ? String(d.dropFirst()) : String(d))
                     }
+                    return false
                 }
-                // Flush trailing frame if stream closed right after data lines.
+                for try await byte in bytes {
+                    if stopped || Task.isCancelled { break }
+                    if byte == 0x0A { // '\n'
+                        if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
+                        let line = String(decoding: lineBuffer, as: UTF8.self)
+                        lineBuffer.removeAll(keepingCapacity: true)
+                        if await processLine(line) {
+                            stopped = true
+                            break
+                        }
+                    } else {
+                        lineBuffer.append(byte)
+                    }
+                }
+                if !lineBuffer.isEmpty && !stopped {
+                    if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
+                    let line = String(decoding: lineBuffer, as: UTF8.self)
+                    _ = await processLine(line)
+                }
                 if !dataLines.isEmpty && !stopped {
                     let ended = await dispatch(event: currentEvent, data: dataLines.joined(separator: "\n"))
                     if ended { stopped = true }

@@ -2469,19 +2469,25 @@ public actor TelegramMtProtoClient {
         ])) else { return nil }
         switch res.name {
         case "messageMediaPhoto":
-            guard let p = res.obj("photo"), let pid = p.long("id") else { return nil }
+            guard let p = res.obj("photo"), p.name == "photo",
+                  let pid = p.long("id"),
+                  let hash = p.long("access_hash"),
+                  let ref = p.bytes("file_reference") else { return nil }
             let inputPhoto = TlObject("inputPhoto", [
                 "id": .long(pid),
-                "access_hash": .long(p.long("access_hash") ?? 0),
-                "file_reference": .bytes(p.bytes("file_reference") ?? Data()),
+                "access_hash": .long(hash),
+                "file_reference": .bytes(ref),
             ])
             return TlObject("inputMediaPhoto", ["id": .object(inputPhoto)])
         case "messageMediaDocument":
-            guard let doc = res.obj("document"), let did = doc.long("id") else { return nil }
+            guard let doc = res.obj("document"), doc.name == "document",
+                  let did = doc.long("id"),
+                  let hash = doc.long("access_hash"),
+                  let ref = doc.bytes("file_reference") else { return nil }
             let inputDoc = TlObject("inputDocument", [
                 "id": .long(did),
-                "access_hash": .long(doc.long("access_hash") ?? 0),
-                "file_reference": .bytes(doc.bytes("file_reference") ?? Data()),
+                "access_hash": .long(hash),
+                "file_reference": .bytes(ref),
             ])
             return TlObject("inputMediaDocument", ["id": .object(inputDoc)])
         default:

@@ -111,7 +111,7 @@ struct IncomingCallBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            PersonAvatar(name: call.creatorName, picture: call.creatorPicture, size: 40)
+            PersonAvatar(id: call.createdBy, name: call.creatorName, picture: call.creatorPicture, size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(call.creatorName)
                     .font(.callout.weight(.semibold))
@@ -220,6 +220,7 @@ struct CallStageView: View {
         let picture: String?
         let muted: Bool
         let video: Bool
+        let screen: Bool
     }
 
     private var stageTitle: String {
@@ -244,12 +245,12 @@ struct CallStageView: View {
         if let call = model.calls.currentCall {
             return call.joinedParticipants
                 .filter { $0.peerId != me }
-                .map { PeerTile(id: $0.peerId, name: $0.name, picture: $0.picture, muted: $0.muted, video: $0.video) }
+                .map { PeerTile(id: $0.peerId, name: $0.name, picture: $0.picture, muted: $0.muted, video: $0.video, screen: $0.screen) }
         }
         if let guest = model.calls.currentGuestCall {
             return guest.session.joinedParticipants
                 .filter { $0.peerId != me }
-                .map { PeerTile(id: $0.peerId, name: $0.name, picture: $0.picture, muted: $0.muted, video: $0.video) }
+                .map { PeerTile(id: $0.peerId, name: $0.name, picture: $0.picture, muted: $0.muted, video: $0.video, screen: $0.screen) }
         }
         return []
     }
@@ -301,7 +302,7 @@ struct CallStageView: View {
             }
             if let token = model.calls.currentCall?.inviteToken ?? model.calls.currentGuestCall?.token {
                 Button {
-                    openURL(Calls.inviteURL(site: model.site, token: token))
+                    openURL(Calls.inviteURL(site: model.api.site, token: token))
                 } label: {
                     Image(systemName: "safari")
                         .foregroundStyle(.white)
@@ -329,7 +330,12 @@ struct CallStageView: View {
         ZStack(alignment: .bottomTrailing) {
             if remoteTiles.isEmpty {
                 VStack(spacing: 14) {
-                    PersonAvatar(name: stageTitle, picture: model.calls.currentCall?.creatorPicture, size: 84)
+                    PersonAvatar(
+                        id: model.calls.currentCall?.id ?? model.calls.currentGuestCall?.session.id ?? "call",
+                        name: stageTitle,
+                        picture: model.calls.currentCall?.creatorPicture ?? model.calls.currentGuestCall?.session.hostPicture,
+                        size: 84
+                    )
                     Text(model.calls.currentCall?.inviteToken != nil ? "Share the call link to invite anyone" : "Waiting for answer…")
                         .font(.callout)
                         .foregroundStyle(.white.opacity(0.75))
@@ -344,11 +350,11 @@ struct CallStageView: View {
                         ZStack(alignment: .bottomLeading) {
                             RoundedRectangle(cornerRadius: 16)
                                 .fill(.white.opacity(0.08))
-                            if let track = model.calls.engine.remoteVideoTracks[peer.id], peer.video {
+                            if let track = model.calls.engine.remoteVideoTracks[peer.id], (peer.video || peer.screen) {
                                 WebRtcVideoView(track: track)
                                     .clipShape(RoundedRectangle(cornerRadius: 16))
                             } else {
-                                PersonAvatar(name: peer.name, picture: peer.picture, size: 68)
+                                PersonAvatar(id: peer.id, name: peer.name, picture: peer.picture, size: 68)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                             }
                             HStack(spacing: 5) {
@@ -486,7 +492,7 @@ struct GuestCallSheet: View {
                         }
                         .padding()
                     } else {
-                        PersonAvatar(name: session.hostName, picture: session.hostPicture, size: 64)
+                        PersonAvatar(id: session.id, name: session.hostName, picture: session.hostPicture, size: 64)
                         Text("\(session.hostName)’s \(session.kind == .video ? "video" : "voice") call")
                             .font(.title3.weight(.semibold))
                         let n = session.joinedParticipants.count
@@ -508,7 +514,7 @@ struct GuestCallSheet: View {
 
                         HStack(spacing: 12) {
                             Button("Open in browser") {
-                                openURL(Calls.inviteURL(site: model.site, token: token))
+                                openURL(Calls.inviteURL(site: model.api.site, token: token))
                                 dismiss()
                             }
                             .buttonStyle(.bordered)

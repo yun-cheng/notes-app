@@ -245,4 +245,14 @@ final class TelegramMediaOutTests: XCTestCase {
         let encodedMulti = try schema.encode(multi)
         XCTAssertGreaterThan(encodedMulti.count, 32)
     }
+
+    func testRandomIdDistinguishesSuffixedUuidSeeds() {
+        let base = "550e8400-e29b-41d4-a716-446655440000"
+        let rBase = TelegramToText.randomId(base)
+        let rText = TelegramToText.randomId("\(base):text")
+        let rZero = TelegramToText.randomId("\(base):0")
+        let rOne = TelegramToText.randomId("\(base):1")
+        XCTAssertEqual(Set([rBase, rText, rZero, rOne]).count, 4)
+        XCTAssertEqual(rText, TelegramToText.randomId("\(base):text"))
+    }
 }

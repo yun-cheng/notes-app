@@ -40,12 +40,19 @@ struct EmojiStickersTray: View {
     @State private var newCollectionName = ""
     @State private var renamingCollection: Stickers.StickerCollection?
     @State private var renameText = ""
+    @State private var recentStickers: [Stickers.FavoriteSticker] = []
 
     private var allowTelegramStickers: Bool {
         guard model.telegram.isConnected else { return false }
         if model.stickers.telegramStickersEverywhere { return true }
         if let vaultId, model.activeTelegramLink(forVault: vaultId) != nil { return true }
         return false
+    }
+
+    private var telegramVaultIds: Set<String> {
+        Set(model.vaults.compactMap { v in
+            (v.chat?.telegram != nil || model.activeTelegramLink(forVault: v.id) != nil) ? v.id : nil
+        })
     }
 
     private var visibleFavorites: [Stickers.FavoriteSticker] {
@@ -56,11 +63,13 @@ struct EmojiStickersTray: View {
         Stickers.visibleCollections(model.stickers.collections, allowTelegram: allowTelegramStickers)
     }
 
-    private var recentStickers: [Stickers.FavoriteSticker] {
-        Stickers.recentStickers(
+    private func recomputeRecentStickers() {
+        recentStickers = Stickers.recentStickers(
             cards: model.index.live,
             accountId: model.accountId,
-            lockedVaults: model.lockedVaults
+            lockedVaults: model.lockedVaults,
+            excludedVaults: allowTelegramStickers ? [] : telegramVaultIds,
+            allowTelegram: allowTelegramStickers
         )
     }
 
@@ -81,6 +90,17 @@ struct EmojiStickersTray: View {
         .task(id: "\(mode == .stickers)|\(allowTelegramStickers)") {
             if mode == .stickers && allowTelegramStickers {
                 await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram)
+            }
+        }
+        .task(id: "\(mode == .stickers)|\(allowTelegramStickers)|\(model.index.live.count)|\(model.index.live.first?.updatedAt ?? 0)|\(model.lockedVaults.count)") {
+            if mode == .stickers {
+                recomputeRecentStickers()
+            }
+        }
+        .onChange(of: allowTelegramStickers) { _, allowed in
+            if !allowed {
+                if case .tgFaved = stickerTab { stickerTab = .favorites }
+                if case .tgPack = stickerTab { stickerTab = .favorites }
             }
         }
         .alert("New sticker collection", isPresented: $creatingCollection) {
@@ -371,28 +391,33 @@ struct EmojiStickersTray: View {
                     emptyStickersView("Collection not found.")
                 }
             case .tgFaved:
-                let docs = model.stickers.telegramFaved
-                if docs.isEmpty {
+                if !allowTelegramStickers {
+                    emptyStickersView("Telegram stickers are only shown in linked Telegram chats.")
+                } else if model.stickers.telegramFaved.isEmpty {
                     emptyStickersView("No favorited Telegram stickers.")
                 } else {
                     LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(docs) { doc in
+                        ForEach(model.stickers.telegramFaved) { doc in
                             telegramStickerTile(doc)
                         }
                     }
                 }
             case .tgPack(let packId):
-                let docs = model.stickers.telegramPackDocs[packId]
-                if model.stickers.loadingTelegramPackIds.contains(packId) && docs == nil {
-                    ProgressView().frame(maxWidth: .infinity, minHeight: 140)
-                } else if let docs, !docs.isEmpty {
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(docs) { doc in
-                            telegramStickerTile(doc)
-                        }
-                    }
+                if !allowTelegramStickers {
+                    emptyStickersView("Telegram stickers are only shown in linked Telegram chats.")
                 } else {
-                    emptyStickersView("Couldn’t load this Telegram sticker pack.")
+                    let docs = model.stickers.telegramPackDocs[packId]
+                    if model.stickers.loadingTelegramPackIds.contains(packId) && docs == nil {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 140)
+                    } else if let docs, !docs.isEmpty {
+                        LazyVGrid(columns: columns, spacing: 8) {
+                            ForEach(docs) { doc in
+                                telegramStickerTile(doc)
+                            }
+                        }
+                    } else {
+                        emptyStickersView("Couldn’t load this Telegram sticker pack.")
+                    }
                 }
             }
         }
@@ -464,7 +489,11 @@ struct EmojiStickersTray: View {
     ) -> some View {
         let isFav = Stickers.isFavorite(model.stickers.favorites, id: item.id, sourceId: item.sourceId)
         return Button {
-            onPickSavedSticker(item)
+            if item.isTelegram, let doc = model.stickers.telegramDoc(forSaved: item) {
+                onPickTelegramSticker(doc)
+            } else {
+                onPickSavedSticker(item)
+            }
         } label: {
             SavedStickerThumb(item: item)
                 .frame(width: 66, height: 66)
@@ -552,20 +581,33 @@ private struct SavedStickerThumb: View {
         .task(id: "\(item.id)|\(item.motionId ?? "")|\(visible)") {
             guard visible else { return }
             let previewId = item.poster ?? item.id
-            if image == nil {
-                image = await Attachments.shared.thumbnail(previewId, pixels: 180, model: model)
+            let canDecodeStill = item.poster != nil || (item.isVideo != true && item.motionId != item.id)
+            if image == nil, canDecodeStill {
+                if let thumb = await Attachments.shared.thumbnail(previewId, pixels: 180, model: model), !Task.isCancelled {
+                    image = thumb
+                } else if item.isTelegram, let doc = model.stickers.telegramDoc(forSaved: item),
+                          let bytes = await model.stickers.telegramStickerThumb(doc, telegram: model.telegram), !Task.isCancelled {
+                    #if os(macOS)
+                    image = NSImage(data: bytes)
+                    #else
+                    image = UIImage(data: bytes)
+                    #endif
+                }
             }
             if let mid = item.motionId, !reduceMotion, animation == nil {
                 if let cached = StickerCache.shared.animation(for: mid) {
                     animation = cached
-                } else if let bytes = await Attachments.shared.data(mid, model: model), !Task.isCancelled {
-                    let anim: LottieAnimation? = await Task.detached {
-                        guard let json = StickerFile.readLottieData(bytes) else { return nil }
-                        return try? LottieAnimation.from(data: json)
-                    }.value
-                    if let anim, !Task.isCancelled {
-                        StickerCache.shared.set(anim, for: mid)
-                        animation = anim
+                } else {
+                    let gen = StickerCache.shared.generation
+                    if let bytes = await Attachments.shared.data(mid, model: model), !Task.isCancelled {
+                        let anim: LottieAnimation? = await Task.detached {
+                            guard let json = StickerFile.readLottieData(bytes) else { return nil }
+                            return try? LottieAnimation.from(data: json)
+                        }.value
+                        if let anim, !Task.isCancelled, StickerCache.shared.generation == gen {
+                            StickerCache.shared.set(anim, for: mid)
+                            animation = anim
+                        }
                     }
                 }
             }
@@ -613,14 +655,17 @@ private struct TelegramStickerThumb: View {
                 let cacheKey = "tg:\(doc.id)"
                 if let cached = StickerCache.shared.animation(for: cacheKey) {
                     animation = cached
-                } else if let bytes = await model.stickers.telegramStickerFull(doc, telegram: model.telegram), !Task.isCancelled {
-                    let anim: LottieAnimation? = await Task.detached {
-                        guard let json = StickerFile.readLottieData(bytes) else { return nil }
-                        return try? LottieAnimation.from(data: json)
-                    }.value
-                    if let anim, !Task.isCancelled {
-                        StickerCache.shared.set(anim, for: cacheKey)
-                        animation = anim
+                } else {
+                    let gen = StickerCache.shared.generation
+                    if let bytes = await model.stickers.telegramStickerFull(doc, telegram: model.telegram), !Task.isCancelled {
+                        let anim: LottieAnimation? = await Task.detached {
+                            guard let json = StickerFile.readLottieData(bytes) else { return nil }
+                            return try? LottieAnimation.from(data: json)
+                        }.value
+                        if let anim, !Task.isCancelled, StickerCache.shared.generation == gen {
+                            StickerCache.shared.set(anim, for: cacheKey)
+                            animation = anim
+                        }
                     }
                 }
             }

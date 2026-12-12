@@ -179,7 +179,7 @@ struct JoinSpaceSheet: View {
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 380)
         #endif
-        .task {
+        .task(id: initialToken) {
             if let tok = initialToken, !tok.isEmpty {
                 activeToken = tok
                 await loadPreview(token: tok)

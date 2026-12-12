@@ -98,7 +98,7 @@ targets:
       properties:
         # iOS wakes the app now and then to sync, so reminders know of todos made elsewhere.
         BGTaskSchedulerPermittedIdentifiers: [dev.notesapp.notes.sync]
-        UIBackgroundModes: [fetch]
+        UIBackgroundModes: [fetch, audio]
         AppScheme: $(APP_SCHEME)
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)

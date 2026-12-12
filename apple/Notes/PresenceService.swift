@@ -18,6 +18,7 @@ final class PresenceService {
     @ObservationIgnored private var spacePollTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var spacePollRefs: [String: Int] = [:]
     @ObservationIgnored private var reportedReadAt: [String: Int64] = [:]
+    @ObservationIgnored private var inFlightReadAt: [String: Int64] = [:]
     @ObservationIgnored private var activeTypingVaultId: String?
     @ObservationIgnored private var lastTypingSentAt: Date = .distantPast
     @ObservationIgnored private var typingIdleTask: Task<Void, Never>?
@@ -49,6 +50,7 @@ final class PresenceService {
     func startOnlinePolling(model: AppModel) {
         guard appActive, model.phase == .signedIn, onlineTask == nil else { return }
         onlineTask = Task { [weak self, weak model] in
+            defer { self?.onlineTask = nil }
             while !Task.isCancelled {
                 guard let self, let model, model.phase == .signedIn, self.appActive else { break }
                 let hasShared = model.vaults.contains { ($0.members ?? 1) > 1 && !$0.isWithheld }
@@ -68,12 +70,22 @@ final class PresenceService {
     }
 
     func refreshOnlineSpaces(model: AppModel) async {
-        guard model.phase == .signedIn else { return }
+        guard model.phase == .signedIn, let expectedAccount = model.account?.id else { return }
         let api = model.api
         try? await api.pingPresence()
-        if let res = try? await api.fetchOnlineSpaces() {
+        guard model.account?.id == expectedAccount else { return }
+        if let res = try? await api.fetchOnlineSpaces(), model.account?.id == expectedAccount {
             onlineVaultIds = Set(res.onlineVaultIds)
         }
+    }
+
+    func clearVault(_ vaultId: String) {
+        spacePollTasks[vaultId]?.cancel()
+        spacePollTasks.removeValue(forKey: vaultId)
+        byVault.removeValue(forKey: vaultId)
+        onlineVaultIds.remove(vaultId)
+        reportedReadAt.removeValue(forKey: vaultId)
+        inFlightReadAt.removeValue(forKey: vaultId)
     }
 
     /// Reference-counted subscription so multiple Mac tabs/windows viewing the same shared space share one poll loop.
@@ -97,11 +109,12 @@ final class PresenceService {
 
     private func startSpacePoll(_ vaultId: String, model: AppModel) {
         spacePollTasks[vaultId]?.cancel()
-        spacePollTasks[vaultId] = Task { [weak self, weak model] in
+        let task = Task { [weak self, weak model] in
             while !Task.isCancelled {
-                guard let self, let model, model.phase == .signedIn, self.appActive else { break }
+                guard let self, let model, model.phase == .signedIn, self.appActive,
+                      let expectedAccount = model.account?.id else { break }
                 if let res = try? await model.api.fetchSpacePresence(vaultId) {
-                    guard !Task.isCancelled else { break }
+                    guard !Task.isCancelled, model.account?.id == expectedAccount else { break }
                     self.byVault[vaultId] = res
                     let anyOnline = res.members.contains { $0.isYou != true && $0.online == true }
                     if anyOnline { self.onlineVaultIds.insert(vaultId) }
@@ -109,16 +122,26 @@ final class PresenceService {
                 }
                 try? await Task.sleep(for: Self.spacePollInterval)
             }
+            if let self { self.spacePollTasks.removeValue(forKey: vaultId) }
         }
+        spacePollTasks[vaultId] = task
     }
 
     /// Reports the newest message timestamp read in a shared space (monotonic, deduplicated per vault).
     func reportRead(vaultId: String, at: Int64, model: AppModel) {
-        guard at > 0, at > (reportedReadAt[vaultId] ?? 0) else { return }
-        reportedReadAt[vaultId] = at
+        let already = max(reportedReadAt[vaultId] ?? 0, inFlightReadAt[vaultId] ?? 0)
+        guard at > 0, at > already, let expectedAccount = model.account?.id else { return }
+        inFlightReadAt[vaultId] = at
         let api = model.api
-        Task {
-            try? await api.reportVaultRead(vaultId, at: at)
+        Task { [weak self, weak model] in
+            let ok = (try? await api.reportVaultRead(vaultId, at: at)) != nil
+            guard let self, model?.account?.id == expectedAccount else { return }
+            if self.inFlightReadAt[vaultId] == at {
+                self.inFlightReadAt.removeValue(forKey: vaultId)
+            }
+            if ok {
+                self.reportedReadAt[vaultId] = max(self.reportedReadAt[vaultId] ?? 0, at)
+            }
         }
     }
 
@@ -160,22 +183,44 @@ final class PresenceService {
     // MARK: - Privacy & Custom Avatar
 
     func loadPrivacy(model: AppModel) async -> ChatPrivacy? {
-        guard let res = try? await model.api.fetchChatPrivacy() else { return nil }
+        guard let expectedAccount = model.account?.id,
+              let res = try? await model.api.fetchChatPrivacy(),
+              model.account?.id == expectedAccount else { return nil }
         privacy = res
         return res
     }
 
     @discardableResult
     func updatePrivacy(shareOnline: Bool? = nil, shareRead: Bool? = nil, model: AppModel) async throws -> ChatPrivacy {
+        let expectedAccount = model.account?.id
         let res = try await model.api.updateChatPrivacy(shareOnline: shareOnline, shareRead: shareRead)
+        guard model.account?.id == expectedAccount else { return res }
         privacy = res
         if !res.shareOnline { onlineVaultIds = [] }
+        if !res.shareOnline || !res.shareRead {
+            for vid in Array(byVault.keys) {
+                guard var snap = byVault[vid] else { continue }
+                snap.shareOnline = res.shareOnline
+                snap.shareRead = res.shareRead
+                if !res.shareOnline || !res.shareRead {
+                    snap.members = snap.members.map { m in
+                        var copy = m
+                        if !res.shareOnline { copy.online = nil; copy.lastSeenAt = nil }
+                        if !res.shareRead { copy.readAt = nil }
+                        return copy
+                    }
+                }
+                byVault[vid] = snap
+            }
+        }
         return res
     }
 
     @discardableResult
     func updateAvatar(_ avatar: String?, model: AppModel) async throws -> ChatPrivacy {
+        let expectedAccount = model.account?.id
         let res = try await model.api.updateAccountAvatar(avatar)
+        guard model.account?.id == expectedAccount else { return res }
         privacy = res
         model.updateAccountPicture(res.effectivePicture)
         return res
@@ -191,6 +236,7 @@ final class PresenceService {
         activeTypingVaultId = nil
         lastTypingSentAt = .distantPast
         reportedReadAt.removeAll()
+        inFlightReadAt.removeAll()
         onlineVaultIds = []
         byVault = [:]
         privacy = nil

@@ -278,7 +278,7 @@ public struct SettingsChange: Codable, Sendable, Hashable, Identifiable {
 public enum SettingsChanges {
     /// Fields whose changes can be taken back with one press, matching `REVERTIBLE` on the web.
     public static let revertible: Set<String> = [
-        "name", "description", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin",
+        "name", "description", "icon", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin",
         "slowModeSeconds", "archiveDoneDays", "sharePlaces", "ai_access", "notify",
         "pinned", "notify_default", "ai_default", "folders",
     ]

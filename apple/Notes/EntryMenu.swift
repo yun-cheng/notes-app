@@ -70,7 +70,7 @@ struct EntryMenu: View {
                     window.startReply(to: card)
                 } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
             }
-            if !model.viewOnly && !Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults).isEmpty {
+            if !model.viewOnly && card.call == nil && !Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults).isEmpty {
                 Button {
                     window.panel = .forward([card.id])
                 } label: { Label("Forward to…", systemImage: "arrowshape.turn.up.right") }
@@ -123,7 +123,7 @@ struct EntryMenu: View {
             if !card.template && card.isEntry && edit {
                 Button { model.saveAsTemplate(card) } label: { Label("Save as template", systemImage: "doc.on.doc") }
             }
-            if let sticker = Stickers.stickerOfCard(card) {
+            if let sticker = Stickers.stickerOfCard(card, vault: model.vault(card.vaultId)) {
                 let isFav = Stickers.isFavorite(model.stickers.favorites, id: sticker.id, sourceId: sticker.sourceId)
                 Button {
                     let added = model.stickers.toggleFavorite(sticker)
@@ -335,17 +335,21 @@ extension AppModel {
             await MainActor.run {
                 guard let self else { return }
                 let queued = self.telegram.queueDeletions(cards: eligibleForTelegram, model: self)
-                guard !queued.isEmpty else { return }
+                guard !queued.isEmpty else {
+                    self.say(base, undoable: true)
+                    return
+                }
                 self.toast = Toast(
                     message: "\(base) · Deleting in Telegram…",
                     undo: true,
                     action: .init(name: "Keep in Telegram") { [weak self] in
-                        self?.telegram.cancelDeletions(cardIds: queued)
-                        self?.say("Kept in Telegram")
+                        let kept = self?.telegram.cancelDeletions(cardIds: queued) ?? false
+                        self?.say(kept ? "Kept in Telegram" : "Already deleted in Telegram")
                     },
                     onUndo: { [weak self] in
                         self?.telegram.cancelDeletions(cardIds: queued)
-                    }
+                    },
+                    duration: Double(TelegramMediaOut.deleteGraceMs) / 1000.0
                 )
             }
         }
@@ -410,7 +414,13 @@ extension AppModel {
             for card in targets {
                 let content = Forwarding.prepareDoc(card.content, renamed: renamed, stripTelegramIds: stripTg)
                 let pages = card.morePages.map { Forwarding.prepareDoc($0, renamed: renamed, stripTelegramIds: stripTg) }
-                let from = Forwarding.attribution(for: card, sourceVaultName: vaultNames[card.vaultId])
+                let from: String? = {
+                    if dest.my_alias != nil && card.forwardedFrom == nil
+                        && Presence.isOwnAuthor(card.author?.id, accountId: accountId, vault: vault(card.vaultId)) {
+                        return dest.my_alias
+                    }
+                    return Forwarding.attribution(for: card, sourceVaultName: vaultNames[card.vaultId])
+                }()
                 var extra: [String: JSONValue] = [:]
                 if let me { extra["author"] = me.json }
                 if let from { extra["forwardedFrom"] = .string(from) }

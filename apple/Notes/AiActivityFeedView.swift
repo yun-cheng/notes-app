@@ -17,19 +17,30 @@ struct AiActivityFeedView: View {
     @State private var busyId: String?
     @State private var undoneIds: Set<String> = []
 
+    private func isHiddenLockedVault(_ vaultId: String?) -> Bool {
+        guard let vid = vaultId, let v = model.vault(vid) else { return false }
+        return v.hidden && model.lockedVaults.contains(vid)
+    }
+
     var body: some View {
+        let visibleItems = items?.filter { item in
+            switch item {
+            case .card(let c): !isHiddenLockedVault(c.vault_id)
+            case .setting(let s): !isHiddenLockedVault(s.change.vault_id)
+            }
+        }
         VStack(alignment: .leading, spacing: 6) {
             if failed {
                 Text("Couldn't load activity. Check your connection.")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
-            } else if let items {
-                if items.isEmpty {
+            } else if let visibleItems {
+                if visibleItems.isEmpty {
                     Text("No recent changes from \(appName).")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 } else {
-                    ForEach(items) { item in
+                    ForEach(visibleItems) { item in
                         switch item {
                         case .card(let cardItem):
                             cardRow(cardItem)
@@ -108,8 +119,9 @@ struct AiActivityFeedView: View {
     @ViewBuilder
     private func settingRow(_ item: AiSettingActivityItem) -> some View {
         let desc = SettingsChanges.describe(item.change)
+        let isLocked = item.change.vault_id.map { model.lockedVaults.contains($0) } == true
         let undone = undoneIds.contains(item.id)
-        let canUndo = !undone && item.is_latest == true && SettingsChanges.revertible.contains(item.change.field)
+        let canUndo = !isLocked && !undone && item.is_latest == true && SettingsChanges.revertible.contains(item.change.field)
         let spaceName = item.change.vault_name ?? item.change.vault_id.flatMap { model.vault($0)?.name }
         let timeText = Date(ms: item.at).formatted(date: .abbreviated, time: .shortened)
         let meta = [spaceName, timeText].compactMap { $0 }.joined(separator: " · ")
@@ -191,9 +203,10 @@ struct AiActivityFeedView: View {
                 message: "Undid \(item.action.label.lowercased()) by \(item.via)",
                 undo: false,
                 action: .init(name: "Redo") { [model] in
-                    model.undo()
                     undoneIds.remove(item.id)
                     Task {
+                        _ = try? await model.repo.undo()
+                        await model.caughtUp()
                         await model.sync?.sync()
                         round += 1
                     }

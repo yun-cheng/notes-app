@@ -309,14 +309,46 @@ private struct NotesCommands: Commands {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
 
     var body: some View {
-        switch model.phase {
-        case .loading: ProgressView()
-        case .signedOut: SignInView()
-        case .signedIn:
-            MainView()
-                .onAppear { model.startPeriodicSyncIfNeeded() }
+        @Bindable var window = window
+        Group {
+            switch model.phase {
+            case .loading: ProgressView()
+            case .signedOut: SignInView()
+            case .signedIn:
+                MainView()
+                    .onAppear { model.startPeriodicSyncIfNeeded() }
+            }
+        }
+        .sheet(id: $window.callInviteToken) { token in
+            GuestCallSheet(token: token)
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: Binding(
+            get: { model.calls.isInCall && !model.calls.minimized && window.callInviteToken == nil },
+            set: { if !$0 { model.calls.minimized = true } }
+        )) {
+            CallStageView()
+        }
+        #else
+        .sheet(isPresented: Binding(
+            get: {
+                model.calls.isInCall && !model.calls.minimized && window.callInviteToken == nil
+                    && (model.activeWindow == nil || model.activeWindow === window)
+            },
+            set: { if !$0 { model.calls.minimized = true } }
+        )) {
+            CallStageView()
+        }
+        #endif
+        .overlay(alignment: .bottom) {
+            if model.phase != .signedIn && model.calls.isInCall && model.calls.minimized {
+                CallPipBar()
+                    .padding(.bottom, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
     }
 }

@@ -50,27 +50,11 @@ struct MainView: View {
         .sheet(isPresented: $window.showJoinSheet, onDismiss: { window.joinInviteToken = nil }) {
             JoinSpaceSheet(initialToken: window.joinInviteToken)
         }
-        .sheet(id: $window.callInviteToken) { token in
-            GuestCallSheet(token: token)
-        }
         #if os(iOS)
-        .fullScreenCover(isPresented: Binding(
-            get: { model.calls.isInCall && !model.calls.minimized },
-            set: { if !$0 { model.calls.minimized = true } }
-        )) {
-            CallStageView()
-        }
         .quickLookPreview($window.preview)
-        #else
-        .sheet(isPresented: Binding(
-            get: { model.calls.isInCall && !model.calls.minimized },
-            set: { if !$0 { model.calls.minimized = true } }
-        )) {
-            CallStageView()
-        }
         #endif
         .overlay(alignment: .top) {
-            if let incoming = model.calls.incomingCall(for: model.accountId) {
+            if let incoming = model.calls.incomingCall(for: model.accountId, model: model) {
                 IncomingCallBanner(call: incoming)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -1039,7 +1023,8 @@ struct ToastView: View {
             .padding(.bottom, 90)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: toast.id) {
-                try? await Task.sleep(for: .seconds(toast.settings || toast.action != nil ? 7 : 5))
+                let wait = toast.duration ?? (toast.settings || toast.action != nil ? 7 : 5)
+                try? await Task.sleep(for: .seconds(wait))
                 if model.toast?.id == toast.id { model.toast = nil }
             }
         }

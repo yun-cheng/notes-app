@@ -536,15 +536,22 @@ struct JournalBox: View {
     }
 
     private func emojiShortcodeItems(_ query: String) -> [TypeaheadMenu.Item] {
-        let q = query.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
-        return EmojiData.search(q).prefix(8).map { ch in
+        let spaced = query.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+        var hits = EmojiData.search(query)
+        if spaced != query {
+            var seen = Set(hits)
+            for ch in EmojiData.search(spaced) where seen.insert(ch).inserted {
+                hits.append(ch)
+            }
+        }
+        return hits.prefix(8).map { ch in
             TypeaheadMenu.Item(id: "emoji:\(ch)", label: ch, hint: ":\(query):", icon: "face.smiling", insert: ch)
         }
     }
 
     private func pickEmojiShortcode(_ item: TypeaheadMenu.Item, tokenLength: Int) {
         guard text.count >= tokenLength else { return }
-        text = String(text.dropLast(tokenLength)) + item.insert + " "
+        put(String(text.dropLast(tokenLength)) + item.insert + " ")
         model.stickers.recordEmoji(item.insert)
         focused = true
     }

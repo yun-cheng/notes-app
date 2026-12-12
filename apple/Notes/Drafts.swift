@@ -55,6 +55,33 @@ final class Drafts {
         return kept
     }
 
+    private func flushStoring() {
+        storing?.cancel()
+        storing = nil
+        if let cached {
+            UserDefaults.standard.set(try? JSONEncoder().encode(cached.kept), forKey: cached.key)
+        }
+    }
+
+    /// Switches `Drafts` cleanly to a different account, flushing any pending local write for the previous account
+    /// and clearing in-memory state so nothing crosses accounts.
+    func switchAccount(id: String, api: ServerAPI?) {
+        flushStoring()
+        timer?.cancel()
+        timer = nil
+        cached = nil
+        memory.removeAll()
+        arrived.removeAll()
+        onArrived = nil
+        accountId = id
+        self.api = api
+    }
+
+    /// Detaches from the current account without deleting persisted drafts (used on sign-out / account switch).
+    func detach() {
+        switchAccount(id: "", api: nil)
+    }
+
     private func write(_ kept: Kept) {
         let key = storeKey
         cached = (key, kept)
@@ -117,7 +144,8 @@ final class Drafts {
     func send() async {
         timer?.cancel()
         timer = nil
-        guard let api else { return }
+        guard let api, !accountId.isEmpty else { return }
+        let expectedAccount = accountId
         if sending {
             sendAgain = true
             return
@@ -126,15 +154,18 @@ final class Drafts {
         defer { sending = false }
         repeat {
             sendAgain = false
+            guard accountId == expectedAccount else { return }
             let dirty = Array(read().entries.filter { $0.value.dirty == true })
             guard !dirty.isEmpty else { return }
             for start in stride(from: 0, to: dirty.count, by: 100) {
+                guard accountId == expectedAccount else { return }
                 let batch = Array(dirty[start..<min(start + 100, dirty.count)])
                 let changes = batch.map { k, e -> ServerAPI.DraftChange in
                     let at = k.firstIndex(of: ":")!
                     return .init(kind: String(k[..<at]), key: String(k[k.index(after: at)...]), value: e.value ?? .null)
                 }
                 guard (try? await api.sendDrafts(changes)) != nil else { return }
+                guard accountId == expectedAccount else { return }
                 var kept = read()
                 for (k, e) in batch {
                     guard let now = kept.entries[k], now.at == e.at, now.dirty == true, now.value == e.value else { continue }
@@ -148,9 +179,11 @@ final class Drafts {
     /// Sends what's waiting, then takes in what other devices changed since the last time.
     func sync() async {
         await send()
-        guard let api else { return }
+        guard let api, !accountId.isEmpty else { return }
+        let expectedAccount = accountId
         let since = read().fetched
         guard let answer = try? await api.drafts(since: since > 0 ? max(0, since - 60_000) : 0) else { return }
+        guard accountId == expectedAccount else { return }
         var kept = read()
         var changed: [(kind: String, key: String, value: JSONValue?)] = []
         for d in answer.drafts {
@@ -178,15 +211,19 @@ final class Drafts {
         }
     }
 
-    func forget() {
-        timer?.cancel()
-        timer = nil
-        storing?.cancel()
-        storing = nil
-        cached = nil
-        memory.removeAll()
-        arrived.removeAll()
-        UserDefaults.standard.removeObject(forKey: storeKey)
+    func forget(accountId id: String? = nil) {
+        let targetId = id ?? accountId
+        if id == nil || id == accountId {
+            timer?.cancel()
+            timer = nil
+            storing?.cancel()
+            storing = nil
+            cached = nil
+            memory.removeAll()
+            arrived.removeAll()
+        }
+        guard !targetId.isEmpty else { return }
+        UserDefaults.standard.removeObject(forKey: AppBuild.kept("drafts:\(targetId)"))
     }
 
     /// A journal draft as the web keeps it, a document, from what's typed in the box.

@@ -138,4 +138,58 @@ final class StickersTests: XCTestCase {
         XCTAssertEqual(m2?.query, "thumbs_up")
         XCTAssertEqual(m2?.tokenLength, 10)
     }
+
+    func testStickerOfCardPreservesTelegramPrivacyScope() {
+        let tgVault = Vault(
+            id: "v-tg", name: "Alice", owner_id: "me", lock: .none, ai_access: .read, created_at: 0, hidden: false,
+            role: .owner,
+            chat: Vault.ChatSettings(telegram: Vault.TelegramMeta(chat: "100", me: "user1", personal: true))
+        )
+        let normalVault = Vault(
+            id: "v-plain", name: "Notes", owner_id: "me", lock: .none, ai_access: .read, created_at: 0, hidden: false,
+            role: .owner
+        )
+        let stickerDoc: JSONValue = [
+            "type": "doc",
+            "content": [[
+                "type": "photo",
+                "attrs": ["id": "p1", "look": "sticker", "emoji": "🔥"],
+            ]],
+        ]
+        let tgCard = Card(
+            id: "c-tg", vaultId: "v-tg", updatedAt: 100, deleted: false, seq: 1,
+            payload: ["type": "note", "title": "", "content": stickerDoc, "createdAt": .int(100)]
+        )
+        let plainCard = Card(
+            id: "c-plain", vaultId: "v-plain", updatedAt: 100, deleted: false, seq: 1,
+            payload: ["type": "note", "title": "", "content": stickerDoc, "createdAt": .int(100)]
+        )
+        let mixedCard = Card(
+            id: "c-mixed", vaultId: "v-plain", updatedAt: 100, deleted: false, seq: 1,
+            payload: [
+                "type": "note", "title": "Not a pure sticker",
+                "content": stickerDoc, "createdAt": .int(100),
+            ]
+        )
+
+        let fromTg = Stickers.stickerOfCard(tgCard, vault: tgVault)
+        XCTAssertNotNil(fromTg)
+        XCTAssertTrue(fromTg?.isTelegram == true)
+
+        let fromPlain = Stickers.stickerOfCard(plainCard, vault: normalVault)
+        XCTAssertNotNil(fromPlain)
+        XCTAssertFalse(fromPlain?.isTelegram == true)
+        XCTAssertNil(Stickers.stickerOfCard(mixedCard, vault: normalVault))
+
+        let filtered = Stickers.recentStickers(
+            cards: [tgCard, plainCard],
+            accountId: "me",
+            lockedVaults: [],
+            excludedVaults: ["v-tg"],
+            allowTelegram: false
+        )
+        XCTAssertEqual(filtered.map(\.id), ["p1"])
+        XCTAssertEqual(filtered.count, 1)
+        XCTAssertFalse(filtered[0].isTelegram)
+    }
 }

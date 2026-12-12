@@ -442,7 +442,9 @@ extension AppModel {
         switch c.field {
         case "notify_default":
             guard let raw = c.before?.stringValue, let mode = NotifyMode(rawValue: raw) else { throw APIError.status(400) }
-            await setNotifyDefault(mode)
+            try await api.updateNotifyDefault(mode)
+            notifyDefault = mode
+            try? await repo.putNotifyDefault(mode)
         case "ai_default":
             guard let raw = c.before?.stringValue, let access = Vault.AIAccess(rawValue: raw) else { throw APIError.status(400) }
             _ = try await repo.setAiDefaultLocal(ownerId: accountId, access: access)
@@ -471,7 +473,7 @@ extension AppModel {
             case "pinned":
                 let on = (c.before?.boolValue == true) || ((c.before?.intValue ?? 0) != 0)
                 _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(pinned_at: .some(on ? Repository.milliseconds() : nil)))
-            case "description", "icon", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin", "slowModeSeconds", "archiveDoneDays":
+            case "description", "icon", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin", "sharePlaces", "slowModeSeconds", "archiveDoneDays":
                 var chat = vault.chat ?? Vault.ChatSettings()
                 switch c.field {
                 case "description": chat.description = c.before?.stringValue
@@ -479,6 +481,7 @@ extension AppModel {
                 case "defaultLayout": chat.defaultLayout = c.before?.stringValue
                 case "onlyAdminsPost": chat.onlyAdminsPost = c.before?.boolValue == true ? true : nil
                 case "onlyAdminsPin": chat.onlyAdminsPin = c.before?.boolValue == true ? true : nil
+                case "sharePlaces": chat.sharePlaces = c.before?.boolValue == true ? true : nil
                 case "slowModeSeconds": chat.slowModeSeconds = c.before?.intValue.map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
                 case "archiveDoneDays": chat.archiveDoneDays = c.before?.intValue.map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
                 default: break

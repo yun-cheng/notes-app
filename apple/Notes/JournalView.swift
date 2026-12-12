@@ -374,7 +374,7 @@ struct JournalView: View {
             if !pinnedEntries.isEmpty {
                 pinnedBanner(pinnedEntries, hideSender: hideSender)
             }
-            if let vid = filter.vaultId, let activeCall = model.calls.activeCall(inVault: vid) {
+            if let vault = openReadableVault, !model.viewOnly, let activeCall = model.calls.activeCall(inVault: vault.id) {
                 SpaceCallBanner(call: activeCall)
             }
             VoiceBar()
@@ -649,37 +649,9 @@ struct JournalView: View {
         .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
         .sheet(isPresented: $showShortcuts) { ShortcutsSheet() }
         .sheet(isPresented: $showNotify) {
-            if let vault = openReadableVault, !model.viewOnly, vault.canPost {
-                Button {
-                    Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
-                } label: {
-                    Label("Voice call", systemImage: "phone")
-                }
-                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start voice call with invite link" : "Start voice call")
-                Button {
-                    Task { await model.calls.startCall(in: vault, kind: .video, model: model) }
-                } label: {
-                    Label("Video call", systemImage: "video")
-                }
-                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start video call with invite link" : "Start video call")
-            }
             if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
         }
         .sheet(isPresented: $showRoomInfo) {
-            if let vault = openReadableVault, !model.viewOnly, vault.canPost {
-                Button {
-                    Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
-                } label: {
-                    Label("Voice call", systemImage: "phone")
-                }
-                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start voice call with invite link" : "Start voice call")
-                Button {
-                    Task { await model.calls.startCall(in: vault, kind: .video, model: model) }
-                } label: {
-                    Label("Video call", systemImage: "video")
-                }
-                .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start video call with invite link" : "Start video call")
-            }
             if let vault = liveSharedVault {
                 NavigationStack {
                     VaultDetail(id: vault.id)
@@ -741,7 +713,8 @@ struct JournalView: View {
             defer { model.presence.releaseSpace(vault.id) }
             try? await Task.sleep(for: .seconds(86_400 * 365))
         }
-        .task(id: "\(openReadableVault?.id ?? "")|\(unreadScopeKey ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {
+        .task(id: "\(model.loaded)|\(openReadableVault?.id ?? "")|\(unreadScopeKey ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {
+            guard model.loaded else { return }
             if let scope = unreadScopeKey {
                 if unreadSnapshot?.key != scope, !all.isEmpty, let vault = openReadableVault {
                     let prevSeen = model.vaultSeenAt(vault.id)
@@ -769,9 +742,10 @@ struct JournalView: View {
             } else if grew && tracksReadState && !manual {
                 model.markVaultSeen(vault.id, at: latestAt)
             }
-            if liveSharedVault?.id == vault.id && latestAt > 0 {
+            let canReportRead = !filter.isNarrowed && (!manual || justOpened)
+            if canReportRead && liveSharedVault?.id == vault.id && latestAt > 0 {
                 model.presence.reportRead(vaultId: vault.id, at: latestAt, model: model)
-            } else if vault.chat?.telegram != nil && !vault.isSavedMessages {
+            } else if canReportRead && vault.chat?.telegram != nil && !vault.isSavedMessages {
                 let maxTgId = all.compactMap { $0.card.telegram?.id }.max() ?? 0
                 if maxTgId > 0 {
                     model.telegram.markChatRead(vaultId: vault.id, maxId: maxTgId)

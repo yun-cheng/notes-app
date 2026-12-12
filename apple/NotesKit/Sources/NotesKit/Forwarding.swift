@@ -12,10 +12,10 @@ public enum Forwarding {
             .filter { !locked.contains($0.id) && !$0.isWithheld && $0.canPost }
     }
 
-    /// Entries eligible for forwarding: live, non-service notes and todos, oldest first.
+    /// Entries eligible for forwarding: live, non-service, non-call notes and todos, oldest first.
     public static func forwardableCards(_ cards: [Card]) -> [Card] {
         cards
-            .filter { $0.isEntry && !$0.deleted && !$0.isService }
+            .filter { $0.isEntry && !$0.deleted && !$0.isService && $0.call == nil }
             .sorted { $0.createdAt < $1.createdAt }
     }
 

@@ -200,13 +200,14 @@ public enum Stickers {
     // MARK: - Extraction & Recents
 
     /// Extracts a reusable sticker descriptor from a card if it is a pure sticker entry, else nil.
-    public static func stickerOfCard(_ card: Card?) -> FavoriteSticker? {
-        guard let card, card.type == .note, !card.deleted, !card.isService else { return nil }
-        let blocks = card.content["content"]?.arrayValue ?? []
-        guard let first = blocks.first(where: {
-            let t = $0["type"]?.stringValue
-            return t == "photo" || t == "file"
-        }), let attrs = first["attrs"] else { return nil }
+    public static func stickerOfCard(_ card: Card?, vault: Vault? = nil) -> FavoriteSticker? {
+        guard let card, card.type == .note, !card.deleted, !card.isService, card.call == nil,
+              card.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              card.morePages.isEmpty else { return nil }
+        let blocks = (card.content["content"]?.arrayValue ?? []).filter { b in
+            !(b["type"]?.stringValue == "paragraph" && Doc.plainText(["type": "doc", "content": [b]]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        guard blocks.count == 1, let first = blocks.first, let attrs = first["attrs"] else { return nil }
 
         let type = first["type"]?.stringValue ?? ""
         let look = attrs["look"]?.stringValue.flatMap(MediaLook.init(rawValue:))
@@ -214,6 +215,11 @@ public enum Stickers {
         let tgFileId = attrs["tgFileId"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         let stickerKey = attrs["stickerKey"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         let sourceId = tgFileId.map { "tg:\($0)" } ?? stickerKey
+        let isFromTelegram = tgFileId != nil
+            || sourceId?.hasPrefix("tg:") == true
+            || card.telegram != nil
+            || vault?.chat?.telegram != nil
+        let tgPackId = isFromTelegram ? "tg" : nil
 
         if type == "photo" {
             guard look == .sticker, let rawId = attrs["id"]?.stringValue, !rawId.isEmpty else { return nil }
@@ -225,6 +231,7 @@ public enum Stickers {
                 sourceId: sourceId,
                 motionId: motionId,
                 emoji: emoji,
+                tgPackId: tgPackId,
                 addedAt: card.createdAt
             )
         }
@@ -240,6 +247,7 @@ public enum Stickers {
                     isVideo: true,
                     poster: file.poster,
                     emoji: emoji,
+                    tgPackId: tgPackId,
                     addedAt: card.createdAt
                 )
             }
@@ -249,6 +257,7 @@ public enum Stickers {
                     sourceId: sourceId,
                     motionId: file.id,
                     emoji: emoji,
+                    tgPackId: tgPackId,
                     addedAt: card.createdAt
                 )
             }
@@ -256,6 +265,7 @@ public enum Stickers {
                 id: file.id,
                 sourceId: sourceId,
                 emoji: emoji,
+                tgPackId: tgPackId,
                 addedAt: card.createdAt
             )
         }
@@ -279,10 +289,13 @@ public enum Stickers {
     }
 
     /// Collects unique stickers recently sent by `accountId` across unlocked spaces, newest first.
+    /// When `allowTelegram` is false, excludes `excludedVaults` (linked Telegram vaults) and Telegram-sourced stickers.
     public static func recentStickers(
         cards: [Card],
         accountId: String,
         lockedVaults: Set<String>,
+        excludedVaults: Set<String> = [],
+        allowTelegram: Bool = true,
         limit: Int = 40
     ) -> [FavoriteSticker] {
         var found: [FavoriteSticker] = []
@@ -290,8 +303,10 @@ public enum Stickers {
         let sorted = cards.sorted { $0.createdAt > $1.createdAt }
         for card in sorted {
             if card.deleted || lockedVaults.contains(card.vaultId) { continue }
+            if !allowTelegram && excludedVaults.contains(card.vaultId) { continue }
             if let author = card.author, author.id != accountId { continue }
             guard let item = stickerOfCard(card) else { continue }
+            if !allowTelegram && (item.isTelegram || item.sourceId?.hasPrefix("tg:") == true) { continue }
             let key = recentKey(card: card, item: item)
             let idKey = "id:\(item.id)"
             if seen.contains(key) || seen.contains(idKey) { continue }

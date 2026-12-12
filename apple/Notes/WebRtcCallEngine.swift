@@ -43,7 +43,7 @@ final class WebRtcCallEngine {
     @ObservationIgnored private var peers: [String: PeerSlot] = [:]
     @ObservationIgnored private var isActive = false
 
-    private final class PeerSlot: NSObject, @unchecked Sendable {
+    fileprivate final class PeerSlot: NSObject, @unchecked Sendable {
         let remotePeerId: String
         let polite: Bool
         let connection: RTCPeerConnection
@@ -96,6 +96,7 @@ final class WebRtcCallEngine {
         configureAudioSession(speakerOn: speakerOn)
 
         let audioAllowed = await requestMediaPermission(for: .audio)
+        guard isActive, self.factory != nil else { return }
         if audioAllowed {
             let audioSource = f.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
             let track = f.audioTrack(with: audioSource, trackId: "audio0")
@@ -143,6 +144,7 @@ final class WebRtcCallEngine {
         if enabled {
             if localVideoTrack == nil {
                 await enableVideoInternal(startCapture: true)
+                guard isActive, self.factory != nil else { return }
                 attachLocalVideoToExistingPeers()
             } else {
                 localVideoTrack?.isEnabled = true
@@ -183,6 +185,9 @@ final class WebRtcCallEngine {
         for pid in remotePeerIds where pid != localPeerId && peers[pid] == nil {
             _ = ensurePeer(pid)
         }
+        if peers.count != 1 {
+            callbacks?.onSafetyEmojis([])
+        }
     }
 
     /// Processes an incoming signaling message (`offer`, `answer`, `ice`, `bye`) from a remote peer.
@@ -203,16 +208,21 @@ final class WebRtcCallEngine {
             slot.ignoreOffer = !slot.polite && offerCollision
             if slot.ignoreOffer { return }
             do {
-                if offerCollision {
+                if offerCollision && slot.connection.signalingState == .haveLocalOffer {
                     try await setLocalDescription(slot.connection, RTCSessionDescription(type: .rollback, sdp: ""))
+                    guard isActive, peers[signal.fromPeer] === slot else { return }
                 }
                 try await setRemoteDescription(slot.connection, desc)
+                guard isActive, peers[signal.fromPeer] === slot else { return }
                 slot.remoteFingerprint = Calls.extractSdpFingerprint(sdpString)
                 maybeEmitSafetyEmojis(for: slot)
                 await flushPendingIce(for: slot)
+                guard isActive, peers[signal.fromPeer] === slot else { return }
                 if type == .offer {
                     let answer = try await createAnswer(slot.connection)
+                    guard isActive, peers[signal.fromPeer] === slot else { return }
                     try await setLocalDescription(slot.connection, answer)
+                    guard isActive, peers[signal.fromPeer] === slot else { return }
                     slot.localFingerprint = Calls.extractSdpFingerprint(answer.sdp)
                     maybeEmitSafetyEmojis(for: slot)
                     callbacks?.onSignal(signal.fromPeer, .answer, [
@@ -249,17 +259,27 @@ final class WebRtcCallEngine {
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let pc = factory.peerConnection(with: config, constraints: constraints, delegate: nil) else { return nil }
 
-        let streamIds = ["stream0"]
-        if let audio = localAudioTrack {
-            pc.add(audio, streamIds: streamIds)
-        }
-        if let video = localVideoTrack {
-            pc.add(video, streamIds: streamIds)
-        }
-
+        // Attach delegate and register PeerSlot BEFORE adding tracks/transceivers so initial
+        // `peerConnectionShouldNegotiate` fires on the live slot instead of being dropped into `nil`.
         let polite = localPeerId < remotePeerId
         let slot = PeerSlot(remotePeerId: remotePeerId, polite: polite, connection: pc, owner: self)
         peers[remotePeerId] = slot
+
+        let streamIds = ["stream0"]
+        if let audio = localAudioTrack {
+            pc.add(audio, streamIds: streamIds)
+        } else {
+            let rxInit = RTCRtpTransceiverInit()
+            rxInit.direction = .recvOnly
+            pc.addTransceiver(of: .audio, init: rxInit)
+        }
+        if let video = localVideoTrack {
+            pc.add(video, streamIds: streamIds)
+        } else {
+            let rxInit = RTCRtpTransceiverInit()
+            rxInit.direction = .recvOnly
+            pc.addTransceiver(of: .video, init: rxInit)
+        }
         return slot
     }
 
@@ -271,13 +291,18 @@ final class WebRtcCallEngine {
         remoteVideoTracks.removeValue(forKey: peerId)
         connectedPeerIds.remove(peerId)
         callbacks?.onPeerStateChanged(peerId, false)
+        if peers.count != 1 {
+            callbacks?.onSafetyEmojis([])
+        }
     }
 
     private func attachLocalVideoToExistingPeers() {
         guard let track = localVideoTrack else { return }
         for (_, slot) in peers {
-            let alreadyHas = slot.connection.senders.contains { $0.track?.kind == kRTCMediaStreamTrackKindVideo }
-            if !alreadyHas {
+            if let existing = slot.connection.transceivers.first(where: { $0.mediaType == .video }) {
+                existing.sender.track = track
+                existing.setDirection(.sendRecv, error: nil)
+            } else {
                 slot.connection.add(track, streamIds: ["stream0"])
             }
         }
@@ -285,12 +310,18 @@ final class WebRtcCallEngine {
 
     private func negotiate(slot: PeerSlot) async {
         guard isActive, peers[slot.remotePeerId] === slot else { return }
+        // Let the impolite peer send the initial offer (matching `src/calls/webrtc.ts`) to avoid opening glare.
+        if slot.polite && slot.connection.localDescription == nil && slot.connection.remoteDescription == nil {
+            return
+        }
+        guard !slot.makingOffer, slot.connection.signalingState == .stable else { return }
         slot.makingOffer = true
         defer { slot.makingOffer = false }
         do {
             let offer = try await createOffer(slot.connection)
-            guard isActive, peers[slot.remotePeerId] === slot else { return }
+            guard isActive, peers[slot.remotePeerId] === slot, slot.connection.signalingState == .stable else { return }
             try await setLocalDescription(slot.connection, offer)
+            guard isActive, peers[slot.remotePeerId] === slot else { return }
             slot.localFingerprint = Calls.extractSdpFingerprint(offer.sdp)
             maybeEmitSafetyEmojis(for: slot)
             callbacks?.onSignal(slot.remotePeerId, .offer, [
@@ -307,13 +338,17 @@ final class WebRtcCallEngine {
         let queued = slot.pendingIce
         slot.pendingIce.removeAll()
         for c in queued {
+            guard isActive, peers[slot.remotePeerId] === slot else { return }
             try? await addIceCandidate(slot.connection, c)
         }
     }
 
     private func maybeEmitSafetyEmojis(for slot: PeerSlot) {
-        guard peers.count == 1,
-              let localFp = slot.localFingerprint,
+        guard peers.count == 1 else {
+            callbacks?.onSafetyEmojis([])
+            return
+        }
+        guard let localFp = slot.localFingerprint,
               let remoteFp = slot.remoteFingerprint else { return }
         callbacks?.onSafetyEmojis(Calls.safetyEmojis(fingerprintA: localFp, fingerprintB: remoteFp))
     }
@@ -321,8 +356,8 @@ final class WebRtcCallEngine {
     // MARK: - Media Capture & Audio Routing
 
     private func enableVideoInternal(startCapture: Bool) async {
-        guard let factory else { return }
         let allowed = await requestMediaPermission(for: .video)
+        guard isActive, let factory = self.factory else { return }
         guard allowed else {
             hasLocalVideo = false
             localVideoActive = false
@@ -381,11 +416,15 @@ final class WebRtcCallEngine {
 
     private func configureAudioSession(speakerOn: Bool) {
         #if os(iOS)
-        let session = AVAudioSession.sharedInstance()
+        let rtcSession = RTCAudioSession.sharedInstance()
+        rtcSession.lockForConfiguration()
+        defer { rtcSession.unlockForConfiguration() }
         do {
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothA2DP, .defaultToSpeaker])
-            try session.setActive(true)
-            try session.overrideOutputAudioPort(speakerOn ? .speaker : .none)
+            var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
+            if speakerOn { options.insert(.defaultToSpeaker) }
+            try rtcSession.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+            try rtcSession.setActive(true)
+            try rtcSession.overrideOutputAudioPort(speakerOn ? .speaker : .none)
         } catch {
             // Audio session may fail on Simulator without audio hardware.
         }
@@ -394,7 +433,10 @@ final class WebRtcCallEngine {
 
     private func deactivateAudioSession() {
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let rtcSession = RTCAudioSession.sharedInstance()
+        rtcSession.lockForConfiguration()
+        defer { rtcSession.unlockForConfiguration() }
+        try? rtcSession.setActive(false)
         #endif
     }
 
@@ -461,37 +503,41 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
         guard let track = stream.videoTracks.first else { return }
         let pid = remotePeerId
-        Task { @MainActor [weak owner] in
-            owner?.remoteVideoTracks[pid] = track
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            owner.remoteVideoTracks[pid] = track
         }
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
         let pid = remotePeerId
-        Task { @MainActor [weak owner] in
-            owner?.remoteVideoTracks.removeValue(forKey: pid)
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            owner.remoteVideoTracks.removeValue(forKey: pid)
         }
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
         guard let track = rtpReceiver.track as? RTCVideoTrack else { return }
         let pid = remotePeerId
-        Task { @MainActor [weak owner] in
-            owner?.remoteVideoTracks[pid] = track
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            owner.remoteVideoTracks[pid] = track
         }
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove rtpReceiver: RTCRtpReceiver) {
         guard rtpReceiver.track is RTCVideoTrack else { return }
         let pid = remotePeerId
-        Task { @MainActor [weak owner] in
-            owner?.remoteVideoTracks.removeValue(forKey: pid)
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            owner.remoteVideoTracks.removeValue(forKey: pid)
         }
     }
 
     nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
         Task { @MainActor [weak owner, weak self] in
-            guard let owner, let self else { return }
+            guard let owner, let self, owner.isActive, owner.peers[self.remotePeerId] === self else { return }
             await owner.negotiate(slot: self)
         }
     }
@@ -499,8 +545,8 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         let pid = remotePeerId
         let connected = (newState == .connected || newState == .completed)
-        Task { @MainActor [weak owner] in
-            guard let owner else { return }
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
             if connected {
                 owner.connectedPeerIds.insert(pid)
             } else if newState == .failed || newState == .closed || newState == .disconnected {
@@ -519,8 +565,9 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
             "sdpMid": candidate.sdpMid.map(JSONValue.string) ?? .null,
             "sdpMLineIndex": .int(Int64(candidate.sdpMLineIndex)),
         ]
-        Task { @MainActor [weak owner] in
-            owner?.callbacks?.onSignal(pid, .ice, payload)
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            owner.callbacks?.onSignal(pid, .ice, payload)
         }
     }
 
@@ -582,6 +629,7 @@ struct WebRtcVideoView: NSViewRepresentable {
     func makeNSView(context: Context) -> RTCMTLNSVideoView {
         let view = RTCMTLNSVideoView()
         view.wantsLayer = true
+        applyMirror(to: view)
         if let track {
             track.add(view)
             context.coordinator.attachedTrack = track
@@ -594,6 +642,19 @@ struct WebRtcVideoView: NSViewRepresentable {
             context.coordinator.attachedTrack?.remove(nsView)
             track?.add(nsView)
             context.coordinator.attachedTrack = track
+        }
+        applyMirror(to: nsView)
+    }
+
+    private func applyMirror(to view: RTCMTLNSVideoView) {
+        guard let layer = view.layer else { return }
+        if mirrored {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, view.bounds.width, 0, 0)
+            t = CATransform3DScale(t, -1, 1, 1)
+            layer.sublayerTransform = t
+        } else {
+            layer.sublayerTransform = CATransform3DIdentity
         }
     }
 

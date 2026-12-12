@@ -791,6 +791,9 @@ final class AppModel {
     private func open(account: Account, token: String) async {
         if let old = live { await old.stop(); live = nil }
         sync = nil
+        Drafts.shared.detach()
+        presence.reset()
+        calls.reset()
         knownCardIds = []
         knownCardsSeeded = false
         lastChatNotifiedAt = [:]
@@ -856,8 +859,7 @@ final class AppModel {
             }
         )
         live = liveClient
-        Drafts.shared.accountId = account.id
-        Drafts.shared.api = ServerAPI(site: site, token: token, device: device)
+        Drafts.shared.switchAccount(id: account.id, api: ServerAPI(site: site, token: token, device: device))
         Drafts.shared.onArrived = { [weak self] kind, key, value in
             if kind == "seen" {
                 self?.applyRemoteSeen(vaultId: key, raw: value)
@@ -866,7 +868,7 @@ final class AppModel {
             }
         }
         hydrateSeenFromDrafts()
-        stickers.hydrateFromDrafts()
+        stickers.hydrateFromCachedDrafts()
         phase = .signedIn
         await refresh()
         await loadPhotoPlacesCache()
@@ -874,8 +876,12 @@ final class AppModel {
         await engine.sync()
         ensureQuickNotes()
         autoArchiveIfDue()
+        let syncAccountId = account.id
         Task {
             await Drafts.shared.sync()
+            if self.account?.id == syncAccountId {
+                self.stickers.seedEmptyDraftsIfNeeded()
+            }
             await self.syncPhotoPlaces()
             await self.syncPhotoVision()
         }
@@ -883,6 +889,7 @@ final class AppModel {
         if engine.state != .signedOut, liveActive {
             await liveClient.start()
             presence.startOnlinePolling(model: self)
+            calls.startPollingIfNeeded(model: self)
         }
     }
 
@@ -949,6 +956,8 @@ final class AppModel {
         looks.forget()
         people.unload()
         presence.reset()
+        calls.reset()
+        Drafts.shared.detach()
         forgetPhotoText()
         visionQueryCache = [:]
         visionStopRequested = true
@@ -968,7 +977,7 @@ final class AppModel {
             if keep {
                 old.keyring.forgetAll()
             } else {
-                Drafts.shared.forget()
+                Drafts.shared.forget(accountId: leaving.id)
                 forgetVaultSeen(accountId: leaving.id)
                 stickers.forget(accountId: leaving.id)
                 try? await old.clear()
@@ -977,7 +986,6 @@ final class AppModel {
                 WindowState.forgetSavedTabs(accountId: leaving.id)
                 people.forget(accountId: leaving.id)
                 telegram.forget(accountId: leaving.id)
-                calls.reset()
                 // SQLite's write-ahead log and its index go with it.
                 for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
             }
@@ -1185,6 +1193,9 @@ final class AppModel {
     func lock(_ vaultId: String) {
         openVaults.remove(vaultId)
         repo.keyring.forget(vaultId)
+        spaceMembersByVault.removeValue(forKey: vaultId)
+        spaceEventsByVault.removeValue(forKey: vaultId)
+        presence.clearVault(vaultId)
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
         people.onVaultLocked(vaultId)
@@ -1197,8 +1208,14 @@ final class AppModel {
     func lockAll() {
         idleLock?.cancel()
         idleLock = nil
+        let lockedIds = Set(vaults.filter(\.isPrivate).map(\.id))
         openVaults = []
         repo.keyring.forgetAll()
+        for vid in lockedIds {
+            spaceMembersByVault.removeValue(forKey: vid)
+            spaceEventsByVault.removeValue(forKey: vid)
+            presence.clearVault(vid)
+        }
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
         people.onLockAll()
@@ -1626,6 +1643,13 @@ final class AppModel {
         }
         let targetVaultId = vaultId ?? quickNotesVault?.id ?? ""
         guard !targetVaultId.isEmpty else { return false }
+        if sticker.isTelegram {
+            let allowed = stickers.telegramStickersEverywhere || activeTelegramLink(forVault: targetVaultId) != nil
+            guard allowed else {
+                say("Telegram stickers are only allowed in linked Telegram chats (enable in Settings → Stickers).")
+                return false
+            }
+        }
 
         do {
             var node: JSONValue
@@ -1635,7 +1659,7 @@ final class AppModel {
                     say("Couldn’t load sticker.")
                     return false
                 }
-                node = try await Attachments.shared.addVideo(data, name: "sticker.webm", mime: "video/webm", vaultId: targetVaultId, model: self)
+                node = try await Attachments.shared.addVideo(data, name: "sticker.webm", mime: "video/webm", vaultId: targetVaultId, model: self, skipVision: true)
                 kind = "video"
             } else if let mid = sticker.motionId, mid == sticker.id {
                 guard let data = await Attachments.shared.data(mid, model: self) else {
@@ -1649,7 +1673,7 @@ final class AppModel {
                     say("Couldn’t load sticker.")
                     return false
                 }
-                node = try await Attachments.shared.addPhoto(data, vaultId: targetVaultId, model: self, fileName: "sticker.png", keepOriginal: false)
+                node = try await Attachments.shared.addPhoto(data, vaultId: targetVaultId, model: self, fileName: "sticker.png", keepOriginal: false, skipVision: true)
                 if let mid = sticker.motionId, let tgsData = await Attachments.shared.data(mid, model: self) {
                     let tgsNode = try await Attachments.shared.addFile(tgsData, name: "sticker.tgs", mime: StickerFile.animationMime, vaultId: targetVaultId, model: self)
                     if let tgsId = tgsNode["attrs"]?["id"]?.stringValue {
@@ -1691,6 +1715,11 @@ final class AppModel {
         }
         let targetVaultId = vaultId ?? quickNotesVault?.id ?? ""
         guard !targetVaultId.isEmpty else { return false }
+        let allowed = stickers.telegramStickersEverywhere || activeTelegramLink(forVault: targetVaultId) != nil
+        guard allowed else {
+            say("Telegram stickers are only allowed in linked Telegram chats (enable in Settings → Stickers).")
+            return false
+        }
         guard let bytes = await stickers.telegramStickerFull(doc, telegram: telegram) else {
             say("Couldn’t download Telegram sticker.")
             return false
@@ -1699,11 +1728,20 @@ final class AppModel {
             var node: JSONValue
             let kind: String
             if doc.isVideo {
-                node = try await Attachments.shared.addVideo(bytes, name: "sticker.webm", mime: doc.mimeType, vaultId: targetVaultId, model: self)
+                node = try await Attachments.shared.addVideo(bytes, name: "sticker.webm", mime: doc.mimeType, vaultId: targetVaultId, model: self, skipVision: true)
+                if node["attrs"]?["poster"] == nil,
+                   let videoId = node["attrs"]?["id"]?.stringValue,
+                   let thumb = await stickers.telegramStickerThumb(doc, telegram: telegram),
+                   let still = try? await Attachments.shared.addPhoto(thumb, vaultId: targetVaultId, model: self, id: Doc.posterId(videoId), keepOriginal: false, skipVision: true),
+                   let posterId = still["attrs"]?["id"]?.stringValue {
+                    var attrs = node["attrs"]?.objectValue ?? [:]
+                    attrs["poster"] = .string(posterId)
+                    node["attrs"] = .object(attrs)
+                }
                 kind = "video"
             } else if doc.isAnimated {
                 if let thumb = await stickers.telegramStickerThumb(doc, telegram: telegram) {
-                    node = try await Attachments.shared.addPhoto(thumb, vaultId: targetVaultId, model: self, fileName: "sticker.webp", keepOriginal: false)
+                    node = try await Attachments.shared.addPhoto(thumb, vaultId: targetVaultId, model: self, fileName: "sticker.webp", keepOriginal: false, skipVision: true)
                     let tgsNode = try await Attachments.shared.addFile(bytes, name: "sticker.tgs", mime: StickerFile.animationMime, vaultId: targetVaultId, model: self)
                     if let tgsId = tgsNode["attrs"]?["id"]?.stringValue {
                         var attrs = node["attrs"]?.objectValue ?? [:]
@@ -1719,7 +1757,7 @@ final class AppModel {
                 }
                 kind = "photo"
             } else {
-                node = try await Attachments.shared.addPhoto(bytes, vaultId: targetVaultId, model: self, fileName: "sticker.webp", keepOriginal: false)
+                node = try await Attachments.shared.addPhoto(bytes, vaultId: targetVaultId, model: self, fileName: "sticker.webp", keepOriginal: false, skipVision: true)
                 kind = "photo"
             }
             var attrs = node["attrs"]?.objectValue ?? [:]
@@ -1736,6 +1774,15 @@ final class AppModel {
         }
     }
 
+    /// Picks an owned, unlocked, writable (preferring unencrypted) vault for storing reusable Favorites/Collections sticker assets.
+    private func reusableStickerVaultId() -> String? {
+        if let qn = quickNotesVault, !qn.isEncrypted, !lockedVaults.contains(qn.id), qn.canPost { return qn.id }
+        if let plain = vaults.first(where: { $0.isOwner && !$0.isEncrypted && !lockedVaults.contains($0.id) && $0.canPost }) {
+            return plain.id
+        }
+        return vaults.first(where: { $0.isOwner && !lockedVaults.contains($0.id) && $0.canPost })?.id
+    }
+
     /// Saves a newly created transparent PNG sticker from Photo-to-Sticker Maker, updates Favorites/Collection/label,
     /// and optionally sends it into `vaultId`.
     @discardableResult
@@ -1750,12 +1797,35 @@ final class AppModel {
         toVault vaultId: String?,
         replyTo: CardReply? = nil
     ) async -> Bool {
-        let storageVaultId = vaultId ?? quickNotesVault?.id ?? vaults.first?.id ?? ""
-        guard !storageVaultId.isEmpty else { return false }
+        let sendingToVault = (vaultId?.isEmpty == false) ? vaultId : nil
+        if sendingToVault != nil && viewOnly {
+            say("View only is on. Turn it off to change anything.")
+            return false
+        }
+        let wantsSaved = saveToFavorites || (collectionId?.isEmpty == false)
+        let targetVault = sendingToVault.flatMap { vault($0) }
+        let needsSeparateReusableCopy = wantsSaved && sendingToVault != nil && targetVault?.isEncrypted == true
+        let reusableVaultId = reusableStickerVaultId()
+        let primaryStorageVaultId = sendingToVault ?? reusableVaultId ?? ""
+        guard !primaryStorageVaultId.isEmpty else {
+            say("No unlocked writable space available to store this sticker.")
+            return false
+        }
         do {
-            var node = try await Attachments.shared.addPhoto(pngData, vaultId: storageVaultId, model: self, fileName: "sticker.png", keepOriginal: false)
+            var node = try await Attachments.shared.addPhoto(pngData, vaultId: primaryStorageVaultId, model: self, fileName: "sticker.png", keepOriginal: false, skipVision: true)
             guard let attachId = node["attrs"]?["id"]?.stringValue else { return false }
-            let stickerKey = attachId
+
+            // If sending into an encrypted space AND saving to Favorites/Collections, keep a reusable copy in an
+            // unencrypted owned space so the favorite remains readable across devices/spaces even when that space is locked.
+            var favAttachId = attachId
+            if needsSeparateReusableCopy, let unencVault = reusableVaultId, unencVault != primaryStorageVaultId {
+                if let copyNode = try? await Attachments.shared.addPhoto(pngData, vaultId: unencVault, model: self, fileName: "sticker.png", keepOriginal: false, skipVision: true),
+                   let copyId = copyNode["attrs"]?["id"]?.stringValue {
+                    favAttachId = copyId
+                }
+            }
+
+            let stickerKey = favAttachId
             var attrs = node["attrs"]?.objectValue ?? [:]
             attrs["look"] = .string(MediaLook.sticker.rawValue)
             attrs["width"] = .int(Int64(width))
@@ -1765,7 +1835,7 @@ final class AppModel {
             node["attrs"] = .object(attrs)
 
             let fav = Stickers.FavoriteSticker(
-                id: attachId,
+                id: favAttachId,
                 sourceId: stickerKey,
                 emoji: emoji.isEmpty ? nil : emoji,
                 addedAt: Repository.milliseconds()
@@ -1780,7 +1850,7 @@ final class AppModel {
                 stickers.setLabel(forKey: fav.labelKey, label: label)
             }
 
-            if let targetVault = vaultId, !targetVault.isEmpty {
+            if let targetVault = sendingToVault {
                 let ids = await savePureMedia(items: [("photo", node, "")], vaultId: targetVault, replyTo: replyTo, toastPrefix: "Sent")
                 return !ids.isEmpty
             } else {
@@ -1821,6 +1891,7 @@ struct Toast: Equatable, Identifiable {
     var settings = false
     var action: Action?
     var onUndo: (@MainActor () -> Void)? = nil
+    var duration: TimeInterval? = nil
 
     static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
 }

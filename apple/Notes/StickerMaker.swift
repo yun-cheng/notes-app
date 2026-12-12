@@ -95,61 +95,65 @@ enum StickerCutout {
         guard w > 4, h > 4 else { return nil }
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return rgba.withUnsafeMutableBytes { rawBuf -> CGImage? in
+            guard let basePtr = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                      data: basePtr, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                      space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return nil }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let px = rawBuf.bindMemory(to: UInt8.self)
 
-        let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
-        var bgR = 0, bgG = 0, bgB = 0
-        for (cx, cy) in corners {
-            let idx = (cy * w + cx) * 4
-            bgR += Int(rgba[idx])
-            bgG += Int(rgba[idx + 1])
-            bgB += Int(rgba[idx + 2])
-        }
-        bgR /= 4; bgG /= 4; bgB /= 4
-
-        let tolSq = 48 * 48
-        var visited = [Bool](repeating: false, count: w * h)
-        var queue: [Int] = []
-        queue.reserveCapacity(w * 2 + h * 2)
-
-        func trySeed(_ x: Int, _ y: Int) {
-            let p = y * w + x
-            guard !visited[p] else { return }
-            let idx = p * 4
-            let dr = Int(rgba[idx]) - bgR
-            let dg = Int(rgba[idx + 1]) - bgG
-            let db = Int(rgba[idx + 2]) - bgB
-            if dr * dr + dg * dg + db * db <= tolSq {
-                visited[p] = true
-                queue.append(p)
+            let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+            var bgR = 0, bgG = 0, bgB = 0
+            for (cx, cy) in corners {
+                let idx = (cy * w + cx) * 4
+                bgR += Int(px[idx])
+                bgG += Int(px[idx + 1])
+                bgB += Int(px[idx + 2])
             }
-        }
+            bgR /= 4; bgG /= 4; bgB /= 4
 
-        for x in 0..<w { trySeed(x, 0); trySeed(x, h - 1) }
-        for y in 0..<h { trySeed(0, y); trySeed(w - 1, y) }
+            let tolSq = 48 * 48
+            var visited = [Bool](repeating: false, count: w * h)
+            var queue: [Int] = []
+            queue.reserveCapacity(w * 2 + h * 2)
 
-        var head = 0
-        while head < queue.count {
-            let p = queue[head]; head += 1
-            let x = p % w, y = p / w
-            if x > 0 { trySeed(x - 1, y) }
-            if x + 1 < w { trySeed(x + 1, y) }
-            if y > 0 { trySeed(x, y - 1) }
-            if y + 1 < h { trySeed(x, y + 1) }
-        }
+            func trySeed(_ x: Int, _ y: Int) {
+                let p = y * w + x
+                guard !visited[p] else { return }
+                let idx = p * 4
+                let dr = Int(px[idx]) - bgR
+                let dg = Int(px[idx + 1]) - bgG
+                let db = Int(px[idx + 2]) - bgB
+                if dr * dr + dg * dg + db * db <= tolSq {
+                    visited[p] = true
+                    queue.append(p)
+                }
+            }
 
-        // Only apply if flood-fill removed a meaningful background (5%..90%) without erasing the subject.
-        let removedRatio = Double(queue.count) / Double(w * h)
-        guard removedRatio >= 0.04, removedRatio <= 0.92 else { return nil }
-        for p in queue {
-            let idx = p * 4
-            rgba[idx] = 0; rgba[idx + 1] = 0; rgba[idx + 2] = 0; rgba[idx + 3] = 0
+            for x in 0..<w { trySeed(x, 0); trySeed(x, h - 1) }
+            for y in 0..<h { trySeed(0, y); trySeed(w - 1, y) }
+
+            var head = 0
+            while head < queue.count {
+                let p = queue[head]; head += 1
+                let x = p % w, y = p / w
+                if x > 0 { trySeed(x - 1, y) }
+                if x + 1 < w { trySeed(x + 1, y) }
+                if y > 0 { trySeed(x, y - 1) }
+                if y + 1 < h { trySeed(x, y + 1) }
+            }
+
+            // Only apply if flood-fill removed a meaningful background (4%..92%) without erasing the subject.
+            let removedRatio = Double(queue.count) / Double(w * h)
+            guard removedRatio >= 0.04, removedRatio <= 0.92 else { return nil }
+            for p in queue {
+                let idx = p * 4
+                px[idx] = 0; px[idx + 1] = 0; px[idx + 2] = 0; px[idx + 3] = 0
+            }
+            return ctx.makeImage()
         }
-        return ctx.makeImage()
     }
 
     private nonisolated static func ensureRGBA(_ cg: CGImage) -> CGImage? {
@@ -189,25 +193,29 @@ enum StickerCutout {
         guard w > 4, h > 4 else { return cg }
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return cg }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        var minX = w, minY = h, maxX = -1, maxY = -1
-        for y in 0..<h {
-            for x in 0..<w {
-                if rgba[(y * w + x) * 4 + 3] > 16 {
-                    if x < minX { minX = x }
-                    if x > maxX { maxX = x }
-                    if y < minY { minY = y }
-                    if y > maxY { maxY = y }
+        let cropRect: CGRect? = rgba.withUnsafeMutableBytes { rawBuf in
+            guard let basePtr = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                      data: basePtr, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                      space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return nil }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let px = rawBuf.bindMemory(to: UInt8.self)
+            var minX = w, minY = h, maxX = -1, maxY = -1
+            for y in 0..<h {
+                for x in 0..<w {
+                    if px[(y * w + x) * 4 + 3] > 16 {
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
                 }
             }
+            guard maxX >= minX, maxY >= minY else { return nil }
+            return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
         }
-        guard maxX >= minX, maxY >= minY else { return cg }
-        let cropRect = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+        guard let cropRect else { return cg }
         return cg.cropping(to: cropRect) ?? cg
     }
 
@@ -267,6 +275,8 @@ enum StickerCutout {
     }
 
     private nonisolated static func drawCaption(_ caption: String, in ctx: CGContext, width: CGFloat, height: CGFloat) {
+        let maxW = width - 28
+        guard maxW > 8 else { return }
         let fontSize = max(24, min(52, width * 0.115))
         let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, fontSize, nil)
         let attrs: [CFString: Any] = [
@@ -278,12 +288,11 @@ enum StickerCutout {
         guard let cfStr = CFAttributedStringCreate(nil, caption as CFString, attrs as CFDictionary) else { return }
         let line = CTLineCreateWithAttributedString(cfStr)
         let bounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
-        let maxW = width - 28
-        let fitScale = bounds.width > maxW && bounds.width > 0 ? maxW / bounds.width : 1.0
+        let fitScale = bounds.width > maxW && bounds.width > 0 ? max(0.05, maxW / bounds.width) : 1.0
         ctx.saveGState()
         ctx.textMatrix = .identity
-        let x = (width - bounds.width * fitScale) / 2
-        let y: CGFloat = max(18, height * 0.07)
+        let x = (width - bounds.width * fitScale) / 2 - bounds.origin.x * fitScale
+        let y: CGFloat = max(18, height * 0.07) - bounds.origin.y * fitScale
         ctx.translateBy(x: x, y: y)
         ctx.scaleBy(x: fitScale, y: fitScale)
         CTLineDraw(line, ctx)
@@ -312,6 +321,8 @@ struct StickerMakerSheet: View {
     @State private var pickedItem: PhotosPickerItem?
     @State private var importingFile = false
     @State private var sourceData: Data?
+    @State private var sourceRevision = 0
+    @State private var renderGen = 0
     @State private var maskStyle: StickerCutout.MaskStyle = .auto
     @State private var outline = true
     @State private var caption = ""
@@ -349,7 +360,7 @@ struct StickerMakerSheet: View {
                     Button(targetVaultId != nil ? "Send" : "Save") {
                         Task { await commitSticker() }
                     }
-                    .disabled(renderedPng == nil || saving)
+                    .disabled(renderedPng == nil || saving || (targetVaultId == nil && !saveToFavorites && selectedCollectionId.isEmpty))
                     .fontWeight(.semibold)
                 }
             }
@@ -363,20 +374,25 @@ struct StickerMakerSheet: View {
             Task {
                 if let data = try? await item.loadTransferable(type: Data.self) {
                     sourceData = data
-                    await rebuildPreview()
+                    sourceRevision += 1
                 }
             }
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.image], allowsMultipleSelection: false) { result in
             guard case .success(let urls) = result, let url = urls.first else { return }
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url) {
-                sourceData = data
-                Task { await rebuildPreview() }
+            Task {
+                let data: Data? = await Task.detached(priority: .userInitiated) {
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    return try? Data(contentsOf: url)
+                }.value
+                if let data {
+                    sourceData = data
+                    sourceRevision += 1
+                }
             }
         }
-        .task(id: "\(sourceData?.count ?? 0)|\(maskStyle.rawValue)|\(outline)|\(caption)") {
+        .task(id: "\(sourceRevision)|\(maskStyle.rawValue)|\(outline)|\(caption)") {
             await rebuildPreview()
         }
     }
@@ -475,6 +491,8 @@ struct StickerMakerSheet: View {
             previewImage = nil
             return
         }
+        renderGen += 1
+        let gen = renderGen
         rendering = true
         let style = maskStyle
         let hasOutline = outline
@@ -482,6 +500,7 @@ struct StickerMakerSheet: View {
         let result = await Task.detached(priority: .userInitiated) {
             StickerCutout.render(sourceData: raw, mask: style, outline: hasOutline, caption: cap)
         }.value
+        guard !Task.isCancelled, gen == renderGen else { return }
         rendering = false
         if let result {
             renderedPng = result.png

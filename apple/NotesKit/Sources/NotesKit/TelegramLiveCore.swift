@@ -227,10 +227,16 @@ public enum TelegramToText {
         reactions.filter { $0.value.contains(me) }.map(\.key).sorted()
     }
 
-    /// Deterministic 64-bit `random_id` from a card ID so retries never double-send.
-    public static func randomId(_ cardId: String) -> Int64 {
-        let hex = cardId.lowercased().filter { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
-        let chosen = hex.count >= 16 ? String(hex.prefix(16)) : hash(cardId)
+    /// Deterministic 64-bit `random_id` from a card ID or suffixed seed (`"<cardId>:text"`, `"<cardId>:0"`)
+    /// so retries never double-send and sub-messages never collide with the primary card ID.
+    public static func randomId(_ seed: String) -> Int64 {
+        let chosen: String
+        if seed.contains(":") {
+            chosen = hash(seed)
+        } else {
+            let hex = seed.lowercased().filter { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+            chosen = hex.count >= 16 ? String(hex.prefix(16)) : hash(seed)
+        }
         return Int64(bitPattern: UInt64(chosen, radix: 16) ?? 0)
     }
 }

@@ -213,7 +213,7 @@ struct CommentsSection: View {
                         Text(Date(ms: comment.created_at), format: .relative(presentation: .named)).font(.caption).foregroundStyle(Theme.muted)
                         Spacer()
                         Button(comment.resolved_at == nil ? "Resolve" : "Reopen") { run { try await $0.resolveComment(card.id, id: comment.id, resolved: comment.resolved_at == nil) } }
-                        if comment.author_id == model.accountId {
+                        if Presence.isOwnAuthor(comment.author_id, accountId: model.accountId, vault: model.vault(card.vaultId)) {
                             Button("Delete", role: .destructive) { run { try await $0.deleteComment(card.id, id: comment.id) } }
                         }
                     }

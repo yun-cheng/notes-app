@@ -161,6 +161,7 @@ struct TrashPage: View {
     private func restore(_ ids: [String]) {
         let ok = ids.filter { id in model.card(id).map { model.canRestore($0) } ?? false }
         guard !ok.isEmpty else { return }
+        model.telegram.cancelDeletions(cardIds: ok)
         model.performEach(ok, say: ok.count == 1 ? "Restored" : "Restored \(ok.count)") { repo, id, group in try await repo.setDeleted(id, false, group: group) }
     }
 }

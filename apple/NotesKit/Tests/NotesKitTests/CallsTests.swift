@@ -114,4 +114,24 @@ final class CallsTests: XCTestCase {
         XCTAssertEqual(parsed[0].call?.outcome, .answered)
         XCTAssertEqual(parsed[0].call?.duration, 95)
     }
+
+    func testRedactTokensAndTrailPlainRequest() {
+        XCTAssertEqual(
+            Calls.redactCallTokens("GET /api/public/calls/secret123/events"),
+            "GET /api/public/calls/…/events"
+        )
+        XCTAssertEqual(
+            Calls.redactCallTokens("Open https://notes.example/call/secret123 now"),
+            "Open https://notes.example/call/… now"
+        )
+        XCTAssertFalse(
+            Trail.plainRequest("GET /api/public/calls/superSecretToken/events").contains("superSecretToken")
+        )
+        XCTAssertFalse(
+            Trail.plainRequest("POST /api/join/inviteSecret999").contains("inviteSecret999")
+        )
+        XCTAssertFalse(
+            Trail.plainRequest("DELETE /api/vaults/v1/invite-links/linkTok42").contains("linkTok42")
+        )
+    }
 }

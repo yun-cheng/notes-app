@@ -44,21 +44,23 @@ public struct ServerAPI: SyncAPI {
         self.session = session
     }
 
-    func send(_ path: String, method: String = "GET", body: (any Encodable)? = nil) async throws -> (Data, Int) {
-        try await send(path, method: method, raw: body.map { try JSON.encoder.encode($0) }, type: "application/json")
+    func send(_ path: String, method: String = "GET", body: (any Encodable)? = nil, authenticated: Bool = true) async throws -> (Data, Int) {
+        try await send(path, method: method, raw: body.map { try JSON.encoder.encode($0) }, type: "application/json", authenticated: authenticated)
     }
 
     /// A request with a body of bytes as they are, like a photo's.
-    func send(_ path: String, method: String, raw: Data?, type: String, headers: [String: String] = [:]) async throws -> (Data, Int) {
+    func send(_ path: String, method: String, raw: Data?, type: String, headers: [String: String] = [:], authenticated: Bool = true) async throws -> (Data, Int) {
         guard let url = URL(string: site.absoluteString.trimmingCharacters(in: ["/"]) + "/api" + path) else { throw APIError.status(0) }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue(type, forHTTPHeaderField: "Content-Type")
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
-        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        if let device {
-            request.setValue(device.id, forHTTPHeaderField: "X-Device-Id")
-            request.setValue(device.name, forHTTPHeaderField: "X-Device-Name")
+        if authenticated {
+            if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            if let device {
+                request.setValue(device.id, forHTTPHeaderField: "X-Device-Id")
+                request.setValue(device.name, forHTTPHeaderField: "X-Device-Name")
+            }
         }
         if let raw { request.httpBody = raw }
         let data: Data
@@ -71,12 +73,12 @@ public struct ServerAPI: SyncAPI {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if !(200..<300).contains(status) { Trail.shared.note("request", "\(method) \(Trail.plainRequest(path)) answered \(status)") }
-        if status == 401 { throw APIError.signedOut }
+        if status == 401 && authenticated { throw APIError.signedOut }
         return (data, status)
     }
 
-    public func json<T: Decodable>(_ type: T.Type, _ path: String, method: String = "GET", body: (any Encodable)? = nil) async throws -> T {
-        let (data, status) = try await send(path, method: method, body: body)
+    public func json<T: Decodable>(_ type: T.Type, _ path: String, method: String = "GET", body: (any Encodable)? = nil, authenticated: Bool = true) async throws -> T {
+        let (data, status) = try await send(path, method: method, body: body, authenticated: authenticated)
         guard (200..<300).contains(status) else { throw APIError.status(status) }
         return try JSONDecoder().decode(type, from: data)
     }

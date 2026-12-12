@@ -130,8 +130,8 @@ public enum TelegramMediaOut {
                                 name: file.name,
                                 mime: file.mime ?? "video/mp4",
                                 poster: file.poster,
-                                width: file.width.map { Int($0.rounded()) },
-                                height: file.height.map { Int($0.rounded()) },
+                                width: clampPositiveInt(file.width),
+                                height: clampPositiveInt(file.height),
                                 duration: file.duration,
                                 look: rawLook
                             ))
@@ -185,6 +185,21 @@ public enum TelegramMediaOut {
     private static func nonEmpty(_ s: String?) -> String? {
         guard let s, !s.isEmpty else { return nil }
         return s
+    }
+
+    private static func clampPositiveInt(_ v: Double?) -> Int? {
+        guard let v, v.isFinite, v > 0 else { return nil }
+        return Int(min(Double(Int32.max), v.rounded()))
+    }
+
+    private static func clampInt32(_ v: Int?) -> Int32 {
+        guard let v, v > 0 else { return 0 }
+        return Int32(clamping: v)
+    }
+
+    private static func clampSecondsInt32(_ v: Double?) -> Int32 {
+        guard let v, v.isFinite, v > 0 else { return 0 }
+        return Int32(min(Double(Int32.max), v.rounded()))
     }
 
     /// Whether an attachment can be grouped into a Telegram media album (`messages.sendMultiMedia`).
@@ -270,13 +285,15 @@ public enum TelegramMediaOut {
     }
 
     /// Builds TL `DocumentAttribute` objects for an outgoing media item.
-    public static func documentAttributes(for item: OutgoingMedia) -> [TlObject] {
+    public static func documentAttributes(for item: OutgoingMedia, fileNameOverride: String? = nil) -> [TlObject] {
         switch item {
         case .photo:
             return []
         case .sticker(_, let motionId, let isVideo, let isAnimatedFile, _, let emoji, let name, _):
             let fileName: String
-            if motionId != nil || isAnimatedFile {
+            if let override = fileNameOverride, !override.isEmpty {
+                fileName = override
+            } else if motionId != nil || isAnimatedFile {
                 fileName = "sticker.tgs"
             } else if isVideo {
                 fileName = (name?.isEmpty == false) ? name! : "sticker.webm"
@@ -291,18 +308,19 @@ public enum TelegramMediaOut {
                 TlObject("documentAttributeFilename", ["file_name": .string(fileName)]),
             ]
         case .video(_, let name, _, _, let width, let height, let duration, let look):
+            let safeDuration = (duration?.isFinite == true && (duration ?? 0) > 0) ? min(duration!, Double(Int32.max)) : 0
             var videoFields: [String: TlValue] = [
                 "supports_streaming": .bool(true),
-                "duration": .double(max(0, duration ?? 0)),
-                "w": .int(Int32(max(0, width ?? 0))),
-                "h": .int(Int32(max(0, height ?? 0))),
+                "duration": .double(safeDuration),
+                "w": .int(clampInt32(width)),
+                "h": .int(clampInt32(height)),
             ]
             if look == .round {
                 videoFields["round_message"] = .bool(true)
             }
             var attrs: [TlObject] = [
                 TlObject("documentAttributeVideo", videoFields),
-                TlObject("documentAttributeFilename", ["file_name": .string(name)]),
+                TlObject("documentAttributeFilename", ["file_name": .string(fileNameOverride ?? name)]),
             ]
             if look == .gif {
                 attrs.append(TlObject("documentAttributeAnimated"))
@@ -311,25 +329,25 @@ public enum TelegramMediaOut {
         case .voice(_, let name, _, let duration, let peaks):
             var audioFields: [String: TlValue] = [
                 "voice": .bool(true),
-                "duration": .int(Int32(max(0, Int((duration ?? 0).rounded())))),
+                "duration": .int(clampSecondsInt32(duration)),
             ]
             if let wf = packWaveform(peaks: peaks) {
                 audioFields["waveform"] = .bytes(wf)
             }
             return [
                 TlObject("documentAttributeAudio", audioFields),
-                TlObject("documentAttributeFilename", ["file_name": .string(name)]),
+                TlObject("documentAttributeFilename", ["file_name": .string(fileNameOverride ?? name)]),
             ]
         case .audio(_, let name, _, let duration):
             return [
                 TlObject("documentAttributeAudio", [
-                    "duration": .int(Int32(max(0, Int((duration ?? 0).rounded())))),
+                    "duration": .int(clampSecondsInt32(duration)),
                 ]),
-                TlObject("documentAttributeFilename", ["file_name": .string(name)]),
+                TlObject("documentAttributeFilename", ["file_name": .string(fileNameOverride ?? name)]),
             ]
         case .document(_, let name, _):
             return [
-                TlObject("documentAttributeFilename", ["file_name": .string(name)]),
+                TlObject("documentAttributeFilename", ["file_name": .string(fileNameOverride ?? name)]),
             ]
         }
     }
@@ -337,8 +355,10 @@ public enum TelegramMediaOut {
     /// Whether trashing `card` in `vault` can also delete the corresponding message on Telegram.
     /// Own messages in any linked Telegram chat, plus either side in 1-on-1 (`personal`) chats.
     public static func canDeleteInTelegram(card: Card, vault: Vault?, accountId: String) -> Bool {
-        guard card.telegram != nil, !card.isService, let tg = vault?.chat?.telegram else { return false }
-        return card.author?.id == accountId || tg.personal == true
+        guard let cardTg = card.telegram, !card.isService, card.call == nil,
+              let vaultTg = vault?.chat?.telegram,
+              cardTg.chat == vaultTg.chat else { return false }
+        return card.author?.id == accountId || vaultTg.personal == true
     }
 
     /// Plain-English Telegram refusal message matching web's `writeBack.ts`.

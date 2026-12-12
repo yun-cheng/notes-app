@@ -21,7 +21,12 @@ final class StickerStore {
     private(set) var loadingTelegramPacks = false
     private(set) var loadingTelegramPackIds: Set<Int64> = []
 
-    @ObservationIgnored private var tgBlobCache: [String: Data] = [:]
+    @ObservationIgnored private let tgBlobCache: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>()
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+    @ObservationIgnored private var generation: UInt64 = 0
 
     private struct LocalState: Codable {
         var favorites: [Stickers.FavoriteSticker] = []
@@ -36,11 +41,14 @@ final class StickerStore {
     }
 
     func load(accountId: String) {
+        generation &+= 1
         self.accountId = accountId
         telegramPacks = []
         telegramFaved = []
         telegramPackDocs = [:]
-        tgBlobCache = [:]
+        loadingTelegramPacks = false
+        loadingTelegramPackIds = []
+        tgBlobCache.removeAllObjects()
         guard !accountId.isEmpty else {
             favorites = []
             collections = []
@@ -63,12 +71,16 @@ final class StickerStore {
             telegramStickersEverywhere = false
             recentEmoji = []
         }
-        hydrateFromDrafts()
     }
 
     func forget(accountId: String) {
         UserDefaults.standard.removeObject(forKey: Self.storeKey(for: accountId))
+        if !accountId.isEmpty {
+            let dir = Self.diskCacheDir(for: accountId)
+            Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: dir) }
+        }
         if self.accountId == accountId {
+            generation &+= 1
             self.accountId = ""
             favorites = []
             collections = []
@@ -78,7 +90,9 @@ final class StickerStore {
             telegramPacks = []
             telegramFaved = []
             telegramPackDocs = [:]
-            tgBlobCache = [:]
+            loadingTelegramPacks = false
+            loadingTelegramPackIds = []
+            tgBlobCache.removeAllObjects()
         }
     }
 
@@ -96,58 +110,66 @@ final class StickerStore {
         }
     }
 
-    /// Hydrates synced sticker metadata from `Drafts` (`kind: "stickers"`), seeding remote once from local if empty.
-    func hydrateFromDrafts() {
-        guard !accountId.isEmpty else { return }
+    /// Reads any already-cached remote sticker drafts into local state (does not write back to `Drafts`).
+    func hydrateFromCachedDrafts() {
+        guard !accountId.isEmpty, Drafts.shared.accountId == accountId else { return }
         let remote = Drafts.shared.list(Stickers.draftsKind)
         var changed = false
 
         if let rawFavs = remote[Stickers.favoritesKey] {
             let parsed = Stickers.readFavorites(from: rawFavs)
             if parsed != favorites { favorites = parsed; changed = true }
-        } else if !favorites.isEmpty {
-            Drafts.shared.set(Stickers.draftsKind, Stickers.favoritesKey, Stickers.encodeFavorites(favorites))
         }
-
         if let rawCols = remote[Stickers.collectionsKey] {
             let parsed = Stickers.readCollections(from: rawCols)
             if parsed != collections { collections = parsed; changed = true }
-        } else if !collections.isEmpty {
-            Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
         }
-
         if let rawLabels = remote[Stickers.labelsKey] {
             let parsed = Stickers.readLabels(from: rawLabels)
             if parsed != labels { labels = parsed; changed = true }
-        } else if !labels.isEmpty {
-            Drafts.shared.set(Stickers.draftsKind, Stickers.labelsKey, Stickers.encodeLabels(labels))
         }
-
         if let rawEvery = remote[Stickers.tgEverywhereKey] {
             let parsed = Stickers.readTelegramEverywhere(from: rawEvery)
             if parsed != telegramStickersEverywhere { telegramStickersEverywhere = parsed; changed = true }
-        } else if telegramStickersEverywhere {
-            Drafts.shared.set(Stickers.draftsKind, Stickers.tgEverywhereKey, .bool(true))
         }
 
         if changed { persistLocal() }
     }
 
+    /// Seeds empty remote sticker keys from local state once after the initial `Drafts.shared.sync()` completes,
+    /// so local-only pre-sync edits never overwrite newer remote data before the first pull.
+    func seedEmptyDraftsIfNeeded() {
+        guard !accountId.isEmpty, Drafts.shared.accountId == accountId else { return }
+        let remote = Drafts.shared.list(Stickers.draftsKind)
+        if remote[Stickers.favoritesKey] == nil && !favorites.isEmpty {
+            Drafts.shared.set(Stickers.draftsKind, Stickers.favoritesKey, Stickers.encodeFavorites(favorites))
+        }
+        if remote[Stickers.collectionsKey] == nil && !collections.isEmpty {
+            Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
+        }
+        if remote[Stickers.labelsKey] == nil && !labels.isEmpty {
+            Drafts.shared.set(Stickers.draftsKind, Stickers.labelsKey, Stickers.encodeLabels(labels))
+        }
+        if remote[Stickers.tgEverywhereKey] == nil && telegramStickersEverywhere {
+            Drafts.shared.set(Stickers.draftsKind, Stickers.tgEverywhereKey, .bool(true))
+        }
+    }
+
     /// Applies a live cross-device update from `Drafts` (`kind == "stickers"`).
     func applyRemoteDraft(key: String, value: JSONValue?) {
-        guard !accountId.isEmpty, let value else { return }
+        guard !accountId.isEmpty else { return }
         switch key {
         case Stickers.favoritesKey:
-            let next = Stickers.readFavorites(from: value)
+            let next = value.map { Stickers.readFavorites(from: $0) } ?? []
             if next != favorites { favorites = next; persistLocal() }
         case Stickers.collectionsKey:
-            let next = Stickers.readCollections(from: value)
+            let next = value.map { Stickers.readCollections(from: $0) } ?? []
             if next != collections { collections = next; persistLocal() }
         case Stickers.labelsKey:
-            let next = Stickers.readLabels(from: value)
+            let next = value.map { Stickers.readLabels(from: $0) } ?? [:]
             if next != labels { labels = next; persistLocal() }
         case Stickers.tgEverywhereKey:
-            let next = Stickers.readTelegramEverywhere(from: value)
+            let next = value.map { Stickers.readTelegramEverywhere(from: $0) } ?? false
             if next != telegramStickersEverywhere { telegramStickersEverywhere = next; persistLocal() }
         default:
             break
@@ -251,71 +273,109 @@ final class StickerStore {
     // MARK: - Telegram Sticker Packs (Lazy + Cached)
 
     func loadTelegramPacksIfNeeded(telegram: TelegramLiveService, force: Bool = false) async {
-        guard telegram.isConnected else { return }
+        guard telegram.isConnected, !accountId.isEmpty else { return }
         if !force && (!telegramPacks.isEmpty || loadingTelegramPacks) { return }
+        let expectedAccount = accountId
+        let gen = generation
         loadingTelegramPacks = true
-        defer { loadingTelegramPacks = false }
+        defer {
+            if accountId == expectedAccount && generation == gen { loadingTelegramPacks = false }
+        }
         async let packsTask = telegram.fetchStickerPacks()
         async let favedTask = telegram.fetchFavedStickers()
         let (packs, faved) = await (packsTask, favedTask)
+        guard accountId == expectedAccount && generation == gen else { return }
         telegramPacks = packs
         telegramFaved = faved
     }
 
     func loadTelegramPack(_ pack: TelegramMtProtoClient.TelegramStickerSetSummary, telegram: TelegramLiveService) async {
-        guard telegram.isConnected else { return }
+        guard telegram.isConnected, !accountId.isEmpty else { return }
         if telegramPackDocs[pack.id] != nil || loadingTelegramPackIds.contains(pack.id) { return }
+        let expectedAccount = accountId
+        let gen = generation
         loadingTelegramPackIds.insert(pack.id)
-        defer { loadingTelegramPackIds.remove(pack.id) }
+        defer {
+            if accountId == expectedAccount && generation == gen { loadingTelegramPackIds.remove(pack.id) }
+        }
         let docs = await telegram.fetchStickerSet(setId: pack.id, accessHash: pack.accessHash)
+        guard accountId == expectedAccount && generation == gen else { return }
         telegramPackDocs[pack.id] = docs
     }
 
     func telegramStickerThumb(_ doc: TelegramMtProtoClient.TelegramStickerDoc, telegram: TelegramLiveService) async -> Data? {
+        guard !accountId.isEmpty else { return nil }
+        let expectedAccount = accountId
+        let gen = generation
         let key = "thumb:\(doc.id)"
-        if let hit = tgBlobCache[key] { return hit }
-        if let disk = Self.readDiskCache(key: key) {
-            tgBlobCache[key] = disk
-            return disk
+        let nsKey = "\(expectedAccount):\(key)" as NSString
+        if let hit = tgBlobCache.object(forKey: nsKey) { return hit as Data }
+        if let disk = await Self.readDiskCache(accountId: expectedAccount, key: key) {
+            if accountId == expectedAccount && generation == gen {
+                tgBlobCache.setObject(disk as NSData, forKey: nsKey, cost: disk.count)
+                return disk
+            }
+            return nil
         }
         let loc = doc.thumbLocation ?? (!doc.isAnimated && !doc.isVideo ? doc.fileLocation : nil)
         guard let loc, let data = await telegram.downloadStickerBytes(dcId: doc.dcId, location: loc, maxBytes: 2 * 1024 * 1024) else {
             return nil
         }
-        tgBlobCache[key] = data
-        Self.writeDiskCache(key: key, data: data)
+        guard accountId == expectedAccount && generation == gen else { return nil }
+        tgBlobCache.setObject(data as NSData, forKey: nsKey, cost: data.count)
+        Self.writeDiskCache(accountId: expectedAccount, key: key, data: data)
         return data
     }
 
     func telegramStickerFull(_ doc: TelegramMtProtoClient.TelegramStickerDoc, telegram: TelegramLiveService) async -> Data? {
+        guard !accountId.isEmpty else { return nil }
+        let expectedAccount = accountId
+        let gen = generation
         let key = "full:\(doc.id)"
-        if let hit = tgBlobCache[key] { return hit }
-        if let disk = Self.readDiskCache(key: key) {
-            tgBlobCache[key] = disk
-            return disk
+        let nsKey = "\(expectedAccount):\(key)" as NSString
+        if let hit = tgBlobCache.object(forKey: nsKey) { return hit as Data }
+        if let disk = await Self.readDiskCache(accountId: expectedAccount, key: key) {
+            if accountId == expectedAccount && generation == gen {
+                tgBlobCache.setObject(disk as NSData, forKey: nsKey, cost: disk.count)
+                return disk
+            }
+            return nil
         }
         guard let data = await telegram.downloadStickerBytes(dcId: doc.dcId, location: doc.fileLocation, maxBytes: 6 * 1024 * 1024) else {
             return nil
         }
-        tgBlobCache[key] = data
-        Self.writeDiskCache(key: key, data: data)
+        guard accountId == expectedAccount && generation == gen else { return nil }
+        tgBlobCache.setObject(data as NSData, forKey: nsKey, cost: data.count)
+        Self.writeDiskCache(accountId: expectedAccount, key: key, data: data)
         return data
     }
 
-    private static var diskCacheDir: URL {
+    /// Resolves a synced Telegram favorite (`sourceId == "tg:<docId>"`) against loaded Telegram faves / packs.
+    func telegramDoc(forSaved item: Stickers.FavoriteSticker) -> TelegramMtProtoClient.TelegramStickerDoc? {
+        guard let sid = item.sourceId, sid.hasPrefix("tg:"), let docId = Int64(sid.dropFirst(3)) else { return nil }
+        if let hit = telegramFaved.first(where: { $0.id == docId }) { return hit }
+        for docs in telegramPackDocs.values {
+            if let hit = docs.first(where: { $0.id == docId }) { return hit }
+        }
+        return nil
+    }
+
+    private static func diskCacheDir(for accountId: String) -> URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
+        let safeAccount = accountId.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "..", with: "_")
         return base.appending(path: "tg-stickers", directoryHint: .isDirectory)
+            .appending(path: safeAccount, directoryHint: .isDirectory)
     }
 
-    private static func readDiskCache(key: String) -> Data? {
+    private static func readDiskCache(accountId: String, key: String) async -> Data? {
         let safe = key.replacingOccurrences(of: ":", with: "_")
-        let url = diskCacheDir.appending(path: safe)
-        return try? Data(contentsOf: url)
+        let url = diskCacheDir(for: accountId).appending(path: safe)
+        return await Task.detached(priority: .utility) { try? Data(contentsOf: url) }.value
     }
 
-    private static func writeDiskCache(key: String, data: Data) {
-        let dir = diskCacheDir
+    private static func writeDiskCache(accountId: String, key: String, data: Data) {
+        let dir = diskCacheDir(for: accountId)
         let safe = key.replacingOccurrences(of: ":", with: "_")
         let url = dir.appending(path: safe)
         Task.detached(priority: .utility) {

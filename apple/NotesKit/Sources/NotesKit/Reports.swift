@@ -252,9 +252,12 @@ public final class Trail: @unchecked Sendable {
     /// An ID by its first letters: enough to see it's the same one again.
     public static func short(_ id: String) -> String { id.count > 12 ? "\(id.prefix(8))…" : id }
 
-    /// A request's address: which one, never its query.
+    /// A request's address: which one, never its query or bearer/invite tokens.
     static func plainRequest(_ path: String) -> String {
-        path.prefix { $0 != "?" }.split(separator: "/", omittingEmptySubsequences: false).map { short(String($0)) }.joined(separator: "/")
+        let stripped = String(path.prefix { $0 != "?" })
+        let redacted = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: stripped))
+            .replacing(/\/invite-links\/[A-Za-z0-9_-]+/, with: "/invite-links/…")
+        return redacted.split(separator: "/", omittingEmptySubsequences: false).map { short(String($0)) }.joined(separator: "/")
     }
 
     /// What a page shows, by its filter, never a search's words or a tag's or space's name.

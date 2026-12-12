@@ -256,14 +256,16 @@ private struct SettingsAccountPage: View {
                         .padding(.vertical, 2)
                     }
                     HStack {
+                        let trimmedEmoji = customEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let validEmoji = !trimmedEmoji.isEmpty && trimmedEmoji.utf16.count <= 16
+                            && !trimmedEmoji.contains(where: { $0 == "<" || $0 == ">" || $0 == "\r" || $0 == "\n" })
                         TextField("Or type an emoji…", text: $customEmoji)
                         Button("Set") {
-                            let trimmed = customEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmed.isEmpty, trimmed.count <= 16 else { return }
-                            saveAvatar(trimmed)
+                            guard validEmoji else { return }
+                            saveAvatar(trimmedEmoji)
                             customEmoji = ""
                         }
-                        .disabled(savingAvatar || customEmoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || customEmoji.trimmingCharacters(in: .whitespacesAndNewlines).count > 16)
+                        .disabled(savingAvatar || !validEmoji)
                     }
                 } header: {
                     Text("Profile avatar")

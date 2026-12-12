@@ -417,6 +417,7 @@ final class Attachments {
         seal: Bool? = nil,
         fileName: String? = nil,
         keepOriginal: Bool = true,
+        skipVision: Bool = false,
         motionVideo: (data: Data, mime: String)? = nil,
         placeOverride: PhotoPlace? = nil,
         onPatch: ((PlacePatch) -> Void)? = nil
@@ -445,7 +446,7 @@ final class Attachments {
         }
         if let taken = meta.taken { attrs["taken"] = .string(taken) }
         if let cam = meta.camera { attrs["camera"] = Self.cameraJSON(cam) }
-        if given == nil {
+        if given == nil && !skipVision {
             model.enqueuePhotoVision(photoId: id, vaultId: vaultId, data: photo.data)
         }
 
@@ -562,11 +563,11 @@ final class Attachments {
     }
 
     /// Keeps a video with its still beside it, as a photo under the video's ID plus `-poster`.
-    func addVideo(_ data: Data, name: String, mime: String, vaultId: String, model: AppModel, placeOverride: PhotoPlace? = nil) async throws -> JSONValue {
+    func addVideo(_ data: Data, name: String, mime: String, vaultId: String, model: AppModel, placeOverride: PhotoPlace? = nil, skipVision: Bool = false) async throws -> JSONValue {
         let facts = await Self.videoFacts(data, name: name)
         let id = UUID().uuidString.lowercased()
         var extra: [String: JSONValue] = [:]
-        if let poster = facts.poster, let still = try? await addPhoto(poster, vaultId: vaultId, model: model, id: Doc.posterId(id), keepOriginal: false) {
+        if let poster = facts.poster, let still = try? await addPhoto(poster, vaultId: vaultId, model: model, id: Doc.posterId(id), keepOriginal: false, skipVision: true) {
             extra["poster"] = still["attrs"]?["id"] ?? .null
         }
         if let w = facts.width { extra["width"] = .double(w) }
@@ -575,7 +576,7 @@ final class Attachments {
         if let cam = facts.camera { extra["camera"] = Self.cameraJSON(cam) }
         let video: (data: Data, patch: PlacePatch) = hidesPlaces(vaultId, model: model) ? await Task.detached { PlaceStrip.video(data) }.value ?? (data, []) : (data, [])
         model.putPhotoPlace(photoId: id, vaultId: vaultId, place: placeOverride ?? facts.place, patches: [id: video.patch])
-        if let poster = facts.poster {
+        if !skipVision, let poster = facts.poster {
             model.enqueuePhotoVision(photoId: id, vaultId: vaultId, data: poster)
         }
         return try await addFile(video.data, name: name, mime: mime, vaultId: vaultId, model: model, duration: facts.duration, extra: extra, id: id)

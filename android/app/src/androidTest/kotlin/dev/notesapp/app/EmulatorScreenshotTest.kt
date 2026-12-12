@@ -1,7 +1,9 @@
 package dev.notesapp.app
 
+import android.app.UiAutomation
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -32,6 +34,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Before
 import org.junit.Rule
@@ -176,7 +180,10 @@ class EmulatorScreenshotTest {
         }
         composeRule.waitForIdle()
 
-        val outRoot = File(context.getExternalFilesDir("screenshots") ?: context.cacheDir, "")
+        val outRoot = args.getString("additionalTestOutputDir")?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: context.getExternalFilesDir("screenshots")
+            ?: File(context.cacheDir, "screenshots")
+        outRoot.mkdirs()
         val pages = listOf<Triple<String, Long, () -> Unit>>(
             Triple("journal", 500L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Journal(StreamFilter(vaultId = mainVault)) },
             Triple("board", 500L) { m.addingAccount = false; m.openEntry = null; m.page = Page.Journal(StreamFilter(vaultId = mainVault, board = "state")) },
@@ -198,6 +205,7 @@ class EmulatorScreenshotTest {
         )
 
         val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        var saved = 0
         for (theme in listOf("light", "dark")) {
             composeRule.runOnIdle { Settings.themeAs(theme) }
             composeRule.waitForIdle()
@@ -207,16 +215,41 @@ class EmulatorScreenshotTest {
                 composeRule.waitForIdle()
                 Thread.sleep(settleMs)
                 composeRule.waitForIdle()
-                val shot = uiAutomation.takeScreenshot()
-                if (shot != null) {
-                    FileOutputStream(File(variantDir, "$screenId.png")).use { out ->
-                        shot.compress(Bitmap.CompressFormat.PNG, 100, out)
+                var shot: Bitmap? = null
+                repeat(3) {
+                    if (shot == null) {
+                        shot = uiAutomation.takeScreenshot()
+                        if (shot == null) Thread.sleep(250L)
                     }
-                    shot.recycle()
                 }
+                val bmp = requireNotNull(shot) { "uiAutomation.takeScreenshot() returned null for $variantPrefix-$theme/$screenId" }
+                FileOutputStream(File(variantDir, "$screenId.png")).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                bmp.recycle()
+                saved++
             }
         }
+        assertEquals("Expected all light+dark emulator screenshots to be written", pages.size * 2, saved)
+
+        // UTP uninstalls the debug APK after connectedDebugAndroidTest finishes, which removes
+        // /sdcard/Android/data/<pkg>/. Copy the captured PNGs into /data/local/tmp so `adb pull`
+        // can reliably fetch them after Gradle exits.
+        val exportDir = "/data/local/tmp/notes-screenshots"
+        execShell(uiAutomation, "rm -rf $exportDir")
+        execShell(uiAutomation, "mkdir -p $exportDir")
+        execShell(uiAutomation, "cp -r ${outRoot.absolutePath}/. $exportDir/")
+        val exported = execShell(uiAutomation, "ls -R $exportDir")
+        assertTrue(
+            "Expected screenshots copied from ${outRoot.absolutePath} to $exportDir, got:\n$exported",
+            exported.contains("journal.png"),
+        )
     }
+
+    private fun execShell(uiAutomation: UiAutomation, command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command))
+            .bufferedReader()
+            .use { it.readText() }
 
     private fun waitUntil(timeoutMs: Long = 10_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs

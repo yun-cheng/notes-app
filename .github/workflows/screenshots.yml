@@ -137,12 +137,10 @@ jobs:
           disable-animations: true
           working-directory: android
           script: |
-            ./gradlew :app:connectedDebugAndroidTest \
-              -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest \
-              -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true \
-              -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }}
-            mkdir -p "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
-            adb pull /sdcard/Android/data/dev.notesapp.notes.dev/files/screenshots/. "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}/"
+            ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }}
+            rm -rf "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
+            adb pull /sdcard/Android/data/dev.notesapp.notes.dev/files/screenshots "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
+            find "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}" -maxdepth 3 -type f | sort
       - uses: actions/upload-artifact@v6
         with:
           name: screenshots-android-emu-${{ matrix.name }}

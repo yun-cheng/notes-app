@@ -486,6 +486,8 @@ final class ScreenshotCaptureTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        // ARC owns `nsWindow`; without this, AppKit releases it again on `close()` and crashes in tearDown.
+        nsWindow.isReleasedWhenClosed = false
         nsWindow.title = "Notes"
         let controller = NSHostingController(rootView: view)
         controller.view.frame = rect
@@ -516,6 +518,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
             tearDown: {
                 nsWindow.orderOut(nil)
+                nsWindow.contentViewController = nil
                 nsWindow.close()
             }
         )

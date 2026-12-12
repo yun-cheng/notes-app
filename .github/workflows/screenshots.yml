@@ -226,9 +226,18 @@ jobs:
           print(preferred[0][2])
           ')
           echo "Using $SIM_FAMILY simulator UDID: $SIM_ID"
+          # Build before booting the Simulator or starting Wrangler so compilation doesn't contend with demo seeding.
+          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -derivedDataPath /tmp/dd-ios \
+            -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
+            -only-testing:NotesTests/ScreenshotCaptureTests \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
+            build-for-testing
           xcrun simctl boot "$SIM_ID" || true
           xcrun simctl bootstatus "$SIM_ID" -b
           xcrun simctl status_bar "$SIM_ID" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+          sleep 3
           mkdir -p "$SHOT_OUT"
           bash ../scripts/screenshots/with-demo-server.sh \
             env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
@@ -240,7 +249,7 @@ jobs:
               -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
               -only-testing:NotesTests/ScreenshotCaptureTests \
               CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
-              test || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; exit 1; }
+              test-without-building || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; exit 1; }
           find "$SHOT_OUT" -maxdepth 3 -type f | sort
       - uses: actions/upload-artifact@v6
         with:
@@ -290,6 +299,18 @@ jobs:
           SHOT_OUT: ${{ github.workspace }}/screenshots-apple-macos
         run: |
           mkdir -p "$SHOT_OUT"
+          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination 'platform=macOS' \
+            -derivedDataPath /tmp/dd-macos \
+            -clonedSourcePackagesDirPath /tmp/spm-cache \
+            -only-testing:NotesTests/ScreenshotCaptureTests \
+            -skip-testing:NotesUITests \
+            'CODE_SIGN_IDENTITY[sdk=macosx*]=-' \
+            'CODE_SIGNING_ALLOWED[sdk=iphoneos*]=NO' \
+            'CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]=NO' \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO ENABLE_APP_SANDBOX=NO \
+            build-for-testing
           bash ../scripts/screenshots/with-demo-server.sh \
             env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
                 TEST_RUNNER_NOTES_SCREENSHOT_VARIANT="macos-desktop" \
@@ -305,7 +326,7 @@ jobs:
               'CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]=NO' \
               CODE_SIGNING_REQUIRED=NO \
               DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO ENABLE_APP_SANDBOX=NO \
-              test || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; ls -lt ~/Library/Logs/DiagnosticReports/Notes* 2>/dev/null | head -n 5 || true; exit 1; }
+              test-without-building || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; ls -lt ~/Library/Logs/DiagnosticReports/Notes* 2>/dev/null | head -n 5 || true; exit 1; }
           find "$SHOT_OUT" -maxdepth 3 -type f | sort
       - uses: actions/upload-artifact@v6
         with:

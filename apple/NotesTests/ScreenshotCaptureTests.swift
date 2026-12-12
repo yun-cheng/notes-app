@@ -331,11 +331,6 @@ final class ScreenshotCaptureTests: XCTestCase {
             for step in steps {
                 print("[AppleShots] Capturing \(variantPrefix)-\(theme)/\(step.id)")
                 fflush(stdout)
-                // Pop any previous Settings subpage cleanly before pushing the next one.
-                if step.settingsRoute != nil && windowState.settingsRoute != nil {
-                    windowState.settingsRoute = nil
-                    await pumpRunLoop(milliseconds: 450)
-                }
                 m.toast = nil
                 step.navigate()
                 await pumpRunLoop(milliseconds: step.settleMs)

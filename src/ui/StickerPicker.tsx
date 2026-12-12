@@ -32,7 +32,8 @@ import { saveStickerCollections, saveStickerFavorites, saveStickerLabels } from 
 import { LINKED_KEY } from '../telegram/deleting';
 import type { TelegramStickerItem, TelegramStickerPack } from '../telegram/stickers';
 import { AnimatedSticker } from './AnimatedSticker';
-import { searchEmoji } from './emojiData';
+import { emojisIn } from '../domain/reactions';
+import { EMOJI_GROUP_ICON, EMOJI_GROUPS, readRecentEmojis, rememberRecentEmoji, searchEmoji, searchEmojiEntries } from './emojiData';
 import { Icon } from './Icon';
 import { StickerMaker, type MadeSticker } from './StickerMaker';
 import { usePhotoUrl } from './editor/photo';
@@ -44,6 +45,26 @@ export type PickedSticker =
   | { kind: 'telegram'; item: TelegramStickerItem };
 
 type Tab = 'favorites' | 'recent' | `col:${string}` | `tg:${string}`;
+type PickerMode = 'emoji' | 'stickers';
+
+const PICKER_MODE_KEY = 'notes-app:picker-mode';
+
+function readPickerMode(hasEmoji: boolean): PickerMode {
+  if (!hasEmoji) return 'stickers';
+  try {
+    return localStorage.getItem(PICKER_MODE_KEY) === 'emoji' ? 'emoji' : 'stickers';
+  } catch {
+    return 'stickers';
+  }
+}
+
+function savePickerMode(mode: PickerMode) {
+  try {
+    localStorage.setItem(PICKER_MODE_KEY, mode);
+  } catch {
+    // Ignore storage refusal.
+  }
+}
 
 /** Common mood emoji chips beside the search box for one-tap filtering, matching Telegram's sticker search bar. */
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😍', '🔥', '😢', '😡', '🤔', '🎉', '🙏', '😎', '😴'] as const;
@@ -506,17 +527,25 @@ export function StickerPicker({
   vaultId,
   busy,
   onSend,
+  onPickEmoji,
   onClose,
 }: {
   vaultId: string | undefined;
   busy: boolean;
   onSend: (picked: PickedSticker) => Promise<void>;
+  /** Inserts an emoji at the cursor in the composer; when provided, shows the unified Emoji | Stickers switcher. */
+  onPickEmoji?: (emoji: string) => void;
   onClose: () => void;
 }) {
   const { index, vaults, repo, drafts, accountId, locked } = useCards();
   const rootRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const emojiBodyRef = useRef<HTMLDivElement>(null);
   const pickedTabManually = useRef(false);
+  const [mode, setMode] = useState<PickerMode>(() => readPickerMode(!!onPickEmoji));
+  const [emojiQuery, setEmojiQuery] = useState('');
+  const [emojiGroup, setEmojiGroup] = useState<string>('recent');
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => readRecentEmojis());
   const [favorites, setFavorites] = useState<FavoriteSticker[]>([]);
   const [collections, setCollections] = useState<StickerCollection[]>([]);
   const [favsLoaded, setFavsLoaded] = useState(false);
@@ -555,7 +584,52 @@ export function StickerPicker({
   // Always start at the top when switching tabs or changing the search/mood filter.
   useLayoutEffect(() => {
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
-  }, [tab, query]);
+  }, [tab, query, mode]);
+
+  useLayoutEffect(() => {
+    if (emojiBodyRef.current) emojiBodyRef.current.scrollTop = 0;
+  }, [emojiQuery, mode]);
+
+  const switchMode = (next: PickerMode) => {
+    setMode(next);
+    savePickerMode(next);
+  };
+
+  const pickEmoji = (emoji: string) => {
+    setRecentEmojis(rememberRecentEmoji(emoji));
+    onPickEmoji?.(emoji);
+  };
+
+  const jumpEmojiGroup = (groupId: string) => {
+    setEmojiQuery('');
+    setEmojiGroup(groupId);
+    requestAnimationFrame(() => {
+      const target = emojiBodyRef.current?.querySelector<HTMLElement>(`[data-emoji-group="${CSS.escape(groupId)}"]`);
+      if (target && emojiBodyRef.current) {
+        emojiBodyRef.current.scrollTop = Math.max(0, target.offsetTop - 4);
+      }
+    });
+  };
+
+  const trimmedEmojiQuery = emojiQuery.trim();
+  const emojiMatches = useMemo(() => {
+    if (!trimmedEmojiQuery) return null;
+    const direct = emojisIn(trimmedEmojiQuery);
+    const byWord = searchEmojiEntries(trimmedEmojiQuery);
+    const seen = new Set<string>();
+    const out: { char: string; title: string }[] = [];
+    for (const c of direct) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      out.push({ char: c, title: c });
+    }
+    for (const e of byWord) {
+      if (seen.has(e.char)) continue;
+      seen.add(e.char);
+      out.push({ char: e.char, title: e.words.split(' ')[0] || e.char });
+    }
+    return out;
+  }, [trimmedEmojiQuery]);
 
   useEffect(() => {
     let alive = true;
@@ -730,7 +804,9 @@ export function StickerPicker({
   useEffect(() => {
     if (making) return;
     const onDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onClose();
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.composer')) return;
+      if (rootRef.current && !rootRef.current.contains(target)) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -946,7 +1022,121 @@ export function StickerPicker({
 
   return (
     <>
-      <div ref={rootRef} className="sticker-picker" role="dialog" aria-label="Sticker picker">
+      <div ref={rootRef} className="sticker-picker" role="dialog" aria-label={mode === 'emoji' ? 'Emoji picker' : 'Sticker picker'}>
+        {mode === 'emoji' && onPickEmoji ? (
+          <>
+            <div className="sticker-picker__bar">
+              <div className="sticker-picker__tabs" role="tablist" aria-label="Emoji categories">
+                {recentEmojis.length > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!trimmedEmojiQuery && emojiGroup === 'recent'}
+                    aria-label="Recent emoji"
+                    title="Recent"
+                    className={`sticker-picker__tab sticker-picker__tab--icon${!trimmedEmojiQuery && emojiGroup === 'recent' ? ' is-active' : ''}`}
+                    onClick={() => jumpEmojiGroup('recent')}
+                  >
+                    <Icon name="clock" size={17} />
+                  </button>
+                )}
+                {EMOJI_GROUPS.map((g) => (
+                  <button
+                    key={g.name}
+                    type="button"
+                    role="tab"
+                    aria-selected={!trimmedEmojiQuery && emojiGroup === g.name}
+                    aria-label={g.name}
+                    title={g.name}
+                    className={`sticker-picker__tab sticker-picker__tab--icon sticker-picker__tab--emoji${!trimmedEmojiQuery && emojiGroup === g.name ? ' is-active' : ''}`}
+                    onClick={() => jumpEmojiGroup(g.name)}
+                  >
+                    <span aria-hidden="true">{EMOJI_GROUP_ICON[g.name] ?? g.emoji[0]?.char ?? '😀'}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="sticker-picker__search">
+              <input
+                type="search"
+                className="field__input sticker-picker__search-input sticker-picker__search-input--full"
+                placeholder="Search emoji…"
+                aria-label="Search emoji"
+                value={emojiQuery}
+                onChange={(e) => setEmojiQuery(e.target.value)}
+              />
+            </div>
+            <div ref={emojiBodyRef} className="sticker-picker__body emoji-picker__body">
+              {emojiMatches ? (
+                emojiMatches.length > 0 ? (
+                  <div className="emoji-picker__grid">
+                    {emojiMatches.map((e) => (
+                      <button
+                        key={e.char}
+                        type="button"
+                        className="emoji-picker__cell"
+                        aria-label={e.char}
+                        title={e.title}
+                        onMouseDown={(ev) => ev.preventDefault()}
+                        onClick={() => pickEmoji(e.char)}
+                      >
+                        {e.char}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="sticker-picker__empty">
+                    <p>No emoji match “{trimmedEmojiQuery}”.</p>
+                  </div>
+                )
+              ) : (
+                <>
+                  {recentEmojis.length > 0 && (
+                    <section className="emoji-picker__section" data-emoji-group="recent">
+                      <div className="sticker-picker__pack-title">Recent</div>
+                      <div className="emoji-picker__grid">
+                        {recentEmojis.map((char) => (
+                          <button
+                            key={char}
+                            type="button"
+                            className="emoji-picker__cell"
+                            aria-label={char}
+                            title={char}
+                            onMouseDown={(ev) => ev.preventDefault()}
+                            onClick={() => pickEmoji(char)}
+                          >
+                            {char}
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  {EMOJI_GROUPS.map((g) => (
+                    <section key={g.name} className="emoji-picker__section" data-emoji-group={g.name}>
+                      <div className="sticker-picker__pack-title">{g.name}</div>
+                      <div className="emoji-picker__grid">
+                        {g.emoji.map((e) => (
+                          <button
+                            key={`${g.name}:${e.char}`}
+                            type="button"
+                            className="emoji-picker__cell"
+                            aria-label={e.char}
+                            title={e.words.split(' ')[0] || e.char}
+                            onMouseDown={(ev) => ev.preventDefault()}
+                            onClick={() => pickEmoji(e.char)}
+                          >
+                            {e.char}
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  ))}
+                </>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
         <div className="sticker-picker__bar">
           <div className="sticker-picker__tabs" role="tablist" aria-label="Sticker sections">
             <button
@@ -1458,6 +1648,32 @@ export function StickerPicker({
             </>
           )}
         </div>
+          </>
+        )}
+        {onPickEmoji && (
+          <div className="sticker-picker__mode-bar" role="tablist" aria-label="Emoji or stickers">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'emoji'}
+              className={`sticker-picker__mode-btn${mode === 'emoji' ? ' is-active' : ''}`}
+              onClick={() => switchMode('emoji')}
+            >
+              <Icon name="smile" size={15} />
+              <span>Emoji</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'stickers'}
+              className={`sticker-picker__mode-btn${mode === 'stickers' ? ' is-active' : ''}`}
+              onClick={() => switchMode('stickers')}
+            >
+              <Icon name="sticker" size={15} />
+              <span>Stickers</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {making && (

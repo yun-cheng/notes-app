@@ -517,16 +517,64 @@ export const EMOJI_GROUPS: EmojiGroup[] = RAW.map(([name, lines]) => ({
   }),
 }));
 
-/** The emoji whose words start with each word of `query`, each once, in the order they're listed. */
-export function searchEmoji(query: string): string[] {
+export const EMOJI_GROUP_ICON: Record<string, string> = {
+  Smileys: '😀',
+  Gestures: '👍',
+  Hearts: '❤️',
+  Nature: '🌿',
+  Food: '🍕',
+  Activity: '⚽',
+  Travel: '✈️',
+  Objects: '💡',
+  Symbols: '✨',
+};
+
+const RECENT_EMOJI_KEY = 'notes-app:recent-emoji';
+const LEGACY_REACTIONS_KEY = 'notes-app:recent-reactions';
+const MAX_RECENT_EMOJI = 24;
+
+/** Recently inserted emoji on this device (falls back to recent reactions on first use). */
+export function readRecentEmojis(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_EMOJI_KEY) ?? localStorage.getItem(LEGACY_REACTIONS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, MAX_RECENT_EMOJI) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Records an emoji as recently inserted, returning the updated list (newest first). */
+export function rememberRecentEmoji(emoji: string): string[] {
+  const next = [emoji, ...readRecentEmojis().filter((e) => e !== emoji)].slice(0, MAX_RECENT_EMOJI);
+  try {
+    localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage refusal in private windows.
+  }
+  return next;
+}
+
+/** Matching emoji entries (`char` + searchable `words`), each once, in listed order. */
+export function searchEmojiEntries(query: string): { char: string; words: string }[] {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return [];
-  const found = new Set<string>();
+  const seen = new Set<string>();
+  const found: { char: string; words: string }[] = [];
   for (const group of EMOJI_GROUPS) {
-    for (const { char, words } of group.emoji) {
-      const own = words.split(' ');
-      if (terms.every((t) => own.some((w) => w.startsWith(t)))) found.add(char);
+    for (const entry of group.emoji) {
+      if (seen.has(entry.char)) continue;
+      const own = entry.words.split(' ');
+      if (terms.every((t) => own.some((w) => w.startsWith(t)))) {
+        seen.add(entry.char);
+        found.push(entry);
+      }
     }
   }
-  return [...found];
+  return found;
+}
+
+/** The emoji whose words start with each word of `query`, each once, in the order they're listed. */
+export function searchEmoji(query: string): string[] {
+  return searchEmojiEntries(query).map((e) => e.char);
 }

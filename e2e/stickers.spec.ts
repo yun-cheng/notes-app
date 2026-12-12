@@ -37,10 +37,29 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     const stickerBtn = page.getByRole('button', { name: 'Stickers' });
     await expect(stickerBtn).toBeVisible();
 
-    // 1. Open Sticker Picker in a non-Telegram space (only Favorites & Recent tabs appear, never Telegram packs).
+    // 1. Open unified Emoji & Stickers tray in a non-Telegram space: test Emoji mode + search + insert + switching back to Stickers.
     await stickerBtn.click();
-    const picker = page.getByRole('dialog', { name: 'Sticker picker' });
+    const picker = page.getByRole('dialog', { name: /Sticker picker|Emoji picker/ });
     await expect(picker).toBeVisible();
+    await picker.getByRole('tab', { name: 'Emoji', exact: true }).click();
+    await expect(picker.getByLabel('Search emoji')).toBeVisible();
+    await picker.getByLabel('Search emoji').fill('rocket');
+    await picker.locator('.emoji-picker__cell', { hasText: '🚀' }).first().click();
+    const composer = page.locator('.composer__prose');
+    await expect(composer).toContainText('🚀');
+    // Test :shortcode emoji autocomplete inline in the composer, then clear before sending stickers.
+    await composer.click();
+    await composer.type(' :fire');
+    const emojiSuggest = page.getByRole('listbox', { name: 'Emoji' });
+    await expect(emojiSuggest).toBeVisible({ timeout: 5_000 });
+    await composer.press('Enter');
+    await expect(composer).toContainText('🔥');
+    await composer.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+
+    // Switch to Stickers tab (only Favorites & Recent tabs appear, never Telegram packs).
+    await picker.getByRole('tab', { name: 'Stickers', exact: true }).click();
     await expect(picker.getByRole('tab', { name: 'Favorites' })).toBeVisible();
     await expect(picker.getByRole('tab', { name: 'Recent' })).toBeVisible();
     await expect(picker.getByText('Telegram packs stay in linked Telegram chats')).toHaveCount(0);

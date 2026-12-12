@@ -42,6 +42,7 @@ import { FileBlock } from './editor/file';
 import { Photo } from './editor/photo';
 import { usePhotoInput } from './editor/photoInput';
 import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuItem } from './editor/suggest';
+import { rememberRecentEmoji, searchEmojiEntries } from './emojiData';
 import { Icon } from './Icon';
 import { LockPanel } from './LockPanel';
 import { useToast } from './Toast';
@@ -482,6 +483,25 @@ export function JournalBox({
     }
   };
 
+  const emojiItems = (query: string): MenuItem[] => {
+    if (query.length < 2 || !/^[a-z0-9_+-]+$/i.test(query)) return [];
+    const normalized = query.replace(/[_-]+/g, ' ');
+    return searchEmojiEntries(normalized)
+      .slice(0, 8)
+      .map((e) => {
+        const primary = e.words.split(' ')[0] || query;
+        return {
+          id: `emoji:${e.char}`,
+          label: `${e.char} ${primary}`,
+          hint: `:${primary}:`,
+          run: (ed, range) => {
+            rememberRecentEmoji(e.char);
+            ed.chain().focus().insertContentAt(range, e.char).run();
+          },
+        };
+      });
+  };
+
   const slashItems = (query: string): MenuItem[] => {
     const replace = (text: string): MenuItem['run'] => (editor, range) => editor.chain().focus().insertContentAt(range, text).run();
     const all: (MenuItem & { words: string })[] = [
@@ -573,6 +593,7 @@ export function JournalBox({
       typeahead('slashMenu', '/', slashItems, menu.render('Add')),
       typeahead('tagMenu', '#', tagItems, menu.render('Tags')),
       typeahead('dateMenu', '@', atItems, menu.render('Mention or due date')),
+      typeahead('emojiMenu', ':', emojiItems, menu.render('Emoji'), { allowSpaces: false }),
     ],
     content: draft ?? start,
     onUpdate: ({ editor: e }) => keepDraft(e.getJSON() as JSONNode),
@@ -708,7 +729,13 @@ export function JournalBox({
       )}
       {stickersOpen && (
         <Suspense fallback={null}>
-          <StickerPicker vaultId={photoVault} busy={saving} onSend={sendSticker} onClose={() => setStickersOpen(false)} />
+          <StickerPicker
+            vaultId={photoVault}
+            busy={saving}
+            onSend={sendSticker}
+            onPickEmoji={(emoji) => editor?.chain().focus().insertContent(emoji).run()}
+            onClose={() => setStickersOpen(false)}
+          />
         </Suspense>
       )}
       <form
@@ -814,9 +841,9 @@ export function JournalBox({
         <button
           type="button"
           className={`composer__kind${stickersOpen ? ' is-active' : ''}`}
-          aria-label="Stickers"
+          aria-label="Emoji & stickers"
           aria-expanded={stickersOpen}
-          title="Stickers"
+          title="Emoji & stickers"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setStickersOpen((o) => !o)}
         >

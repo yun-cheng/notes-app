@@ -607,6 +607,41 @@ extension ServerAPI {
 
 // MARK: - Reconnecting Call SSE Stream
 
+/// Incremental Server-Sent Events line parser that preserves blank-line frame boundaries.
+public struct SSEFrameParser: Sendable {
+    private var currentEvent = ""
+    private var dataLines: [String] = []
+
+    public init() {}
+
+    /// Feeds one line (without trailing `\r`/`\n`). Returns a completed `(event, data)` frame on a blank line.
+    public mutating func feed(_ line: String) -> (event: String, data: String)? {
+        if line.isEmpty {
+            return flush()
+        }
+        if line.hasPrefix(":") { return nil }
+        if line.hasPrefix("event:") {
+            currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+        } else if line.hasPrefix("data:") {
+            let d = line.dropFirst(5)
+            dataLines.append(d.hasPrefix(" ") ? String(d.dropFirst()) : String(d))
+        }
+        return nil
+    }
+
+    /// Flushes any trailing buffered frame at EOF.
+    public mutating func flush() -> (event: String, data: String)? {
+        guard !dataLines.isEmpty else {
+            currentEvent = ""
+            return nil
+        }
+        let frame = (event: currentEvent, data: dataLines.joined(separator: "\n"))
+        currentEvent = ""
+        dataLines = []
+        return frame
+    }
+}
+
 /// Reconnecting SSE stream for one active call (supports both authenticated `/api/calls/:id/events`
 /// and public guest `/api/public/calls/:token/events` endpoints).
 public actor CallEventStream<TState: Decodable & Sendable> {
@@ -719,39 +754,20 @@ public actor CallEventStream<TState: Decodable & Sendable> {
                 // Parse raw bytes rather than `bytes.lines`, because `AsyncLineSequence` silently skips blank lines
                 // which SSE relies on as event frame terminators.
                 var lineBuffer: [UInt8] = []
-                var currentEvent = ""
-                var dataLines: [String] = []
-                func processLine(_ line: String) async -> Bool {
-                    if line.isEmpty {
-                        if !dataLines.isEmpty {
-                            let joined = dataLines.joined(separator: "\n")
-                            let ev = currentEvent
-                            currentEvent = ""
-                            dataLines = []
-                            sawEvent = true
-                            backoffMs = 400
-                            return await dispatch(event: ev, data: joined)
-                        }
-                        return false
-                    }
-                    if line.hasPrefix(":") { return false }
-                    if line.hasPrefix("event:") {
-                        currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                    } else if line.hasPrefix("data:") {
-                        let d = line.dropFirst(5)
-                        dataLines.append(d.hasPrefix(" ") ? String(d.dropFirst()) : String(d))
-                    }
-                    return false
-                }
+                var parser = SSEFrameParser()
                 for try await byte in bytes {
                     if stopped || Task.isCancelled { break }
                     if byte == 0x0A { // '\n'
                         if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
                         let line = String(decoding: lineBuffer, as: UTF8.self)
                         lineBuffer.removeAll(keepingCapacity: true)
-                        if await processLine(line) {
-                            stopped = true
-                            break
+                        if let frame = parser.feed(line) {
+                            sawEvent = true
+                            backoffMs = 400
+                            if await dispatch(event: frame.event, data: frame.data) {
+                                stopped = true
+                                break
+                            }
                         }
                     } else {
                         lineBuffer.append(byte)
@@ -760,11 +776,20 @@ public actor CallEventStream<TState: Decodable & Sendable> {
                 if !lineBuffer.isEmpty && !stopped {
                     if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
                     let line = String(decoding: lineBuffer, as: UTF8.self)
-                    _ = await processLine(line)
+                    if let frame = parser.feed(line) {
+                        sawEvent = true
+                        backoffMs = 400
+                        if await dispatch(event: frame.event, data: frame.data) {
+                            stopped = true
+                        }
+                    }
                 }
-                if !dataLines.isEmpty && !stopped {
-                    let ended = await dispatch(event: currentEvent, data: dataLines.joined(separator: "\n"))
-                    if ended { stopped = true }
+                if !stopped, let frame = parser.flush() {
+                    sawEvent = true
+                    backoffMs = 400
+                    if await dispatch(event: frame.event, data: frame.data) {
+                        stopped = true
+                    }
                 }
             } catch {
                 // Reconnect with backoff below.

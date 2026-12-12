@@ -134,4 +134,21 @@ final class CallsTests: XCTestCase {
             Trail.plainRequest("DELETE /api/vaults/v1/invite-links/linkTok42").contains("linkTok42")
         )
     }
+
+    func testSSEFrameParserDispatchesOnBlankLinesAndComments() {
+        var parser = SSEFrameParser()
+        XCTAssertNil(parser.feed(": keepalive"))
+        XCTAssertNil(parser.feed("event: state"))
+        XCTAssertNil(parser.feed("data: {\"id\":\"c1\"}"))
+        let first = parser.feed("")
+        XCTAssertEqual(first?.event, "state")
+        XCTAssertEqual(first?.data, #"{"id":"c1"}"#)
+
+        XCTAssertNil(parser.feed("event: signal"))
+        XCTAssertNil(parser.feed("data: line1"))
+        XCTAssertNil(parser.feed("data: line2"))
+        let second = parser.flush()
+        XCTAssertEqual(second?.event, "signal")
+        XCTAssertEqual(second?.data, "line1\nline2")
+    }
 }

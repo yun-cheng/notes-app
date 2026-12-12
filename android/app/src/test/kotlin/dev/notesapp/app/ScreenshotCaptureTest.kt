@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.isDialog
@@ -17,11 +18,14 @@ import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
 import dev.notesapp.core.SaveOptions
+import dev.notesapp.core.ServerApi
 import dev.notesapp.core.StreamFilter
+import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultPin
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
+import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assume
 import org.junit.Before
@@ -29,19 +33,111 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.io.FileOutputStream
 
-private object AndroidScreenshotFixtures {
-    const val LOCKED_VAULT_ID = "v-diary-locked"
+private data class ScreenshotTarget(
+    val model: AppModel,
+    val fakeServer: FakeNotesHttpServer?,
+    val personalVaultId: String,
+    val lockedVaultId: String,
+    val sampleNoteId: String,
+    val liveDemo: Boolean,
+)
 
-    fun seedServer(server: FakeNotesHttpServer) {
+private object AndroidScreenshotFixtures {
+    const val FALLBACK_LOCKED_VAULT_ID = "v-diary-locked"
+
+    fun prepare(context: Context): ScreenshotTarget {
+        val demoUrl = (System.getProperty("demoServerUrl") ?: "").trim()
+        if (demoUrl.isNotEmpty()) {
+            return prepareLiveDemo(context, demoUrl)
+        }
+        val fake = FakeNotesHttpServer().also { seedOfflineServer(it) }
+        val model = NotesUiTestEnv.createModel(context, fake)
+        val sampleId = seedOfflineCards(model)
+        return ScreenshotTarget(
+            model = model,
+            fakeServer = fake,
+            personalVaultId = "vault-u-demo",
+            lockedVaultId = FALLBACK_LOCKED_VAULT_ID,
+            sampleNoteId = sampleId,
+            liveDemo = false,
+        )
+    }
+
+    private fun prepareLiveDemo(context: Context, demoUrl: String): ScreenshotTarget {
+        TestKeyStoreProvider.ensureInstalled()
+        val signedIn = NotesUiTestEnv.awaitMainIdle(20_000L) {
+            ServerApi(demoUrl, null).demoSession(sam = false)
+        }
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("session", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("drafts", Context.MODE_PRIVATE).edit().clear().commit()
+        context.deleteDatabase("notes-${signedIn.info.user.id}.sqlite")
+
+        Settings.init(context)
+        Drafts.init(context)
+        PlaceNames.init(context)
+        Attachments.init(context)
+        PhotoPeopleStore.init(context)
+        TelegramLiveService.init(context)
+        LinkPreviews.init(context)
+
+        val model = AppModel(context, demoUrl)
+        model.setLiveActive(false)
+        NotesUiTestEnv.waitUntil(15_000L) { model.phase != AppModel.Phase.loading }
+        model.signedIn(signedIn.info, signedIn.token)
+        NotesUiTestEnv.waitUntil(30_000L) {
+            model.phase == AppModel.Phase.signedIn &&
+                model.account?.id == signedIn.info.user.id &&
+                model.sync != null &&
+                model.loaded &&
+                model.syncStatus.state == SyncEngine.State.idle &&
+                model.cards.isNotEmpty()
+        }
+        NotesUiTestEnv.awaitMainIdle(15_000L) {
+            model.refresh()
+        }
+
+        val personal = model.vaults.firstOrNull { it.name == "Personal" && it.lock != "pin" }
+            ?: model.vaults.first { it.lock != "pin" }
+        val locked = model.vaults.firstOrNull { it.name == "Diary" && it.lock == "pin" }
+            ?: model.vaults.first { it.lock == "pin" }
+        val sample = model.cards.firstOrNull { it.id == "demo-note-launch" && !it.deleted }
+            ?: model.cards.first { it.vaultId == personal.id && !it.deleted && it.title.isNotBlank() }
+
+        return ScreenshotTarget(
+            model = model,
+            fakeServer = null,
+            personalVaultId = personal.id,
+            lockedVaultId = locked.id,
+            sampleNoteId = sample.id,
+            liveDemo = true,
+        )
+    }
+
+    fun tearDown(target: ScreenshotTarget?) {
+        target ?: return
+        val fake = target.fakeServer
+        if (fake != null) {
+            NotesUiTestEnv.tearDown(target.model, fake)
+        } else {
+            runCatching { target.model.setLiveActive(false) }
+            runCatching { NotesUiTestEnv.awaitMainIdle(2_000L) { target.model.sync?.stop() } }
+            target.model.scope.cancel()
+            runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
+        }
+    }
+
+    private fun seedOfflineServer(server: FakeNotesHttpServer) {
         server.vaults.add(
             Vault(
-                id = LOCKED_VAULT_ID,
+                id = FALLBACK_LOCKED_VAULT_ID,
                 name = "Diary",
                 owner_id = server.account.id,
                 lock = "pin",
@@ -52,7 +148,7 @@ private object AndroidScreenshotFixtures {
         server.seq = 1L
         server.records["locked-entry-1"] = CardRecord(
             id = "locked-entry-1",
-            vault_id = LOCKED_VAULT_ID,
+            vault_id = FALLBACK_LOCKED_VAULT_ID,
             updated_at = 2_500L,
             deleted = false,
             seq = 1L,
@@ -60,7 +156,7 @@ private object AndroidScreenshotFixtures {
         )
     }
 
-    fun seedCards(model: AppModel): String {
+    private fun seedOfflineCards(model: AppModel): String {
         val today = DateKey.today()
         val tomorrow = DateKey.adding(1, today)
         val nextWeek = DateKey.adding(4, today)
@@ -161,11 +257,15 @@ private object AndroidScreenshotFixtures {
 
     fun captureAll(
         composeRule: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>,
-        model: AppModel,
-        sampleNoteId: String,
+        target: ScreenshotTarget,
         outRoot: File,
         variantPrefix: String,
     ) {
+        val model = target.model
+        val mainVault = target.personalVaultId
+        val lockedVault = target.lockedVaultId
+        val sampleNoteId = target.sampleNoteId
+
         composeRule.setContent {
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model) {
@@ -175,36 +275,35 @@ private object AndroidScreenshotFixtures {
         }
         composeRule.waitForIdle()
 
-        val mainVault = "vault-u-demo"
-        val pages = listOf<Pair<String, () -> Unit>>(
-            "journal" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Journal(StreamFilter(vaultId = mainVault)) },
-            "board" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Journal(StreamFilter(vaultId = mainVault, board = "state")) },
-            "calendar" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Calendar() },
-            "timeline" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Timeline() },
-            "photos" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Photos() },
-            "links" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Links() },
-            "files" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Files() },
-            "spaces" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Vaults },
-            "tags" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Tags },
-            "search" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Search },
-            "trash" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Trash() },
-            "history" to { model.addingAccount = false; model.openEntry = null; model.page = Page.History() },
-            "settings" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Settings },
-            "locked-space" to { model.addingAccount = false; model.openEntry = null; model.page = Page.Journal(StreamFilter(vaultId = LOCKED_VAULT_ID)) },
-            "sign-in" to { model.openEntry = null; model.addingAccount = true },
+        val pages = listOf<Triple<String, Int, () -> Unit>>(
+            Triple("journal", if (target.liveDemo) 8 else 1) { model.addingAccount = false; model.openEntry = null; model.page = Page.Journal(StreamFilter(vaultId = mainVault)) },
+            Triple("board", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Journal(StreamFilter(vaultId = mainVault, board = "state")) },
+            Triple("calendar", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Calendar() },
+            Triple("timeline", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Timeline() },
+            Triple("photos", if (target.liveDemo) 10 else 1) { model.addingAccount = false; model.openEntry = null; model.page = Page.Photos() },
+            Triple("links", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Links() },
+            Triple("files", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Files() },
+            Triple("spaces", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Vaults },
+            Triple("tags", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Tags },
+            Triple("search", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Search },
+            Triple("trash", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Trash() },
+            Triple("history", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.History() },
+            Triple("settings", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Settings },
+            Triple("locked-space", 2) { model.addingAccount = false; model.openEntry = null; model.page = Page.Journal(StreamFilter(vaultId = lockedVault)) },
+            Triple("sign-in", 2) { model.openEntry = null; model.addingAccount = true },
         )
 
         for (theme in listOf("light", "dark")) {
             composeRule.runOnIdle { Settings.themeAs(theme) }
             composeRule.waitForIdle()
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
-            for ((screenId, navigate) in pages) {
+            for ((screenId, settleTicks, navigate) in pages) {
                 composeRule.runOnIdle { navigate() }
-                composeRule.waitForIdle()
+                pumpAndSettle(composeRule, settleTicks)
                 savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "$screenId.png"))
             }
 
-            // Capture EntrySheet (rendered in a Dialog over Journal).
+            // Capture EntrySheet (rendered in a Dialog over Personal Journal).
             composeRule.runOnIdle {
                 model.addingAccount = false
                 model.page = Page.Journal(StreamFilter(vaultId = mainVault))
@@ -213,8 +312,21 @@ private object AndroidScreenshotFixtures {
             NotesUiTestEnv.waitUntilUi(composeRule) {
                 runCatching { composeRule.onNode(isDialog()).assertExists(); true }.getOrDefault(false)
             }
+            pumpAndSettle(composeRule, if (target.liveDemo) 8 else 2)
             savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "entry-sheet.png"))
             composeRule.runOnIdle { model.openEntry = null }
+            composeRule.waitForIdle()
+        }
+    }
+
+    private fun pumpAndSettle(
+        composeRule: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>,
+        ticks: Int,
+    ) {
+        composeRule.waitForIdle()
+        repeat(ticks) {
+            Thread.sleep(150L)
+            runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
             composeRule.waitForIdle()
         }
     }
@@ -257,8 +369,7 @@ class PhoneScreenshotCaptureTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private lateinit var context: Context
-    private var server: FakeNotesHttpServer? = null
-    private var model: AppModel? = null
+    private var target: ScreenshotTarget? = null
 
     @Before
     fun setUp() {
@@ -266,23 +377,21 @@ class PhoneScreenshotCaptureTest {
         Assume.assumeTrue("Skipping screenshot capture unless -DcaptureScreenshotsDir is set", dir.isNotEmpty())
         context = ApplicationProvider.getApplicationContext()
         Updates.resetForTest()
-        val s = FakeNotesHttpServer().also { AndroidScreenshotFixtures.seedServer(it) }
-        server = s
-        model = NotesUiTestEnv.createModel(context, s)
+        target = AndroidScreenshotFixtures.prepare(context)
     }
 
     @After
     fun tearDown() {
         Updates.resetForTest()
-        model?.let { m -> server?.let { s -> NotesUiTestEnv.tearDown(m, s) } }
+        AndroidScreenshotFixtures.tearDown(target)
+        target = null
     }
 
     @Test
     fun capturePhoneLightAndDark() {
         val outRoot = File(System.getProperty("captureScreenshotsDir") ?: return)
-        val m = model ?: return
-        val sampleId = AndroidScreenshotFixtures.seedCards(m)
-        AndroidScreenshotFixtures.captureAll(composeRule, m, sampleId, outRoot, "android-jvm-phone")
+        val t = target ?: return
+        AndroidScreenshotFixtures.captureAll(composeRule, t, outRoot, "android-jvm-phone")
     }
 }
 
@@ -294,8 +403,7 @@ class TabletScreenshotCaptureTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private lateinit var context: Context
-    private var server: FakeNotesHttpServer? = null
-    private var model: AppModel? = null
+    private var target: ScreenshotTarget? = null
 
     @Before
     fun setUp() {
@@ -303,22 +411,20 @@ class TabletScreenshotCaptureTest {
         Assume.assumeTrue("Skipping screenshot capture unless -DcaptureScreenshotsDir is set", dir.isNotEmpty())
         context = ApplicationProvider.getApplicationContext()
         Updates.resetForTest()
-        val s = FakeNotesHttpServer().also { AndroidScreenshotFixtures.seedServer(it) }
-        server = s
-        model = NotesUiTestEnv.createModel(context, s)
+        target = AndroidScreenshotFixtures.prepare(context)
     }
 
     @After
     fun tearDown() {
         Updates.resetForTest()
-        model?.let { m -> server?.let { s -> NotesUiTestEnv.tearDown(m, s) } }
+        AndroidScreenshotFixtures.tearDown(target)
+        target = null
     }
 
     @Test
     fun captureTabletLightAndDark() {
         val outRoot = File(System.getProperty("captureScreenshotsDir") ?: return)
-        val m = model ?: return
-        val sampleId = AndroidScreenshotFixtures.seedCards(m)
-        AndroidScreenshotFixtures.captureAll(composeRule, m, sampleId, outRoot, "android-jvm-tablet")
+        val t = target ?: return
+        AndroidScreenshotFixtures.captureAll(composeRule, t, outRoot, "android-jvm-tablet")
     }
 }

@@ -36,30 +36,48 @@ async function inviteRoleIn(db: Database, vaultId: string, email: string): Promi
   return row?.role ?? null;
 }
 
-export async function vaultPeople(db: Database, vaultId: string): Promise<VaultPeople> {
+export async function vaultPeople(db: Database, vaultId: string, viewerUserId?: string): Promise<VaultPeople> {
   const [members, invites] = await Promise.all([
     db
       .prepare(
-        `SELECT u.id AS user_id, u.name, u.email,
+        `SELECT u.id AS user_id, u.name, u.email, m.alias, m.alias_id,
            ${ROLE_SQL('m')} AS role,
            (CASE WHEN m.role = 'owner' THEN v.lock = 'pin' ELSE m.pin_hash IS NOT NULL END) AS locked,
            v.encryption IS NOT NULL AS sealed, m.encryption AS copy, m.key_grant IS NOT NULL AS given
          FROM vault_members m JOIN users u ON u.id = m.user_id JOIN vaults v ON v.id = m.vault_id
-         WHERE m.vault_id = ? ORDER BY m.role = 'owner' DESC, m.is_admin DESC, u.name`,
+         WHERE m.vault_id = ? ORDER BY m.role = 'owner' DESC, m.is_admin DESC, COALESCE(m.alias, u.name)`,
       )
       .bind(vaultId)
-      .all<Omit<Member, 'locked' | 'key'> & { locked: number; sealed: number; copy: string | null; given: number }>(),
+      .all<
+        Omit<Member, 'locked' | 'key' | 'anonymous' | 'isYou'> & {
+          alias: string | null;
+          alias_id: string | null;
+          locked: number;
+          sealed: number;
+          copy: string | null;
+          given: number;
+        }
+      >(),
     db
       .prepare(`SELECT email, ${ROLE_SQL()} AS role FROM vault_invites WHERE vault_id = ? ORDER BY email`)
       .bind(vaultId)
       .all<{ email: string; role: MemberRole }>(),
   ]);
   return {
-    members: members.results.map(({ sealed, copy, given, ...m }) => ({
-      ...m,
-      locked: !!m.locked,
-      ...(sealed && m.role !== 'owner' ? { key: copy ? { public: (JSON.parse(copy) as { public: string }).public, given: !!given } : null } : {}),
-    })),
+    members: members.results.map(({ sealed, copy, given, alias, alias_id, ...m }) => {
+      const anonymous = !!alias;
+      const isYou = viewerUserId !== undefined && m.user_id === viewerUserId;
+      return {
+        user_id: anonymous && alias_id ? alias_id : m.user_id,
+        name: anonymous ? alias! : m.name,
+        email: anonymous ? '' : m.email,
+        role: m.role,
+        locked: !!m.locked,
+        ...(anonymous ? { anonymous: true } : {}),
+        ...(isYou ? { isYou: true } : {}),
+        ...(sealed && m.role !== 'owner' ? { key: copy ? { public: (JSON.parse(copy) as { public: string }).public, given: !!given } : null } : {}),
+      };
+    }),
     invites: invites.results,
   };
 }
@@ -68,8 +86,9 @@ export async function vaultPeople(db: Database, vaultId: string): Promise<VaultP
 export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/vaults/:id/members', async (c) => {
     const vaultId = c.req.param('id');
-    if (!(await roleIn(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Space not found' }, 404);
-    return c.json(await vaultPeople(c.env.DB, vaultId));
+    const me = c.get('user').id;
+    if (!(await roleIn(c.env.DB, vaultId, me))) return c.json({ error: 'Space not found' }, 404);
+    return c.json(await vaultPeople(c.env.DB, vaultId, me));
   });
 
   /**
@@ -84,10 +103,20 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
         .bind(vaultId)
         .first<{ created_at: number; owner_id: string; name: string | null }>(),
       c.env.DB.prepare(
-        `SELECT s.id, s.at, s.actor_id, a.name AS actor_name, s.field, s.before, s.after, w.id AS who_id, w.name AS who_name
+        `SELECT s.id, s.at,
+           COALESCE(ma.alias_id, s.actor_id) AS actor_id,
+           COALESCE(ma.alias, a.name) AS actor_name,
+           s.field, s.before, s.after,
+           COALESCE(mw.alias_id, w.id) AS who_id,
+           COALESCE(mw.alias, w.name, json_extract(s.after, '$.who'), json_extract(s.before, '$.who')) AS who_name
          FROM settings_changes s
          LEFT JOIN users a ON a.id = s.actor_id
+         LEFT JOIN vault_members ma ON ma.vault_id = s.vault_id AND ma.user_id = s.actor_id
          LEFT JOIN users w ON lower(w.email) = lower(coalesce(json_extract(s.after, '$.who'), json_extract(s.before, '$.who')))
+         LEFT JOIN vault_members mw ON mw.vault_id = s.vault_id AND (
+           (w.id IS NOT NULL AND mw.user_id = w.id)
+           OR (mw.alias IS NOT NULL AND lower(mw.alias) = lower(coalesce(json_extract(s.after, '$.who'), json_extract(s.before, '$.who'))))
+         )
          WHERE s.vault_id = ? AND s.scope = 'space' AND s.field IN ('member', 'name')
          ORDER BY s.at, s.rowid LIMIT 2000`,
       )
@@ -144,7 +173,42 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
         .run();
       await logSettings(c.env.DB, { id: me.id }, now(), [peopleChange(vaultId, me.id, email, priorInvite ? `invited, ${priorInvite}` : null, `invited, ${role}`)]);
     }
-    return c.json(await vaultPeople(c.env.DB, vaultId));
+    return c.json(await vaultPeople(c.env.DB, vaultId, me.id));
+  });
+
+  /** Updates an existing member's role by `user_id` or anonymous `alias_id` without exposing anonymous emails. */
+  app.patch('/vaults/:id/members/:memberId', async (c) => {
+    const vaultId = c.req.param('id');
+    const targetRef = c.req.param('memberId');
+    const me = c.get('user');
+    const myRole = await activeRoleIn(c.env.DB, vaultId, me.id);
+    if (myRole !== 'owner' && myRole !== 'admin') return c.json({ error: 'Space not found' }, 404);
+    const body = await c.req.json<{ role?: unknown }>().catch(() => null);
+    const role = body?.role;
+    if (role !== 'admin' && role !== 'editor' && role !== 'viewer') {
+      return c.json({ error: 'Choose a valid role' }, 400);
+    }
+    if (myRole === 'admin' && role === 'admin') return c.json({ error: 'Only the owner can assign admins' }, 403);
+    const member = await c.env.DB.prepare(
+      `SELECT m.user_id, m.alias, u.email, ${ROLE_SQL('m')} AS role
+       FROM vault_members m JOIN users u ON u.id = m.user_id
+       WHERE m.vault_id = ? AND (m.user_id = ? OR m.alias_id = ?)`,
+    )
+      .bind(vaultId, targetRef, targetRef)
+      .first<{ user_id: string; alias: string | null; email: string; role: VaultRole }>();
+    if (!member) return c.json({ error: 'Member not found' }, 404);
+    if (member.user_id === me.id) return c.json({ error: 'You cannot change your own role' }, 400);
+    if (member.role === 'owner') return c.json({ error: 'The owner cannot be changed' }, 400);
+    if (myRole === 'admin' && member.role === 'admin') return c.json({ error: 'Only the owner can change another admin' }, 403);
+    const dbRole = role === 'admin' ? 'editor' : role;
+    const isAdmin = role === 'admin' ? 1 : 0;
+    await c.env.DB.prepare(`UPDATE vault_members SET role = ?, is_admin = ? WHERE vault_id = ? AND user_id = ?`)
+      .bind(dbRole, isAdmin, vaultId, member.user_id)
+      .run();
+    await logSettings(c.env.DB, { id: me.id }, now(), [
+      peopleChange(vaultId, me.id, member.alias ?? member.email, member.role, role),
+    ]);
+    return c.json(await vaultPeople(c.env.DB, vaultId, me.id));
   });
 
   /**
@@ -168,32 +232,43 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
       .bind(body.grant, vaultId, target, row.encryption)
       .first<{ user_id: string }>();
     if (!updated) return c.json({ error: 'They asked for the key again: try once more' }, 409);
-    return c.json(await vaultPeople(c.env.DB, vaultId));
+    return c.json(await vaultPeople(c.env.DB, vaultId, c.get('user').id));
   });
 
   /** The owner removes anyone, an active admin removes editors/viewers, or any non-owner member leaves (even while withheld). */
   app.delete('/vaults/:id/members/:userId', async (c) => {
     const vaultId = c.req.param('id');
-    const target = c.req.param('userId');
+    const targetRef = c.req.param('userId');
     const me = c.get('user').id;
+    const resolved = await c.env.DB.prepare(
+      `SELECT m.user_id, m.alias, u.email, ${ROLE_SQL('m')} AS role
+       FROM vault_members m JOIN users u ON u.id = m.user_id
+       WHERE m.vault_id = ? AND (m.user_id = ? OR m.alias_id = ?)`,
+    )
+      .bind(vaultId, targetRef, targetRef)
+      .first<{ user_id: string; alias: string | null; email: string; role: VaultRole }>();
+    if (!resolved || resolved.role === 'owner') return c.json({ error: 'Member not found' }, 404);
+    const target = resolved.user_id;
     const myRole = target === me ? roleIn : activeRoleIn;
-    const [mine, theirs] = await Promise.all([myRole(c.env.DB, vaultId, me), roleIn(c.env.DB, vaultId, target)]);
-    if (!mine || !theirs || theirs === 'owner') return c.json({ error: 'Member not found' }, 404);
-    const canRemove = target === me || canManageRole(mine, theirs);
+    const mine = await myRole(c.env.DB, vaultId, me);
+    if (!mine) return c.json({ error: 'Member not found' }, 404);
+    const canRemove = target === me || canManageRole(mine, resolved.role);
     if (!canRemove) return c.json({ error: 'Member not found' }, 404);
-    const who = await c.env.DB.prepare(`SELECT email FROM users WHERE id = ?`).bind(target).first<{ email: string }>();
     await c.env.DB.prepare(`DELETE FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(vaultId, target).run();
-    await logSettings(c.env.DB, { id: me }, now(), [peopleChange(vaultId, me, who?.email ?? target, theirs, null)]);
-    return c.json(target === me ? { ok: true } : await vaultPeople(c.env.DB, vaultId));
+    await logSettings(c.env.DB, { id: me }, now(), [
+      peopleChange(vaultId, me, resolved.alias ?? resolved.email, resolved.role, null),
+    ]);
+    return c.json(target === me ? { ok: true } : await vaultPeople(c.env.DB, vaultId, me));
   });
 
   app.delete('/vaults/:id/invites/:email', async (c) => {
     const vaultId = c.req.param('id');
-    const mine = await activeRoleIn(c.env.DB, vaultId, c.get('user').id);
+    const me = c.get('user').id;
+    const mine = await activeRoleIn(c.env.DB, vaultId, me);
     if (mine !== 'owner' && mine !== 'admin') return c.json({ error: 'Space not found' }, 404);
     const targetEmail = c.req.param('email').toLowerCase();
     if (mine === 'admin' && (await inviteRoleIn(c.env.DB, vaultId, targetEmail)) === 'admin') return c.json({ error: 'Only the owner can cancel an admin invite' }, 403);
     await c.env.DB.prepare(`DELETE FROM vault_invites WHERE vault_id = ? AND email = ?`).bind(vaultId, targetEmail).run();
-    return c.json(await vaultPeople(c.env.DB, vaultId));
+    return c.json(await vaultPeople(c.env.DB, vaultId, me));
   });
 }

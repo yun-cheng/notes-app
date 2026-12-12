@@ -402,6 +402,12 @@ export const fetchVaultPeople = (vaultId: string) => request<VaultPeople>(`${vau
 export const fetchSpaceEvents = (vaultId: string) => request<{ events: SpaceEvent[] }>(`${vaultPath(vaultId)}/events`).then((r) => r.events);
 export const addVaultMember = (vaultId: string, email: string, role: MemberRole) =>
   request<VaultPeople>(`${vaultPath(vaultId)}/members`, { method: 'POST', body: JSON.stringify({ email, role }) });
+/** Updates an existing member's role by `user_id` or anonymous `alias_id`, so anonymous emails never leave the server. */
+export const updateVaultMemberRole = (vaultId: string, memberId: string, role: MemberRole) =>
+  request<VaultPeople>(`${vaultPath(vaultId)}/members/${encodeURIComponent(memberId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ role }),
+  });
 export const removeVaultMember = (vaultId: string, userId: string) =>
   request<VaultPeople | { ok: true }>(`${vaultPath(vaultId)}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' });
 /** The owner lets someone into an encrypted vault, with its key sealed to the public key they asked with. */
@@ -415,7 +421,7 @@ export const fetchVaultInviteLinks = (vaultId: string) =>
 
 export const createVaultInviteLink = (
   vaultId: string,
-  opts: { role: 'editor' | 'viewer'; expiresInDays?: number | null; maxUses?: number | null },
+  opts: { role: 'editor' | 'viewer'; expiresInDays?: number | null; maxUses?: number | null; allowAnonymous?: boolean },
 ) =>
   request<{ link: VaultInviteLink; links: VaultInviteLink[] }>(`${vaultPath(vaultId)}/invite-links`, {
     method: 'POST',
@@ -434,8 +440,14 @@ export async function previewInviteLink(token: string): Promise<InviteLinkPrevie
   throw new Error(body.error ?? 'This invite link could not be opened.');
 }
 
-export async function acceptInviteLink(token: string): Promise<JoinInviteResult> {
-  const res = await rawRequest(`/join/${encodeURIComponent(token)}`, { method: 'POST' });
+export async function acceptInviteLink(
+  token: string,
+  opts?: { anonymous?: boolean; alias?: string },
+): Promise<JoinInviteResult> {
+  const res = await rawRequest(`/join/${encodeURIComponent(token)}`, {
+    method: 'POST',
+    ...(opts ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(opts) } : {}),
+  });
   if (res.ok) return (await res.json()) as JoinInviteResult;
   const body = (await res.json().catch(() => ({}))) as { error?: string };
   throw new Error(body.error ?? 'Could not join this space.');

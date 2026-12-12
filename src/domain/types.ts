@@ -278,4 +278,8 @@ export interface Vault {
   chat?: VaultChatSettings | null;
   /** Epoch ms when this account pinned this vault to the top of its vault list, or null/undefined if unpinned. */
   pinned_at?: number | null;
+  /** This account's pseudonymous display alias in this space when joined anonymously, or null/undefined. */
+  my_alias?: string | null;
+  /** Space-scoped pseudonymous author ID (`anon:<uuid>`) paired with `my_alias`, never exposing `user_id` to others. */
+  my_alias_id?: string | null;
 }

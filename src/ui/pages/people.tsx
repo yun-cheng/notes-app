@@ -12,6 +12,7 @@ import {
   fetchVaultPeople,
   removeVaultMember,
   revokeVaultInviteLink,
+  updateVaultMemberRole,
 } from '../../sync/http';
 import type { VaultInviteLink, VaultPeople } from '../../sync/protocol';
 import { formatDate } from '../../domain/dates';
@@ -85,16 +86,18 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
       {people && (
         <div className="list">
           {people.members.map((m) => {
-            const canManageMember = !vault.withheld && m.user_id !== accountId && canManageRole(myRole, m.role);
+            const isSelf = m.isYou || m.user_id === accountId;
+            const canManageMember = !vault.withheld && !isSelf && canManageRole(myRole, m.role);
             return (
               <div className="row" key={m.user_id}>
                 <span className="row__body">
                   <span className="row__title">
                     {m.name}
-                    {m.user_id === accountId ? ' (you)' : ''}
+                    {isSelf ? ' (you)' : ''}
+                    {m.anonymous && <span className="chip chip--subtle">Anonymous</span>}
                   </span>
                   <span className="row__preview">
-                    {m.email} · {ROLE_LABEL[m.role]}
+                    {m.anonymous ? `Anonymous · ${ROLE_LABEL[m.role]}` : `${m.email} · ${ROLE_LABEL[m.role]}`}
                     {vault.members_need_pin && !encrypted && m.role !== 'owner' && !m.locked ? ' · No PIN yet, so sees nothing in it' : ''}
                     {encrypted && m.role !== 'owner' && !m.key && ' · Hasn’t set a PIN to ask for its key, so sees nothing in it'}
                     {encrypted && m.key && !m.key.given && ' · Asked for its key'}
@@ -108,7 +111,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
                       value={m.role}
                       onChange={(e) => {
                         const nextRole = e.target.value as MemberRole;
-                        void run(() => addVaultMember(vault.id, m.email, nextRole), `${m.name}: ${ROLE_LABEL[nextRole]}`);
+                        void run(() => updateVaultMemberRole(vault.id, m.user_id, nextRole), `${m.name}: ${ROLE_LABEL[nextRole]}`);
                       }}
                     >
                       {owner && <option value="admin">Admin</option>}
@@ -192,6 +195,7 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
   const [linkRole, setLinkRole] = useState<'editor' | 'viewer'>('editor');
   const [expiresInDays, setExpiresInDays] = useState<string>('7');
   const [maxUses, setMaxUses] = useState<string>('');
+  const [allowAnonymous, setAllowAnonymous] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -215,6 +219,7 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
         role: linkRole,
         expiresInDays: expiresInDays ? Number(expiresInDays) : null,
         maxUses: maxUses ? Number(maxUses) : null,
+        allowAnonymous: !vault.encryption && allowAnonymous,
       });
       setLinks(res.links);
       const copied = await writeClipboard(joinLink(res.link.token));
@@ -264,6 +269,16 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
         <button type="submit" className="btn" disabled={busy}>
           {busy ? 'Creating…' : 'Create invite link'}
         </button>
+        {!vault.encryption && (
+          <label className="invite-links__anon-toggle">
+            <input
+              type="checkbox"
+              checked={allowAnonymous}
+              onChange={(e) => setAllowAnonymous(e.target.checked)}
+            />
+            <span>Allow joining anonymously (with an alias)</span>
+          </label>
+        )}
       </form>
       {links && links.length > 0 && (
         <div className="list invite-links__list">
@@ -276,6 +291,7 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
                 <span className="row__body">
                   <span className="row__title">
                     {ROLE_LABEL[l.role]} · {usage}
+                    {l.allowAnonymous && <span className="chip chip--subtle">Anonymous allowed</span>}
                   </span>
                   <span className="row__preview">
                     {expiry} · Created by {l.createdByName}

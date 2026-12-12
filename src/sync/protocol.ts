@@ -262,6 +262,10 @@ export interface Member {
   role: VaultRole;
   /** Whether they've locked the vault with a PIN of their own, as its owner may ask everyone to. */
   locked: boolean;
+  /** True when this member joined anonymously; their real name, email, and user ID are hidden behind `name` and `user_id` (`anon:…`). */
+  anonymous?: boolean;
+  /** True when this member row is the signed-in account viewing the list (needed because anonymous rows carry `alias_id`). */
+  isYou?: boolean;
   /**
    * In an encrypted vault, someone who asked for its key: their public key, for the owner to seal it to and to show as
    * a code to compare, and whether the owner let them in.
@@ -279,6 +283,7 @@ export interface VaultPeople {
 export interface VaultInviteLink {
   token: string;
   role: 'editor' | 'viewer';
+  allowAnonymous: boolean;
   createdAt: number;
   expiresAt: number | null;
   maxUses: number | null;
@@ -291,6 +296,8 @@ export interface InviteLinkPreview {
   vaultName: string;
   inviterName: string;
   role: 'editor' | 'viewer';
+  allowAnonymous: boolean;
+  suggestedAlias?: string;
   encrypted: boolean;
   membersNeedPin: boolean;
   membersCount: number;
@@ -304,6 +311,9 @@ export interface JoinInviteResult {
   vaultName: string;
   role: VaultRole;
   alreadyMember: boolean;
+  anonymous?: boolean;
+  alias?: string | null;
+  aliasId?: string | null;
   encrypted: boolean;
   membersNeedPin: boolean;
 }

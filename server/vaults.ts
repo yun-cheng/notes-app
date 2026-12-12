@@ -18,7 +18,7 @@ import { accountChange, logSettings, vaultChanges, type Actor } from './settings
 import type { ChatFolder } from '../src/domain/chatFolders';
 import type { NotifyMode } from '../src/domain/notifications';
 
-interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify' | 'chat' | 'pinned_at'> {
+interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify' | 'chat' | 'pinned_at' | 'my_alias' | 'my_alias_id'> {
   ai_access_override: AiAccess | null;
   encryption: string | null;
   member_key: string | null;
@@ -26,6 +26,8 @@ interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'member
   notify: string | null;
   chat_settings: string | null;
   pinned_at: number | null;
+  my_alias: string | null;
+  my_alias_id: string | null;
   waiting: number;
   role: VaultRole;
   members: number;
@@ -56,7 +58,7 @@ const COLUMNS = `v.id, v.name, v.owner_id,
   CASE WHEN v.encryption IS NOT NULL THEN NULL ELSE v.ai_access_override END AS ai_access_override,
   v.created_at, v.encryption, v.members_need_pin, v.chat_settings,
   ${ROLE_SQL('m')} AS role,
-  m.encryption AS member_key, m.key_grant, m.notify, m.pinned_at,
+  m.encryption AS member_key, m.key_grant, m.notify, m.pinned_at, m.alias AS my_alias, m.alias_id AS my_alias_id,
   CASE WHEN m.role = 'owner' THEN v.lock WHEN ${WITHHELD} THEN 'none' WHEN m.pin_hash IS NOT NULL THEN 'pin' ELSE 'none' END AS lock,
   ${['pin_salt', 'pin_hash', 'pin_iterations', 'hidden'].map(mine).join(', ')},
   ${WITHHELD} AS withheld,
@@ -73,7 +75,7 @@ function encryptionFor(row: VaultRow): AnyEncryption | null {
 }
 
 function toVault(row: VaultRow): Vault {
-  const { pin_salt, pin_hash, pin_iterations, hidden, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, members_need_pin, withheld, waiting, ...rest } = row;
+  const { pin_salt, pin_hash, pin_iterations, hidden, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, my_alias, my_alias_id, members_need_pin, withheld, waiting, ...rest } = row;
   // Someone the server sends nothing in it has nothing to lock, and nothing to hide.
   const pin = pin_salt && pin_hash && pin_iterations ? { salt: pin_salt, hash: pin_hash, iterations: pin_iterations } : null;
   const notify = jsonColumn(rawNotify, parseVaultNotify);
@@ -89,6 +91,8 @@ function toVault(row: VaultRow): Vault {
     ...(notify ? { notify } : {}),
     ...(chat ? { chat } : {}),
     ...(pinned_at ? { pinned_at } : {}),
+    ...(my_alias ? { my_alias } : {}),
+    ...(my_alias_id ? { my_alias_id } : {}),
   };
 }
 

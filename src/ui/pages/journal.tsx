@@ -40,6 +40,7 @@ import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
 import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
 import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen';
+import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
 import { isEventLine, withEvents } from '../../domain/spaceEvents';
 import { useSpaceEvents } from '../useSpaceEvents';
 
@@ -225,6 +226,10 @@ function JournalStream() {
     return isOneOnOne(vault, others.size);
   }, [vault, index, accountId]);
   const openReadableVaultId = vault && !vaultLocked && !vault.withheld ? vault.id : null;
+  const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
+  // Always show sender aliases when any member in the space is anonymous (even in a 2-member space) so people know who to @mention.
+  const hasAnonymousMember = spaceMembers.some((m) => m.anonymous);
+  const effectiveOneOnOne = oneOnOne && !hasAnonymousMember;
   const trackRead = !!openReadableVaultId && ((vault!.members ?? 1) > 1 || (isChatSpace(vault!) && !isSavedMessages(vault!)));
   // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
   const unreadScopeKey =
@@ -249,7 +254,7 @@ function JournalStream() {
         let count = 0;
         for (const item of items) {
           if (isEventLine(item.card.id) || item.card.service) continue;
-          if (!item.card.author || item.card.author.id === accountId) continue;
+          if (!item.card.author || isOwnAuthor(item.card.author.id, accountId, vault)) continue;
           if (item.card.createdAt > prevSeen) {
             if (!beforeId) beforeId = item.card.id;
             count++;
@@ -416,7 +421,7 @@ function JournalStream() {
               <div className="vault-topic">{vault.chat.description}</div>
             )}
             {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && <SpaceCallBanner vaultId={vault.id} />}
-            <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!oneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
+            <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
           </>
         }
       >
@@ -437,13 +442,15 @@ function JournalStream() {
           </>
         ) : (
           <StreamChatProvider value={chatActions}>
-            <OneOnOneProvider value={oneOnOne}>
+            <SpaceMembersProvider members={spaceMembers}>
+            <OneOnOneProvider value={effectiveOneOnOne}>
             <Stream
               key={`stream:${journalPath(filter)}`}
               place={`stream:${journalPath(filter)}`}
               items={items}
               sort={filter.sort ?? 'written'}
               chatRoom={chatRoom}
+              vaultAliasId={vault?.my_alias_id}
               jumpTo={pendingJump}
               unreadDivider={activeUnreadDivider}
               telegramChat={vault?.chat?.telegram?.chat}
@@ -490,11 +497,14 @@ function JournalStream() {
                     replyTo={replyingTo}
                     onClearReply={() => setReplyingTo(null)}
                     onSent={() => setUnreadDismissed(unreadSnap.current.visit)}
+                    members={spaceMembers}
+                    vaultAlias={vault?.my_alias}
                   />
                 </div>
               </div>
             )}
             </OneOnOneProvider>
+            </SpaceMembersProvider>
           </StreamChatProvider>
         )}
         <Outlet />
@@ -528,6 +538,7 @@ export function Stream({
   sort,
   place: view,
   chatRoom = false,
+  vaultAliasId = null,
   jumpTo = null,
   unreadDivider = null,
   telegramVault,
@@ -538,6 +549,7 @@ export function Stream({
   sort: StreamSort;
   place: string;
   chatRoom?: boolean;
+  vaultAliasId?: string | null;
   jumpTo?: { id: string; n: number } | null;
   unreadDivider?: { beforeId: string; count: number } | null;
   /** A space linked to Telegram, whose earlier messages may come as it's scrolled to the top (`TelegramEarlier`). */
@@ -689,7 +701,7 @@ export function Stream({
               const prev = prevUnit ? (prevUnit.kind === 'batch' ? prevUnit.items[prevUnit.items.length - 1] : prevUnit.item) : undefined;
               // A line about the chat ("Ann added Sam") sits in the middle, nobody's, and joins no run.
               const service = !!firstItem.card.service;
-              const mine = chatRoom && !service && firstItem.card.author?.id === accountId;
+              const mine = chatRoom && !service && isOwnAuthor(firstItem.card.author?.id, accountId, vaultAliasId ? { my_alias_id: vaultAliasId } : undefined);
               // Written within 5 minutes of the one before, by the same person (or both one's own), it joins it, as
               // a chat app groups a run of messages: closer, and with the corner between them smaller.
               const grouped = !isUnreadStart && pickable && !!prev && !service && !prev.card.service && prev.card.author?.id === firstItem.card.author?.id && Math.abs(firstItem.at - prev.at) <= GROUP_WITHIN;

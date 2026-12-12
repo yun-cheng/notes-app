@@ -136,4 +136,107 @@ describe('space invite links', () => {
     // Unknown token returns 404.
     expect((await call('/api/join/nonexistent-token')).status).toBe(404);
   });
+
+  it('supports opt-in anonymous joining with per-space aliases while hiding real identity everywhere', async () => {
+    const { call, ann, ben, cam, vaultId } = await withUsers();
+
+    // Standard link without allowAnonymous rejects anonymous joins.
+    const { link: normalLink } = (await (
+      await call(
+        `/api/vaults/${vaultId}/invite-links`,
+        { method: 'POST', body: JSON.stringify({ role: 'editor' }) },
+        ann.cookie,
+      )
+    ).json()) as { link: VaultInviteLink };
+    expect(
+      (
+        await call(
+          `/api/join/${normalLink.token}`,
+          { method: 'POST', body: JSON.stringify({ anonymous: true, alias: 'Blue Otter' }) },
+          ben.cookie,
+        )
+      ).status,
+    ).toBe(400);
+
+    // Owner creates an anonymous-enabled invite link.
+    const { link: anonLink } = (await (
+      await call(
+        `/api/vaults/${vaultId}/invite-links`,
+        { method: 'POST', body: JSON.stringify({ role: 'editor', allowAnonymous: true }) },
+        ann.cookie,
+      )
+    ).json()) as { link: VaultInviteLink };
+    expect(anonLink.allowAnonymous).toBe(true);
+
+    // Preview advertises allowAnonymous and suggests an unused alias.
+    const preview = (await (await call(`/api/join/${anonLink.token}`)).json()) as InviteLinkPreview;
+    expect(preview.allowAnonymous).toBe(true);
+    expect(preview.suggestedAlias).toBeTruthy();
+
+    // Ben joins anonymously as "Blue Otter".
+    const joinRes = await call(
+      `/api/join/${anonLink.token}`,
+      { method: 'POST', body: JSON.stringify({ anonymous: true, alias: 'Blue Otter' }) },
+      ben.cookie,
+    );
+    expect(joinRes.status).toBe(200);
+    const joined = (await joinRes.json()) as JoinInviteResult;
+    expect(joined).toMatchObject({ vaultId, anonymous: true, alias: 'Blue Otter' });
+    expect(joined.aliasId).toMatch(/^anon:/);
+
+    // Duplicate alias (case/space-insensitive handle match) is rejected for Cam.
+    expect(
+      (
+        await call(
+          `/api/join/${anonLink.token}`,
+          { method: 'POST', body: JSON.stringify({ anonymous: true, alias: 'blueotter' }) },
+          cam.cookie,
+        )
+      ).status,
+    ).toBe(409);
+
+    // Members list seen by Ann hides Ben's real user_id, real name, and email.
+    const people = (await (await call(`/api/vaults/${vaultId}/members`, {}, ann.cookie)).json()) as {
+      members: { user_id: string; name: string; email: string; role: string; anonymous?: boolean }[];
+    };
+    const anonMember = people.members.find((m) => m.name === 'Blue Otter');
+    expect(anonMember).toBeDefined();
+    expect(anonMember!.anonymous).toBe(true);
+    expect(anonMember!.email).toBe('');
+    expect(anonMember!.user_id).toBe(joined.aliasId);
+    expect(anonMember!.user_id).not.toBe(ben.user.id);
+
+    // Ben's own /api/me vault record carries my_alias and my_alias_id.
+    const benMe = (await (await call('/api/me', {}, ben.cookie)).json()) as {
+      vaults: { id: string; my_alias?: string; my_alias_id?: string }[];
+    };
+    expect(benMe.vaults.find((v) => v.id === vaultId)).toMatchObject({
+      my_alias: 'Blue Otter',
+      my_alias_id: joined.aliasId,
+    });
+
+    // Space events show "Blue Otter" rather than Ben's real name or email.
+    const events = (await (await call(`/api/vaults/${vaultId}/events`, {}, ann.cookie)).json()) as {
+      events: { kind: string; actor: { id: string; name: string } }[];
+    };
+    const joinEvent = events.events.find((e) => e.kind === 'joined');
+    expect(joinEvent?.actor).toEqual({ id: joined.aliasId, name: 'Blue Otter' });
+
+    // Owner can change role and remove the anonymous member by aliasId without ever knowing their email.
+    const patchRes = await call(
+      `/api/vaults/${vaultId}/members/${encodeURIComponent(joined.aliasId!)}`,
+      { method: 'PATCH', body: JSON.stringify({ role: 'viewer' }) },
+      ann.cookie,
+    );
+    expect(patchRes.status).toBe(200);
+    const updatedPeople = (await patchRes.json()) as { members: { user_id: string; role: string }[] };
+    expect(updatedPeople.members.find((m) => m.user_id === joined.aliasId)?.role).toBe('viewer');
+
+    const delRes = await call(
+      `/api/vaults/${vaultId}/members/${encodeURIComponent(joined.aliasId!)}`,
+      { method: 'DELETE' },
+      ann.cookie,
+    );
+    expect(delRes.status).toBe(200);
+  });
 });

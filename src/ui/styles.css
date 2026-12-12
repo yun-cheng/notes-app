@@ -781,7 +781,9 @@ a.change__title:hover { color: var(--accent); }
 .invite-links { display: flex; flex-direction: column; gap: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .invite-links__heading { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
 .invite-links__form { flex-wrap: wrap; }
+.invite-links__anon-toggle { display: inline-flex; align-items: center; gap: 6px; width: 100%; font-size: 13px; color: var(--muted); cursor: pointer; }
 .invite-links__list { margin-top: 2px; }
+.chip--subtle { margin-left: 6px; font-size: 11px; padding: 1px 7px; vertical-align: middle; }
 .join-card {
   display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center;
   max-width: 440px; margin: 40px auto; padding: 28px 24px;
@@ -794,7 +796,25 @@ a.change__title:hover { color: var(--accent); }
 .join-card__title { margin: 0; font-size: 20px; line-height: 1.25; }
 .join-card__sub { margin: 0; color: var(--muted); font-size: 14px; }
 .join-card__meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.join-card__anon {
+  display: flex; flex-direction: column; gap: 8px; width: 100%; text-align: left;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--sunken);
+}
+.join-card__anon-toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; cursor: pointer; }
+.join-card__alias-row { display: flex; gap: 8px; align-items: center; }
+.join-card__alias-row .text-input { flex: 1; min-width: 0; }
 .join-card__actions { display: flex; gap: 8px; margin-top: 6px; }
+.bubble__mention {
+  display: inline-block; padding: 0 5px; border-radius: 6px; font-weight: 600;
+  color: var(--sender, var(--accent)); background: color-mix(in srgb, var(--sender, var(--accent)) 14%, transparent);
+}
+.bubble__mention.is-me {
+  color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.token--mention { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.composer__alias {
+  padding: 4px 12px 2px; font-size: 12px; color: var(--muted); text-align: center;
+}
 .bubble {
   display: flex; flex-direction: column; gap: 2px; max-width: 85%; padding: 7px 12px 5px;
   border-radius: 16px 16px 16px 4px; background: var(--surface); border: 1px solid var(--line); overflow-wrap: anywhere;

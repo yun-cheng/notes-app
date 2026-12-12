@@ -131,12 +131,13 @@ export function computeVaultActivity(
       out.set(v.id, { lastAt: 0, preview: v.chat?.description || 'No messages yet', timeLabel: '' });
       continue;
     }
+    const own = (id: string | undefined) => !!id && (id === accountId || (!!v.my_alias_id && id === v.my_alias_id));
     // One's own pin says You, as in the chat.
-    const text = last.type === 'note' && last.service === 'pinned' && last.author?.id === accountId ? pinLine('You', last.replyTo?.preview) : displayTitle(last);
+    const text = last.type === 'note' && last.service === 'pinned' && own(last.author?.id) ? pinLine('You', last.replyTo?.preview) : displayTitle(last);
     let preview = text;
     // Who wrote it, in a chat with others; not in one with one person, as Telegram and WhatsApp leave it out there.
     if (isChatSpace(v) && !isOneOnOne(v, othersByVault.get(v.id)?.size ?? 0) && !isSavedMessages(v) && last.author && !(last.type === 'note' && last.service)) {
-      const prefix = last.author.id === accountId ? 'You' : last.author.name;
+      const prefix = own(last.author.id) ? 'You' : last.author.name;
       preview = `${prefix}: ${text}`;
     }
     out.set(v.id, { lastAt: last.createdAt, preview, timeLabel: formatChatTime(last.createdAt, now) });

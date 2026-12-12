@@ -22,6 +22,7 @@ import type { PhotoService } from '../photos/service';
 import { useCards } from '../state/CardsContext';
 import { entries } from './entryActions';
 import { spacePath } from './paths';
+import { authorForVault } from './spaceMembers';
 import { useToast } from './Toast';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
@@ -172,6 +173,7 @@ export function useForwardEntries() {
         return next;
       };
 
+      const destAuthor = authorForVault(author, dest);
       // Request all creates synchronously under one undoable action.
       const action = repo.action();
       const writes = targets.map((card) => {
@@ -183,7 +185,7 @@ export function useForwardEntries() {
           content,
           ...(pages.length ? { pages } : {}),
           vaultId: dest.id,
-          ...(author ? { author } : {}),
+          ...(destAuthor ? { author: destAuthor } : {}),
           ...(forwardedFrom ? { forwardedFrom } : {}),
           ...(card.color ? { color: card.color } : {}),
           ...(card.preview ? { preview: card.preview } : {}),

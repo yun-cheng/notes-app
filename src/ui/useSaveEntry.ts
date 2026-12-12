@@ -11,6 +11,7 @@ import { useToday, useServices } from '../state/CardsContext';
 import { useToast } from './Toast';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 import { placeForNewEntry, placeWanted } from './location';
+import { authorForVault } from './spaceMembers';
 
 /** How many entries were saved, or the vault to unlock first when it's locked. Unsaved text stays in the box. */
 export interface SaveResult {
@@ -131,6 +132,7 @@ export function useSaveEntries() {
       return settleTags(ids, groupOf);
     };
 
+    const vaultById = new Map(vaults.map((v) => [v.id, v]));
     // Everything is asked for in one go, with no waiting in between, so it's one action to undo.
     const action = repo.action();
     const at = opts.date ? onDay(opts.date) : undefined;
@@ -138,17 +140,19 @@ export function useSaveEntries() {
     const making: Promise<Card>[] = entries.map((entry, i) => {
       const id = entry.id ?? repo.newId();
       createdIds.push(id);
+      const targetVaultId = vaultOf(entry);
+      const targetVault = targetVaultId ? vaultById.get(targetVaultId) : undefined;
       const common = {
         id,
         title: entry.title,
         content: entry.content,
         pages: entry.pages,
-        tags: tagIdsFor(entry.tags, vaultOf(entry) ?? main),
-        vaultId: vaultOf(entry),
+        tags: tagIdsFor(entry.tags, targetVaultId ?? main),
+        vaultId: targetVaultId,
         createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i),
         template: opts.template || entry.template,
         location: placeOf(entry),
-        author,
+        author: authorForVault(author, targetVault),
         replyTo: i === 0 ? opts.replyTo : undefined,
       };
       if (entry.kind === 'note') return repo.createNote({ ...common, media: entry.media, batch: entry.batch });

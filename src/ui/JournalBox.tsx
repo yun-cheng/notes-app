@@ -15,6 +15,7 @@ import type { PickedSticker } from './StickerPicker';
 
 const StickerPicker = lazy(() => import('./StickerPicker').then((m) => ({ default: m.StickerPicker })));
 import { formatDuration, slowSecondsFor } from '../domain/chatSettings';
+import { mentionHandle, MENTION_TOKEN } from '../domain/aliases';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG, type Entry } from '../domain/entry';
 import { captionParagraph, extractShortCaption, splitPureMediaEntries } from '../domain/mediaEntry';
@@ -49,6 +50,7 @@ import { BOX_PASTE, type ForwardedPaste } from './useEntryShortcuts';
 import { journalDefaults, useSaveEntries } from './useSaveEntry';
 import { journalPath } from './paths';
 import { tagsFor } from '../domain/tagScope';
+import type { SpaceMemberItem } from './spaceMembers';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -64,8 +66,8 @@ const TodoWord = Extension.create({
   },
 });
 
-/** Shows `#tags` and `@dates` (and times and repeats) as they're typed, so it's clear they'll file the entry or date the todo. */
-function tokenHighlight(today: () => string) {
+/** Shows `#tags`, `@dates` (and times/repeats), and `@mentions` as they're typed. */
+function tokenHighlight(today: () => string, mentionHandles: () => ReadonlySet<string>) {
   return Extension.create({
     name: 'tokenHighlight',
     addProseMirrorPlugins() {
@@ -74,6 +76,7 @@ function tokenHighlight(today: () => string) {
           props: {
             decorations: (state) => {
               const marks: Decoration[] = [];
+              const handles = mentionHandles();
               state.doc.descendants((node, pos) => {
                 // Code is saved as typed (see `entriesFromDoc`), so nothing in it is shown as a marker.
                 if (node.type.name === 'codeBlock') return false;
@@ -85,6 +88,11 @@ function tokenHighlight(today: () => string) {
                 };
                 for (const m of node.text.matchAll(TAG)) mark(m, 'tag');
                 for (const m of node.text.matchAll(DUE)) if (dueWord(m[2], today())) mark(m, 'date');
+                if (handles.size) {
+                  for (const m of node.text.matchAll(MENTION_TOKEN)) {
+                    if (!dueWord(m[2], today()) && handles.has(m[2].toLowerCase())) mark(m, 'mention');
+                  }
+                }
               });
               return DecorationSet.create(state.doc, marks);
             },
@@ -127,7 +135,21 @@ const matches = (words: string, query: string) => words.toLowerCase().includes(q
  * a todo and the rest as a note (see `entriesFromDoc`), into whatever the journal is narrowed to: its tag and
  * vault, a todo when it shows todos (due today when it shows what's due today), and the day it shows.
  */
-export function JournalBox({ filter, replyTo, onClearReply, onSent }: { filter: StreamFilter; replyTo?: ReplyTarget | null; onClearReply?: () => void; onSent?: () => void }) {
+export function JournalBox({
+  filter,
+  replyTo,
+  onClearReply,
+  onSent,
+  members = [],
+  vaultAlias,
+}: {
+  filter: StreamFilter;
+  replyTo?: ReplyTarget | null;
+  onClearReply?: () => void;
+  onSent?: () => void;
+  members?: readonly SpaceMemberItem[];
+  vaultAlias?: string | null;
+}) {
   const { index, vaults, accountId, locked, drafts, sharedInto, photos, repo } = useCards();
   const today = useToday();
   const keptHere = useKeptHere();
@@ -194,8 +216,8 @@ export function JournalBox({ filter, replyTo, onClearReply, onSent }: { filter: 
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining });
-  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining };
+  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members });
+  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members };
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });
@@ -496,24 +518,39 @@ export function JournalBox({ filter, replyTo, onClearReply, onSent }: { filter: 
     return found;
   };
 
-  const dateItems = (query: string): MenuItem[] => {
+  const atItems = (query: string): MenuItem[] => {
+    const q = query.trim().toLowerCase();
+    const insert = (w: string) => (e: TiptapEditor, range: Range) => e.chain().focus().insertContentAt(range, `@${w} `).run();
+
+    // In shared spaces, `@` offers people (including anonymous aliases) alongside todo due dates.
+    const people: MenuItem[] = latest.current.members
+      .filter((m) => !q || m.name.toLowerCase().includes(q) || m.handle.toLowerCase().includes(q))
+      .sort((a, b) => Number(a.isYou) - Number(b.isYou) || a.name.localeCompare(b.name))
+      .slice(0, 6)
+      .map<MenuItem>((m) => ({
+        id: `member:${m.id}`,
+        label: m.name,
+        hint: m.anonymous ? `@${m.handle} · Anonymous` : `@${m.handle}`,
+        icon: 'comment',
+        run: insert(m.handle),
+      }));
+
     const day = latest.current.today;
     const weekday = (d: string) => parseDateKey(d).toLocaleDateString(undefined, { weekday: 'long' }).toLowerCase();
     const words = ['today', 'tomorrow', ...[2, 3, 4, 5, 6, 7].map((n) => weekday(addDays(day, n)))];
     const typedDate = /^\d{4}-\d{2}-\d{2}$/.test(query) && parseDue(query, day) ? [query] : [];
-    const insert = (w: string) => (e: TiptapEditor, range: Range) => e.chain().focus().insertContentAt(range, `@${w} `).run();
     const dates = [...words, ...typedDate]
-      .filter((w) => w.startsWith(query.toLowerCase()))
+      .filter((w) => w.startsWith(q))
       .map<MenuItem>((w) => ({ id: w, label: `@${w}`, hint: relativeDay(parseDue(w, day)!, day), icon: 'calendar', run: insert(w) }));
     // A typed time (3pm, 15:00) is offered as it's typed; repeats once their first letters are.
     const time = parseTime(query);
-    const times = time ? [{ id: 'time', label: `@${query.toLowerCase()}`, hint: formatTime(time), icon: 'today' as const, run: insert(query.toLowerCase()) }] : [];
+    const times = time ? [{ id: 'time', label: `@${q}`, hint: formatTime(time), icon: 'today' as const, run: insert(q) }] : [];
     const repeats = query
       ? REPEAT_CHOICES.map(repeatWord)
-          .filter((w) => w.startsWith(query.toLowerCase()))
+          .filter((w) => w.startsWith(q))
           .map<MenuItem>((w) => ({ id: w, label: `@${w}`, hint: repeatLabel(parseRepeat(w)!), icon: 'repeat', run: insert(w) }))
       : [];
-    return [...dates, ...times, ...repeats];
+    return [...people, ...dates, ...times, ...repeats];
   };
 
   const editor = useEditor({
@@ -528,10 +565,13 @@ export function JournalBox({ filter, replyTo, onClearReply, onSent }: { filter: 
       ClipboardChoices,
       TaskItem.configure({ nested: true }),
       TodoWord,
-      tokenHighlight(() => latest.current.today),
+      tokenHighlight(
+        () => latest.current.today,
+        () => new Set(latest.current.members.map((m) => m.handle.toLowerCase())),
+      ),
       typeahead('slashMenu', '/', slashItems, menu.render('Add')),
       typeahead('tagMenu', '#', tagItems, menu.render('Tags')),
-      typeahead('dateMenu', '@', dateItems, menu.render('Due date')),
+      typeahead('dateMenu', '@', atItems, menu.render('Mention or due date')),
     ],
     content: draft ?? start,
     onUpdate: ({ editor: e }) => keepDraft(e.getJSON() as JSONNode),
@@ -657,6 +697,12 @@ export function JournalBox({ filter, replyTo, onClearReply, onSent }: { filter: 
       {slowSeconds > 0 && (
         <div className="composer__slow" role="status">
           {slowRemaining > 0 ? `Slow mode · wait ${slowRemaining}s` : `Slow mode · 1 message per ${formatDuration(slowSeconds)}`}
+        </div>
+      )}
+      {vaultAlias && (
+        <div className="composer__alias" role="status">
+          Posting anonymously as <strong>{vaultAlias}</strong>
+          {mentionHandle(vaultAlias) ? ` (@${mentionHandle(vaultAlias)})` : ''}
         </div>
       )}
       {stickersOpen && (

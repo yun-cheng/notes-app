@@ -48,7 +48,9 @@ import { googleTranslateUrl, languageName, openOutside, showTranslation, transla
 import { useStartFromTemplate } from './useTemplates';
 import { eventLine, isEventLine } from '../domain/spaceEvents';
 import { bigEmojiOf } from '../domain/bigEmoji';
+import { MENTION_TOKEN } from '../domain/aliases';
 import { senderColor } from '../domain/senderColor';
+import { isOwnAuthor, useSpaceMentionMap, type SpaceMemberItem } from './spaceMembers';
 
 /** The circle at the right of an entry (or grouped media batch) that picks it: shown while picking. */
 export function PickCircle({ id }: { id: string | string[] }) {
@@ -118,13 +120,14 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   const navigate = useNavigate();
   const location = useLocation();
   const live = useCardsSelect((v) => (reply ? v.index.byId.get(reply.id) : undefined));
+  const myAliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
   const { accountId } = useServices();
   if (!reply) return null;
   const liveEntry = live && live.type !== 'tag' && !live.deleted ? live : undefined;
   const who = liveEntry?.author?.name || reply.authorName;
   // In the color of who wrote it, as their name is; one's own, and an entry with no author, in the app's.
   const by = liveEntry?.author?.id;
-  const color = by && by !== accountId ? ` sender--${senderColor(by)}` : '';
+  const color = by && !isOwnAuthor(by, accountId, myAliasId ? { my_alias_id: myAliasId } : undefined) ? ` sender--${senderColor(by)}` : '';
   const snippet = reply.quote ? `“${reply.quote}”` : liveEntry ? displayTitle(liveEntry) : reply.preview || 'Original message';
   const onClick = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
     e.stopPropagation();
@@ -596,7 +599,36 @@ function HiddenText({ text }: { text: string }) {
   );
 }
 
+function MentionedText({ text, members }: { text: string; members: ReadonlyMap<string, SpaceMemberItem> }) {
+  if (!members.size || !text.includes('@')) return <>{text}</>;
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  let k = 0;
+  for (const m of text.matchAll(MENTION_TOKEN)) {
+    const start = (m.index ?? 0) + m[1].length;
+    const handle = m[2];
+    const member = members.get(handle.toLowerCase());
+    if (!member) continue;
+    if (start > cursor) out.push(text.slice(cursor, start));
+    const end = start + 1 + handle.length;
+    out.push(
+      <span
+        key={k++}
+        className={`bubble__mention sender--${senderColor(member.id)}${member.isYou ? ' is-me' : ''}`}
+        title={member.anonymous ? `${member.name} (Anonymous)` : member.name}
+      >
+        @{handle}
+      </span>,
+    );
+    cursor = end;
+  }
+  if (!out.length) return <>{text}</>;
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return <>{out}</>;
+}
+
 function ShownText({ text }: { text: string }) {
+  const members = useSpaceMentionMap();
   // Split on inline code: the odd pieces are code.
   const pieces = text.split(new RegExp(`${CODE_OPEN}([^${CODE_CLOSE}]*)${CODE_CLOSE}`));
   return (
@@ -613,7 +645,7 @@ function ShownText({ text }: { text: string }) {
                 {part.text}
               </a>
             ) : (
-              part.text
+              <MentionedText key={`${n}-${i}`} text={part.text} members={members} />
             ),
           )
         ),

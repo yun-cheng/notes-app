@@ -31,7 +31,11 @@ function fits(body: string, encrypted: boolean): boolean {
 async function listComments(db: Database, cardId: string): Promise<Comment[]> {
   const { results } = await db
     .prepare(
-      `SELECT k.id, k.author_id, u.name AS author, k.body, k.created_at, k.resolved_at FROM comments k JOIN users u ON u.id = k.author_id
+      `SELECT k.id, COALESCE(m.alias_id, k.author_id) AS author_id, COALESCE(m.alias, u.name) AS author, k.body, k.created_at, k.resolved_at
+       FROM comments k
+       JOIN users u ON u.id = k.author_id
+       JOIN cards c ON c.id = k.card_id
+       LEFT JOIN vault_members m ON m.vault_id = c.vault_id AND m.user_id = k.author_id
        WHERE k.card_id = ? ORDER BY k.created_at, k.id`,
     )
     .bind(cardId)

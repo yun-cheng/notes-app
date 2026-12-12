@@ -168,23 +168,26 @@ export function unreadBySpace(args: Unread): Map<string, number> {
   const sharedIds = new Set<string>();
   const telegramIds = new Set<string>();
   const readableIds = new Set<string>();
+  const ownAliasByVault = new Map<string, string>();
   for (const v of vaults) {
     if (locked.has(v.id) || v.withheld) continue;
     readableIds.add(v.id);
+    if (v.my_alias_id) ownAliasByVault.set(v.id, v.my_alias_id);
     if ((v.members ?? 1) > 1) sharedIds.add(v.id);
     // Telegram chats count unread messages arriving after the space was last visited (so a fresh archive import stays calm).
     else if (isChatSpace(v) && !isSavedMessages(v) && (seen[v.id]?.at ?? 0) > 0) telegramIds.add(v.id);
   }
   const counts = new Map<string, number>();
-  const count = (vaultId: string, createdAt: number) => {
+  const count = (vaultId: string, createdAt: number, authorId: string) => {
     if (!sharedIds.has(vaultId) && !telegramIds.has(vaultId)) return;
+    if (authorId === ownAliasByVault.get(vaultId)) return;
     if (createdAt > (seen[vaultId]?.at ?? 0)) counts.set(vaultId, (counts.get(vaultId) ?? 0) + 1);
   };
   if (sharedIds.size || telegramIds.size) {
     for (const card of index.live) {
       if (card.type === 'tag' || card.archived || card.template || !card.author || card.author.id === accountId) continue;
-      count(card.vaultId, card.createdAt);
-      for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt);
+      count(card.vaultId, card.createdAt, card.author.id);
+      for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt, card.author.id);
     }
   }
   // Any readable space explicitly marked as unread shows at least 1 even if no new message arrived from another member.

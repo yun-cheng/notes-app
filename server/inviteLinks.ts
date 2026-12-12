@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { generateAlias, mentionHandle, normalizeAlias } from '../src/domain/aliases';
 import { DAY } from '../src/domain/dates';
 import type { VaultRole } from '../src/domain/chatSettings';
 import type { InviteLinkPreview, JoinInviteResult, VaultInviteLink } from '../src/sync/protocol';
@@ -16,6 +17,7 @@ interface LinkRow {
   token: string;
   vault_id: string;
   role: 'editor' | 'viewer';
+  allow_anonymous: number;
   created_by: string;
   created_at: number;
   expires_at: number | null;
@@ -45,16 +47,34 @@ async function roleIn(db: Database, vaultId: string, userId: string): Promise<Va
   return row?.role ?? null;
 }
 
+async function takenHandlesIn(db: Database, vaultId: string): Promise<Set<string>> {
+  const { results } = await db
+    .prepare(
+      `SELECT COALESCE(m.alias, u.name) AS label
+       FROM vault_members m JOIN users u ON u.id = m.user_id
+       WHERE m.vault_id = ?`,
+    )
+    .bind(vaultId)
+    .all<{ label: string }>();
+  const set = new Set<string>();
+  for (const r of results) {
+    const h = mentionHandle(r.label).toLowerCase();
+    if (h) set.add(h);
+  }
+  return set;
+}
+
 async function fetchLink(db: Database, token: string): Promise<LinkRow | null> {
   return (
     (await db
       .prepare(
-        `SELECT l.token, l.vault_id, l.role, l.created_by, l.created_at, l.expires_at, l.max_uses, l.uses, l.revoked_at,
-                v.name AS vault_name, u.name AS inviter_name, v.encryption, v.members_need_pin,
+        `SELECT l.token, l.vault_id, l.role, l.allow_anonymous, l.created_by, l.created_at, l.expires_at, l.max_uses, l.uses, l.revoked_at,
+                v.name AS vault_name, COALESCE(mc.alias, u.name) AS inviter_name, v.encryption, v.members_need_pin,
                 (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = l.vault_id) AS members_count
          FROM vault_invite_links l
          JOIN vaults v ON v.id = l.vault_id
          LEFT JOIN users u ON u.id = l.created_by
+         LEFT JOIN vault_members mc ON mc.vault_id = l.vault_id AND mc.user_id = l.created_by
          WHERE l.token = ?`,
       )
       .bind(token)
@@ -73,9 +93,10 @@ function linkError(row: LinkRow | null, at: number): { status: 404 | 410; messag
 export async function listActiveInviteLinks(db: Database, vaultId: string, at: number): Promise<VaultInviteLink[]> {
   const rows = await db
     .prepare(
-      `SELECT l.token, l.role, l.created_at, l.expires_at, l.max_uses, l.uses, u.name AS created_by_name
+      `SELECT l.token, l.role, l.allow_anonymous, l.created_at, l.expires_at, l.max_uses, l.uses, COALESCE(mc.alias, u.name) AS created_by_name
        FROM vault_invite_links l
        LEFT JOIN users u ON u.id = l.created_by
+       LEFT JOIN vault_members mc ON mc.vault_id = l.vault_id AND mc.user_id = l.created_by
        WHERE l.vault_id = ?
          AND l.revoked_at IS NULL
          AND (l.expires_at IS NULL OR l.expires_at > ?)
@@ -86,6 +107,7 @@ export async function listActiveInviteLinks(db: Database, vaultId: string, at: n
     .all<{
       token: string;
       role: 'editor' | 'viewer';
+      allow_anonymous: number;
       created_at: number;
       expires_at: number | null;
       max_uses: number | null;
@@ -95,6 +117,7 @@ export async function listActiveInviteLinks(db: Database, vaultId: string, at: n
   return rows.results.map((r) => ({
     token: r.token,
     role: r.role,
+    allowAnonymous: !!r.allow_anonymous,
     createdAt: r.created_at,
     expiresAt: r.expires_at,
     maxUses: r.max_uses,
@@ -111,10 +134,14 @@ export function inviteLinkPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     const err = linkError(row, now());
     if (err) return c.json({ error: err.message }, err.status);
     const r = row!;
+    const allowAnonymous = !!r.allow_anonymous && !r.encryption;
+    const suggestedAlias = allowAnonymous ? generateAlias(await takenHandlesIn(c.env.DB, r.vault_id)) : undefined;
     return c.json<InviteLinkPreview>({
       vaultName: r.vault_name,
       inviterName: r.inviter_name || 'Someone',
       role: r.role,
+      allowAnonymous,
+      ...(suggestedAlias ? { suggestedAlias } : {}),
       encrypted: !!r.encryption,
       membersNeedPin: !!r.members_need_pin,
       membersCount: r.members_count,
@@ -141,11 +168,18 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
     if (vaultId.startsWith('reports-')) return c.json({ error: 'This space cannot have invite links' }, 400);
 
     const body = await c.req
-      .json<{ role?: unknown; expiresInDays?: unknown; maxUses?: unknown }>()
+      .json<{ role?: unknown; expiresInDays?: unknown; maxUses?: unknown; allowAnonymous?: unknown }>()
       .catch(() => null);
     const role = body?.role;
     if (role !== 'editor' && role !== 'viewer') {
       return c.json({ error: 'Pick whether people joining can edit or view' }, 400);
+    }
+    const allowAnonymous = body?.allowAnonymous === true;
+    if (allowAnonymous) {
+      const vaultRow = await c.env.DB.prepare(`SELECT encryption FROM vaults WHERE id = ?`).bind(vaultId).first<{ encryption: string | null }>();
+      if (vaultRow?.encryption) {
+        return c.json({ error: 'Anonymous invite links aren’t supported on encrypted spaces' }, 400);
+      }
     }
 
     let expiresAt: number | null = null;
@@ -182,10 +216,10 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const token = randomToken();
     await c.env.DB.prepare(
-      `INSERT INTO vault_invite_links (token, vault_id, role, created_by, created_at, expires_at, max_uses)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO vault_invite_links (token, vault_id, role, allow_anonymous, created_by, created_at, expires_at, max_uses)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-      .bind(token, vaultId, role, me.id, at, expiresAt, maxUses)
+      .bind(token, vaultId, role, allowAnonymous ? 1 : 0, me.id, at, expiresAt, maxUses)
       .run();
 
     const links = await listActiveInviteLinks(c.env.DB, vaultId, at);
@@ -228,6 +262,31 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
       });
     }
 
+    const body = await c.req.json<{ anonymous?: unknown; alias?: unknown }>().catch(() => null);
+    const anonymous = body?.anonymous === true;
+    if (anonymous && (!r.allow_anonymous || r.encryption)) {
+      return c.json({ error: 'This invite link does not allow joining anonymously' }, 400);
+    }
+
+    let alias: string | null = null;
+    let aliasId: string | null = null;
+    if (anonymous) {
+      const taken = await takenHandlesIn(c.env.DB, r.vault_id);
+      if (typeof body?.alias === 'string' && body.alias.trim()) {
+        const clean = normalizeAlias(body.alias);
+        if (!clean) {
+          return c.json({ error: 'Choose an alias between 2 and 32 characters (not a date word like today)' }, 400);
+        }
+        if (taken.has(mentionHandle(clean).toLowerCase())) {
+          return c.json({ error: `“${clean}” is already taken in this space — try another alias` }, 409);
+        }
+        alias = clean;
+      } else {
+        alias = generateAlias(taken);
+      }
+      aliasId = `anon:${crypto.randomUUID()}`;
+    }
+
     // Atomically claim a use so concurrent joins cannot exceed `max_uses`.
     const claimed = await c.env.DB.prepare(
       `UPDATE vault_invite_links
@@ -243,22 +302,25 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!claimed) return c.json({ error: 'This invite link is no longer available' }, 410);
 
     await c.env.DB.prepare(
-      `INSERT INTO vault_members (vault_id, user_id, role, is_admin) VALUES (?, ?, ?, 0)
+      `INSERT INTO vault_members (vault_id, user_id, role, is_admin, alias, alias_id) VALUES (?, ?, ?, 0, ?, ?)
        ON CONFLICT(vault_id, user_id) DO NOTHING`,
     )
-      .bind(r.vault_id, me.id, r.role)
+      .bind(r.vault_id, me.id, r.role, alias, aliasId)
       .run();
     // Drop any pending email invite for this user now that they've joined.
     await c.env.DB.prepare(`DELETE FROM vault_invites WHERE vault_id = ? AND lower(email) = ?`)
       .bind(r.vault_id, me.email.toLowerCase())
       .run();
-    await logSettings(c.env.DB, { id: me.id }, at, [peopleChange(r.vault_id, me.id, me.email, null, r.role)]);
+    await logSettings(c.env.DB, { id: me.id }, at, [
+      peopleChange(r.vault_id, me.id, alias ?? me.email, null, r.role),
+    ]);
 
     return c.json<JoinInviteResult>({
       vaultId: r.vault_id,
       vaultName: r.vault_name,
       role: r.role,
       alreadyMember: false,
+      ...(anonymous ? { anonymous: true, alias, aliasId } : {}),
       encrypted: !!r.encryption,
       membersNeedPin: !!r.members_need_pin,
     });

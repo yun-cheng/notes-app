@@ -1,4 +1,5 @@
-import { displayTitle } from '../src/domain/content';
+import { extractMentionHandles, mentionHandle } from '../src/domain/aliases';
+import { displayTitle, plainText } from '../src/domain/content';
 import { effectiveNotify, parseNotifyMode, parseVaultNotify, shouldNotifyVault } from '../src/domain/notifications';
 import { parsePayload } from '../src/domain/payload';
 import type { Account } from '../src/sync/protocol';
@@ -152,6 +153,36 @@ async function dispatchVaultPush(
  * Sends Web Push notifications to other members of shared vaults when new entries are pushed,
  * honoring each member's per-vault notification settings (mode, throttle, temporary mute, quiet hours).
  */
+/** Resolves an anonymous member's space alias if set, else their real name, and finds user IDs matching `@mentions`. */
+async function spaceMemberIdentities(db: Database, vaultId: string): Promise<{ user_id: string; name: string; alias: string | null }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT m.user_id, u.name, m.alias
+       FROM vault_members m JOIN users u ON u.id = m.user_id
+       WHERE m.vault_id = ?`,
+    )
+    .bind(vaultId)
+    .all<{ user_id: string; name: string; alias: string | null }>();
+  return results;
+}
+
+function mentionedUserIds(
+  members: readonly { user_id: string; name: string; alias: string | null }[],
+  text: string,
+  senderId: string,
+): string[] {
+  const handles = extractMentionHandles(text);
+  if (!handles.length) return [];
+  const wanted = new Set(handles);
+  const out: string[] = [];
+  for (const m of members) {
+    if (m.user_id === senderId) continue;
+    const h = mentionHandle(m.alias ?? m.name).toLowerCase();
+    if (h && wanted.has(h)) out.push(m.user_id);
+  }
+  return out;
+}
+
 export async function notifyNewMessages(
   db: Database,
   env: PushEnv,
@@ -178,15 +209,28 @@ export async function notifyNewMessages(
   }
   if (!sharedVaults.size) return 0;
 
+  const membersByVault = new Map<string, { user_id: string; name: string; alias: string | null }[]>();
+  const membersFor = async (vaultId: string) => {
+    let list = membersByVault.get(vaultId);
+    if (!list) {
+      list = await spaceMemberIdentities(db, vaultId);
+      membersByVault.set(vaultId, list);
+    }
+    return list;
+  };
+
   // Coalesce entries per vault into one clean notification when a batch pushes several cards at once.
   const byVault = new Map<string, { vault: SharedVaultInfo; count: number; senderName: string; snippet: string; repliedToUserIds: Set<string> }>();
   for (const w of fresh) {
     const vault = sharedVaults.get(w.record.vault_id);
     if (!vault) continue;
 
-    let senderName = sender.name;
+    const members = await membersFor(vault.id);
+    const senderRow = members.find((m) => m.user_id === sender.id);
+    let senderName = senderRow?.alias || sender.name;
     let snippet = 'New message';
     let replyToId: string | null = null;
+    let fullText = '';
 
     if (vault.encrypted || w.record.payload.startsWith('e1:')) {
       snippet = 'New encrypted message';
@@ -194,10 +238,12 @@ export async function notifyNewMessages(
       try {
         const card = parsePayload(w.record.payload);
         if (card.type === 'tag' || card.archived || card.template) continue;
-        if (card.author?.name) senderName = card.author.name;
+        if (senderRow?.alias) senderName = senderRow.alias;
+        else if (card.author?.name) senderName = card.author.name;
         const preview = displayTitle({ ...card, id: w.record.id, vaultId: w.record.vault_id, updatedAt: w.record.updated_at, deleted: false, seq: w.record.seq });
         snippet = preview && preview !== 'Untitled' ? preview.slice(0, 140) : card.location ? `Shared a location` : 'New message';
         replyToId = card.replyTo?.id ?? null;
+        fullText = `${card.title} ${plainText(card.content)}`;
       } catch {
         continue;
       }
@@ -210,6 +256,9 @@ export async function notifyNewMessages(
     if (replyToId) {
       const targetUser = await authorOfCard(db, replyToId);
       if (targetUser && targetUser !== sender.id) entry.repliedToUserIds.add(targetUser);
+    }
+    if (fullText) {
+      for (const uid of mentionedUserIds(members, fullText, sender.id)) entry.repliedToUserIds.add(uid);
     }
     byVault.set(vault.id, entry);
   }
@@ -254,16 +303,21 @@ export async function notifyNewComment(
 
   const encrypted = !!row.encryption || body.startsWith('e1:');
   const snippet = encrypted ? 'New encrypted comment' : body.slice(0, 140);
+  const members = await spaceMemberIdentities(db, row.id);
+  const senderRow = members.find((m) => m.user_id === sender.id);
   const repliedToUserIds = new Set<string>();
   const cardAuthor = await authorOfCard(db, cardId);
   if (cardAuthor && cardAuthor !== sender.id) repliedToUserIds.add(cardAuthor);
+  if (!encrypted) {
+    for (const uid of mentionedUserIds(members, body, sender.id)) repliedToUserIds.add(uid);
+  }
 
   return dispatchVaultPush(
     db,
     {
       vault: { id: row.id, name: row.name, encrypted: !!row.encryption, pinned: row.lock === 'pin' },
       senderId: sender.id,
-      senderName: sender.name,
+      senderName: senderRow?.alias || sender.name,
       snippet,
       isComment: true,
       repliedToUserIds,

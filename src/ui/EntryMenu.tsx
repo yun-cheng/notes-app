@@ -37,6 +37,7 @@ import { askToDeleteForEveryone } from '../telegram/deleting';
 import { telegramOn } from '../telegram/status';
 import { FAVORITE_STICKERS_KEY, isFavoriteSticker, readFavoriteStickers, stickerOfCard, toggleFavoriteSticker } from '../domain/stickers';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
+import { authorForVault } from './spaceMembers';
 
 type Entry = NoteCard | TodoCard;
 
@@ -726,10 +727,12 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
                 const pinning = !card.pinnedAt;
                 void repo.update(card.id, { pinnedAt: pinning ? Date.now() : null });
                 // In a shared space, a line says who pinned what, as a chat app shows one; Undo takes it too.
-                const shared = (vaults.find((v) => v.id === card.vaultId)?.members ?? 1) > 1;
-                if (pinning && shared && author) {
+                const homeVault = vaults.find((v) => v.id === card.vaultId);
+                const shared = (homeVault?.members ?? 1) > 1;
+                const pinAuthor = authorForVault(author, homeVault);
+                if (pinning && shared && pinAuthor) {
                   repo.action({ more: action });
-                  void repo.createNote({ vaultId: card.vaultId, author, service: 'pinned', replyTo: { id: card.id, ...(card.author ? { authorName: card.author.name } : {}), preview: displayTitle(card).slice(0, 120) } });
+                  void repo.createNote({ vaultId: card.vaultId, author: pinAuthor, service: 'pinned', replyTo: { id: card.id, ...(card.author ? { authorName: card.author.name } : {}), preview: displayTitle(card).slice(0, 120) } });
                 }
                 said(pinning ? 'Pinned' : 'Unpinned', action);
               })}

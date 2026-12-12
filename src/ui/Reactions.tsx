@@ -37,20 +37,24 @@ function remember(emoji: string) {
  */
 export function useReact(card: Entry): ((emoji: string) => void) | undefined {
   const { repo, accountId } = useServices();
+  const aliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
+  const myId = aliasId || accountId;
   const may = usePermissions();
   const trashed = useInTrash();
   if (trashed || !may(card).protect) return undefined;
   return (emoji) => {
-    void repo.update(card.id, { reactions: toggleReaction(card.reactions, emoji, accountId) });
+    void repo.update(card.id, { reactions: toggleReaction(card.reactions, emoji, myId) });
   };
 }
 
 /** An entry's reactions, each emoji with how many put it on; pressed where this account did, and a press toggles it. */
 export function ReactionChips({ card, react }: { card: Entry; react?: (emoji: string) => void }) {
   const { accountId } = useServices();
-  const counts = reactionCounts(card.reactions, accountId);
+  const aliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
+  const myId = aliasId || accountId;
+  const counts = reactionCounts(card.reactions, myId);
   // Who else reacted, named where they wrote in a space this device has (joined, so it changes only when they do).
-  const others = [...new Set(counts.flatMap((r) => r.by).filter((id) => id !== accountId))];
+  const others = [...new Set(counts.flatMap((r) => r.by).filter((id) => id !== myId))];
   const known = useCardsSelect((v) => {
     if (!others.length) return '';
     const names = authorNames(v.index);
@@ -58,7 +62,7 @@ export function ReactionChips({ card, react }: { card: Entry; react?: (emoji: st
   });
   if (!counts.length) return null;
   const names = new Map(known.split('\u0000').map((name, i) => [others[i], name]));
-  const reactedBy = (r: ReactionCount) => whoReacted(r, (id) => names.get(id) || undefined, accountId);
+  const reactedBy = (r: ReactionCount) => whoReacted(r, (id) => names.get(id) || undefined, myId);
   return (
     <>
       {counts.map((r) => {

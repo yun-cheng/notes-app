@@ -1380,13 +1380,13 @@ final class TelegramLiveService {
         case "updateUserStatus":
             guard let uid = u.long("user_id"),
                   let item = linkedChat(peerType: .user, peerId: uid), !item.unlinked,
-                  item.type != "saved_messages",
+                  !isSavedMessages(item),
                   let parsed = TelegramMtProtoClient.parseUserStatus(u.obj("status")) else { return }
             applyUserStatus(vaultId: item.vaultId, peerId: uid, status: parsed.status, lastOnlineAt: parsed.lastOnlineAt, nextOfflineAt: parsed.nextOfflineAt)
         case "updateUserTyping":
             guard let uid = u.long("user_id"),
                   let item = linkedChat(peerType: .user, peerId: uid), !item.unlinked,
-                  item.type != "saved_messages" else { return }
+                  !isSavedMessages(item) else { return }
             let who = tgUserNames[uid] ?? item.name
             applyTypingUpdate(vaultId: item.vaultId, peerId: uid, typerId: "user\(uid)", typerName: who, actionObj: u.obj("action"))
         case "updateChatUserTyping":
@@ -1437,7 +1437,7 @@ final class TelegramLiveService {
 
         for info in result.dialogs {
             guard let item = linkedChat(peerType: info.peerType, peerId: info.peerId), !item.unlinked,
-                  item.type != "saved_messages" else { continue }
+                  !isSavedMessages(item) else { continue }
             if info.readOutboxMaxId > 0 {
                 updatePresence(vaultId: item.vaultId, peerId: item.peerId) { p in
                     p.readOutboxMaxId = max(p.readOutboxMaxId, info.readOutboxMaxId)
@@ -1496,7 +1496,7 @@ final class TelegramLiveService {
     func markChatRead(vaultId: String, maxId: Int64) {
         guard isConnected, maxId > 0,
               let item = linkedChat(forVault: vaultId), !item.unlinked,
-              item.type != "saved_messages",
+              !isSavedMessages(item),
               maxId > (tgReadMaxByVault[vaultId] ?? 0),
               let client else { return }
         tgReadMaxByVault[vaultId] = maxId
@@ -1510,7 +1510,7 @@ final class TelegramLiveService {
     func noteTyping(vaultId: String, hasText: Bool) {
         guard isConnected,
               let item = linkedChat(forVault: vaultId), !item.unlinked,
-              item.type != "saved_messages" else {
+              !isSavedMessages(item) else {
             stopTyping()
             return
         }
@@ -1550,6 +1550,11 @@ final class TelegramLiveService {
         Task {
             try? await client.setTyping(peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, typing: typing)
         }
+    }
+
+    private func isSavedMessages(_ item: TelegramLinkedChat) -> Bool {
+        if boundModel?.vault(item.vaultId)?.isSavedMessages == true { return true }
+        return item.peerType == .user && connectedUserId != nil && item.peerId == connectedUserId
     }
 
     private func updatePresence(vaultId: String, peerId: Int64, _ mutate: (inout TelegramChatPresence) -> Void) {

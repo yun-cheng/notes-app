@@ -38,7 +38,8 @@ public struct CallInfo: Codable, Sendable, Hashable {
         self.group = group == true ? true : nil
         self.outcome = outcome
         self.duration = (duration ?? 0) > 0 ? duration : nil
-        self.callId = callId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let trimmedCallId = callId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.callId = (trimmedCallId?.isEmpty == false) ? trimmedCallId : nil
         if let participants {
             let clean = participants.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             self.participants = clean.isEmpty ? nil : Array(clean.prefix(20))
@@ -74,9 +75,13 @@ public struct CallInfo: Codable, Sendable, Hashable {
             default: return nil
             }
         }()
-        let callId = obj["callId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let trimmedCid = obj["callId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let callId = (trimmedCid?.isEmpty == false) ? trimmedCid : nil
         let participants = obj["participants"]?.arrayValue?
-            .compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+            .compactMap { v -> String? in
+                let t = v.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (t?.isEmpty == false) ? t : nil
+            }
         self.init(
             kind: kind,
             group: group,
@@ -742,12 +747,12 @@ public actor CallEventStream<TState: Decodable & Sendable> {
     private func dispatch(event: String, data: String) async -> Bool {
         guard let raw = data.data(using: .utf8) else { return false }
         if event == "state" {
-            if let state = try? JSON.decoder.decode(TState.self, from: raw) {
+            if let state = try? JSONDecoder().decode(TState.self, from: raw) {
                 await onState(state)
                 return isEnded(state)
             }
         } else if event == "signal" {
-            if let sig = try? JSON.decoder.decode(CallSignalEvent.self, from: raw) {
+            if let sig = try? JSONDecoder().decode(CallSignalEvent.self, from: raw) {
                 if sig.id > lastSignalId { lastSignalId = sig.id }
                 await onSignal(sig)
             }

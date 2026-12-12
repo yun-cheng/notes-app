@@ -113,7 +113,7 @@ final class FakeNotesHttpServer: Sendable {
     }
 
     func withState<T: Sendable>(_ body: (inout State) -> T) -> T {
-        state.withLock(body)
+        state.withLock { body(&$0) }
     }
 
     func snapshot() -> State {

@@ -85,7 +85,7 @@ final class UITestLoopbackServer: Sendable {
         }
     }
 
-    func withState<T: Sendable>(_ body: (inout State) -> T) -> T { state.withLock(body) }
+    func withState<T: Sendable>(_ body: (inout State) -> T) -> T { state.withLock { body(&$0) } }
     func snapshot() -> State { state.withLock { $0 } }
 
     static func vaultJSON(

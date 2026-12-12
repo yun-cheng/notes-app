@@ -262,3 +262,36 @@ export interface VaultPeople {
   /** Invited by email, not signed in yet. */
   invites: { email: string; role: MemberRole }[];
 }
+
+/** An active invite link for joining a shared space. */
+export interface VaultInviteLink {
+  token: string;
+  role: 'editor' | 'viewer';
+  createdAt: number;
+  expiresAt: number | null;
+  maxUses: number | null;
+  uses: number;
+  createdByName: string;
+}
+
+/** Public preview of a space invite link before joining. */
+export interface InviteLinkPreview {
+  vaultName: string;
+  inviterName: string;
+  role: 'editor' | 'viewer';
+  encrypted: boolean;
+  membersNeedPin: boolean;
+  membersCount: number;
+  expiresAt: number | null;
+  remainingUses: number | null;
+}
+
+/** Result of accepting a space invite link. */
+export interface JoinInviteResult {
+  vaultId: string;
+  vaultName: string;
+  role: VaultRole;
+  alreadyMember: boolean;
+  encrypted: boolean;
+  membersNeedPin: boolean;
+}

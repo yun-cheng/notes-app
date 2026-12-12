@@ -27,15 +27,20 @@ const IDS = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** What a page's address may say: which filter, never the words looked for. */
 const PLAIN = new Set(['type', 'status', 'has', 'when', 'tag', 'vault', 'sort', 'board', 'archived', 'template', 'across', 'settings', 'view']);
 
-/** A page's address without search words, or the key in a public link. */
+/** A page's address without search words, or the key in a public/invite link. */
 export function plainPage(pathname: string, search = ''): string {
   if (/^\/s\//.test(pathname)) return '/s/…';
+  if (/^\/join\//.test(pathname)) return '/join/…';
   const query = [...new URLSearchParams(search)].map(([k, v]) => `${k}=${PLAIN.has(k) ? short(v) : '…'}`);
   return pathname.split('/').map(short).join('/') + (query.length ? `?${query.join('&')}` : '');
 }
 
-/** A request's address: which one, never its query. */
-export const plainRequest = (path: string) => path.split('?')[0].split('/').map(short).join('/');
+/** A request's address: which one, never its query or invite token. */
+export const plainRequest = (path: string) => {
+  const clean = path.split('?')[0];
+  if (/^\/join\//.test(clean)) return '/join/…';
+  return clean.split('/').map(short).join('/');
+};
 
 /** An error's words without what they quote (a JSON error quotes the note it was reading), addresses' queries or emails. */
 const plainWords = (words: string) =>

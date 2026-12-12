@@ -6,6 +6,8 @@ describe('the trail kept for a report', () => {
     expect(plainPage('/journal', '?q=secret+plan&type=todo&vault=0f8fad5b-d9cb-469f-a165-70867728950e')).toBe('/journal?q=…&type=todo&vault=0f8fad5b…');
     expect(plainPage('/journal/0f8fad5b-d9cb-469f-a165-70867728950e')).toBe('/journal/0f8fad5b…');
     expect(plainPage('/s/abcDEF')).toBe('/s/…');
+    expect(plainPage('/join/secret-invite-token')).toBe('/join/…');
+    expect(plainRequest('/join/secret-invite-token')).toBe('/join/…');
     expect(plainPage('/pair', '?code=ABCD')).toBe('/pair?code=…');
     expect(plainRequest('/oauth/client?client_id=x')).toBe('/oauth/client');
   });

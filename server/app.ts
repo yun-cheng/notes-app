@@ -23,6 +23,7 @@ import { photoPlaceRoutes } from './photoPlaces';
 import { photoVisionRoutes } from './photoVision';
 import { commentRoutes } from './comments';
 import { memberRoutes } from './members';
+import { inviteLinkPublicRoutes, inviteLinkSessionRoutes } from './inviteLinks';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
 import { publicRoutes, shareRoutes } from './shares';
 import { syncRoutes } from './sync';
@@ -163,6 +164,7 @@ export function createApp({
   aiPublicRoutes(app, now, sendPush);
   drivePublicRoutes(app, googleFetch, now);
   publicRoutes(app, googleFetch, now);
+  inviteLinkPublicRoutes(app, now);
   pairingPublicRoutes(app, sendSessionCookie, now);
 
   // Everything registered after this requires a valid session.
@@ -221,6 +223,7 @@ export function createApp({
   translateRoutes(app, now);
   transcribeRoutes(app, now);
   memberRoutes(app, now);
+  inviteLinkSessionRoutes(app, now);
   shareRoutes(app, now);
   commentRoutes(app, now, sendPush);
   pairingSessionRoutes(app, now);

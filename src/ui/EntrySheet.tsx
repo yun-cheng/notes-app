@@ -15,10 +15,10 @@ import { NotHere } from './NotHere';
 import { Editor } from './editor/Editor';
 import { Icon } from './Icon';
 import { LockPanel } from './LockPanel';
-import { cardPath, mapFocusPath, sheetState, type SheetState } from './paths';
+import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
 import { StyleMenu } from './EntryStyle';
-import { useEntryActions } from './entryActions';
+import { useEntryActions, writeClipboard } from './entryActions';
 import { TypeSwitch, ViewOnlyButton } from './BubbleTools';
 import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
@@ -342,6 +342,19 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
         )}
         <button type="button" className="icon-btn" aria-label="Copy" title="Copy" onClick={(e) => copy([card.id], undefined, e.currentTarget)}>
           <Icon name="copy" />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Copy link"
+          title="Copy link to this entry"
+          onClick={() =>
+            void writeClipboard(entryLink(card.id)).then((ok) =>
+              toast(ok ? 'Copied link to entry' : "Couldn't copy here."),
+            )
+          }
+        >
+          <Icon name="link" />
         </button>
         {can.share && (
           <button type="button" className="icon-btn" aria-label="Share" title="Share" onClick={() => setSharing(true)}>

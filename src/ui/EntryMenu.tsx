@@ -28,7 +28,7 @@ import { onEveryPage } from '../domain/library';
 import { useFileActions } from './files';
 import { useSaveOriginal } from './photoActions';
 import { usePlacePoints } from './photoPlaces';
-import { cardPath, mapFocusPath, sheetState } from './paths';
+import { cardPath, entryLink, mapFocusPath, sheetState } from './paths';
 import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
 import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
@@ -688,6 +688,12 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const to = card.type === 'note' ? 'todo' : 'note';
   const useIt = !viewOnly && !!card.template;
   const saveIt = can.edit && !card.template && !isStack(card);
+  const copyEntryLink = async () => {
+    const ok = await writeClipboard(entryLink(card.id));
+    if (!ok) return toast("Couldn't copy here.");
+    const shared = (vaults.find((v) => v.id === card.vaultId)?.members ?? 1) > 1;
+    toast(shared ? 'Copied link · Only people in this space can open it' : 'Copied link · Only you can open it');
+  };
   // Copying it, picking it and ticking a todo have their own buttons on the bubble (the copy button in its corner,
   // the circle beside it, the todo's box), so the menu keeps to the rest. In order: opening it, then what's on the
   // entry (tags, dates, its type, its color), then what's done with it (translated, kept as a template, shared, kept
@@ -763,7 +769,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           <ColorSwatches value={card.color} onPick={(color) => (onClose(), void repo.update(card.id, { color }))} />
         </div>
       )}
-      {(extras.translate || saveIt || sticker || can.share || can.protect) && (
+      {(extras.translate || saveIt || sticker || !line || can.share || can.protect) && (
         <div className="style-menu__group">
           {sticker && (
             <Item icon="star" checked={favSticker} onClick={run(toggleStickerFavorite)}>
@@ -779,6 +785,11 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           {saveIt && (
             <Item icon="template" onClick={run(() => saveAsTemplate(card))}>
               Save as template
+            </Item>
+          )}
+          {!line && (
+            <Item icon="link" onClick={run(copyEntryLink)}>
+              Copy link
             </Item>
           )}
           {can.share && (

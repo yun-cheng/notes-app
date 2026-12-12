@@ -6,7 +6,13 @@ import { filterParams, type StreamFilter } from '../domain/stream';
 import type { Card, Vault } from '../domain/types';
 
 /** Notes and todos open in a sheet, over whatever page they were opened from. */
-export const entryPath = (id: string) => `/journal/${id}`;
+export const entryPath = (id: string) => `/journal/${encodeURIComponent(id)}`;
+
+/** Absolute direct link to an entry for people who already have access to its space. */
+export const entryLink = (id: string, origin = typeof window !== 'undefined' ? window.location.origin : '') => `${origin}${entryPath(id)}`;
+
+/** Absolute invite link to join a shared space. */
+export const joinLink = (token: string, origin = typeof window !== 'undefined' ? window.location.origin : '') => `${origin}/join/${encodeURIComponent(token)}`;
 
 /** Where the space last opened on this device is kept, by account. */
 export const lastSpaceKey = (accountId: string) => `notes-app:last-space:${accountId}`;

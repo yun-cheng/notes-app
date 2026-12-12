@@ -8,7 +8,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -409,6 +409,37 @@ export const giveVaultKey = (vaultId: string, userId: string, publicKey: string,
   request<VaultPeople>(`${vaultPath(vaultId)}/members/${encodeURIComponent(userId)}/key`, { method: 'PUT', body: JSON.stringify({ public: publicKey, grant }) });
 export const cancelVaultInvite = (vaultId: string, email: string) =>
   request<VaultPeople>(`${vaultPath(vaultId)}/invites/${encodeURIComponent(email)}`, { method: 'DELETE' });
+
+export const fetchVaultInviteLinks = (vaultId: string) =>
+  request<{ links: VaultInviteLink[] }>(`${vaultPath(vaultId)}/invite-links`).then((r) => r.links);
+
+export const createVaultInviteLink = (
+  vaultId: string,
+  opts: { role: 'editor' | 'viewer'; expiresInDays?: number | null; maxUses?: number | null },
+) =>
+  request<{ link: VaultInviteLink; links: VaultInviteLink[] }>(`${vaultPath(vaultId)}/invite-links`, {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
+
+export const revokeVaultInviteLink = (vaultId: string, token: string) =>
+  request<{ links: VaultInviteLink[] }>(`${vaultPath(vaultId)}/invite-links/${encodeURIComponent(token)}`, {
+    method: 'DELETE',
+  }).then((r) => r.links);
+
+export async function previewInviteLink(token: string): Promise<InviteLinkPreview> {
+  const res = await rawRequest(`/join/${encodeURIComponent(token)}`);
+  if (res.ok) return (await res.json()) as InviteLinkPreview;
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(body.error ?? 'This invite link could not be opened.');
+}
+
+export async function acceptInviteLink(token: string): Promise<JoinInviteResult> {
+  const res = await rawRequest(`/join/${encodeURIComponent(token)}`, { method: 'POST' });
+  if (res.ok) return (await res.json()) as JoinInviteResult;
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(body.error ?? 'Could not join this space.');
+}
 
 export type ShareRole = 'view' | 'comment' | 'edit';
 

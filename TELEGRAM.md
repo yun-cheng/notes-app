@@ -30,7 +30,7 @@ _Last updated 2026-12-12._
 | Hashtags (`#tag`) | ✅ | First-class `#tag` creation, autocomplete, tag groups, colors, and vault-scoped tags. |
 | Unread messages divider line & jump to first unread | ✅ | Opening an unfiltered shared or visited Telegram chat space inserts an `"N unread messages"` separator above the first unread message from others, scrolls to it on open, and clears it once you reply or revisit (web). |
 | Mark chat as unread manually | ✅ | Right-click (or hold on touch) any unlocked space in the sidebar and choose **Mark as unread** / **Mark as read**; synced privately across your own devices via `drafts` (`kind: 'seen'`, never shared with other members). |
-| Copy direct link to a specific message | ⚠️ | Public read-only link (`Share…`) and internal `[[card]]` links exist; no quick "Copy message link" for vault members in the menu. |
+| Copy direct link to a specific message | ✅ | **Copy link** in every entry's right-click menu and open sheet toolbar copies its direct `/journal/<id>` link for people who have access to that space, alongside `Share…` for public read-only links and `[[card]]` internal links. |
 | Scheduled messages & "Send silently" | ❌ | Not supported (entries can be written onto another date filter, but not scheduled for future delivery). |
 | Disappearing / self-destructing messages | ❌ | Not supported (Trash auto-purges after 30 days, not timed expiry on live messages). |
 
@@ -101,7 +101,7 @@ _Last updated 2026-12-12._
 |---|---|---|
 | Group chats, broadcast channels & admin controls | ✅ | Shared vaults with `Owner` / `Admin` / `Editor` / `Viewer` roles and inline role switching in People. Owners and admins control room description, **Only admins can post** (broadcast channel mode), **Only admins can pin messages**, and **Slow mode** (10s–1h cooldown enforced on the server for non-admins); admins can also rename rooms and manage editors/viewers. |
 | Room member header & room info | ✅ | Header shows member count (linking straight to the room's detail/controls page on Web; info button opens Room info & controls sheet/dialog on Mac, iPhone, and Android) plus the room description when set. |
-| Join room via invite link / QR code | ❌ | Members are currently invited by email address only. |
+| Join room via invite link / QR code | ✅ | Owners and admins can create revocable invite links under Space settings → People (`Can edit` or `Can view and comment`, optional expiration and usage cap); opening `/join/<token>` previews the space and lets signed-in users join (respecting PIN/E2EE key-grant onboarding). |
 | 1-on-1 Direct Messages | ⚠️ | Works by creating a 2-member vault, though there is no dedicated "New DM" flow or contact/username directory. |
 | End-to-end encryption (E2EE) | ✅ | Stronger than Telegram: full **multi-device, multi-member E2EE shared vaults** (messages, comments, photos, videos, voice, and files) with PIN unlock, recovery key, and key-verification codes. |
 | Passcode lock & auto-lock | ✅ | Per-vault PIN + biometrics, 5-minute idle auto-lock, lock-on-background, and optional hidden vaults. |
@@ -139,7 +139,7 @@ Grouped by impact and effort if we want to push the chat side closer to Telegram
 
 ### Medium effort (adds server/push plumbing)
 9. ~~**Push notifications for new chat messages & replies**~~ — **Done:** Web Push + native OS notifications with per-vault mode, temporary silence, throttle, and scheduled quiet hours.
-10. **Invite links for vaults** — shareable join link with optional expiration/role instead of requiring email invites.
+10. ~~**Invite links for vaults**~~ — **Done (web & server):** Shareable, revocable `/join/<token>` links with role (`editor`/`viewer`), optional expiry, and max-use cap under Space settings → People.
 11. ~~**Quote a selected text snippet**~~ — **Done (web):** Highlight text in a bubble and choose **Reply to selection** (`CardReply.quote`).
 12. **Read receipts (`✓✓` / "Seen by")** — intentionally omitted for a calm, notes-first experience (read state stays private to each user's own devices).
 

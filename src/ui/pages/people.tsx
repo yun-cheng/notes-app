@@ -4,10 +4,21 @@ import { useNavigate } from 'react-router';
 import type { Vault } from '../../domain/types';
 import { useCards } from '../../state/CardsContext';
 import { SyncOffline } from '../../sync/engine';
-import { addVaultMember, cancelVaultInvite, fetchVaultPeople, removeVaultMember } from '../../sync/http';
-import type { VaultPeople } from '../../sync/protocol';
+import {
+  addVaultMember,
+  cancelVaultInvite,
+  createVaultInviteLink,
+  fetchVaultInviteLinks,
+  fetchVaultPeople,
+  removeVaultMember,
+  revokeVaultInviteLink,
+} from '../../sync/http';
+import type { VaultInviteLink, VaultPeople } from '../../sync/protocol';
+import { formatDate } from '../../domain/dates';
 import { canManageRole, isVaultAdmin, type MemberRole } from '../../domain/chatSettings';
 import { Empty, Section } from '../components';
+import { writeClipboard } from '../entryActions';
+import { joinLink } from '../paths';
 import { useToast } from '../Toast';
 import { SharePlacesField } from '../SharePlacesField';
 import { PinInput } from '../PinInput';
@@ -140,6 +151,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
           </button>
         </form>
       )}
+      {admin && people && !vault.id.startsWith('reports-') && <InviteLinksBlock vault={vault} />}
       {/* Asked as it's first shared, as a shared album asks (since 2026-12-05); in This space after. */}
       {admin && people && people.members.length + people.invites.length < 2 && (
         <div className="vault-gap">
@@ -170,6 +182,124 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
         </button>
       )}
     </Section>
+  );
+}
+
+/** Invite links management block inside Space Settings → People (owners and admins only). */
+function InviteLinksBlock({ vault }: { vault: Vault }) {
+  const toast = useToast();
+  const [links, setLinks] = useState<VaultInviteLink[] | null>(null);
+  const [linkRole, setLinkRole] = useState<'editor' | 'viewer'>('editor');
+  const [expiresInDays, setExpiresInDays] = useState<string>('7');
+  const [maxUses, setMaxUses] = useState<string>('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    fetchVaultInviteLinks(vault.id)
+      .then((list) => {
+        if (live) setLinks(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [vault.id]);
+
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await createVaultInviteLink(vault.id, {
+        role: linkRole,
+        expiresInDays: expiresInDays ? Number(expiresInDays) : null,
+        maxUses: maxUses ? Number(maxUses) : null,
+      });
+      setLinks(res.links);
+      const copied = await writeClipboard(joinLink(res.link.token));
+      toast(copied ? 'Invite link created and copied' : 'Invite link created');
+    } catch (err) {
+      toast(err instanceof SyncOffline ? 'Connect to the internet to create an invite link.' : 'Could not create an invite link.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revoke = async (token: string) => {
+    try {
+      const next = await revokeVaultInviteLink(vault.id, token);
+      setLinks(next);
+      toast('Invite link revoked');
+    } catch (err) {
+      toast(err instanceof SyncOffline ? 'Connect to the internet to revoke this link.' : 'Could not revoke that invite link.');
+    }
+  };
+
+  const copy = async (token: string) => {
+    const ok = await writeClipboard(joinLink(token));
+    toast(ok ? 'Invite link copied' : "Couldn't copy here.");
+  };
+
+  return (
+    <div className="invite-links vault-gap">
+      <h3 className="invite-links__heading">Invite links</h3>
+      <form className="share-form invite-links__form" onSubmit={(e) => void create(e)}>
+        <select value={linkRole} aria-label="Invite link role" onChange={(e) => setLinkRole(e.target.value as 'editor' | 'viewer')}>
+          <option value="editor">Can edit</option>
+          <option value="viewer">Can view and comment</option>
+        </select>
+        <select value={expiresInDays} aria-label="Invite link expiration" onChange={(e) => setExpiresInDays(e.target.value)}>
+          <option value="1">Expires in 1 day</option>
+          <option value="7">Expires in 7 days</option>
+          <option value="30">Expires in 30 days</option>
+          <option value="">Never expires</option>
+        </select>
+        <select value={maxUses} aria-label="Invite link limit" onChange={(e) => setMaxUses(e.target.value)}>
+          <option value="">Unlimited uses</option>
+          <option value="1">1 person</option>
+          <option value="5">5 people</option>
+          <option value="25">25 people</option>
+        </select>
+        <button type="submit" className="btn" disabled={busy}>
+          {busy ? 'Creating…' : 'Create invite link'}
+        </button>
+      </form>
+      {links && links.length > 0 && (
+        <div className="list invite-links__list">
+          {links.map((l) => {
+            const usage = l.maxUses !== null ? `${l.uses}/${l.maxUses} used` : `${l.uses} ${l.uses === 1 ? 'use' : 'uses'}`;
+            const expiry =
+              l.expiresAt !== null ? `Expires ${formatDate(new Date(l.expiresAt), { month: 'short', day: 'numeric' })}` : 'Never expires';
+            return (
+              <div className="row" key={l.token}>
+                <span className="row__body">
+                  <span className="row__title">
+                    {ROLE_LABEL[l.role]} · {usage}
+                  </span>
+                  <span className="row__preview">
+                    {expiry} · Created by {l.createdByName}
+                  </span>
+                </span>
+                <span className="member-actions">
+                  <button type="button" className="btn" onClick={() => void copy(l.token)}>
+                    Copy link
+                  </button>
+                  <button type="button" className="btn" onClick={() => void revoke(l.token)}>
+                    Revoke
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {(vault.encryption || vault.members_need_pin) && (
+        <p className="prose-note">
+          People who join via link still need to set their own PIN{vault.encryption ? ' and be let in by the owner' : ''} before seeing entries.
+        </p>
+      )}
+    </div>
   );
 }
 

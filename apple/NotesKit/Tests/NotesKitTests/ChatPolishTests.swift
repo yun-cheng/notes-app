@@ -264,5 +264,14 @@ import Testing
 
         #expect(Forwarding.summaryMessage(count: 1, destinationName: "Team", failedAttachments: 0) == "Forwarded to “Team”")
         #expect(Forwarding.summaryMessage(count: 2, destinationName: "Team", failedAttachments: 1) == "Forwarded 2 entries to “Team” (1 attachment not available offline)")
+
+        let callCard = Card(
+            id: "call-1", vaultId: "v1", updatedAt: 100, deleted: false, seq: 1,
+            payload: [
+                "type": "note", "title": "", "content": Doc.empty, "createdAt": .int(100),
+                "call": CallInfo(kind: .voice, outcome: .missed).json,
+            ]
+        )
+        #expect(Forwarding.forwardableCards([callCard, unauthored]).map(\.id) == [unauthored.id])
     }
 }

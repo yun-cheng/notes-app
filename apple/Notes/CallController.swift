@@ -7,28 +7,19 @@ import Observation
 @MainActor
 @Observable
 final class CallController {
-    /// All active/ringing authenticated calls across the user's spaces.
     private(set) var activeCalls: [CallSession] = []
-    /// Currently joined authenticated call, if any.
     private(set) var currentCall: CallSession?
-    /// Currently joined guest call via `/call/:token`, if any.
     private(set) var currentGuestCall: (token: String, session: PublicCallSession)?
-    /// Local peer ID for the active call session.
     private(set) var localPeerId: String = ""
-    /// True when the user minimized the Call Stage into the floating PiP bar.
     var minimized = false
-    /// Local media control states.
     private(set) var muted = false
     private(set) var videoOn = false
     private(set) var speakerOn = true
     /// 4-emoji DTLS-SRTP E2EE verification code for 1-on-1 calls.
     private(set) var safetyEmojis: [String] = []
-    /// Live call timer (seconds since answered or started).
     private(set) var elapsedSeconds = 0
-    /// Non-fatal call status/error banner inside Call Stage.
     var statusNotice: String?
 
-    /// Native WebRTC engine driving peer connections and video tracks.
     let engine = WebRtcCallEngine()
 
     @ObservationIgnored private var pollGen: UInt64 = 0

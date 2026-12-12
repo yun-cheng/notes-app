@@ -84,5 +84,7 @@ import Testing
         #expect(settingItem.is_latest == true)
         #expect(settingItem.change.field == "name")
         #expect(SettingsChanges.revertible.contains(settingItem.change.field))
+        #expect(SettingsChanges.revertible.contains("icon"))
+        #expect(SettingsChanges.revertible.contains("sharePlaces"))
     }
 }

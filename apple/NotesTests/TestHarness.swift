@@ -25,7 +25,8 @@ final class FakeNotesHttpServer: Sendable {
         var commentsByCard: [String: [CardComment]] = [:]
         var spaceEventsByVault: [String: [SpaceEvent]] = [:]
         var chatFolders: [ChatFolder] = []
-        var drafts: [JSONValue] = []
+        var drafts: [String: ServerAPI.ServerDraft] = [:]
+        var draftClock: Int64 = 10
         var seq: Int64 = 0
         var requests: [(method: String, path: String)] = []
         var forceStatusOnSync: Int? = nil
@@ -436,7 +437,28 @@ final class FakeNotesHttpServer: Sendable {
             }
 
             if path == "/api/drafts" {
-                if method == "GET" { return (200, "application/json", Data(#"{"drafts":[],"at":1}"#.utf8)) }
+                if method == "GET" {
+                    let since = queryParam("since", in: query).flatMap(Int64.init) ?? 0
+                    let items = s.drafts.values.filter { $0.at >= since }
+                    struct Resp: Encodable { let drafts: [ServerAPI.ServerDraft]; let at: Int64 }
+                    return encodeJSON(Resp(drafts: Array(items), at: s.draftClock))
+                }
+                if method == "PUT" {
+                    struct PutBody: Decodable { let drafts: [ServerAPI.DraftChange] }
+                    if let parsed = try? JSONDecoder().decode(PutBody.self, from: body) {
+                        for d in parsed.drafts {
+                            s.draftClock += 1
+                            let key = "\(d.kind):\(d.key)"
+                            s.drafts[key] = ServerAPI.ServerDraft(
+                                kind: d.kind,
+                                key: d.key,
+                                value: d.value.isNull ? nil : d.value,
+                                at: s.draftClock
+                            )
+                        }
+                    }
+                    return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                }
                 return (200, "application/json", Data(#"{"ok":true}"#.utf8))
             }
             if path.hasPrefix("/api/photo-places") { return (200, "application/json", Data(#"{"places":[]}"#.utf8)) }

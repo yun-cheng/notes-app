@@ -3,6 +3,14 @@ import NotesKit
 import Observation
 import SwiftUI
 
+/// An entry being replied to in the composer, optionally quoting a highlighted passage from it.
+struct ReplyTarget: Equatable {
+    let card: Card
+    var quote: String?
+
+    var id: String { card.id }
+}
+
 /// Launch payload passed to `WindowGroup(for: WindowRequest.self)` when opening a new Mac window
 /// from File → New Window (`Cmd+Shift+N`), sidebar context menu, or "Move Tab to New Window".
 struct WindowRequest: Codable, Hashable, Sendable {
@@ -106,7 +114,8 @@ final class WindowState: Identifiable {
     var openYourData = false
     var settingsRoute: SettingsPage.Route?
     var focusBox = 0
-    var replyingTo: Card?
+    var replyingTo: ReplyTarget?
+    var clearSelectionTick = 0
     var jumpToEntry: (id: String, n: Int)?
     var pastedToBox: String?
     var pastePictureToBox = 0
@@ -325,6 +334,12 @@ final class WindowState: Identifiable {
 
     func jump(to id: String) {
         jumpToEntry = (id, (jumpToEntry?.n ?? 0) + 1)
+    }
+
+    func startReply(to card: Card, quote: String? = nil) {
+        replyingTo = ReplyTarget(card: card, quote: CardReply.normalizeQuote(quote))
+        openEntry = nil
+        focusBox += 1
     }
 
     // MARK: - Persistence

@@ -11,6 +11,7 @@ struct JournalBox: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     let filter: StreamFilter
+    var onSent: () -> Void = {}
     @State private var text = ""
     @State private var unlock: Vault?
     /// Photos and files added to the box, saved with what's typed.
@@ -114,11 +115,11 @@ struct JournalBox: View {
             if let target = window.replyingTo {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Replying to \(target.author?.name ?? "entry")")
+                        Text("Replying to \(target.card.author?.name ?? "entry")")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Theme.accent)
                             .lineLimit(1)
-                        Text(target.displayTitle)
+                        Text(target.quote.map { "“\($0)”" } ?? target.card.displayTitle)
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
@@ -304,7 +305,7 @@ struct JournalBox: View {
             }
         }
         #endif
-        .onChange(of: window.replyingTo?.id) { _, id in if id != nil { focused = true } }
+        .onChange(of: window.replyingTo) { _, target in if target != nil { focused = true } }
         // Gone from the page while recording: thrown away, as on the web.
         .onDisappear { recording.finish(keep: false) }
         .onChange(of: window.pastedToBox) { _, pasted in takePasted(pasted) }
@@ -509,7 +510,7 @@ struct JournalBox: View {
         }
         guard !ready.isEmpty else { return }
         let target = window.replyingTo
-        let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
+        let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
         let loc = location
         let ids = await model.savePureMedia(
             items: ready,
@@ -524,7 +525,8 @@ struct JournalBox: View {
             pastedBox = nil
             Drafts.shared.set("journal", draftKey, nil)
             if location == loc { location = nil }
-            if window.replyingTo?.id == target?.id { window.replyingTo = nil }
+            if window.replyingTo == target { window.replyingTo = nil }
+            onSent()
             stagedMedia = []
             // Not waited for: the box is free again meanwhile.
             Task { await Attachments.shared.tellKept(ready.map(\.node), vaultId: vault, model: model, sent: true) }
@@ -706,7 +708,7 @@ struct JournalBox: View {
            !words.contains("#"), !words.contains("@"), !Self.startsTodo(words),
            let cap = words.isEmpty ? "" : Drafts.doc(words).flatMap({ MediaEntry.extractShortCaption($0) }) {
             let target = window.replyingTo
-            let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
+            let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
             Task {
                 let ids = await model.savePureMedia(
                     items: [(kind, added[0], cap)],
@@ -719,7 +721,8 @@ struct JournalBox: View {
                 if !ids.isEmpty {
                     if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
                     if location == loc { location = nil }
-                    if window.replyingTo?.id == target?.id { window.replyingTo = nil }
+                    if window.replyingTo == target { window.replyingTo = nil }
+                    onSent()
                     let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                     attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 }
@@ -755,14 +758,15 @@ struct JournalBox: View {
                 : Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)]
         }
         let target = window.replyingTo
-        let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
+        let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
         let opts = SaveOptions(journal: filter, today: model.today, location: loc, replyTo: reply)
         Task {
             switch await model.save(entries, opts) {
             case .saved(let ids, _):
                 if text == typed { text = start; pastedBox = nil }
                 if location == loc { location = nil }
-                if window.replyingTo?.id == target?.id { window.replyingTo = nil }
+                if window.replyingTo == target { window.replyingTo = nil }
+                onSent()
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                 attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 // Once the stream has it, so there's somewhere to scroll to.
@@ -845,6 +849,13 @@ struct BatchBar: View {
                     if !pinnable.isEmpty {
                         tool(allPinned ? "pin.slash" : "pin", allPinned ? "Unpin" : "Pin", allPinned ? "Unpin from the top of the space" : "Pin to the top of the space", active: allPinned) {
                             model.pin(pinnable, !allPinned)
+                        }
+                    }
+                    let forwardable = Forwarding.forwardableCards(cards)
+                    let forwardSpaces = Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults)
+                    if !model.viewOnly && !forwardable.isEmpty && !forwardSpaces.isEmpty {
+                        tool("arrowshape.turn.up.right", "Forward to…", "Forward to another space") {
+                            window.panel = .forward(forwardable.map(\.id))
                         }
                     }
                     tool("doc.on.doc", "Copy", "Copy") {

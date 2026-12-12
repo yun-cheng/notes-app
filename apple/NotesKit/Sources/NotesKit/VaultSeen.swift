@@ -1,0 +1,154 @@
+import Foundation
+
+/// Per-space read state (`at` timestamp + optional manual `unread` flag), synced privately across the user's own
+/// devices via `Drafts` (`kind: "seen"`, never exposed to other members). Mirrors the web app's `vaultSeen.ts`.
+public struct SeenEntry: Codable, Sendable, Equatable {
+    public var at: Int64
+    /// Present and `true` only when the space was explicitly marked as unread.
+    public var unread: Bool?
+
+    public init(at: Int64, unread: Bool? = nil) {
+        self.at = max(0, at)
+        self.unread = unread == true ? true : nil
+    }
+
+    public var isUnread: Bool { unread == true }
+
+    public var json: JSONValue {
+        if isUnread {
+            return .object(["at": .int(at), "unread": .bool(true)])
+        }
+        return .object(["at": .int(at)])
+    }
+
+    /// Parses either `{ at, unread? }` or a legacy plain timestamp number.
+    public init?(_ json: JSONValue?) {
+        guard let json else { return nil }
+        if let n = Self.nonNegativeInt64(json) {
+            self.init(at: n)
+            return
+        }
+        guard let obj = json.objectValue else { return nil }
+        let at = obj["at"].flatMap(Self.nonNegativeInt64) ?? 0
+        let unread = obj["unread"]?.boolValue == true
+        self.init(at: at, unread: unread ? true : nil)
+    }
+
+    private static func nonNegativeInt64(_ v: JSONValue) -> Int64? {
+        switch v {
+        case .int(let i) where i >= 0: return i
+        case .double(let d) where d.isFinite && d >= 0 && d < Double(Int64.max): return Int64(d)
+        default: return nil
+        }
+    }
+}
+
+/// Pure read-state merging, unread badge counting, and unread-divider placement.
+public enum VaultSeen {
+    public struct UnreadDivider: Sendable, Equatable {
+        public let beforeId: String
+        public let count: Int
+
+        public init(beforeId: String, count: Int) {
+            self.beforeId = beforeId
+            self.count = count
+        }
+
+        public var label: String {
+            count == 1 ? "1 unread message" : "\(count) unread messages"
+        }
+    }
+
+    /// Advances a space's read watermark to at least `at` and clears any manual unread flag.
+    /// Returns `nil` when nothing changed.
+    public static func markSeen(local: SeenEntry?, at: Int64) -> SeenEntry? {
+        let nextAt = max(local?.at ?? 0, max(0, at))
+        if let local, local.at == nextAt, !local.isUnread { return nil }
+        return SeenEntry(at: nextAt)
+    }
+
+    /// Marks a space as unread manually without losing its last-seen timestamp.
+    /// Returns `nil` if already marked unread.
+    public static func markUnread(local: SeenEntry?) -> SeenEntry? {
+        if local?.isUnread == true { return nil }
+        return SeenEntry(at: local?.at ?? 0, unread: true)
+    }
+
+    /// Merges a remote `seen` draft from another device: never regresses the watermark unless remote explicitly
+    /// toggled manual unread. Returns `nil` when no local update is needed.
+    public static func mergeRemote(local: SeenEntry?, remote: SeenEntry) -> SeenEntry? {
+        if let local, local.at == remote.at, local.isUnread == remote.isUnread { return nil }
+        if let local, remote.at < local.at, !remote.isUnread { return nil }
+        let nextAt = max(local?.at ?? 0, remote.at)
+        return SeenEntry(at: nextAt, unread: remote.isUnread ? true : nil)
+    }
+
+    /// Counts unread entries from other members in shared spaces and visited Telegram chats (keeping fresh archive
+    /// imports calm), plus any unlocked space manually marked as unread (showing at least 1).
+    public static func unreadCounts(
+        index: CardIndex,
+        sharedInto: SharedInto,
+        vaults: [Vault],
+        locked: Set<String>,
+        accountId: String,
+        seen: [String: SeenEntry]
+    ) -> [String: Int] {
+        var sharedIds = Set<String>()
+        var telegramIds = Set<String>()
+        var readableIds = Set<String>()
+        for v in vaults {
+            if locked.contains(v.id) || v.isWithheld { continue }
+            readableIds.insert(v.id)
+            if (v.members ?? 1) > 1 {
+                sharedIds.insert(v.id)
+            } else if v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?? 0) > 0 {
+                telegramIds.insert(v.id)
+            }
+        }
+        var counts: [String: Int] = [:]
+        if !sharedIds.isEmpty || !telegramIds.isEmpty {
+            for card in index.live {
+                guard card.isEntry, !card.archived, !card.template,
+                      let author = card.author, author.id != accountId else { continue }
+                let vaultIds = [card.vaultId] + (sharedInto[card.id] ?? []).filter { $0 != card.vaultId }
+                for vaultId in vaultIds {
+                    guard sharedIds.contains(vaultId) || telegramIds.contains(vaultId) else { continue }
+                    if card.createdAt > (seen[vaultId]?.at ?? 0) {
+                        counts[vaultId, default: 0] += 1
+                    }
+                }
+            }
+        }
+        for vaultId in readableIds {
+            if seen[vaultId]?.isUnread == true && counts[vaultId] == nil {
+                counts[vaultId] = 1
+            }
+        }
+        return counts
+    }
+
+    /// Computes the "N unread messages" divider placement on entering an unfiltered written-order chat space,
+    /// before `markSeen` advances the watermark.
+    public static func unreadDivider(
+        items: [StreamItem],
+        vault: Vault,
+        prevSeen: Int64,
+        accountId: String
+    ) -> UnreadDivider? {
+        let isShared = (vault.members ?? 1) > 1
+        guard isShared || prevSeen > 0 else { return nil }
+        var beforeId: String?
+        var count = 0
+        for item in items {
+            let card = item.card
+            if SpaceEvents.isEventLine(card.id) || card.isService { continue }
+            guard let author = card.author, author.id != accountId else { continue }
+            if card.createdAt > prevSeen {
+                if beforeId == nil { beforeId = card.id }
+                count += 1
+            }
+        }
+        guard let beforeId, count > 0 else { return nil }
+        return UnreadDivider(beforeId: beforeId, count: count)
+    }
+}

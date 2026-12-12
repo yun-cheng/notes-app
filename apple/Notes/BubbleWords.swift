@@ -131,6 +131,7 @@ extension EnvironmentValues {
 /// Cmd-click and Shift-click at any time.
 struct BubbleWords: NSViewRepresentable {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var windowState
     @Environment(\.bubbleClicks) private var clicks
     @Environment(\.refocusJournal) private var refocus
     let text: AttributedString
@@ -160,6 +161,7 @@ struct BubbleWords: NSViewRepresentable {
             view.refreshCoveredRanges()
         }
         view.model = model
+        view.windowState = windowState
         view.clicks = clicks
         view.refocus = refocus
         view.toggleHidden = toggleHidden
@@ -201,6 +203,7 @@ struct BubbleWords: NSViewRepresentable {
 
 final class WordsView: NSTextView, NSTextViewDelegate {
     var model: AppModel?
+    var windowState: WindowState?
     var clicks: BubbleClicks?
     var refocus: (() -> Void)?
     var toggleHidden: (Int) -> Void = { _ in }
@@ -291,6 +294,11 @@ final class WordsView: NSTextView, NSTextViewDelegate {
         let menu = NSMenu(title: "Selected text")
         menu.allowsContextMenuPlugIns = false
         menu.addItem(ActionItem("Copy", "doc.on.doc") { Clipboard.copyWords(words) })
+        if !model.viewOnly, !card.archived, !card.deleted, let windowState {
+            menu.addItem(ActionItem("Reply to selection", "arrowshape.turn.up.left") {
+                windowState.startReply(to: card, quote: words)
+            })
+        }
         if !model.viewOnly {
             menu.addItem(.separator())
             // In the entry's vault where this account may write there, else its own.
@@ -364,7 +372,10 @@ private final class ActionItem: NSMenuItem {
 /// A bubble's words on iPhone/iPad when hidden text is present: covered words sit under drifting dust dots, shown
 /// words keep the regular text color (not link accent), and tapping any hidden stretch toggles it.
 struct IOSBubbleWords: UIViewRepresentable {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var windowState
     let text: AttributedString
+    var card: Card? = nil
     let toggleHidden: (Int) -> Void
 
     func makeUIView(context: Context) -> IOSWordsView {
@@ -390,6 +401,9 @@ struct IOSBubbleWords: UIViewRepresentable {
             view.attributedText = words
             view.refreshCoveredRanges()
         }
+        view.model = model
+        view.windowState = windowState
+        view.card = card
         view.toggleHidden = toggleHidden
     }
 
@@ -441,6 +455,9 @@ struct IOSBubbleWords: UIViewRepresentable {
 }
 
 final class IOSWordsView: UITextView, UIGestureRecognizerDelegate {
+    var model: AppModel?
+    var windowState: WindowState?
+    var card: Card?
     var toggleHidden: (Int) -> Void = { _ in }
     private var coveredRanges: [NSRange] = []
     private var dustLink: CADisplayLink?
@@ -457,6 +474,19 @@ final class IOSWordsView: UITextView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         true
+    }
+
+    override func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard let model, let windowState, let card,
+              !model.viewOnly, !card.archived, !card.deleted,
+              let selected = text(in: textRange),
+              CardReply.normalizeQuote(selected) != nil else {
+            return super.editMenu(for: textRange, suggestedActions: suggestedActions)
+        }
+        let reply = UIAction(title: "Reply to selection", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
+            windowState.startReply(to: card, quote: selected)
+        }
+        return UIMenu(children: [reply] + suggestedActions)
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {

@@ -89,23 +89,53 @@ public struct CardReply: Sendable, Hashable {
     public var id: String
     public var authorName: String?
     public var preview: String?
+    /// Highlighted excerpt quoted from the original entry (shown instead of its whole title).
+    public var quote: String?
 
-    public init(id: String, authorName: String? = nil, preview: String? = nil) {
+    public init(id: String, authorName: String? = nil, preview: String? = nil, quote: String? = nil) {
         self.id = id
         self.authorName = authorName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         self.preview = preview?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.quote = Self.normalizeQuote(quote)
+    }
+
+    /// Collapses whitespace and caps a highlighted passage for a quoted reply.
+    public static func normalizeQuote(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let collapsed = raw.replacing(/\s+/, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return nil }
+        return String(collapsed.prefix(240))
+    }
+
+    /// Builds the reply snapshot stored on a newly written reply entry.
+    public static func of(_ card: Card, quote: String? = nil) -> CardReply {
+        let cleanQuote = normalizeQuote(quote)
+        let preview = String((cleanQuote ?? card.displayTitle).prefix(120))
+        return CardReply(id: card.id, authorName: card.author?.name, preview: preview, quote: cleanQuote)
+    }
+
+    /// Text shown in a reply quote banner: the highlighted quote if present, else the live title or stored preview.
+    public func displaySnippet(live: Card?) -> String {
+        if let quote { return "“\(quote)”" }
+        return live?.displayTitle ?? preview ?? "Original message"
     }
 
     public var json: JSONValue {
         var obj: [String: JSONValue] = ["id": .string(id)]
         if let authorName { obj["authorName"] = .string(authorName) }
         if let preview { obj["preview"] = .string(preview) }
+        if let quote { obj["quote"] = .string(quote) }
         return .object(obj)
     }
 
     public init?(_ json: JSONValue?) {
         guard let obj = json?.objectValue, let id = obj["id"]?.stringValue, !id.isEmpty else { return nil }
-        self.init(id: id, authorName: obj["authorName"]?.stringValue, preview: obj["preview"]?.stringValue)
+        self.init(
+            id: id,
+            authorName: obj["authorName"]?.stringValue,
+            preview: obj["preview"]?.stringValue,
+            quote: obj["quote"]?.stringValue
+        )
     }
 }
 

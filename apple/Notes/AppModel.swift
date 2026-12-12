@@ -20,24 +20,80 @@ final class AppModel {
             telegram.load(accountId: account?.id ?? "", model: self)
         }
     }
-    /// Last-seen entry timestamp per shared vault on this device, for unread badges.
-    private(set) var vaultSeen: [String: Int64] = [:]
+    /// Per-space read state (`at` timestamp + optional manual `unread` flag), synced privately across devices via `Drafts` (`kind: "seen"`).
+    private(set) var vaultSeen: [String: SeenEntry] = [:]
+
+    private static func vaultSeenKey(for accountId: String) -> String { "vaultSeen:\(accountId)" }
 
     private func loadVaultSeen() {
         guard let id = account?.id else { vaultSeen = [:]; return }
-        let raw = UserDefaults.standard.dictionary(forKey: "vaultSeen:\(id)") as? [String: NSNumber] ?? [:]
-        vaultSeen = raw.mapValues(\.int64Value)
+        let key = Self.vaultSeenKey(for: id)
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([String: SeenEntry].self, from: data) {
+            vaultSeen = decoded
+        } else if let legacy = UserDefaults.standard.dictionary(forKey: key) as? [String: NSNumber] {
+            // Migrate legacy `[vaultId: Int64]` storage seamlessly.
+            vaultSeen = legacy.mapValues { SeenEntry(at: $0.int64Value) }
+        } else {
+            vaultSeen = [:]
+        }
     }
 
+    private func persistVaultSeen() {
+        guard let id = account?.id else { return }
+        if let data = try? JSONEncoder().encode(vaultSeen) {
+            UserDefaults.standard.set(data, forKey: Self.vaultSeenKey(for: id))
+        }
+    }
+
+    /// Hydrates any synced `seen` drafts already stored locally for this account.
+    func hydrateSeenFromDrafts() {
+        guard account != nil else { return }
+        var changed = false
+        for (vaultId, val) in Drafts.shared.list("seen") {
+            guard let remote = SeenEntry(val),
+                  let merged = VaultSeen.mergeRemote(local: vaultSeen[vaultId], remote: remote) else { continue }
+            vaultSeen[vaultId] = merged
+            changed = true
+        }
+        if changed { persistVaultSeen() }
+    }
+
+    /// Merges a `seen` draft received from another device.
+    func applyRemoteSeen(vaultId: String, raw: JSONValue?) {
+        guard account != nil,
+              let remote = SeenEntry(raw),
+              let merged = VaultSeen.mergeRemote(local: vaultSeen[vaultId], remote: remote) else { return }
+        vaultSeen[vaultId] = merged
+        persistVaultSeen()
+    }
+
+    func vaultSeenAt(_ vaultId: String) -> Int64 { vaultSeen[vaultId]?.at ?? 0 }
+
+    func isVaultManuallyUnread(_ vaultId: String) -> Bool { vaultSeen[vaultId]?.isUnread == true }
+
     func markVaultSeen(_ vaultId: String, at: Int64) {
-        guard let id = account?.id, at > (vaultSeen[vaultId] ?? 0) else { return }
-        vaultSeen[vaultId] = at
-        UserDefaults.standard.set(vaultSeen.mapValues { NSNumber(value: $0) }, forKey: "vaultSeen:\(id)")
+        guard account != nil, let next = VaultSeen.markSeen(local: vaultSeen[vaultId], at: at) else { return }
+        vaultSeen[vaultId] = next
+        persistVaultSeen()
+        Drafts.shared.set("seen", vaultId, next.json)
+    }
+
+    func markVaultUnread(_ vaultId: String) {
+        guard account != nil, let next = VaultSeen.markUnread(local: vaultSeen[vaultId]) else { return }
+        vaultSeen[vaultId] = next
+        persistVaultSeen()
+        Drafts.shared.set("seen", vaultId, next.json)
+    }
+
+    func forgetVaultSeen(accountId: String) {
+        UserDefaults.standard.removeObject(forKey: Self.vaultSeenKey(for: accountId))
+        if account?.id == accountId { vaultSeen = [:] }
     }
 
     /// What the sidebar's unread counts were worked out from: they're worked out again only when it changes.
     private struct SidebarKey: Equatable {
-        let index: Int, sharedInto: SharedInto, seen: [String: Int64], locked: Set<String>, vaults: [Vault]
+        let index: Int, sharedInto: SharedInto, seen: [String: SeenEntry], locked: Set<String>, vaults: [Vault]
     }
     private struct PreviewsKey: Equatable {
         let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String
@@ -55,22 +111,19 @@ final class AppModel {
         return PreviewsKey(index: indexVersion, sharedInto: sharedInto, locked: lockedVaults, vaults: vaults, accountId: accountId)
     }
 
-    /// How many entries other members wrote in each shared space this device can read since it was last seen here:
-    /// one pass over the cards for every space, as the sidebar asks for each row on every redraw.
+    /// How many entries other members wrote in each shared or visited Telegram chat space since it was last seen,
+    /// plus any unlocked space manually marked as unread (showing at least 1).
     func unreadCounts() -> [String: Int] {
         let key = sidebarKey
         if let memo = unreadMemo, memo.key == key { return memo.counts }
-        let counted = Set(vaults.filter { ($0.members ?? 1) > 1 && !key.locked.contains($0.id) && $0.withheld != true }.map(\.id))
-        var counts: [String: Int] = [:]
-        if !counted.isEmpty {
-            for card in index.live {
-                guard card.isEntry, !card.archived, !card.template, let author = card.author, author.id != accountId else { continue }
-                for vaultId in [card.vaultId] + (sharedInto[card.id] ?? []).filter({ $0 != card.vaultId })
-                where counted.contains(vaultId) && card.createdAt > (vaultSeen[vaultId] ?? 0) {
-                    counts[vaultId, default: 0] += 1
-                }
-            }
-        }
+        let counts = VaultSeen.unreadCounts(
+            index: index,
+            sharedInto: sharedInto,
+            vaults: vaults,
+            locked: key.locked,
+            accountId: accountId,
+            seen: key.seen
+        )
         unreadMemo = (key, counts)
         return counts
     }
@@ -768,6 +821,11 @@ final class AppModel {
         live = liveClient
         Drafts.shared.accountId = account.id
         Drafts.shared.api = ServerAPI(site: site, token: token, device: device)
+        Drafts.shared.onArrived = { [weak self] kind, key, value in
+            guard kind == "seen" else { return }
+            self?.applyRemoteSeen(vaultId: key, raw: value)
+        }
+        hydrateSeenFromDrafts()
         phase = .signedIn
         await refresh()
         await loadPhotoPlacesCache()
@@ -776,6 +834,7 @@ final class AppModel {
         ensureQuickNotes()
         autoArchiveIfDue()
         Task {
+            await Drafts.shared.sync()
             await self.syncPhotoPlaces()
             await self.syncPhotoVision()
         }
@@ -864,6 +923,7 @@ final class AppModel {
                 old.keyring.forgetAll()
             } else {
                 Drafts.shared.forget()
+                forgetVaultSeen(accountId: leaving.id)
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)
                 Feedback.shared.forget(account: leaving.id)

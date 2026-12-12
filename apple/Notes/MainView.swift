@@ -863,6 +863,19 @@ struct Sidebar: View {
             Button(action: togglePin) {
                 Label(pinned ? "Unpin space" : "Pin space", systemImage: pinned ? "pin.slash" : "pin")
             }
+            if badge > 0 {
+                Button {
+                    model.markVaultSeen(vault.id, at: Int64(Date().timeIntervalSince1970 * 1000))
+                } label: {
+                    Label("Mark as read", systemImage: "checkmark.circle")
+                }
+            } else if !isLocked && !vault.isWithheld {
+                Button {
+                    model.markVaultUnread(vault.id)
+                } label: {
+                    Label("Mark as unread", systemImage: "bubble.left.fill")
+                }
+            }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             // Not on the phone's list of spaces, where a swipe goes to another folder.

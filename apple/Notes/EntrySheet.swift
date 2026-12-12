@@ -621,6 +621,7 @@ struct EntryPanelView: View {
                 case .vaults(let id): VaultPicker(id: id)
                 case .share(let id): SharePanel(id: id)
                 case .history(let id): EntryHistory(id: id)
+                case .forward(let ids): ForwardPicker(ids: ids)
                 case .place: EmptyView()
                 }
             }
@@ -838,4 +839,65 @@ private struct SheetLocationChip: View {
     }
 
     private func show() { model.showOnMap(loc.place, cardId: card.id) }
+}
+
+/// Destination picker for forwarding one or more entries into another writable space.
+struct ForwardPicker: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    @Environment(\.dismiss) private var dismiss
+    let ids: [String]
+    @State private var query = ""
+    @State private var forwarding = false
+
+    var body: some View {
+        let cards = Forwarding.forwardableCards(ids.compactMap { model.card($0) })
+        let spaces = Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults)
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = q.isEmpty ? spaces : spaces.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        let singleVaultId = cards.count == 1 ? cards[0].vaultId : nil
+
+        List {
+            if spaces.count >= 8 {
+                Section {
+                    TextField("Find a space…", text: $query)
+                }
+            }
+            Section {
+                ForEach(shown) { dest in
+                    Button {
+                        guard !forwarding, !cards.isEmpty else { return }
+                        forwarding = true
+                        let capturedWindow = window
+                        let capturedCards = cards
+                        Task {
+                            await model.forwardEntries(capturedCards, to: dest, window: capturedWindow)
+                            capturedWindow.clearSelectionTick += 1
+                            dismiss()
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: Forwarding.spaceIcon(for: dest))
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 18)
+                            Text(dest.name)
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                            if dest.id == singleVaultId {
+                                Text("Here")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                        }
+                    }
+                    .disabled(forwarding)
+                }
+                if shown.isEmpty {
+                    Text("No matching spaces")
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .navigationTitle(cards.count > 1 ? "Forward \(cards.count) entries to" : "Forward to")
+    }
 }

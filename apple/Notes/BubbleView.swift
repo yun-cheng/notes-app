@@ -406,7 +406,7 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
                 if picked && selection.count > 1 {
                     SeveralMenu(ids: selection, stop: stopPicking)
                 } else {
-                    EntryMenu(card: card, revealHidden: revealHidden)
+                    EntryMenu(card: card, picked: picked, onPick: onPick, revealHidden: revealHidden)
                     extraMenu()
                 }
             }
@@ -419,7 +419,7 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
         } else {
             placed
                 .contextMenu {
-                    EntryMenu(card: card, revealHidden: revealHidden)
+                    EntryMenu(card: card, picked: picked, onPick: onPick, revealHidden: revealHidden)
                     extraMenu()
                 }
         }
@@ -992,7 +992,7 @@ private struct ReplyQuoteView: View {
             }
             return Theme.accent
         }()
-        let snippet = live?.displayTitle ?? reply.preview ?? "Original message"
+        let snippet = reply.displaySnippet(live: live)
         Button {
             window.jump(to: reply.id)
         } label: {
@@ -1165,7 +1165,7 @@ struct BubbleText: View {
                     BubbleWords(text: text, toggleHidden: toggle)
                     #else
                     if Self.hiddenCount(part) > 0 {
-                        IOSBubbleWords(text: text, toggleHidden: toggle)
+                        IOSBubbleWords(text: text, card: memo?.card, toggleHidden: toggle)
                     } else {
                         Text(text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1632,8 +1632,7 @@ struct BubbleMeta: View {
             }
             if !card.deleted && !card.archived && !model.viewOnly {
                 Button {
-                    window.replyingTo = card
-                    window.focusBox += 1
+                    window.startReply(to: card)
                 } label: { Image(systemName: "arrowshape.turn.up.left").font(.system(size: 11)) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.muted.opacity(0.7))
@@ -2134,17 +2133,25 @@ struct FlowLayout: Layout {
 /// Trash for those this account may change.
 struct SeveralMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let ids: [String]
     let stop: () -> Void
 
     var body: some View {
         let cards = ids.compactMap { model.card($0) }.sorted { $0.createdAt < $1.createdAt }
+        let forwardable = Forwarding.forwardableCards(cards)
+        let canForward = !model.viewOnly && !forwardable.isEmpty && !Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults).isEmpty
         let manageable = cards.filter(model.canManage)
         let pinnable = cards.filter { !$0.archived && !$0.template && model.canPin($0) }
         let pinning = pinnable.contains { $0.pinnedAt == nil }
         let archiving = manageable.contains { !$0.archived }
         Section("\(cards.count) selected") {
             Button { Clipboard.copyEntries(cards, model: model); model.say("Copied \(cards.count)") } label: { Label("Copy", systemImage: "doc.on.doc") }
+            if canForward {
+                Button {
+                    window.panel = .forward(forwardable.map(\.id))
+                } label: { Label("Forward to…", systemImage: "arrowshape.turn.up.right") }
+            }
             if !manageable.isEmpty {
                 Button {
                     Clipboard.copyEntries(cards, model: model)

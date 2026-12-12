@@ -15,6 +15,8 @@ struct EntryMenu: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     let card: Card
+    var picked: Bool = false
+    var onPick: (() -> Void)? = nil
     var revealHidden: () -> Void = {}
 
     var body: some View {
@@ -58,10 +60,18 @@ struct EntryMenu: View {
             Button { window.openEntry = card.id } label: { Label(edit ? "Edit" : "Open", systemImage: edit ? "pencil" : "arrow.up.forward.square") }
             if !model.viewOnly && !card.archived {
                 Button {
-                    window.replyingTo = card
-                    window.openEntry = nil
-                    window.focusBox += 1
+                    window.startReply(to: card)
                 } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+            }
+            if !model.viewOnly && !Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults).isEmpty {
+                Button {
+                    window.panel = .forward([card.id])
+                } label: { Label("Forward to…", systemImage: "arrowshape.turn.up.right") }
+            }
+            if let onPick {
+                Button(action: onPick) {
+                    Label(picked ? "Unselect" : "Select", systemImage: picked ? "checkmark.circle.fill" : "checkmark.circle")
+                }
             }
             if model.canPin(card) && !card.archived && !card.template {
                 let pinning = card.pinnedAt == nil
@@ -224,6 +234,7 @@ enum EntryPanel: Identifiable, Hashable {
     case share(String)
     case history(String)
     case place(String)
+    case forward([String])
 
     var id: String {
         switch self {
@@ -233,6 +244,7 @@ enum EntryPanel: Identifiable, Hashable {
         case .share(let i): "share:\(i)"
         case .history(let i): "history:\(i)"
         case .place(let i): "place:\(i)"
+        case .forward(let ids): "forward:\(ids.joined(separator: ","))"
         }
     }
 }
@@ -305,6 +317,196 @@ extension AppModel {
                 vaultId: vault, extra: extra)
             await MainActor.run { (window ?? self.activeWindow)?.openEntry = card.id }
         }
+    }
+
+    /// Forwards one or more live, non-service entries into `dest` as copies carrying `forwardedFrom` attribution,
+    /// re-copying and sealing attachments for the destination vault under one undoable action.
+    @discardableResult
+    func forwardEntries(_ cards: [Card], to dest: Vault, window: WindowState? = nil) async -> [Card] {
+        let targets = Forwarding.forwardableCards(cards)
+        guard !targets.isEmpty else { return [] }
+
+        let vaultNames = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0.name) })
+        let (renamed, failed) = await copyAttachmentsForForward(targets, to: dest)
+        let stripTg = dest.chat?.telegram == nil
+        var batches: [String: String] = [:]
+        func batchFor(_ old: String?) -> String? {
+            guard let old, !old.isEmpty else { return nil }
+            if let existing = batches[old] { return existing }
+            let next = UUID().uuidString.lowercased()
+            batches[old] = next
+            return next
+        }
+
+        let me = account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
+        let group = repo.action()
+        var created: [Card] = []
+        do {
+            for card in targets {
+                let content = Forwarding.prepareDoc(card.content, renamed: renamed, stripTelegramIds: stripTg)
+                let pages = card.morePages.map { Forwarding.prepareDoc($0, renamed: renamed, stripTelegramIds: stripTg) }
+                let from = Forwarding.attribution(for: card, sourceVaultName: vaultNames[card.vaultId])
+                var extra: [String: JSONValue] = [:]
+                if let me { extra["author"] = me.json }
+                if let from { extra["forwardedFrom"] = .string(from) }
+                if let color = card.color { extra["color"] = .string(color.rawValue) }
+                if let preview = card.payload["preview"] { extra["preview"] = preview }
+                if let location = card.location { extra["location"] = location.json }
+                if card.type == .todo {
+                    let saved = try await repo.createTodo(
+                        title: card.title,
+                        due: card.due,
+                        dueTime: card.dueTime,
+                        start: card.start,
+                        repeat: card.`repeat`,
+                        content: content,
+                        pages: pages,
+                        vaultId: dest.id,
+                        done: card.isDone,
+                        waiting: card.waiting,
+                        extra: extra,
+                        group: group
+                    )
+                    created.append(saved)
+                } else {
+                    if let media = card.payload["media"] { extra["media"] = media }
+                    if let newBatch = batchFor(card.batch) { extra["batch"] = .string(newBatch) }
+                    let saved = try await repo.createNote(
+                        title: card.title,
+                        content: content,
+                        pages: pages,
+                        vaultId: dest.id,
+                        extra: extra,
+                        group: group
+                    )
+                    created.append(saved)
+                }
+            }
+        } catch {
+            print("Forward failed: \(error)")
+            Trail.shared.note("error", "Forward failed: \(Trail.plainError(error))")
+            say("Couldn't forward entries.")
+            return []
+        }
+
+        await caughtUp()
+        let msg = Forwarding.summaryMessage(count: targets.count, destinationName: dest.name, failedAttachments: failed)
+        let targetWindow = window ?? activeWindow
+        toast = Toast(
+            message: msg,
+            undo: true,
+            action: .init(name: "Open") { [weak self, weak targetWindow] in
+                guard let self else { return }
+                let locked = self.lockedVaults.contains(dest.id)
+                (targetWindow ?? self.activeWindow)?.page = Page.forSpace(dest, locked: locked)
+            }
+        )
+        return created
+    }
+
+    /// Copies every attachment held in `cards` into `dest` under fresh IDs so forwarded entries stay independent of
+    /// their source vault (safe for E2EE sealing, Drive sharing, and AttachmentKeeper sweeping).
+    private func copyAttachmentsForForward(_ cards: [Card], to dest: Vault) async -> (renamed: [String: String?], failed: Int) {
+        var held: [String: Doc.FileInfo?] = [:]
+        var photoFactsById: [String: PhotoFacts] = [:]
+        for card in cards {
+            for page in [card.content] + card.morePages {
+                for id in Doc.photoIds(page) where held[id] == nil { held[id] = .some(nil) }
+                for (id, facts) in Doc.mediaFacts(page) {
+                    if photoFactsById[id] == nil { photoFactsById[id] = facts }
+                    if let edited = facts.edited, held[edited] == nil { held[edited] = .some(nil) }
+                }
+                for file in Doc.files(page) where held[file.id] == nil { held[file.id] = file }
+            }
+        }
+        guard !held.isEmpty else { return ([:], 0) }
+
+        let seal = dest.isEncrypted
+        let hides = Attachments.shared.hidesPlaces(dest.id, model: self, seal: seal)
+        var renamed: [String: String?] = [:]
+        var failed = 0
+
+        for (id, file) in held {
+            guard var raw = await Attachments.shared.data(id, model: self) else {
+                failed += 1
+                continue
+            }
+            let by = UUID().uuidString.lowercased()
+            do {
+                if let file {
+                    if hides, file.mime?.hasPrefix("video/") == true,
+                       let clean = await Task.detached(operation: { [raw] in PlaceStrip.video(raw) }).value {
+                        raw = clean.data
+                    }
+                    _ = try await Attachments.shared.addFile(
+                        raw,
+                        name: file.name,
+                        mime: file.mime ?? "application/octet-stream",
+                        vaultId: dest.id,
+                        model: self,
+                        duration: file.duration,
+                        id: by,
+                        seal: seal
+                    )
+                } else {
+                    _ = try await Attachments.shared.addPhoto(
+                        raw,
+                        vaultId: dest.id,
+                        model: self,
+                        id: by,
+                        seal: seal,
+                        keepOriginal: false
+                    )
+                }
+                renamed[id] = by
+            } catch {
+                failed += 1
+                continue
+            }
+
+            if file == nil, let facts = photoFactsById[id] {
+                if let orig = facts.original {
+                    if let origData = await Attachments.shared.data(orig.id, model: self) {
+                        let clean: Data? = hides ? await Task.detached { PlaceStrip.photo(origData, strict: true)?.data }.value : origData
+                        let origBy = Doc.originalId(by)
+                        if let clean,
+                           (try? await Attachments.shared.keepRawAttachment(clean, id: origBy, name: orig.name, mime: orig.mime, vaultId: dest.id, model: self, seal: seal, dropAfterUpload: true)) != nil {
+                            renamed[orig.id] = origBy
+                        } else {
+                            renamed[orig.id] = .some(nil)
+                        }
+                    } else {
+                        renamed[orig.id] = .some(nil)
+                    }
+                }
+                if let motion = facts.motion {
+                    if let motData = await Attachments.shared.data(motion.id, model: self) {
+                        let clean = hides ? await Task.detached { PlaceStrip.video(motData)?.data ?? motData }.value : motData
+                        let motBy = Doc.motionId(by)
+                        if (try? await Attachments.shared.keepRawAttachment(clean, id: motBy, name: "live.mp4", mime: motion.mime, vaultId: dest.id, model: self, seal: seal)) != nil {
+                            renamed[motion.id] = motBy
+                        } else {
+                            renamed[motion.id] = .some(nil)
+                        }
+                    } else {
+                        renamed[motion.id] = .some(nil)
+                    }
+                }
+            }
+            if let poster = file?.poster {
+                if let posterData = await Attachments.shared.data(poster, model: self) {
+                    let postBy = Doc.posterId(by)
+                    if (try? await Attachments.shared.addPhoto(posterData, vaultId: dest.id, model: self, id: postBy, seal: seal, keepOriginal: false)) != nil {
+                        renamed[poster] = postBy
+                    } else {
+                        renamed[poster] = .some(nil)
+                    }
+                } else {
+                    renamed[poster] = .some(nil)
+                }
+            }
+        }
+        return (renamed, failed)
     }
 }
 

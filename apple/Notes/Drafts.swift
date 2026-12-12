@@ -24,8 +24,12 @@ final class Drafts {
 
     @ObservationIgnored private var memory: [String: JSONValue] = [:]
     @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var sending = false
+    @ObservationIgnored private var sendAgain = false
     @ObservationIgnored var accountId = ""
     @ObservationIgnored var api: ServerAPI?
+    /// Invoked whenever a draft changes from another device during `sync()`.
+    @ObservationIgnored var onArrived: ((_ kind: String, _ key: String, _ value: JSONValue?) -> Void)?
     /// Bumped when a draft comes from another device, so an empty box can take it in.
     var arrived: [String: Int] = [:]
 
@@ -42,7 +46,10 @@ final class Drafts {
         if let data = UserDefaults.standard.data(forKey: storeKey), let stored = try? JSONDecoder().decode(Kept.self, from: data) {
             let now = Date()
             kept = stored
-            kept.entries = kept.entries.filter { $0.value.dirty == true || ($0.value.value != nil && now.timeIntervalSince($0.value.at) < 30 * 86400) }
+            kept.entries = kept.entries.filter { k, e in
+                let keepForever = k.hasPrefix("seen:") || k.hasPrefix("stickers:")
+                return e.dirty == true || (e.value != nil && (keepForever || now.timeIntervalSince(e.at) < 30 * 86400))
+            }
         }
         cached = (storeKey, kept)
         return kept
@@ -61,8 +68,25 @@ final class Drafts {
     func get(_ kind: String, _ key: String) -> JSONValue? {
         let k = "\(kind):\(key)"
         if let m = memory[k] { return m }
-        let v = read().entries[k]?.value
-        return v?.isNull == true ? nil : v
+        let entry = read().entries[k]
+        guard let entry else { return nil }
+        let keepForever = kind == "seen" || kind == "stickers"
+        if entry.dirty != true && !keepForever && Date().timeIntervalSince(entry.at) >= 30 * 86400 { return nil }
+        return entry.value?.isNull == true ? nil : entry.value
+    }
+
+    /// All stored entries of `kind` (`key -> value`), for hydrating synced read watermarks and sticker metadata.
+    func list(_ kind: String) -> [String: JSONValue] {
+        let prefix = "\(kind):"
+        let keepForever = kind == "seen" || kind == "stickers"
+        let now = Date()
+        var out: [String: JSONValue] = [:]
+        for (k, e) in read().entries {
+            guard k.hasPrefix(prefix), let val = e.value, !val.isNull else { continue }
+            if e.dirty != true && !keepForever && now.timeIntervalSince(e.at) >= 30 * 86400 { continue }
+            out[String(k.dropFirst(prefix.count))] = val
+        }
+        return out
     }
 
     /// Keeps what's in a box so far, to send in a moment; nil drops it, everywhere. `onlyHere` keeps it in memory.
@@ -91,20 +115,34 @@ final class Drafts {
     }
 
     func send() async {
+        timer?.cancel()
+        timer = nil
         guard let api else { return }
-        let dirty = read().entries.filter { $0.value.dirty == true }
-        guard !dirty.isEmpty else { return }
-        let changes = dirty.map { k, e -> ServerAPI.DraftChange in
-            let at = k.firstIndex(of: ":")!
-            return .init(kind: String(k[..<at]), key: String(k[k.index(after: at)...]), value: e.value ?? .null)
+        if sending {
+            sendAgain = true
+            return
         }
-        guard (try? await api.sendDrafts(changes)) != nil else { return }
-        var kept = read()
-        for (k, e) in dirty {
-            guard let now = kept.entries[k], now.at == e.at, now.dirty == true else { continue }
-            if now.value == nil { kept.entries[k] = nil } else { kept.entries[k]?.dirty = nil }
-        }
-        write(kept)
+        sending = true
+        defer { sending = false }
+        repeat {
+            sendAgain = false
+            let dirty = Array(read().entries.filter { $0.value.dirty == true })
+            guard !dirty.isEmpty else { return }
+            for start in stride(from: 0, to: dirty.count, by: 100) {
+                let batch = Array(dirty[start..<min(start + 100, dirty.count)])
+                let changes = batch.map { k, e -> ServerAPI.DraftChange in
+                    let at = k.firstIndex(of: ":")!
+                    return .init(kind: String(k[..<at]), key: String(k[k.index(after: at)...]), value: e.value ?? .null)
+                }
+                guard (try? await api.sendDrafts(changes)) != nil else { return }
+                var kept = read()
+                for (k, e) in batch {
+                    guard let now = kept.entries[k], now.at == e.at, now.dirty == true, now.value == e.value else { continue }
+                    if now.value == nil { kept.entries[k] = nil } else { kept.entries[k]?.dirty = nil }
+                }
+                write(kept)
+            }
+        } while sendAgain
     }
 
     /// Sends what's waiting, then takes in what other devices changed since the last time.
@@ -114,6 +152,7 @@ final class Drafts {
         let since = read().fetched
         guard let answer = try? await api.drafts(since: since > 0 ? max(0, since - 60_000) : 0) else { return }
         var kept = read()
+        var changed: [(kind: String, key: String, value: JSONValue?)] = []
         for d in answer.drafts {
             let k = "\(d.kind):\(d.key)"
             let here = kept.entries[k]
@@ -121,22 +160,32 @@ final class Drafts {
             if d.value == nil || d.value?.isNull == true {
                 guard here != nil else { continue }
                 kept.entries[k] = nil
+                changed.append((d.kind, d.key, nil))
             } else {
                 if here?.value == d.value {
                     kept.entries[k]?.server = d.at
                     continue
                 }
                 kept.entries[k] = Entry(value: d.value, at: Date(), server: d.at)
+                changed.append((d.kind, d.key, d.value))
             }
             arrived[k, default: 0] += 1
         }
         kept.fetched = max(kept.fetched, answer.at)
         write(kept)
+        for item in changed {
+            onArrived?(item.kind, item.key, item.value)
+        }
     }
 
     func forget() {
+        timer?.cancel()
+        timer = nil
         storing?.cancel()
+        storing = nil
         cached = nil
+        memory.removeAll()
+        arrived.removeAll()
         UserDefaults.standard.removeObject(forKey: storeKey)
     }
 

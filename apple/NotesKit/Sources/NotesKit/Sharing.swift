@@ -678,6 +678,13 @@ extension ServerAPI {
         public var key: String
         public var value: JSONValue?
         public var at: Int64
+
+        public init(kind: String, key: String, value: JSONValue?, at: Int64) {
+            self.kind = kind
+            self.key = key
+            self.value = value
+            self.at = at
+        }
     }
 
     public func drafts(since: Int64) async throws -> (drafts: [ServerDraft], at: Int64) {

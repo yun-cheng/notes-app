@@ -55,6 +55,11 @@ struct JournalView: View {
     @State private var earlierScrollTask: Task<Void, Never>?
     /// A scroll put off until the rows just changed are laid out, dropped when the filter changes or the view goes.
     @State private var deferredScrollTask: Task<Void, Never>?
+    /// Snapshot of the unread divider on entering an unfiltered written-order chat space, before `markVaultSeen` runs.
+    @State private var unreadSnapshot: (key: String, visit: Int, divider: VaultSeen.UnreadDivider?)?
+    @State private var unreadDismissedVisit = 0
+    /// Tracks which space is currently open and its latest visible entry timestamp, so background sync doesn't clear a manual Mark as unread flag.
+    @State private var seenSpace: (vaultId: String, latestAt: Int64) = ("", 0)
 
     static let pageSize = 150
     private static let bottomPinTolerance: CGFloat = 44
@@ -186,10 +191,40 @@ struct JournalView: View {
         return vault.isOneOnOne(others: model.otherAuthorsCount(in: vaultId))
     }
 
-    /// The open shared vault currently shown, for fast chat sync and read tracking.
+    /// The open shared vault currently shown, for fast chat sync and space info.
     private var liveSharedVault: Vault? {
         guard let vaultId = filter.vaultId, !model.lockedVaults.contains(vaultId), let vault = model.vault(vaultId), (vault.members ?? 1) > 1, vault.withheld != true else { return nil }
         return vault
+    }
+
+    /// Any unlocked, non-withheld vault currently open in the live journal stream (not Archive or Templates).
+    private var openReadableVault: Vault? {
+        guard !filter.archived, !filter.template,
+              let vaultId = filter.vaultId, !model.lockedVaults.contains(vaultId),
+              let vault = model.vault(vaultId), vault.withheld != true else { return nil }
+        return vault
+    }
+
+    /// Whether opening this space tracks read watermarks automatically (shared spaces and Telegram chats, excluding Saved Messages).
+    private var tracksReadState: Bool {
+        guard let vault = openReadableVault else { return false }
+        return (vault.members ?? 1) > 1 || (vault.isChatSpace && !vault.isSavedMessages)
+    }
+
+    /// Scope key for showing an unread divider when entering an unfiltered written-order chat space.
+    private var unreadScopeKey: String? {
+        let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
+        guard tracksReadState, let vault = openReadableVault,
+              !filter.isNarrowed, filter.sort == .written, filter.board == nil, !activeSearch else { return nil }
+        return "\(model.accountId):\(vault.id)"
+    }
+
+    private var activeUnreadDivider: VaultSeen.UnreadDivider? {
+        guard let scope = unreadScopeKey,
+              let snap = unreadSnapshot,
+              snap.key == scope,
+              unreadDismissedVisit != snap.visit else { return nil }
+        return snap.divider
     }
 
     /// Pinned entries in the currently open vault, newest-pinned first.
@@ -322,6 +357,10 @@ struct JournalView: View {
                                 Section {
                                     ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
                                         let prev = idx > 0 ? trailingItem(of: units[idx - 1]) : nil
+                                        if let divider = activeUnreadDivider, unitContains(unit, cardId: divider.beforeId) {
+                                            UnreadDividerView(label: divider.label)
+                                                .id("unread-divider")
+                                        }
                                         streamUnitRow(
                                             unit,
                                             after: prev,
@@ -454,7 +493,16 @@ struct JournalView: View {
                     // real, or a list opened at the bottom can sit past its end, blank.
                     .task(id: "\(all.isEmpty)|\(filter.sort)") {
                         settled = false
-                        if let kept = KeptPlaces.place(placeKey), let at = all.firstIndex(where: { $0.card.id == kept.id }) {
+                        if let divider = activeUnreadDivider,
+                           let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) {
+                            let need = chat ? all.count - at : at + 1
+                            if need > shown { shown = min(all.count, need + Self.pageSize / 2) }
+                            for wait in [60, 150] {
+                                try? await Task.sleep(for: .milliseconds(wait))
+                                guard !Task.isCancelled else { return }
+                                withAnimation(nil) { proxy.scrollTo("unread-divider", anchor: .center) }
+                            }
+                        } else if let kept = KeptPlaces.place(placeKey), let at = all.firstIndex(where: { $0.card.id == kept.id }) {
                             // Where it was left: drawn far enough to reach it, put back as far down the screen, and
                             // again once the entries around it are measured.
                             let need = chat ? all.count - at : at + 1
@@ -473,6 +521,13 @@ struct JournalView: View {
                         try? await Task.sleep(for: .milliseconds(400))
                         guard !Task.isCancelled else { return }
                         settled = true
+                    }
+                    .onChange(of: unreadSnapshot?.visit) { _, _ in
+                        guard let divider = activeUnreadDivider,
+                              let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) else { return }
+                        let need = chat ? all.count - at : at + 1
+                        if need > shown { shown = min(all.count, need + Self.pageSize / 2) }
+                        scrollSoon(proxy, to: "unread-divider", anchor: .center)
                     }
                     // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
                     .onChange(of: all.first?.card.id) { prev, next in
@@ -535,7 +590,9 @@ struct JournalView: View {
                         .padding(.vertical, 12)
                         .background(Theme.surface)
                 } else {
-                    JournalBox(filter: filter)
+                    JournalBox(filter: filter, onSent: {
+                        if let visit = unreadSnapshot?.visit { unreadDismissedVisit = visit }
+                    })
                 }
             }
         }
@@ -544,6 +601,7 @@ struct JournalView: View {
         .toolbar { toolbar(all: pickableAllIds) }
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
         .onChange(of: window.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
+        .onChange(of: window.clearSelectionTick) { _, _ in picked = [] }
         #if os(iOS)
         .preference(key: PlacesPhoneHeader.self, value: phoneHeader != nil)
         .preference(key: PlacesPageStatus.self, value: phoneHeader != nil)
@@ -609,10 +667,34 @@ struct JournalView: View {
             guard let vault = liveSharedVault else { return }
             await model.loadSpaceEvents(vault.id)
         }
-        .task(id: "\(liveSharedVault?.id ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {
-            guard let vault = liveSharedVault else { return }
+        .task(id: "\(openReadableVault?.id ?? "")|\(unreadScopeKey ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {
+            if let scope = unreadScopeKey {
+                if unreadSnapshot?.key != scope, !all.isEmpty, let vault = openReadableVault {
+                    let prevSeen = model.vaultSeenAt(vault.id)
+                    let divider = VaultSeen.unreadDivider(items: all, vault: vault, prevSeen: prevSeen, accountId: model.accountId)
+                    unreadSnapshot = (key: scope, visit: (unreadSnapshot?.visit ?? 0) + 1, divider: divider)
+                }
+            } else if unreadSnapshot != nil {
+                unreadSnapshot = nil
+            }
+            guard let vault = openReadableVault else {
+                seenSpace = ("", 0)
+                return
+            }
             let latestAt = all.map(\.card.createdAt).max() ?? 0
-            if latestAt > 0 { model.markVaultSeen(vault.id, at: latestAt) }
+            let justOpened = seenSpace.vaultId != vault.id
+            let grew = latestAt > seenSpace.latestAt
+            seenSpace = (vault.id, latestAt)
+
+            let manual = model.isVaultManuallyUnread(vault.id)
+            if justOpened {
+                if (tracksReadState && latestAt > 0) || manual {
+                    let at = latestAt > 0 ? latestAt : Int64(Date().timeIntervalSince1970 * 1000)
+                    model.markVaultSeen(vault.id, at: at)
+                }
+            } else if grew && tracksReadState && !manual {
+                model.markVaultSeen(vault.id, at: latestAt)
+            }
         }
         .navigationSubtitle(subtitleText(count: pickableAllIds.count))
     }
@@ -657,6 +739,13 @@ struct JournalView: View {
         switch unit {
         case .single(let item): item
         case .batch(_, let items): items.last
+        }
+    }
+
+    private func unitContains(_ unit: MediaEntry.StreamUnit, cardId: String) -> Bool {
+        switch unit {
+        case .single(let item): item.card.id == cardId
+        case .batch(_, let items): items.contains { $0.card.id == cardId }
         }
     }
 
@@ -1188,7 +1277,9 @@ struct ViewOnlyBar: View {
     }
 }
 
-/// An entry's row in the journal: on macOS, clicking beside a bubble picks it, with trailing pick circles overlaid only while picking so bubble width never shifts.
+/// An entry's row in the journal: on macOS, double-clicking empty space beside a bubble starts selection mode
+/// (single-click toggles once already selecting; Shift/Cmd-click always selects), with trailing pick circles overlaid
+/// only while picking so bubble width never shifts.
 struct PickRow<Content: View>: View {
     let picked: Bool
     let picking: Bool
@@ -1200,7 +1291,15 @@ struct PickRow<Content: View>: View {
         content()
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture { pick(NSEvent.modifierFlags.contains(.shift)) }
+            .onTapGesture(count: 2) {
+                if !picking { pick(false) }
+            }
+            .onTapGesture {
+                let flags = NSEvent.modifierFlags
+                if picking || flags.contains(.shift) || flags.contains(.command) {
+                    pick(flags.contains(.shift))
+                }
+            }
             .overlay(alignment: .trailing) {
                 if picking {
                     Button { pick(NSEvent.modifierFlags.contains(.shift)) } label: {
@@ -1220,6 +1319,27 @@ struct PickRow<Content: View>: View {
         #else
         content()
         #endif
+    }
+}
+
+/// Centered "N unread messages" separator shown above the first unread entry when entering a space.
+private struct UnreadDividerView: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Theme.accent.opacity(0.35)).frame(height: 1)
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Theme.accentSoft))
+            Rectangle().fill(Theme.accent.opacity(0.35)).frame(height: 1)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
     }
 }
 

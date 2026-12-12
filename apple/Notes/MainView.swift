@@ -84,9 +84,10 @@ struct WideFrame: View {
     @State private var detailWidth: CGFloat = 860
 
     private var maxTabBarWidth: CGFloat {
-        // Leave room for trailing toolbar actions (and traffic lights + sidebar toggle when sidebar is hidden).
-        let reserved: CGFloat = window.sidebarHidden ? 330 : 230
-        return max(180, detailWidth - reserved)
+        // Reserve enough room for up to 6 shared-space toolbar icons, optional back button, and margins
+        // (plus traffic lights + sidebar toggle when the sidebar is hidden) so trailing icons never shift.
+        let reserved: CGFloat = window.sidebarHidden ? 460 : 360
+        return max(120, detailWidth - reserved)
     }
     #endif
 
@@ -112,6 +113,7 @@ struct WideFrame: View {
                                 MacTabBar(maxWidth: maxTabBarWidth)
                             }
                             .sharedBackgroundVisibility(.hidden)
+                            ToolbarSpacer(.flexible, placement: .navigation)
                         }
                     }
                     #endif

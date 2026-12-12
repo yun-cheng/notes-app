@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
@@ -374,6 +375,7 @@ private fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () 
             if (edit && !card.isStack && !card.template) tool(Icons.Outlined.FileCopy, "Save a copy as a template") { model.saveAsTemplate(card) }
             model.index.stackOf[card.id]?.let { stack -> if (edit) tool(Icons.Outlined.Layers, "Take out of the stack") { model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) } } }
             tool(Icons.Outlined.ContentCopy, "Copy") { copyEntry(context, model, card) }
+            if (!card.deleted) tool(Icons.Outlined.Link, "Copy link") { copyEntryLink(context, model, card) }
             if (model.canManage(card)) {
                 tool(Icons.Outlined.Share, "Share") { model.panel = EntryPanel.Share(card.id) }
                 tool(Icons.Outlined.Archive, if (card.archived) "Unarchive" else "Archive") { model.archive(listOf(card.id), !card.archived); close() }
@@ -590,6 +592,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         else item("Translate") { Translations.translate(card, model) }()
         if (Doc.previewLines(card.content, hidden = Doc.Hidden.mark).joinToString("").contains(Doc.HIDE_OPEN)) item("Show hidden words", action = revealHidden)()
         if (!card.template && card.isEntry && edit) item("Save as template") { model.saveAsTemplate(card) }()
+        item("Copy link") { copyEntryLink(context, model, card) }()
         if (model.canManage(card)) item("Share…") { model.panel = EntryPanel.Share(card.id) }()
         if (model.canWrite(card) && !model.viewOnly) DropdownMenuItem(
             text = { Text("View only") }, onClick = { onDismiss(); model.update(card.id) { c -> c.withViewOnly(!card.viewOnly) } },
@@ -767,6 +770,20 @@ private fun copyEntry(context: Context, model: AppModel, card: Card) {
     }
     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
     model.say("Copied")
+}
+
+/** Copies the direct `/journal/<id>` link to an entry with clear access-scope feedback. */
+private fun copyEntryLink(context: Context, model: AppModel, card: Card) {
+    val url = model.api.entryLink(card.id)
+    val clip = ClipData.newPlainText("Entry link", url)
+    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
+    val vault = model.vault(card.vaultId)
+    val scopeMsg = when {
+        vault != null && (vault.members ?: 1) > 1 -> "Link copied — people in “${vault.name}” can open it"
+        vault != null -> "Link copied — only you can open it"
+        else -> "Link copied"
+    }
+    model.say(scopeMsg)
 }
 
 /** Several entries at once, oldest first, as the device's copy style says. */

@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -128,6 +129,8 @@ fun JournalBox(
     onSent: () -> Unit = {},
     typingVaultId: String? = null,
     telegramTypingVaultId: String? = null,
+    members: List<dev.notesapp.core.SpaceMemberItem> = emptyList(),
+    vaultAlias: String? = null,
 ) {
     val model = LocalModel.current
     // The web's name for this view's draft, so the box's draft follows the account to its other devices.
@@ -467,11 +470,18 @@ fun JournalBox(
             val slash = text.substringAfterLast('\n').removePrefix(TodoLines.BOX).takeIf { it.startsWith("/") && ' ' !in it }?.drop(1)
             // The `#` or `@` word being typed at the end, as the web's box suggests tags and due dates for it.
             val word = text.substringAfterLast(' ').substringAfterLast('\n').takeIf { slash == null && (it.startsWith("#") || it.startsWith("@")) }
-            val suggestions = word?.let { typeahead(model, it.first(), it.drop(1), targetVault) }.orEmpty()
-            if (word != null && suggestions.isNotEmpty()) TypeaheadMenu(if (word.startsWith("#")) "Tags" else "Due date", suggestions) { item ->
-                val next = text.dropLast(word.length) + item.insert
-                setText(next)
-                Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
+            val suggestions = word?.let { typeahead(model, it.first(), it.drop(1), targetVault, members) }.orEmpty()
+            if (word != null && suggestions.isNotEmpty()) {
+                val menuTitle = when {
+                    word.startsWith("#") -> "Tags"
+                    members.isNotEmpty() -> "Mention or due date"
+                    else -> "Due date"
+                }
+                TypeaheadMenu(menuTitle, suggestions) { item ->
+                    val next = text.dropLast(word.length) + item.insert
+                    setText(next)
+                    Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
+                }
             }
             if (slash != null) SlashMenu(slash) { item ->
                 val last = text.substringAfterLast('\n')
@@ -492,6 +502,14 @@ fun JournalBox(
                 }
             }
             if (recording.isRecording) VoiceRecordingBar(recording)
+            if (!vaultAlias.isNullOrBlank()) {
+                Text(
+                    "Posting as $vaultAlias",
+                    Modifier.padding(horizontal = 4.dp),
+                    fontSize = 11.5.sp,
+                    color = Theme.muted,
+                )
+            }
             model.replyingTo?.let { target ->
                 val accent = Theme.accent
                 Row(
@@ -869,7 +887,13 @@ fun stack(model: AppModel, cards: List<Card>) {
 private data class TypeaheadItem(val id: String, val label: String, val hint: String?, val icon: ImageVector, val insert: String)
 
 /** What's offered for a `#` or `@` word, as the web's `tagItems` and `dateItems`: tags, or dates, times and repeats. */
-private fun typeahead(model: AppModel, mark: Char, query: String, vaultId: String): List<TypeaheadItem> {
+private fun typeahead(
+    model: AppModel,
+    mark: Char,
+    query: String,
+    vaultId: String,
+    members: List<dev.notesapp.core.SpaceMemberItem> = emptyList(),
+): List<TypeaheadItem> {
     val q = query.trim().lowercase()
     if (mark == '#') {
         val tags = dev.notesapp.core.tagsFor(model.index.tags, vaultId, model.sharedInto)
@@ -882,13 +906,29 @@ private fun typeahead(model: AppModel, mark: Char, query: String, vaultId: Strin
         if (q.isNotEmpty() && !exact && q.all { it.isLetterOrDigit() || it == '_' || it == '-' }) found.add(TypeaheadItem("new", "#" + query.trim(), "new tag", Icons.Outlined.Add, "#${query.trim()} "))
         return found
     }
+    val items = mutableListOf<TypeaheadItem>()
+    if (members.isNotEmpty()) {
+        val matched = members
+            .filter { q.isEmpty() || it.handle.lowercase().contains(q) || it.name.lowercase().contains(q) }
+            .sortedWith(compareBy({ it.isYou }, { !it.handle.lowercase().startsWith(q) }, { it.name.lowercase() }))
+            .take(6)
+        for (m in matched) {
+            val hint = when {
+                m.isYou && m.anonymous -> "you · alias"
+                m.isYou -> "you"
+                m.anonymous -> "alias"
+                else -> m.name
+            }
+            items.add(TypeaheadItem("m:${m.id}", "@${m.handle}", hint, Icons.Outlined.Person, "@${m.handle} "))
+        }
+    }
     val today = model.today
     val weekday = { d: String -> java.time.LocalDate.parse(d).dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()).lowercase() }
     val words = listOf("today", "tomorrow") + (2..7).map { weekday(DateKey.adding(it, today)) }
     val typed = if (Regex("""\d{4}-\d{2}-\d{2}""").matches(q) && EntryParser.parseDue(q, today) != null) listOf(q) else emptyList()
-    val items = (words + typed).filter { it.startsWith(q) }.mapNotNull { w ->
-        EntryParser.parseDue(w, today)?.let { TypeaheadItem(w, "@$w", DateKey.relativeDay(it, today), Icons.Outlined.CalendarMonth, "@$w ") }
-    }.toMutableList()
+    for (w in (words + typed).filter { it.startsWith(q) }) {
+        EntryParser.parseDue(w, today)?.let { items.add(TypeaheadItem(w, "@$w", DateKey.relativeDay(it, today), Icons.Outlined.CalendarMonth, "@$w ")) }
+    }
     dev.notesapp.core.TimeKey.parse(q)?.let { items.add(TypeaheadItem("time", "@$q", dev.notesapp.core.TimeKey.format(it), Icons.Outlined.Schedule, "@$q ")) }
     if (q.isNotEmpty()) for (r in dev.notesapp.core.repeatChoices) {
         val w = r.word

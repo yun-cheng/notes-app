@@ -75,14 +75,17 @@ object VaultSeen {
             if (vaultId !in sharedIds && vaultId !in telegramIds) return
             if (createdAt > (seen[vaultId]?.at ?: 0L)) counts[vaultId] = (counts[vaultId] ?: 0) + 1
         }
+        val vaultById = vaults.associateBy { it.id }
         if (sharedIds.isNotEmpty() || telegramIds.isNotEmpty()) {
             for (card in index.live) {
                 if (!card.isEntry || card.archived || card.template) continue
                 val author = card.author ?: continue
-                if (author.id == accountId) continue
+                if (SpacePresence.isOwnAuthor(author.id, accountId, vaultById[card.vaultId])) continue
                 count(card.vaultId, card.createdAt)
                 for (vid in sharedInto[card.id].orEmpty()) {
-                    if (vid != card.vaultId) count(vid, card.createdAt)
+                    if (vid != card.vaultId && !SpacePresence.isOwnAuthor(author.id, accountId, vaultById[vid])) {
+                        count(vid, card.createdAt)
+                    }
                 }
             }
         }
@@ -96,7 +99,7 @@ object VaultSeen {
      * Computes the "N unread messages" divider position for an unfiltered written-order stream, snapshotted before
      * opening the space advances its seen watermark.
      */
-    fun unreadDivider(items: List<StreamItem>, prevSeen: Long, isShared: Boolean, accountId: String): UnreadDivider? {
+    fun unreadDivider(items: List<StreamItem>, prevSeen: Long, isShared: Boolean, accountId: String, vault: Vault? = null): UnreadDivider? {
         if (!isShared && prevSeen <= 0L) return null
         var beforeId: String? = null
         var count = 0
@@ -104,7 +107,7 @@ object VaultSeen {
             val card = item.card
             if (SpaceEvents.isEventLine(card.id) || card.isService) continue
             val author = card.author ?: continue
-            if (author.id == accountId) continue
+            if (SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue
             if (card.createdAt > prevSeen) {
                 if (beforeId == null) beforeId = card.id
                 count++

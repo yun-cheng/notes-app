@@ -142,6 +142,22 @@ class MainActivity : FragmentActivity() {
             model.say(driveResult(data.getQueryParameter("result")))
             model.driveReturned++
             intent.data = null
+        } else if (data != null) {
+            val path = data.path.orEmpty()
+            val joinToken = when {
+                data.scheme == BuildConfig.APP_SCHEME && data.host == "join" -> path.trimStart('/').takeIf { it.isNotEmpty() }
+                else -> dev.notesapp.core.Aliases.parseJoinToken(data.toString())
+            }
+            if (joinToken != null) {
+                model.pendingJoinToken = joinToken
+                intent.data = null
+            } else if (data.scheme == BuildConfig.APP_SCHEME && data.host == "journal") {
+                val entryId = path.trimStart('/').takeIf { it.isNotEmpty() }
+                if (entryId != null) {
+                    model.openEntry = entryId
+                    intent.data = null
+                }
+            }
         }
     }
 }

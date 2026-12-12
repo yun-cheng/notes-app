@@ -142,7 +142,12 @@ fun Root() {
             }
         }
         UpdateQuestion()
-        if (model.phase == AppModel.Phase.signedIn && !model.addingAccount) FeedbackHost()
+        if (model.phase == AppModel.Phase.signedIn && !model.addingAccount) {
+            FeedbackHost()
+            model.pendingJoinToken?.let { tok ->
+                JoinInviteDialog(initialToken = tok, onDismiss = { model.pendingJoinToken = null })
+            }
+        }
     }
 }
 

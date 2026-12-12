@@ -395,12 +395,17 @@ class AppModel(private val context: Context, val site: String) {
         }
     }
 
+    fun authorFor(vaultId: String?): dev.notesapp.core.CardAuthor? {
+        val base = account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }
+        return dev.notesapp.core.Aliases.authorForVault(base, vaultId?.let(::vault))
+    }
+
     /** Pins or unpins an entry; in a shared space, pinning writes a centered "You pinned “…”" line in the same undo group. */
     fun togglePin(card: Card, pin: Boolean) {
         val group = repo.action()
         val at = if (pin) System.currentTimeMillis() else null
         val isSharedSpace = (vault(card.vaultId)?.members ?: 1) > 1
-        val author = account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }
+        val author = authorFor(card.vaultId)
         perform { r ->
             r.update(card.id, group = group) { it.withPinnedAt(at) }
             if (pin && isSharedSpace) {
@@ -642,10 +647,11 @@ class AppModel(private val context: Context, val site: String) {
     internal var pinBlockedUntil = 0L
     var sync by mutableStateOf<SyncEngine?>(null); private set
     private var live: dev.notesapp.core.LiveSync? = null
-    var liveActive by mutableStateOf(true); private set
+    private var liveActiveState by mutableStateOf(true)
+    val isLiveActive: Boolean get() = liveActiveState
 
     fun setLiveActive(active: Boolean) {
-        liveActive = active
+        liveActiveState = active
         if (active) live?.start() else live?.stop()
     }
     var syncStatus by mutableStateOf(SyncEngine.Status()); private set
@@ -718,6 +724,8 @@ class AppModel(private val context: Context, val site: String) {
     var addingAccount by mutableStateOf(false)
     /** Text shared into the app from another, for the journal box. */
     var sharedText by mutableStateOf<String?>(null)
+    /** Invite link token opened via deep link or "Join via invite link", showing the join preview dialog. */
+    var pendingJoinToken by mutableStateOf<String?>(null)
     /** Goes up when the browser comes back from connecting Google Drive, so Settings asks again. */
     var driveReturned by mutableIntStateOf(0)
 
@@ -770,7 +778,7 @@ class AppModel(private val context: Context, val site: String) {
         onlinePollJob?.cancel()
         onlinePollJob = scope.launch {
             while (isActive) {
-                if (liveActive && phase == Phase.signedIn && api.token != null && vaults.any { (it.members ?: 1) > 1 }) {
+                if (liveActiveState && phase == Phase.signedIn && api.token != null && vaults.any { (it.members ?: 1) > 1 }) {
                     runCatching { api.pingPresence() }
                     runCatching { api.onlineSpaces() }.onSuccess { res ->
                         onlineSpaces = res.onlineVaultIds.toSet()
@@ -926,7 +934,7 @@ class AppModel(private val context: Context, val site: String) {
             syncPhotoVision()
         }
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
-        if (engine.status.value.state != SyncEngine.State.signedOut && liveActive) liveClient.start()
+        if (engine.status.value.state != SyncEngine.State.signedOut && liveActiveState) liveClient.start()
         startOnlinePolling()
     }
 
@@ -1495,7 +1503,7 @@ class AppModel(private val context: Context, val site: String) {
                     if (old.isNullOrBlank()) return null
                     return batches.getOrPut(old) { UUID.randomUUID().toString().lowercase() }
                 }
-                val author = account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }
+                val author = authorFor(dest.id)
                 val group = repo.action()
                 for (card in targets) {
                     val content = ForwardEntry.prepareDoc(card.content, renamed, stripTg)
@@ -1701,7 +1709,7 @@ class AppModel(private val context: Context, val site: String) {
                 dev.notesapp.core.MediaEntry.captionParagraph(caption)?.let(blocks::add)
                 val extra = mutableMapOf<String, kotlinx.serialization.json.JsonElement>("media" to j(kind))
                 if (batchId != null && (kind == "photo" || kind == "video")) extra["batch"] = j(batchId)
-                account?.let { a -> extra["author"] = dev.notesapp.core.CardAuthor(a.id, a.name, a.picture).json }
+                authorFor(targetVaultId)?.let { a -> extra["author"] = a.json }
                 if (index == 0 && replyTo != null) extra["replyTo"] = replyTo.json
                 if (location != null) extra["location"] = location.json
                 val card = repo.createNote(

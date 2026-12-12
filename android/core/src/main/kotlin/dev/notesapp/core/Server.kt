@@ -78,11 +78,50 @@ object UrlConnectionTransport : Transport {
     val key: MemberKey? = null,
     val picture: String? = null,
     val anonymous: Boolean? = null,
-    val is_you: Boolean? = null,
+    val isYou: Boolean? = null,
 )
 @Serializable data class MemberKey(val public: String, val given: Boolean)
 @Serializable data class VaultInvite(val email: String, val role: String)
 @Serializable data class VaultPeople(val members: List<VaultMember>, val invites: List<VaultInvite>)
+
+/** An active revocable invite link for joining a shared space. */
+@Serializable data class VaultInviteLink(
+    val token: String,
+    val role: String,
+    val allowAnonymous: Boolean = false,
+    val createdAt: Long = 0L,
+    val expiresAt: Long? = null,
+    val maxUses: Int? = null,
+    val useCount: Int = 0,
+)
+
+@Serializable data class VaultInviteLinksResponse(val links: List<VaultInviteLink> = emptyList())
+@Serializable data class CreateVaultInviteLinkResponse(val link: VaultInviteLink, val links: List<VaultInviteLink> = emptyList())
+
+/** Preview returned by `GET /api/join/:token` before accepting an invite link. */
+@Serializable data class InviteLinkPreview(
+    val vaultName: String,
+    val inviterName: String,
+    val role: String,
+    val allowAnonymous: Boolean = false,
+    val suggestedAlias: String? = null,
+    val encrypted: Boolean = false,
+    val membersNeedPin: Boolean = false,
+    val membersCount: Int = 1,
+)
+
+/** Result returned by `POST /api/join/:token` after joining a space. */
+@Serializable data class JoinInviteResult(
+    val vaultId: String,
+    val vaultName: String,
+    val role: String,
+    val alreadyMember: Boolean = false,
+    val anonymous: Boolean? = null,
+    val alias: String? = null,
+    val aliasId: String? = null,
+    val encrypted: Boolean = false,
+    val membersNeedPin: Boolean = false,
+)
 
 @Serializable data class SharePerson(val user_id: String, val name: String, val email: String, val role: String)
 @Serializable data class ShareInvite(val email: String, val role: String)
@@ -359,8 +398,41 @@ class ServerApi(
     suspend fun vaultPeople(id: String) = json(VaultPeople.serializer(), vault(id) + "/members")
     suspend fun addMember(vaultId: String, email: String, role: String) =
         json(VaultPeople.serializer(), vault(vaultId) + "/members", "POST", jobj("email" to j(email), "role" to j(role)))
+    /** Updates an existing member's role by `user_id` or anonymous `alias_id`, so anonymous emails never leave the server. */
+    suspend fun updateMemberRole(vaultId: String, memberId: String, role: String) =
+        json(VaultPeople.serializer(), vault(vaultId) + "/members/" + part(memberId), "PATCH", jobj("role" to j(role)))
     suspend fun removeMember(vaultId: String, userId: String) { ok(send(vault(vaultId) + "/members/" + part(userId), "DELETE")) }
     suspend fun cancelInvite(vaultId: String, email: String) = json(VaultPeople.serializer(), vault(vaultId) + "/invites/" + part(email), "DELETE")
+    suspend fun vaultInviteLinks(vaultId: String): List<VaultInviteLink> =
+        json(VaultInviteLinksResponse.serializer(), vault(vaultId) + "/invite-links").links
+    suspend fun createVaultInviteLink(
+        vaultId: String,
+        role: String,
+        expiresInDays: Int? = null,
+        maxUses: Int? = null,
+        allowAnonymous: Boolean = false,
+    ): CreateVaultInviteLinkResponse {
+        val fields = mutableMapOf<String, JsonElement>(
+            "role" to j(role),
+            "expiresInDays" to (expiresInDays?.let(::j) ?: JsonNull),
+            "maxUses" to (maxUses?.let(::j) ?: JsonNull),
+            "allowAnonymous" to j(allowAnonymous),
+        )
+        return json(CreateVaultInviteLinkResponse.serializer(), vault(vaultId) + "/invite-links", "POST", JsonObject(fields))
+    }
+    suspend fun revokeVaultInviteLink(vaultId: String, token: String): List<VaultInviteLink> =
+        json(VaultInviteLinksResponse.serializer(), vault(vaultId) + "/invite-links/" + part(token), "DELETE").links
+    suspend fun previewInviteLink(token: String) = json(InviteLinkPreview.serializer(), "/join/" + part(token))
+    suspend fun acceptInviteLink(token: String, anonymous: Boolean = false, alias: String? = null): JoinInviteResult {
+        val body = if (anonymous) {
+            val fields = mutableMapOf<String, JsonElement>("anonymous" to j(true))
+            alias?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["alias"] = j(it) }
+            JsonObject(fields)
+        } else jobj()
+        return json(JoinInviteResult.serializer(), "/join/" + part(token), "POST", body)
+    }
+    fun joinLink(token: String) = site.trimEnd('/') + "/join/" + part(token)
+    fun entryLink(cardId: String) = site.trimEnd('/') + "/journal/" + part(cardId)
     /** The owner lets someone into an encrypted vault, with its key sealed to the public key they asked with. */
     suspend fun giveVaultKey(vaultId: String, userId: String, publicKey: String, grant: String) =
         json(VaultPeople.serializer(), vault(vaultId) + "/members/" + part(userId) + "/key", "PUT", jobj("public" to j(publicKey), "grant" to j(grant)))

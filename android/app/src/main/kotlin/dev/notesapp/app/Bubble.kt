@@ -142,6 +142,8 @@ val LocalOneOnOne = androidx.compose.runtime.compositionLocalOf { false }
 val LocalSpacePresence = androidx.compose.runtime.compositionLocalOf<dev.notesapp.core.SpacePresenceResponse?> { null }
 /** Live presence and read-receipt state for the currently open linked Telegram chat. */
 val LocalTelegramPresence = androidx.compose.runtime.compositionLocalOf<dev.notesapp.core.TelegramChatPresence?> { null }
+/** Map of lowercased `@handle` -> space member for inline `@mention` highlighting in bubbles. */
+val LocalSpaceMembers = androidx.compose.runtime.compositionLocalOf<Map<String, dev.notesapp.core.SpaceMemberItem>> { emptyMap() }
 
 private fun bubbleCornerShape(mine: Boolean, grouped: Boolean, groupedNext: Boolean) = RoundedCornerShape(
     topStart = if (!mine && grouped) 6.dp else 16.dp,
@@ -222,7 +224,8 @@ fun BubbleView(
     val bigEmoji = remember(card.id, card.updatedAt) { dev.notesapp.core.BigEmoji.bigEmojiOf(card) }
     val translated = (Translations.states[card.id] as? Translations.State.Done)?.kept?.takeIf { it.shown && page == 0 }
     val oneOnOne = LocalOneOnOne.current
-    val showSender = !mine && !grouped && !oneOnOne && card.author != null && card.author?.id != model.accountId
+    val showSender = !mine && !grouped && !oneOnOne && card.author != null &&
+        !dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId))
     val showTop = showSender || card.replyTo != null || card.forwardedFrom != null
     if (bigEmoji != null && shown == 0 && translated == null) {
         val emojiSize = when (bigEmoji.count) {
@@ -400,7 +403,8 @@ fun MediaBubbleView(
                 .onRightClick(card.id) { menu = true },
         ) {
             val oneOnOne = LocalOneOnOne.current
-            val showSender = !mine && !grouped && !oneOnOne && card.author != null && card.author?.id != model.accountId
+            val showSender = !mine && !grouped && !oneOnOne && card.author != null &&
+        !dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId))
             if (showSender || card.replyTo != null || card.forwardedFrom != null) {
                 Column(Modifier.padding(start = if (isFramelessLook) 4.dp else 12.dp, end = if (isFramelessLook) 4.dp else 12.dp, top = 7.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (showSender) card.author?.let { SenderHeader(it) }
@@ -811,6 +815,9 @@ private fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boole
     val sunken = Theme.sunken
     val muted = Theme.muted
     val accent = Theme.accent
+    val accentSoft = Theme.accentSoft
+    val mentions = LocalSpaceMembers.current
+    val mentionColors = mentions.mapValues { (_, m) -> Theme.sender(m.id) }
     // Hidden stretches pressed to show, by their place in the text, as the web's: each shown or hidden on its own.
     var shown by remember(memo ?: doc) { mutableStateOf(setOf<Int>()) }
     var start = 0
@@ -821,8 +828,8 @@ private fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boole
                     val text = remember(part) { part.lines.joinToString("\n") }
                     val from = start
                     start += remember(text) { text.count { it.toString() == Doc.HIDE_OPEN } }
-                    val styled = remember(text, revealed, sunken, muted, accent, shown, from) {
-                        attributed(text, revealed, sunken, muted, accent, shown, from) { n -> shown = if (n in shown) shown - n else shown + n }
+                    val styled = remember(text, revealed, sunken, muted, accent, accentSoft, shown, from, mentions) {
+                        attributed(text, revealed, sunken, muted, accent, shown, from, mentions, mentionColors, accentSoft) { n -> shown = if (n in shown) shown - n else shown + n }
                     }
                     val covered = styled.getStringAnnotations("hidden-cover", 0, styled.length)
                     SelectionContainer {
@@ -863,12 +870,39 @@ private fun fold(parts: List<Doc.PreviewPart>, lines: Int): List<Doc.PreviewPart
  */
 private fun attributed(
     text: String, revealed: Boolean, sunken: Color, muted: Color, accent: Color,
-    shown: Set<Int> = emptySet(), from: Int = 0, toggle: ((Int) -> Unit)? = null,
+    shown: Set<Int> = emptySet(), from: Int = 0,
+    mentions: Map<String, dev.notesapp.core.SpaceMemberItem> = emptyMap(),
+    mentionColors: Map<String, Color> = emptyMap(),
+    accentSoft: Color = Color.Transparent,
+    toggle: ((Int) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var inCode = false
     var inHidden = false
     var hiddenAt = from - 1
     val run = StringBuilder()
+    fun appendWithMentions(piece: String, base: SpanStyle) {
+        if (mentions.isEmpty() || '@' !in piece) {
+            withStyle(base) { append(piece) }
+            return
+        }
+        var cursor = 0
+        for (m in dev.notesapp.core.Aliases.MENTION_TOKEN.findAll(piece)) {
+            val handle = m.groupValues[2].lowercase()
+            val member = mentions[handle] ?: continue
+            val atStart = m.range.first + m.groupValues[1].length
+            val atEnd = m.range.last + 1
+            if (atStart > cursor) withStyle(base) { append(piece.substring(cursor, atStart)) }
+            val tint = mentionColors[handle] ?: accent
+            val pillStyle = SpanStyle(
+                color = if (member.isYou) accent else tint,
+                fontWeight = FontWeight.SemiBold,
+                background = if (member.isYou) accentSoft else tint.copy(alpha = 0.14f),
+            )
+            withStyle(base.merge(pillStyle)) { append(piece.substring(atStart, atEnd)) }
+            cursor = atEnd
+        }
+        if (cursor < piece.length) withStyle(base) { append(piece.substring(cursor)) }
+    }
     fun flush() {
         if (run.isEmpty()) return
         val s = run.toString()
@@ -895,7 +929,7 @@ private fun attributed(
                 val bg = if (inHidden) SpanStyle(background = sunken) else SpanStyle()
                 if (href != null) {
                     withLink(LinkAnnotation.Url(href, TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)))) { withStyle(bg) { append(piece) } }
-                } else withStyle(bg) { append(piece) }
+                } else appendWithMentions(piece, bg)
             }
         }
         run.clear()

@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -437,7 +438,11 @@ private fun SpacesListPage(back: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             ListSearch(query) { query = it }
             FormSection(footer = "A space decides who can see a note. Use tags for topics.") {
-                if (words.isEmpty()) OpenRow("New space", Icons.Outlined.Add, accent = true) { route = VaultsRoute.NewSpace }
+                if (words.isEmpty()) {
+                    OpenRow("New space", Icons.Outlined.Add, accent = true) { route = VaultsRoute.NewSpace }
+                    FormDivider()
+                    OpenRow("Join via invite link", Icons.Outlined.Link) { model.pendingJoinToken = "" }
+                }
                 shown.forEachIndexed { i, v ->
                     if (i > 0 || words.isEmpty()) FormDivider()
                     OpenRow(v.name, if (v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description, vaultState(model, v, counts[v.id] ?: 0)) { route = VaultsRoute.Space(v.id) }
@@ -1198,7 +1203,10 @@ private fun VaultPeopleSection(vault: Vault) {
         else -> "Can view and comment"
     }
     fun detail(m: VaultMember): String {
-        var s = "${m.email} · ${roleLabel(m.role)}"
+        val isSelf = m.isYou == true || m.user_id == model.accountId
+        val rolePart = if (m.anonymous == true) "Anonymous · ${roleLabel(m.role)}" else roleLabel(m.role)
+        var s = if (m.email.isNotBlank() && m.anonymous != true) "${m.email} · $rolePart" else rolePart
+        if (isSelf && m.anonymous == true) s = "Your alias here · $rolePart"
         if (vault.needsMemberPins && !vault.isEncrypted && m.role != "owner" && !m.locked) s += " · No PIN yet, so sees nothing in it"
         if (vault.isEncrypted && m.role != "owner" && m.key == null) s += " · Hasn't set a PIN to ask for its key"
         if (vault.isEncrypted && m.key?.given == false) s += " · Asked for its key"
@@ -1209,7 +1217,8 @@ private fun VaultPeopleSection(vault: Vault) {
     FormSection("People", footer) {
         if (offline) FormText("Connect to the internet to see who can see this space.")
         for (m in people?.members.orEmpty()) {
-            val canManage = m.user_id != model.accountId && m.role != "owner" && (vault.isOwner || (vault.isAdmin && m.role != "admin"))
+            val isSelf = m.isYou == true || m.user_id == model.accountId
+            val canManage = !isSelf && m.role != "owner" && (vault.isOwner || (vault.isAdmin && m.role != "admin"))
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1223,7 +1232,7 @@ private fun VaultPeopleSection(vault: Vault) {
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        m.name + if (m.user_id == model.accountId || m.is_you == true) " (you)" else "",
+                        m.name + if (isSelf) " (you)" else "",
                         color = Theme.text,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -1236,9 +1245,9 @@ private fun VaultPeopleSection(vault: Vault) {
                     Box {
                         TextButton(onClick = { menuOpen = true }) { Text(roleLabel(m.role)) }
                         DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
-                            if (vault.isOwner) MenuCheck("Admin", m.role == "admin") { menuOpen = false; changePeople("${m.name}: Admin") { it.addMember(vault.id, m.email, "admin") } }
-                            MenuCheck("Can edit", m.role == "editor") { menuOpen = false; changePeople("${m.name}: Can edit") { it.addMember(vault.id, m.email, "editor") } }
-                            MenuCheck("Can view and comment", m.role == "viewer") { menuOpen = false; changePeople("${m.name}: Can view and comment") { it.addMember(vault.id, m.email, "viewer") } }
+                            if (vault.isOwner) MenuCheck("Admin", m.role == "admin") { menuOpen = false; changePeople("${m.name}: Admin") { it.updateMemberRole(vault.id, m.user_id, "admin") } }
+                            MenuCheck("Can edit", m.role == "editor") { menuOpen = false; changePeople("${m.name}: Can edit") { it.updateMemberRole(vault.id, m.user_id, "editor") } }
+                            MenuCheck("Can view and comment", m.role == "viewer") { menuOpen = false; changePeople("${m.name}: Can view and comment") { it.updateMemberRole(vault.id, m.user_id, "viewer") } }
                             FormDivider()
                             DropdownMenuItem(text = { Text("Remove", color = Theme.alert) }, onClick = {
                                 menuOpen = false
@@ -1271,6 +1280,7 @@ private fun VaultPeopleSection(vault: Vault) {
         }
         if (!vault.isOwner) FormButton("Leave this space", color = Theme.alert) { confirmLeave = true }
     }
+    if (vault.isAdmin && !vault.isWithheld) VaultInviteLinksSection(vault)
     if (confirmFirst) Confirm("Share ${vault.name}?", "Everything in ${vault.name} will be visible to $email${if (vault.isEncrypted) " once you let them in" else ""}.", "Share", { confirmFirst = false }, confirm = ::add)
     if (confirmLeave) Confirm("Leave ${vault.name}?", "Its cards will be removed from your devices.", "Leave", { confirmLeave = false }, destructive = true) {
         changePeople("You left ${vault.name}") { it.removeMember(vault.id, model.accountId); VaultPeople(emptyList(), emptyList()) }
@@ -1345,5 +1355,194 @@ private fun SpaceIconPicker(current: String?, onPick: (String?) -> Unit) {
             }
         }
     }
+}
+
+/** Revocable invite links management under Space settings → People (for owners & admins). */
+@Composable
+private fun VaultInviteLinksSection(vault: Vault) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    var links by remember(vault.id) { mutableStateOf<List<dev.notesapp.core.VaultInviteLink>>(emptyList()) }
+    var role by remember(vault.id) { mutableStateOf("editor") }
+    var expiresDays by remember(vault.id) { mutableStateOf<Int?>(7) }
+    var maxUses by remember(vault.id) { mutableStateOf<Int?>(null) }
+    var allowAnonymous by remember(vault.id) { mutableStateOf(false) }
+    var busy by remember(vault.id) { mutableStateOf(false) }
+
+    LaunchedEffect(vault.id) {
+        runCatching { model.api.vaultInviteLinks(vault.id) }.onSuccess { links = it }
+    }
+
+    val expiryOptions = listOf(null to "Never", 1 to "1 day", 7 to "7 days", 30 to "30 days")
+    val useOptions = listOf(null to "Unlimited", 1 to "1 use", 5 to "5 uses", 25 to "25 uses")
+
+    FormSection("Invite links", "Anyone with an active link can join this space${if (vault.isEncrypted) " (encrypted spaces still require a PIN and your approval)" else ""}.") {
+        ChoiceRow("Link role", if (role == "editor") "Can edit" else "Can view") { close ->
+            MenuCheck("Can edit", role == "editor") { role = "editor"; close() }
+            MenuCheck("Can view", role == "viewer") { role = "viewer"; close() }
+        }
+        ChoiceRow("Expires", expiryOptions.firstOrNull { it.first == expiresDays }?.second ?: "Never") { close ->
+            for ((days, label) in expiryOptions) MenuCheck(label, expiresDays == days) { expiresDays = days; close() }
+        }
+        ChoiceRow("Max uses", useOptions.firstOrNull { it.first == maxUses }?.second ?: "Unlimited") { close ->
+            for ((uses, label) in useOptions) MenuCheck(label, maxUses == uses) { maxUses = uses; close() }
+        }
+        if (!vault.isEncrypted) {
+            SwitchRow("Allow joining anonymously", allowAnonymous) { allowAnonymous = it }
+            FormText("Anonymous members pick a per-space alias (e.g. Blue Otter) so their real name, email, and avatar stay hidden.")
+        }
+        FormButton(if (busy) "Creating link…" else "Create invite link", enabled = !busy) {
+            busy = true
+            model.scope.launch {
+                try {
+                    val res = model.api.createVaultInviteLink(vault.id, role, expiresDays, maxUses, allowAnonymous && !vault.isEncrypted)
+                    links = res.links
+                    val url = model.api.joinLink(res.link.token)
+                    copyToClipboard(context, url, "Invite link")
+                    model.say("Invite link created and copied")
+                } catch (_: Exception) {
+                    model.say("Couldn't create invite link.")
+                } finally {
+                    busy = false
+                }
+            }
+        }
+        for (link in links) {
+            FormDivider()
+            val roleLabel = if (link.role == "editor") "Can edit" else "Can view"
+            val anonLabel = if (link.allowAnonymous) " · Anonymous allowed" else ""
+            val usesLabel = link.maxUses?.let { "${link.useCount}/$it uses" } ?: "${link.useCount} ${if (link.useCount == 1) "use" else "uses"}"
+            val expLabel = link.expiresAt?.let { " · Expires ${formatMillis(it)}" } ?: ""
+            FormRow("$roleLabel$anonLabel", "$usesLabel$expLabel") {
+                TextButton(onClick = {
+                    copyToClipboard(context, model.api.joinLink(link.token), "Invite link")
+                    model.say("Invite link copied")
+                }) { Text("Copy") }
+                TextButton(onClick = {
+                    model.scope.launch {
+                        runCatching { model.api.revokeVaultInviteLink(vault.id, link.token) }
+                            .onSuccess { links = it; model.say("Invite link revoked") }
+                            .onFailure { model.say("Couldn't revoke link.") }
+                    }
+                }) { Text("Revoke", color = Theme.alert) }
+            }
+        }
+    }
+}
+
+/** Preview + accept dialog for joining a shared space via `/join/<token>` link (including anonymous alias mode). */
+@Composable
+fun JoinInviteDialog(initialToken: String, onDismiss: () -> Unit) {
+    val model = LocalModel.current
+    var input by remember(initialToken) { mutableStateOf(initialToken) }
+    var preview by remember(initialToken) { mutableStateOf<dev.notesapp.core.InviteLinkPreview?>(null) }
+    var loading by remember(initialToken) { mutableStateOf(false) }
+    var joining by remember(initialToken) { mutableStateOf(false) }
+    var error by remember(initialToken) { mutableStateOf<String?>(null) }
+    var anonymous by remember(initialToken) { mutableStateOf(false) }
+    var alias by remember(initialToken) { mutableStateOf("") }
+
+    fun loadPreview(raw: String) {
+        val tok = dev.notesapp.core.Aliases.parseJoinToken(raw)
+        if (tok == null) {
+            error = "Paste a valid space invite link or token."
+            return
+        }
+        loading = true
+        error = null
+        model.scope.launch {
+            try {
+                val p = model.api.previewInviteLink(tok)
+                preview = p
+                alias = p.suggestedAlias.orEmpty()
+                anonymous = false
+            } catch (e: Exception) {
+                error = e.message ?: "This invite link could not be opened."
+                preview = null
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(initialToken) {
+        if (initialToken.isNotBlank()) loadPreview(initialToken)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(preview?.vaultName ?: "Join shared space", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val p = preview
+                if (p == null) {
+                    Text("Paste an invite link from a space admin to preview and join.", fontSize = 13.sp, color = Theme.muted)
+                    FormField(input, { input = it; error = null }, "https://…/join/…")
+                    if (loading) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("Checking invite link…", fontSize = 13.sp, color = Theme.muted)
+                        }
+                    }
+                    error?.let { Text(it, fontSize = 13.sp, color = Theme.alert) }
+                } else {
+                    val roleDesc = if (p.role == "editor") "editor (can write)" else "viewer (read and comment)"
+                    Text("Invited by ${p.inviterName} as $roleDesc · ${p.membersCount} ${if (p.membersCount == 1) "member" else "members"}.", fontSize = 14.sp, color = Theme.text)
+                    if (p.encrypted) {
+                        Text("This space is end-to-end encrypted. After joining, set a PIN and wait for the owner to approve your key.", fontSize = 12.5.sp, color = Theme.muted)
+                    } else if (p.membersNeedPin) {
+                        Text("Members of this space set a PIN before viewing it.", fontSize = 12.5.sp, color = Theme.muted)
+                    }
+                    if (p.allowAnonymous && !p.encrypted) {
+                        SwitchRow("Join anonymously", anonymous) { anonymous = it }
+                        if (anonymous) {
+                            FormField(alias, { alias = it.take(dev.notesapp.core.Aliases.MAX_ALIAS_LENGTH) }, "Alias (e.g. Blue Otter)")
+                            Text("Other members will only see this alias and never your real name, email, or photo.", fontSize = 12.sp, color = Theme.muted)
+                        }
+                    }
+                    error?.let { Text(it, fontSize = 13.sp, color = Theme.alert) }
+                }
+            }
+        },
+        confirmButton = {
+            val p = preview
+            if (p == null) {
+                Button(onClick = { loadPreview(input) }, enabled = !loading && input.isNotBlank()) { Text("Continue") }
+            } else {
+                val aliasOk = !anonymous || alias.isBlank() || dev.notesapp.core.Aliases.normalizeAlias(alias) != null
+                Button(
+                    enabled = !joining && aliasOk,
+                    onClick = {
+                        val tok = dev.notesapp.core.Aliases.parseJoinToken(input) ?: return@Button
+                        joining = true
+                        error = null
+                        model.scope.launch {
+                            try {
+                                val res = model.api.acceptInviteLink(tok, anonymous = anonymous, alias = if (anonymous) alias.trim().ifEmpty { null } else null)
+                                model.sync?.sync()
+                                model.refresh()
+                                val joinedVault = model.vault(res.vaultId)
+                                val msg = when {
+                                    res.alreadyMember -> "You’re already in “${res.vaultName}”"
+                                    res.anonymous == true && !res.alias.isNullOrBlank() -> "Joined “${res.vaultName}” as ${res.alias}"
+                                    else -> "Joined “${res.vaultName}”"
+                                }
+                                model.say(msg)
+                                if (joinedVault != null) {
+                                    model.page = Page.forSpace(joinedVault, joinedVault.id in model.lockedVaults)
+                                }
+                                onDismiss()
+                            } catch (e: Exception) {
+                                error = e.message ?: "Could not join this space."
+                            } finally {
+                                joining = false
+                            }
+                        }
+                    },
+                ) { Text(if (joining) "Joining…" else "Join space") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 

@@ -181,9 +181,32 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val isSharedOpen = openReadableVault != null && (openReadableVault.members ?: 1) > 1
     val isTgOpen = openReadableVault != null && openReadableVault.chat?.telegram != null && !openReadableVault.isSavedMessages
     var spacePresence by remember(openReadableVault?.id, isSharedOpen) { mutableStateOf<SpacePresenceResponse?>(null) }
-    LaunchedEffect(openReadableVault?.id, isSharedOpen, model.liveActive) {
+    var spaceMembers by remember(openReadableVault?.id, isSharedOpen) { mutableStateOf<List<dev.notesapp.core.SpaceMemberItem>>(emptyList()) }
+    LaunchedEffect(openReadableVault?.id, isSharedOpen, openReadableVault?.members, openReadableVault?.my_alias) {
         val vid = openReadableVault?.id
-        if (!isSharedOpen || vid == null || !model.liveActive) {
+        if (!isSharedOpen || vid == null) {
+            spaceMembers = emptyList()
+            return@LaunchedEffect
+        }
+        runCatching { model.api.vaultPeople(vid) }.onSuccess { people ->
+            spaceMembers = people.members.mapNotNull { m ->
+                val handle = dev.notesapp.core.Aliases.mentionHandle(m.name)
+                if (handle.length < dev.notesapp.core.Aliases.MIN_ALIAS_LENGTH) null
+                else dev.notesapp.core.SpaceMemberItem(
+                    id = m.user_id,
+                    name = m.name,
+                    handle = handle,
+                    anonymous = m.anonymous == true,
+                    isYou = m.isYou == true || m.user_id == model.accountId,
+                )
+            }
+        }
+    }
+    val effectiveOneOnOne = oneOnOne && spaceMembers.none { it.anonymous }
+    val mentionMap = remember(spaceMembers) { spaceMembers.associateBy { it.handle.lowercase() } }
+    LaunchedEffect(openReadableVault?.id, isSharedOpen, model.isLiveActive) {
+        val vid = openReadableVault?.id
+        if (!isSharedOpen || vid == null || !model.isLiveActive) {
             spacePresence = null
             return@LaunchedEffect
         }
@@ -212,7 +235,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             val isShared = (openReadableVault.members ?: 1) > 1
             unreadSnapKey = unreadScopeKey
             unreadSnapVisit++
-            unreadSnapDivider = VaultSeen.unreadDivider(all, prevSeen, isShared, model.accountId)
+            unreadSnapDivider = VaultSeen.unreadDivider(all, prevSeen, isShared, model.accountId, openReadableVault)
         }
     }
     val activeUnreadDivider = if (unreadScopeKey != null && unreadSnapKey == unreadScopeKey && unreadDismissed != unreadSnapVisit) {
@@ -619,7 +642,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     is StreamUnit.Batch -> unit.items.any { it.card.id == activeUnreadDivider.beforeId }
                                 }
                                 val service = lead.card.isService
-                                val mine = chatRoom && !service && lead.card.author?.id == model.accountId
+                                val mine = chatRoom && !service && SpacePresence.isOwnAuthor(lead.card.author?.id, model.accountId, openVault)
                                 val grouped = !isUnreadStart && chat && prev != null && !service && !prev.card.isService &&
                                     prev.card.author?.id == lead.card.author?.id &&
                                     abs(lead.at - prev.at) <= BUBBLE_GROUP_WINDOW_MS
@@ -627,9 +650,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     next.card.author?.id == tail.card.author?.id &&
                                     abs(next.at - tail.at) <= BUBBLE_GROUP_WINDOW_MS
                                 androidx.compose.runtime.CompositionLocalProvider(
-                                    LocalOneOnOne provides oneOnOne,
+                                    LocalOneOnOne provides effectiveOneOnOne,
                                     LocalSpacePresence provides spacePresence,
                                     LocalTelegramPresence provides tgPresence,
+                                    LocalSpaceMembers provides mentionMap,
                                 ) {
                                     Column(
                                         Modifier
@@ -766,6 +790,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         onSent = { unreadDismissed = unreadSnapVisit },
                         typingVaultId = if (isSharedOpen) openReadableVault?.id else null,
                         telegramTypingVaultId = if (isTgOpen) openReadableVault?.id else null,
+                        members = spaceMembers,
+                        vaultAlias = openReadableVault?.my_alias,
                     )
                 }
             }

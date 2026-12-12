@@ -143,8 +143,14 @@ object Trail {
     /** An ID by its first letters: enough to see it's the same one again. */
     fun short(id: String) = if (id.length > 12) "${id.take(8)}…" else id
 
-    /** A request's address: which one, never its query. */
-    fun plainRequest(path: String) = path.substringBefore('?').split('/').joinToString("/", transform = ::short)
+    /** A request's address: which one, never its query or invite link tokens. */
+    fun plainRequest(path: String): String {
+        val parts = path.substringBefore('?').split('/')
+        return parts.mapIndexed { i, seg ->
+            val prev = parts.getOrNull(i - 1)
+            if (seg.isNotEmpty() && (prev == "join" || prev == "invite-links")) "[token]" else short(seg)
+        }.joinToString("/")
+    }
 
     /** What a page shows, by its filter, never a search's words or a tag's or space's name. */
     fun plainFilter(f: StreamFilter): String = listOfNotNull(

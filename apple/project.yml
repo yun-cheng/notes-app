@@ -115,6 +115,13 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.notesapp.notes.tests
         GENERATE_INFOPLIST_FILE: YES
+        "TEST_HOST[sdk=iphone*]": "$(BUILT_PRODUCTS_DIR)/Notes App.app/Notes App"
+        "TEST_HOST[sdk=macosx*]": "$(BUILT_PRODUCTS_DIR)/Notes App.app/Contents/MacOS/Notes App"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+      configs:
+        Debug:
+          "TEST_HOST[sdk=iphone*]": "$(BUILT_PRODUCTS_DIR)/Notes Dev.app/Notes Dev"
+          "TEST_HOST[sdk=macosx*]": "$(BUILT_PRODUCTS_DIR)/Notes Dev.app/Contents/MacOS/Notes Dev"
   NotesUITests:
     type: bundle.ui-testing
     supportedDestinations: [iOS]

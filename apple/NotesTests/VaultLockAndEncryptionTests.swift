@@ -1,0 +1,123 @@
+import Foundation
+@testable import Notes
+@testable import NotesKit
+import XCTest
+
+@MainActor
+final class VaultLockAndEncryptionTests: XCTestCase {
+    private var server: FakeNotesHttpServer!
+    private var model: AppModel!
+
+    override func setUp() async throws {
+        server = try FakeNotesHttpServer()
+        model = try await NotesTestEnv.startSignedIn(server: server)
+    }
+
+    override func tearDown() async throws {
+        if let model, let server {
+            await NotesTestEnv.tearDown(model: model, server: server)
+        }
+    }
+
+    func testPinLockedVaultHidesCardsUntilUnlockedAndThrottlesAfterFiveFailures() async throws {
+        let account = server.snapshot().account
+        let pinVault = FakeNotesHttpServer.makeVault(
+            id: "v-pin-\(account.id)",
+            name: "Safe",
+            ownerId: account.id,
+            lock: .pin,
+            pin: VaultPin.hash("2468")
+        )
+        server.withState { s in
+            s.vaults.append(pinVault)
+            s.seq += 1
+            s.records["pin-secret-1"] = CardRecord(
+                id: "pin-secret-1", vault_id: pinVault.id, updated_at: 2_000, deleted: false, seq: s.seq,
+                payload: #"{"type":"note","title":"","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hidden behind PIN"}]}]},"tags":[],"createdAt":2000}"#
+            )
+        }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(pinVault.id) != nil }
+
+        // Locked by default: card must not appear in index or readableVaultIds.
+        XCTAssertTrue(model.lockedVaults.contains(pinVault.id))
+        XCTAssertFalse(model.readableVaultIds.contains(pinVault.id))
+        XCTAssertNil(model.card("pin-secret-1"))
+
+        // 5 wrong attempts trigger throttling on the 6th.
+        let v = try XCTUnwrap(model.vault(pinVault.id))
+        for _ in 0..<VaultGuard.freeTries {
+            let res = await model.unlock(v, pin: "0000")
+            XCTAssertEqual(res, .wrong)
+        }
+        let throttled = await model.unlock(v, pin: "2468")
+        XCTAssertEqual(throttled, .throttled)
+        XCTAssertTrue(model.lockedVaults.contains(pinVault.id))
+
+        // Direct unlock helper (bypasses throttle timer in tests) opens the vault and reveals the card.
+        let opened = await model.unlock(v, pin: "2468", recoveryKey: false)
+        XCTAssertTrue(opened)
+        try await NotesTestEnv.waitUntil { self.model.card("pin-secret-1") != nil }
+        XCTAssertFalse(model.lockedVaults.contains(pinVault.id))
+        XCTAssertTrue(model.readableVaultIds.contains(pinVault.id))
+
+        // Locking removes card from index again.
+        model.lock(pinVault.id)
+        try await NotesTestEnv.waitUntil { self.model.card("pin-secret-1") == nil }
+        XCTAssertTrue(model.lockedVaults.contains(pinVault.id))
+    }
+
+    func testEndToEndEncryptedVaultSealsPayloadsOnServerAndRecoversWithRecoveryKey() async throws {
+        let account = server.snapshot().account
+        let space = FakeNotesHttpServer.makeVault(id: "v-e2ee-\(account.id)", name: "Diary Vault", ownerId: account.id)
+        server.withState { $0.vaults.append(space) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(space.id) != nil }
+
+        let saved = await model.save([Entry(kind: .note, title: "", content: Doc.fromText("Top secret plaintext"), tags: [])], SaveOptions(vaultId: space.id))
+        guard case .saved(let ids, _) = saved, let secretId = ids.first else { return XCTFail() }
+        try await NotesTestEnv.waitUntil { self.model.card(secretId) != nil }
+
+        let targetVault = try XCTUnwrap(model.vault(space.id))
+        let recoveryKey = try await VaultEncryption(model: model).encrypt(targetVault, pin: "9753")
+        XCTAssertFalse(recoveryKey.isEmpty)
+
+        // Wait for encrypted record to land on the server and verify ciphertext on the wire.
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil {
+            guard let rec = self.server.snapshot().records[secretId] else { return false }
+            return VaultCrypto.isEncrypted(rec.payload) && !rec.payload.contains("Top secret plaintext")
+        }
+
+        // Lock all -> key forgotten and plaintext card disappears from index.
+        model.lockAll()
+        try await NotesTestEnv.waitUntil { self.model.card(secretId) == nil }
+        XCTAssertNil(model.repo.keyring.key(space.id))
+
+        // Recover with the recovery key + new PIN -> key restored and plaintext readable again.
+        let encryptedVault = try XCTUnwrap(model.vault(space.id))
+        let recovered = try await VaultEncryption(model: model).recover(encryptedVault, recoveryKey: recoveryKey, newPin: "8642")
+        XCTAssertTrue(recovered)
+        try await NotesTestEnv.waitUntil {
+            self.model.card(secretId).map { Doc.plainText($0.content) } == "Top secret plaintext"
+        }
+    }
+
+    func testWithheldSpaceExcludedFromReadableVaults() async throws {
+        let account = server.snapshot().account
+        let withheldVault = FakeNotesHttpServer.makeVault(
+            id: "v-withheld-\(account.id)",
+            name: "Awaiting Key",
+            ownerId: "other-owner",
+            lock: .pin,
+            role: .editor,
+            members: 2,
+            withheld: true
+        )
+        server.withState { $0.vaults.append(withheldVault) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(withheldVault.id) != nil }
+
+        XCTAssertFalse(model.readableVaultIds.contains(withheldVault.id))
+    }
+}

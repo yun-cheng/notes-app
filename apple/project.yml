@@ -103,3 +103,39 @@ targets:
         SUEnableAutomaticChecks: true
         TelegramApiId: $(TELEGRAM_API_ID)
         TelegramApiHash: $(TELEGRAM_API_HASH)
+  NotesTests:
+    type: bundle.unit-test
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - NotesTests
+    dependencies:
+      - target: Notes
+      - package: NotesKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.notesapp.notes.tests
+        GENERATE_INFOPLIST_FILE: YES
+  NotesUITests:
+    type: bundle.ui-testing
+    supportedDestinations: [iOS]
+    sources:
+      - NotesUITests
+    dependencies:
+      - target: Notes
+      - package: NotesKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.notesapp.notes.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Notes:
+    build:
+      targets:
+        Notes: all
+        NotesTests: [test]
+        NotesUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - NotesTests
+        - NotesUITests

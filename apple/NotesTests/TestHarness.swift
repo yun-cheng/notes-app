@@ -1,0 +1,564 @@
+import CryptoKit
+import Darwin
+import Foundation
+@testable import Notes
+@testable import NotesKit
+import Synchronization
+import XCTest
+
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
+
+/// Minimal loopback HTTP/1.1 server speaking `notes-app`'s `/api/...` routes so `NotesTests` can exercise real
+/// `AppModel`, `SyncEngine`, `ServerAPI`, `Repository` (SQLite), `Keychain`, `Attachments`, and `PhotoPeopleService`.
+final class FakeNotesHttpServer: Sendable {
+    struct State: Sendable {
+        var account: Account
+        var samAccount: Account
+        var vaults: [Vault]
+        var samVaults: [Vault]
+        var records: [String: CardRecord] = [:]
+        var attachments: [String: Data] = [:]
+        var commentsByCard: [String: [CardComment]] = [:]
+        var spaceEventsByVault: [String: [SpaceEvent]] = [:]
+        var chatFolders: [ChatFolder] = []
+        var drafts: [JSONValue] = []
+        var seq: Int64 = 0
+        var requests: [(method: String, path: String)] = []
+        var forceStatusOnSync: Int? = nil
+        var conflictOnNextPush = false
+        var closed = false
+    }
+
+    private let state: Mutex<State>
+    private let listenFD: Int32
+    let port: UInt16
+    var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
+
+    init(accountId: String = "u-test-\(UUID().uuidString.prefix(8).lowercased())") throws {
+        let primary = Self.makeAccount(id: accountId, email: "\(accountId)@example.com", name: "Demo User")
+        let samId = "sam-\(accountId)"
+        let sam = Self.makeAccount(id: samId, email: "\(samId)@example.com", name: "Sam")
+        let initialVaults = [
+            Self.makeVault(id: Vault.quickNotesId(of: accountId), name: "Quick notes", ownerId: accountId),
+            Self.makeVault(id: "vault-\(accountId)", name: "Personal", ownerId: accountId),
+        ]
+        let initialSamVaults = [
+            Self.makeVault(id: Vault.quickNotesId(of: samId), name: "Quick notes", ownerId: samId),
+            Self.makeVault(id: "vault-\(samId)", name: "Personal", ownerId: samId),
+        ]
+        self.state = Mutex(State(
+            account: primary,
+            samAccount: sam,
+            vaults: initialVaults,
+            samVaults: initialSamVaults
+        ))
+
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let bindRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindRes == 0, Darwin.listen(fd, 64) == 0 else {
+            Darwin.close(fd)
+            throw POSIXError(.EADDRINUSE)
+        }
+
+        var bound = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameRes = withUnsafeMutablePointer(to: &bound) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.getsockname(fd, $0, &boundLen)
+            }
+        }
+        guard nameRes == 0 else {
+            Darwin.close(fd)
+            throw POSIXError(.EIO)
+        }
+        self.listenFD = fd
+        self.port = UInt16(bigEndian: bound.sin_port)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.acceptLoop()
+        }
+    }
+
+    deinit {
+        close()
+    }
+
+    func close() {
+        let shouldClose = state.withLock { s -> Bool in
+            if s.closed { return false }
+            s.closed = true
+            return true
+        }
+        if shouldClose {
+            Darwin.shutdown(listenFD, SHUT_RDWR)
+            Darwin.close(listenFD)
+        }
+    }
+
+    func withState<T: Sendable>(_ body: (inout State) -> T) -> T {
+        state.withLock(body)
+    }
+
+    func snapshot() -> State {
+        state.withLock { $0 }
+    }
+
+    // MARK: - Factories
+
+    static func makeAccount(id: String, email: String, name: String, picture: String? = nil) -> Account {
+        var obj: [String: JSONValue] = ["id": .string(id), "email": .string(email), "name": .string(name)]
+        if let picture { obj["picture"] = .string(picture) }
+        return try! JSONDecoder().decode(Account.self, from: try! JSONEncoder().encode(JSONValue.object(obj)))
+    }
+
+    static func makeVault(
+        id: String,
+        name: String,
+        ownerId: String,
+        lock: Vault.Lock = .none,
+        pin: JSONValue? = nil,
+        encryption: JSONValue? = nil,
+        hidden: Bool = false,
+        role: Vault.Role? = .owner,
+        members: Int? = 1,
+        withheld: Bool? = nil,
+        chat: Vault.ChatSettings? = nil,
+        createdAt: Int64 = 1_000
+    ) -> Vault {
+        var obj: [String: JSONValue] = [
+            "id": .string(id),
+            "name": .string(name),
+            "owner_id": .string(ownerId),
+            "lock": .string(lock.rawValue),
+            "ai_access": .string("off"),
+            "created_at": .int(createdAt),
+            "hidden": .bool(hidden),
+        ]
+        if let pin { obj["pin"] = pin }
+        if let encryption { obj["encryption"] = encryption }
+        if let role { obj["role"] = .string(role.rawValue) }
+        if let members { obj["members"] = .int(Int64(members)) }
+        if let withheld { obj["withheld"] = .bool(withheld) }
+        if let chat, let encoded = try? JSONEncoder().encode(chat), let decoded = try? JSONDecoder().decode(JSONValue.self, from: encoded) {
+            obj["chat"] = decoded
+        }
+        return try! JSONDecoder().decode(Vault.self, from: try! JSONEncoder().encode(JSONValue.object(obj)))
+    }
+
+    static func makeSessionInfo(user: Account, vaults: [Vault], token: String? = nil) -> SessionInfo {
+        struct Wire: Encodable { let user: Account; let vaults: [Vault]; let token: String? }
+        let data = try! JSONEncoder().encode(Wire(user: user, vaults: vaults, token: token))
+        return try! JSONDecoder().decode(SessionInfo.self, from: data)
+    }
+
+    // MARK: - Socket Handling
+
+    private func acceptLoop() {
+        while true {
+            var clientAddr = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.accept(listenFD, $0, &len)
+                }
+            }
+            if clientFD < 0 {
+                if state.withLock({ $0.closed }) { break }
+                continue
+            }
+            if state.withLock({ $0.closed }) {
+                Darwin.close(clientFD)
+                break
+            }
+            var noSigPipe: Int32 = 1
+            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.handleClient(clientFD)
+            }
+        }
+    }
+
+    private func handleClient(_ fd: Int32) {
+        defer { Darwin.close(fd) }
+        guard let req = readRequest(fd) else { return }
+        let (status, contentType, body) = route(method: req.method, target: req.target, auth: req.auth, body: req.body)
+        let header = "HTTP/1.1 \(status) OK\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var response = Data(header.utf8)
+        response.append(body)
+        writeAll(fd, response)
+    }
+
+    private struct RawRequest {
+        let method: String
+        let target: String
+        let auth: String?
+        let body: Data
+    }
+
+    private func readRequest(_ fd: Int32) -> RawRequest? {
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let headerEnd = Data("\r\n\r\n".utf8)
+        var splitRange: Range<Data.Index>?
+        while splitRange == nil {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n <= 0 { return nil }
+            buffer.append(contentsOf: chunk[0..<n])
+            splitRange = buffer.range(of: headerEnd)
+            if buffer.count > 1_048_576 { return nil }
+        }
+        guard let split = splitRange else { return nil }
+        let headerData = buffer.subdata(in: buffer.startIndex..<split.lowerBound)
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let reqLine = lines.first else { return nil }
+        let parts = reqLine.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        let method = String(parts[0])
+        let target = String(parts[1])
+
+        var contentLength = 0
+        var auth: String?
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                if key == "content-length" { contentLength = Int(val) ?? 0 }
+                if key == "authorization" { auth = val }
+            }
+        }
+        var body = buffer.subdata(in: split.upperBound..<buffer.endIndex)
+        while body.count < contentLength {
+            let need = min(chunk.count, contentLength - body.count)
+            let n = Darwin.read(fd, &chunk, need)
+            if n <= 0 { break }
+            body.append(contentsOf: chunk[0..<n])
+        }
+        if body.count > contentLength { body = body.prefix(contentLength) }
+        return RawRequest(method: method, target: target, auth: auth, body: body)
+    }
+
+    private func writeAll(_ fd: Int32, _ data: Data) {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var sent = 0
+            while sent < data.count {
+                let n = Darwin.write(fd, base.advanced(by: sent), data.count - sent)
+                if n <= 0 { break }
+                sent += n
+            }
+        }
+    }
+
+    // MARK: - API Router
+
+    private func route(method: String, target: String, auth: String?, body: Data) -> (Int, String, Data) {
+        let parts = target.split(separator: "?", maxSplits: 1)
+        let path = String(parts[0])
+        let query = parts.count > 1 ? String(parts[1]) : ""
+        let isSam = auth == "Bearer sam-token" || query.contains("as=sam")
+
+        return state.withLock { s in
+            s.requests.append((method, target))
+
+            if let forced = s.forceStatusOnSync,
+               path.hasPrefix("/api/sync/pull") || path.hasPrefix("/api/sync/push") || path == "/api/me" {
+                return (forced, "application/json", Data(#"{"error":"forced"}"#.utf8))
+            }
+
+            if path == "/api/demo-session/app" && method == "POST" {
+                let info = Self.makeSessionInfo(
+                    user: isSam ? s.samAccount : s.account,
+                    vaults: isSam ? s.samVaults : s.vaults,
+                    token: isSam ? "sam-token" : "demo-token"
+                )
+                return encodeJSON(info)
+            }
+
+            if path == "/api/me" {
+                let info = Self.makeSessionInfo(
+                    user: isSam ? s.samAccount : s.account,
+                    vaults: isSam ? s.samVaults : s.vaults
+                )
+                return encodeJSON(info)
+            }
+
+            if path == "/api/shared" {
+                let resp = SharedResponse(cards: [], vaults: [], comments: [], folders: s.chatFolders, notify_default: .all)
+                return encodeJSON(resp)
+            }
+
+            if path == "/api/sync/events" {
+                return (200, "text/event-stream", Data(": ok\n\n".utf8))
+            }
+
+            if path == "/api/sync/pull" {
+                let since = queryParam("since", in: query).flatMap(Int64.init) ?? 0
+                let activeVaults = isSam ? s.samVaults : s.vaults
+                let reachable = Set(activeVaults.filter { $0.withheld != true }.map(\.id))
+                let pulled = s.records.values
+                    .filter { $0.seq > since && reachable.contains($0.vault_id) }
+                    .sorted { $0.seq < $1.seq }
+                let resp = PullResponse(records: pulled, gone: [], next: s.seq, more: false)
+                return encodeJSON(resp)
+            }
+
+            if path == "/api/sync/push" && method == "POST" {
+                struct PushBody: Decodable { let records: [CardRecord] }
+                guard let req = try? JSONDecoder().decode(PushBody.self, from: body) else {
+                    return (400, "application/json", Data(#"{"error":"bad json"}"#.utf8))
+                }
+                let activeVaults = isSam ? s.samVaults : s.vaults
+                var results: [JSONValue] = []
+                for rec in req.records {
+                    guard let v = activeVaults.first(where: { $0.id == rec.vault_id }),
+                          v.withheld != true, v.role != .viewer else {
+                        results.append(["id": .string(rec.id), "status": "refused"])
+                        continue
+                    }
+                    if s.conflictOnNextPush, let existing = s.records[rec.id] {
+                        s.conflictOnNextPush = false
+                        let encoded = (try? JSONEncoder().encode(existing)).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) } ?? .null
+                        results.append(["id": .string(rec.id), "status": "conflict_server_won", "server": encoded])
+                    } else {
+                        s.seq += 1
+                        let stored = CardRecord(
+                            id: rec.id, vault_id: rec.vault_id, updated_at: rec.updated_at,
+                            deleted: rec.deleted, seq: s.seq, payload: rec.payload
+                        )
+                        s.records[rec.id] = stored
+                        results.append(["id": .string(rec.id), "status": "ok", "seq": .int(s.seq)])
+                    }
+                }
+                return encodeJSON(JSONValue.object(["results": .array(results)]))
+            }
+
+            if path == "/api/vaults" && method == "POST" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                let owner = isSam ? s.samAccount.id : s.account.id
+                let id = obj["id"]?.stringValue ?? "v-\(UUID().uuidString.prefix(8).lowercased())"
+                let name = obj["name"]?.stringValue ?? "Untitled space"
+                let hasPin = obj["pin"].map { !$0.isNull } ?? false
+                let enc = obj["encryption"].flatMap { $0.isNull ? nil : $0 }
+                let lock: Vault.Lock = (hasPin || enc != nil) ? .pin : .none
+                let hidden = obj["hidden"]?.boolValue ?? false
+                let v = Self.makeVault(id: id, name: name, ownerId: owner, lock: lock, pin: hasPin ? obj["pin"] : nil, encryption: enc, hidden: hidden)
+                if isSam {
+                    s.samVaults.removeAll { $0.id == id }
+                    s.samVaults.append(v)
+                } else {
+                    s.vaults.removeAll { $0.id == id }
+                    s.vaults.append(v)
+                }
+                return encodeJSON(v)
+            }
+
+            if path.hasPrefix("/api/vaults/") {
+                let rest = String(path.dropFirst("/api/vaults/".count))
+                if rest.hasSuffix("/events") {
+                    let vid = String(rest.dropLast("/events".count))
+                    struct Res: Encodable { let events: [SpaceEvent] }
+                    return encodeJSON(Res(events: s.spaceEventsByVault[vid] ?? []))
+                }
+                if rest.hasSuffix("/members") {
+                    return (200, "application/json", Data(#"{"vault":{"id":"v","role":"owner"},"members":[],"invites":[]}"#.utf8))
+                }
+                if rest.hasSuffix("/comments") {
+                    return (200, "application/json", Data(#"{"comments":[]}"#.utf8))
+                }
+                if rest.hasSuffix("/purge-plaintext") {
+                    return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                }
+                let vid = rest
+                if method == "DELETE" {
+                    let removed = s.vaults.contains { $0.id == vid }
+                    s.vaults.removeAll { $0.id == vid }
+                    s.records = s.records.filter { $0.value.vault_id != vid }
+                    return (removed ? 200 : 404, "application/json", Data(#"{"deleted":true,"files":0}"#.utf8))
+                }
+                if method == "PATCH" {
+                    guard let idx = s.vaults.firstIndex(where: { $0.id == vid }) else {
+                        return (404, "application/json", Data(#"{"error":"not found"}"#.utf8))
+                    }
+                    let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                    var cur = s.vaults[idx]
+                    if let name = obj["name"]?.stringValue { cur.name = name }
+                    if let hidden = obj["hidden"]?.boolValue { cur.hidden = hidden }
+                    if let pinVal = obj["pin"] {
+                        if pinVal.isNull { cur.lock = .none; cur.pin = nil }
+                        else { cur.lock = .pin; cur.pin = pinVal }
+                    }
+                    if let encVal = obj["encryption"] {
+                        if encVal.isNull { cur.encryption = nil }
+                        else { cur.lock = .pin; cur.encryption = encVal }
+                    }
+                    s.vaults[idx] = cur
+                    return encodeJSON(cur)
+                }
+            }
+
+            if path == "/api/chat-folders" && method == "PUT" {
+                struct FoldersBody: Codable { let folders: [ChatFolder] }
+                if let req = try? JSONDecoder().decode(FoldersBody.self, from: body) {
+                    s.chatFolders = req.folders
+                    return encodeJSON(FoldersBody(folders: s.chatFolders))
+                }
+                return (400, "application/json", Data(#"{"error":"bad folders"}"#.utf8))
+            }
+
+            if path.hasPrefix("/api/attachments/") {
+                let aid = String(path.dropFirst("/api/attachments/".count))
+                if method == "PUT" {
+                    s.attachments[aid] = body
+                    return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                }
+                if method == "GET" {
+                    if let blob = s.attachments[aid] { return (200, "application/octet-stream", blob) }
+                    return (404, "application/json", Data(#"{"error":"not found"}"#.utf8))
+                }
+            }
+
+            if path == "/api/drafts" {
+                if method == "GET" { return (200, "application/json", Data(#"{"drafts":[],"at":1}"#.utf8)) }
+                return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+            }
+            if path.hasPrefix("/api/photo-places") { return (200, "application/json", Data(#"{"places":[]}"#.utf8)) }
+            if path.hasPrefix("/api/photo-vision") { return (200, "application/json", Data(#"{"rows":[],"deleted":[]}"#.utf8)) }
+            if path == "/api/reports/summary" { return (200, "application/json", Data(#"{"unread":0}"#.utf8)) }
+            if path == "/api/reports" { return (200, "application/json", Data(#"{"reports":[]}"#.utf8)) }
+            if path == "/api/versions" { return (200, "application/json", Data(#"{"versions":[],"total":0}"#.utf8)) }
+            if path == "/api/ai/apps" { return (200, "application/json", Data(#"{"apps":[],"default_access":"off","settings":false}"#.utf8)) }
+            if path == "/api/drive/storage" { return (200, "application/json", Data(#"{"configured":false,"connected":false}"#.utf8)) }
+            if path == "/api/account/summary" {
+                return (200, "application/json", Data(#"{"cards":\#(s.records.count),"vaults":\#(s.vaults.count)}"#.utf8))
+            }
+            if path == "/api/config" { return (200, "application/json", Data(#"{"googleClientId":""}"#.utf8)) }
+            if path == "/api/auth/logout" { return (200, "application/json", Data(#"{"ok":true}"#.utf8)) }
+
+            return (200, "application/json", Data("{}".utf8))
+        }
+    }
+
+    private func encodeJSON<T: Encodable>(_ value: T) -> (Int, String, Data) {
+        let data = (try? JSONEncoder().encode(value)) ?? Data("{}".utf8)
+        return (200, "application/json", data)
+    }
+
+    private func queryParam(_ name: String, in query: String) -> String? {
+        for pair in query.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if kv.count == 2, kv[0] == name { return String(kv[1]) }
+        }
+        return nil
+    }
+}
+
+/// Shared lifecycle helpers for `NotesTests` running on iOS Simulator / macOS.
+@MainActor
+enum NotesTestEnv {
+    static func startSignedIn(server: FakeNotesHttpServer, liveActive: Bool = false) async throws -> AppModel {
+        let snap = server.snapshot()
+        wipeAccountFiles(accountIds: [snap.account.id, snap.samAccount.id])
+
+        let model = AppModel(site: server.baseURL)
+        try await waitUntil { model.phase != .loading }
+        model.setLiveActive(liveActive)
+
+        let info = FakeNotesHttpServer.makeSessionInfo(user: snap.account, vaults: snap.vaults, token: "demo-token")
+        await model.signedIn(info, token: "demo-token")
+        model.setLiveActive(liveActive)
+        try await waitUntil { model.loaded && model.sync?.state != .syncing }
+        return model
+    }
+
+    static func tearDown(model: AppModel, server: FakeNotesHttpServer) async {
+        let snap = server.snapshot()
+        model.setLiveActive(false)
+        model.lockAll()
+        await model.sync?.settled()
+        model.forgetAccount()
+        model.people.forget(accountId: snap.account.id)
+        model.people.forget(accountId: snap.samAccount.id)
+        model.telegram.forget(accountId: snap.account.id)
+        model.telegram.forget(accountId: snap.samAccount.id)
+        Attachments.shared.forgetTempFiles()
+        Keychain.clear(for: snap.account.id)
+        Keychain.clear(for: snap.samAccount.id)
+        wipeAccountFiles(accountIds: [snap.account.id, snap.samAccount.id])
+        server.close()
+    }
+
+    static func wipeAccountFiles(accountIds: [String]) {
+        let fm = FileManager.default
+        for id in accountIds {
+            Keychain.clear(for: id)
+            let db = AppModel.database(for: id)
+            for suffix in ["", "-wal", "-shm"] {
+                try? fm.removeItem(atPath: db + suffix)
+            }
+            UserDefaults.standard.removeObject(forKey: "vaultSeen:\(id)")
+            UserDefaults.standard.removeObject(forKey: "lastSpace:\(id)")
+        }
+        let idSet = Set(accountIds)
+        if let raw = UserDefaults.standard.data(forKey: AppBuild.kept("accounts")),
+           var existing = try? JSONDecoder().decode([Account].self, from: raw) {
+            existing.removeAll { idSet.contains($0.id) }
+            if existing.isEmpty {
+                UserDefaults.standard.removeObject(forKey: AppBuild.kept("accounts"))
+            } else if let updated = try? JSONEncoder().encode(existing) {
+                UserDefaults.standard.set(updated, forKey: AppBuild.kept("accounts"))
+            }
+        }
+        if let cur = UserDefaults.standard.string(forKey: AppBuild.kept("currentAccount")), idSet.contains(cur) {
+            UserDefaults.standard.removeObject(forKey: AppBuild.kept("currentAccount"))
+        }
+    }
+
+    static func waitUntil(timeoutSeconds: Double = 10, _ condition: @MainActor () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTFail("Timed out waiting for condition after \(timeoutSeconds)s")
+    }
+
+    /// Generates a valid 32×32 solid PNG image in memory for photo/attachment tests.
+    static func makeSamplePNG(width: Int = 32, height: Int = 32) -> Data {
+        #if os(iOS)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
+        let img = renderer.image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return img.pngData() ?? Data()
+        #else
+        let img = NSImage(size: NSSize(width: width, height: height))
+        img.lockFocus()
+        NSColor.systemTeal.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        img.unlockFocus()
+        guard let tiff = img.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return Data() }
+        return png
+        #endif
+    }
+}

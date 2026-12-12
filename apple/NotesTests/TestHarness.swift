@@ -35,6 +35,7 @@ final class FakeNotesHttpServer: Sendable {
         var inviteLinksByVault: [String: [VaultInviteLink]] = [:]
         var joinPreviewsByToken: [String: InviteLinkPreview] = [:]
         var joinedAliasByToken: [String: (anonymous: Bool, alias: String?)] = [:]
+        var aiActivityResponse = AiActivityResponse()
         var seq: Int64 = 0
         var requests: [(method: String, path: String)] = []
         var forceStatusOnSync: Int? = nil
@@ -540,6 +541,14 @@ final class FakeNotesHttpServer: Sendable {
             if path == "/api/reports/summary" { return (200, "application/json", Data(#"{"unread":0}"#.utf8)) }
             if path == "/api/reports" { return (200, "application/json", Data(#"{"reports":[]}"#.utf8)) }
             if path == "/api/versions" { return (200, "application/json", Data(#"{"versions":[],"total":0}"#.utf8)) }
+            if path == "/api/ai/activity" {
+                let app = queryParam("app", in: query)
+                let limit = queryParam("limit", in: query).flatMap(Int.init)
+                var items = s.aiActivityResponse.items
+                if let app, !app.isEmpty { items = items.filter { $0.via == app } }
+                if let limit { items = Array(items.prefix(max(0, limit))) }
+                return encodeJSON(AiActivityResponse(items: items, counts_7d: s.aiActivityResponse.counts_7d))
+            }
             if path == "/api/ai/apps" { return (200, "application/json", Data(#"{"apps":[],"default_access":"off","settings":false}"#.utf8)) }
             if path == "/api/drive/storage" { return (200, "application/json", Data(#"{"configured":false,"connected":false}"#.utf8)) }
             if path.hasPrefix("/api/join/") {

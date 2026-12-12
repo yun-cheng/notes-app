@@ -615,6 +615,8 @@ private struct SettingsWritingPage: View {
 private struct SettingsPrivacyPage: View {
     @Environment(AppModel.self) private var model
     @State private var apps: [ConnectedApp]?
+    @State private var counts7d: [String: Int] = [:]
+    @State private var expandedAppId: String?
     @State private var defaultAiAccess: Vault.AIAccess?
     @State private var settingsAllowed: Bool?
     @State private var savingAiDefault = false
@@ -729,15 +731,31 @@ private struct SettingsPrivacyPage: View {
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
                 ForEach(apps ?? []) { app in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(app.name)
-                            Text(app.last_used_at.map { "Last used " + Date(ms: $0).formatted(date: .abbreviated, time: .shortened) } ?? "Not used yet")
-                                .font(.caption).foregroundStyle(Theme.muted)
+                    let expanded = expandedAppId == app.id
+                    let recent = counts7d[app.name] ?? 0
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.name)
+                                Text(aiAppSubtitle(app, recentCount: recent))
+                                    .font(.caption).foregroundStyle(Theme.muted)
+                            }
+                            Spacer()
+                            if app.scope != "reports" {
+                                Button(expanded ? "Hide activity" : "Activity") {
+                                    expandedAppId = expanded ? nil : app.id
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            Button("Disconnect") { Task { try? await model.api.disconnectAiApp(app.id); await load() } }
+                                .buttonStyle(.borderless)
                         }
-                        Spacer()
-                        Button("Disconnect") { Task { try? await model.api.disconnectAiApp(app.id); await load() } }
+                        if expanded {
+                            AiActivityFeedView(appName: app.name, onCounts: { counts7d = $0 })
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
                 if apps?.isEmpty == true { Text("No AI app is connected.").foregroundStyle(Theme.muted) }
             } header: {
@@ -778,6 +796,19 @@ private struct SettingsPrivacyPage: View {
             shareOnline = p.shareOnline
             shareRead = p.shareRead
         }
+        if let act = try? await model.api.aiActivity(limit: 0) {
+            counts7d = act.counts_7d
+        }
+    }
+
+    private func aiAppSubtitle(_ app: ConnectedApp, recentCount: Int) -> String {
+        var parts: [String] = []
+        if app.scope == "reports" { parts.append("Reports only, no notes") }
+        parts.append(app.last_used_at.map { "Last used " + Date(ms: $0).formatted(date: .abbreviated, time: .shortened) } ?? "Not used yet")
+        if app.scope != "reports" && recentCount > 0 {
+            parts.append("\(recentCount) \(recentCount == 1 ? "change" : "changes") in last 7 days")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func togglePresencePrivacy(shareOnline newOnline: Bool? = nil, shareRead newRead: Bool? = nil) async {

@@ -614,6 +614,15 @@ public struct ConnectedApp: Codable, Sendable, Identifiable, Hashable {
     public var name: String
     public var created_at: Int64
     public var last_used_at: Int64?
+    public var scope: String? = nil
+
+    public init(id: String, name: String, created_at: Int64, last_used_at: Int64? = nil, scope: String? = nil) {
+        self.id = id
+        self.name = name
+        self.created_at = created_at
+        self.last_used_at = last_used_at
+        self.scope = scope
+    }
 }
 
 /// What deleting an account would take: the vaults it owns, with their entries and other members.

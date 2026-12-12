@@ -427,58 +427,67 @@ struct SettingsHistoryView: View {
 
     private func changeBack(_ c: SettingsChange) async {
         do {
-            switch c.field {
-            case "notify_default":
-                guard let raw = c.before?.stringValue, let mode = NotifyMode(rawValue: raw) else { throw APIError.status(400) }
-                await model.setNotifyDefault(mode)
-            case "ai_default":
-                guard let raw = c.before?.stringValue, let access = Vault.AIAccess(rawValue: raw) else { throw APIError.status(400) }
-                _ = try await model.repo.setAiDefaultLocal(ownerId: model.accountId, access: access)
-            case "folders":
-                let data = try JSONEncoder().encode(c.before ?? .array([]))
-                let folders = try JSONDecoder().decode([ChatFolder].self, from: data)
-                _ = try await model.repo.setChatFoldersLocal(folders)
-            default:
-                guard let vid = c.vault_id, let vault = model.vault(vid) else { throw APIError.status(404) }
-                switch c.field {
-                case "name":
-                    guard let name = c.before?.stringValue else { throw APIError.status(400) }
-                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(name: name))
-                case "ai_access":
-                    guard let raw = c.before?.stringValue, let setting = Vault.AIAccessSetting(rawValue: raw) else { throw APIError.status(400) }
-                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(ai_access: setting))
-                case "notify":
-                    let notify: VaultNotify?
-                    if let b = c.before, !b.isNull {
-                        let data = try JSONEncoder().encode(b)
-                        notify = try JSONDecoder().decode(VaultNotify.self, from: data).normalized
-                    } else {
-                        notify = nil
-                    }
-                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(notify: .some(notify)))
-                case "pinned":
-                    let on = (c.before?.boolValue == true) || ((c.before?.intValue ?? 0) != 0)
-                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(pinned_at: .some(on ? Repository.milliseconds() : nil)))
-                case "description", "onlyAdminsPost", "onlyAdminsPin", "slowModeSeconds", "archiveDoneDays":
-                    var chat = vault.chat ?? Vault.ChatSettings()
-                    switch c.field {
-                    case "description": chat.description = c.before?.stringValue
-                    case "onlyAdminsPost": chat.onlyAdminsPost = c.before?.boolValue == true ? true : nil
-                    case "onlyAdminsPin": chat.onlyAdminsPin = c.before?.boolValue == true ? true : nil
-                    case "slowModeSeconds": chat.slowModeSeconds = c.before?.intValue.map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
-                    case "archiveDoneDays": chat.archiveDoneDays = c.before?.intValue.map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
-                    default: break
-                    }
-                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(chat: .some(chat.normalized)))
-                default:
-                    throw APIError.status(400)
-                }
-            }
-            await model.sync?.sync()
+            try await model.revertSettingsChange(c)
             model.say("Changed back")
             round += 1
         } catch {
             model.say("That couldn't be changed back here. Change it in the settings it belongs to.")
         }
+    }
+}
+
+extension AppModel {
+    /// Sets a revertible `SettingsChange` back to its previous value through the normal client path, then syncs.
+    func revertSettingsChange(_ c: SettingsChange) async throws {
+        switch c.field {
+        case "notify_default":
+            guard let raw = c.before?.stringValue, let mode = NotifyMode(rawValue: raw) else { throw APIError.status(400) }
+            await setNotifyDefault(mode)
+        case "ai_default":
+            guard let raw = c.before?.stringValue, let access = Vault.AIAccess(rawValue: raw) else { throw APIError.status(400) }
+            _ = try await repo.setAiDefaultLocal(ownerId: accountId, access: access)
+        case "folders":
+            let data = try JSONEncoder().encode(c.before ?? .array([]))
+            let folders = try JSONDecoder().decode([ChatFolder].self, from: data)
+            _ = try await repo.setChatFoldersLocal(folders)
+        default:
+            guard let vid = c.vault_id, let vault = vault(vid) else { throw APIError.status(404) }
+            switch c.field {
+            case "name":
+                guard let name = c.before?.stringValue else { throw APIError.status(400) }
+                _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(name: name))
+            case "ai_access":
+                guard let raw = c.before?.stringValue, let setting = Vault.AIAccessSetting(rawValue: raw) else { throw APIError.status(400) }
+                _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(ai_access: setting))
+            case "notify":
+                let notify: VaultNotify?
+                if let b = c.before, !b.isNull {
+                    let data = try JSONEncoder().encode(b)
+                    notify = try JSONDecoder().decode(VaultNotify.self, from: data).normalized
+                } else {
+                    notify = nil
+                }
+                _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(notify: .some(notify)))
+            case "pinned":
+                let on = (c.before?.boolValue == true) || ((c.before?.intValue ?? 0) != 0)
+                _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(pinned_at: .some(on ? Repository.milliseconds() : nil)))
+            case "description", "icon", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin", "slowModeSeconds", "archiveDoneDays":
+                var chat = vault.chat ?? Vault.ChatSettings()
+                switch c.field {
+                case "description": chat.description = c.before?.stringValue
+                case "icon": chat.icon = c.before?.stringValue
+                case "defaultLayout": chat.defaultLayout = c.before?.stringValue
+                case "onlyAdminsPost": chat.onlyAdminsPost = c.before?.boolValue == true ? true : nil
+                case "onlyAdminsPin": chat.onlyAdminsPin = c.before?.boolValue == true ? true : nil
+                case "slowModeSeconds": chat.slowModeSeconds = c.before?.intValue.map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+                case "archiveDoneDays": chat.archiveDoneDays = c.before?.intValue.map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+                default: break
+                }
+                _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(chat: .some(chat.normalized)))
+            default:
+                throw APIError.status(400)
+            }
+        }
+        await sync?.sync()
     }
 }

@@ -35,7 +35,20 @@ import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
 import { useUndo } from './useUndo';
 import { askToDeleteForEveryone } from '../telegram/deleting';
 import { telegramOn } from '../telegram/status';
-import { FAVORITE_STICKERS_KEY, isFavoriteSticker, readFavoriteStickers, stickerOfCard, toggleFavoriteSticker } from '../domain/stickers';
+import {
+  createStickerCollection,
+  FAVORITE_STICKERS_KEY,
+  isFavoriteSticker,
+  isStickerInCollection,
+  readFavoriteStickers,
+  readStickerCollections,
+  STICKER_COLLECTIONS_KEY,
+  stickerOfCard,
+  toggleFavoriteSticker,
+  toggleStickerInCollection,
+  type StickerCollection,
+} from '../domain/stickers';
+import { saveStickerCollections, saveStickerFavorites } from '../state/stickerSync';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
 import { authorForVault } from './spaceMembers';
 
@@ -434,11 +447,12 @@ export function LinkItems({ href, onClose }: { href: string; onClose: () => void
 
 /** What one entry can do, or, right-clicked among several picked ones, what all of them can. */
 function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
-  const { repo, index, vaults, locked, accountId } = useCards();
+  const { repo, drafts, index, vaults, locked, accountId } = useCards();
   const author = useAuthor();
   const toast = useToast();
-  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | 'forward' | null>(null);
+  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | null>(null);
   const [forwardQuery, setForwardQuery] = useState('');
+  const [newStickerCol, setNewStickerCol] = useState('');
   const forwardTo = useForwardEntries();
   const forwardSpaces = forwardDestinations(vaults, locked);
   // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
@@ -465,11 +479,14 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const canRestore = useCanRestore();
   const sticker = stickerOfCard(card);
   const [favSticker, setFavSticker] = useState(false);
+  const [stickerCols, setStickerCols] = useState<StickerCollection[]>([]);
   useEffect(() => {
     if (!sticker) return;
     let alive = true;
-    void repo.getMeta(FAVORITE_STICKERS_KEY).then((raw) => {
-      if (alive) setFavSticker(isFavoriteSticker(readFavoriteStickers(raw), sticker.id));
+    void Promise.all([repo.getMeta(FAVORITE_STICKERS_KEY), repo.getMeta(STICKER_COLLECTIONS_KEY)]).then(([rawFavs, rawCols]) => {
+      if (!alive) return;
+      setFavSticker(isFavoriteSticker(readFavoriteStickers(rawFavs), sticker.id));
+      setStickerCols(readStickerCollections(rawCols));
     });
     return () => {
       alive = false;
@@ -479,8 +496,28 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     if (!sticker) return;
     const prev = readFavoriteStickers(await repo.getMeta(FAVORITE_STICKERS_KEY));
     const { list, added } = toggleFavoriteSticker(prev, sticker);
-    await repo.setMeta(FAVORITE_STICKERS_KEY, list);
+    await saveStickerFavorites(repo, drafts, list);
     toast(added ? 'Saved to favorite stickers' : 'Removed from favorite stickers');
+  };
+  const toggleStickerCollection = async (col: StickerCollection) => {
+    if (!sticker) return;
+    const prev = readStickerCollections(await repo.getMeta(STICKER_COLLECTIONS_KEY));
+    const { list, added } = toggleStickerInCollection(prev, col.id, sticker);
+    setStickerCols(list);
+    await saveStickerCollections(repo, drafts, list);
+    toast(added ? `Added to “${col.name}”` : `Removed from “${col.name}”`);
+  };
+  const createStickerCollectionFromBubble = async () => {
+    if (!sticker) return;
+    const name = newStickerCol.trim();
+    if (!name) return;
+    const prev = readStickerCollections(await repo.getMeta(STICKER_COLLECTIONS_KEY));
+    const { list, collection } = createStickerCollection(prev, name, sticker);
+    if (!collection) return;
+    setStickerCols(list);
+    setNewStickerCol('');
+    await saveStickerCollections(repo, drafts, list);
+    toast(`Added to new collection “${collection.name}”`);
   };
   const run = (work: () => unknown) => () => {
     onClose();
@@ -675,6 +712,49 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
       </ContextMenu>
     );
   }
+  if (panel === 'stickerCollections' && sticker) {
+    return (
+      <ContextMenu at={at} label="Sticker collections" onClose={onClose} layout={panel}>
+        <PanelHeader title="Sticker collections" onBack={() => setPanel(null)} />
+        <div className="style-menu__group style-menu__scroll">
+          {stickerCols.map((col) => (
+            <Item
+              key={col.id}
+              icon="tag"
+              checked={isStickerInCollection(col, sticker.id)}
+              onClick={() => void toggleStickerCollection(col)}
+            >
+              {col.name}
+            </Item>
+          ))}
+          {stickerCols.length === 0 && <span className="style-menu__label">No collections yet</span>}
+        </div>
+        <form
+          className="style-menu__search sticker-menu__new-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void createStickerCollectionFromBubble();
+          }}
+        >
+          <input
+            type="text"
+            className="pick-menu__search"
+            placeholder="New collection…"
+            aria-label="New sticker collection name"
+            maxLength={40}
+            autoFocus={stickerCols.length === 0}
+            value={newStickerCol}
+            onChange={(e) => setNewStickerCol(e.target.value)}
+          />
+          {newStickerCol.trim() && (
+            <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
+              Add
+            </button>
+          )}
+        </form>
+      </ContextMenu>
+    );
+  }
   if (panel === 'due' && card.type === 'todo') {
     return (
       <ContextMenu at={at} label="Due date" onClose={onClose} wide layout={panel}>
@@ -775,9 +855,14 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
       {(extras.translate || saveIt || sticker || !line || can.share || can.protect) && (
         <div className="style-menu__group">
           {sticker && (
-            <Item icon="star" checked={favSticker} onClick={run(toggleStickerFavorite)}>
-              {favSticker ? 'Favorite sticker' : 'Save to favorite stickers'}
-            </Item>
+            <>
+              <Item icon="star" checked={favSticker} onClick={run(toggleStickerFavorite)}>
+                {favSticker ? 'Favorite sticker' : 'Save to favorite stickers'}
+              </Item>
+              <Item icon="tag" onClick={() => setPanel('stickerCollections')}>
+                Add to sticker collection…
+              </Item>
+            </>
           )}
           {extras.translate && (
             <Item icon="translate" onClick={run(extras.translate)}>

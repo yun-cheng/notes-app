@@ -28,6 +28,7 @@ import { PhotoVisionStore } from '../photos/vision';
 import { PhotoPeopleStore } from '../photos/people';
 import { forgetTranslations, keepTranslationsIn } from '../ui/translate';
 import { bindVaultSeenDrafts, forgetVaultSeen } from '../ui/vaultSeen';
+import { bindStickerMetaDrafts } from './stickerSync';
 import { Drafts, forgetDrafts } from './drafts';
 import { sealComments } from './sealedComments';
 import { finishEncrypting } from './encrypting';
@@ -321,6 +322,8 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
 
   // Per-space read state syncs privately across the user's devices via `drafts` (`kind: 'seen'`).
   useEffect(() => bindVaultSeenDrafts(accountId, drafts), [accountId, drafts]);
+  // Sticker favorites, custom collections, and custom labels sync across the user's devices via `drafts` (`kind: 'stickers'`).
+  useEffect(() => bindStickerMetaDrafts(repo, drafts), [repo, drafts]);
 
   // Drafts are sent and fetched after each sync, as the journal comes from other devices then too; and sent as the
   // app is left, rather than a moment later.

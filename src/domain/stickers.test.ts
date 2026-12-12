@@ -7,11 +7,17 @@ import {
   isFavoriteSticker,
   isStickerInCollection,
   matchesStickerQuery,
+  moveFavoriteSticker,
+  moveStickerCollection,
+  moveStickerInCollection,
   readFavoriteStickers,
   readStickerCollections,
   readStickerLabels,
   recentStickers,
   renameStickerCollection,
+  reorderFavoriteStickers,
+  reorderStickerCollections,
+  reorderStickerInCollection,
   stickerOfCard,
   toggleFavoriteSticker,
   toggleStickerInCollection,
@@ -146,6 +152,23 @@ describe('stickers domain helpers', () => {
     // Rename & round-trip readStickerCollections & delete.
     const renamed = renameStickerCollection(toggledOut.list, 'col-work', 'Launch');
     expect(readStickerCollections(renamed).map((c) => c.name)).toEqual(['Cats', 'Launch']);
+
+    // Reorder collections by arrow move and drag-and-drop.
+    expect(moveStickerCollection(renamed, 'col-work', -1).map((c) => c.id)).toEqual(['col-work', 'col-cats']);
+    expect(reorderStickerCollections(renamed, 'col-cats', 'col-work').map((c) => c.id)).toEqual(['col-work', 'col-cats']);
+
+    // Reorder stickers inside a collection and inside Favorites.
+    const twoInWork = toggleStickerInCollection(renamed, 'col-work', { id: 'local-2', emoji: '🔥' }, 500).list;
+    expect(twoInWork.find((c) => c.id === 'col-work')?.stickers.map((s) => s.id)).toEqual(['local-2', 'local-1']);
+    const shifted = moveStickerInCollection(twoInWork, 'col-work', 'local-1', -1);
+    expect(shifted.find((c) => c.id === 'col-work')?.stickers.map((s) => s.id)).toEqual(['local-1', 'local-2']);
+    const dragged = reorderStickerInCollection(shifted, 'col-work', 'local-2', 'local-1');
+    expect(dragged.find((c) => c.id === 'col-work')?.stickers.map((s) => s.id)).toEqual(['local-2', 'local-1']);
+
+    const favOrder = moveFavoriteSticker(favs, 'local-1', -1);
+    expect(favOrder.map((s) => s.id)).toEqual(['local-1', 'tg-file-1']);
+    expect(reorderFavoriteStickers(favOrder, 'tg-file-1', 'local-1').map((s) => s.id)).toEqual(['tg-file-1', 'local-1']);
+
     const afterDel = deleteStickerCollection(renamed, 'col-cats');
     expect(afterDel.map((c) => c.id)).toEqual(['col-work']);
   });

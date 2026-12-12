@@ -6,11 +6,17 @@ import {
   isFavoriteSticker,
   isStickerInCollection,
   matchesStickerQuery,
+  moveFavoriteSticker,
+  moveStickerCollection,
+  moveStickerInCollection,
   readFavoriteStickers,
   readStickerCollections,
   readStickerLabels,
   recentStickers,
   renameStickerCollection,
+  reorderFavoriteStickers,
+  reorderStickerCollections,
+  reorderStickerInCollection,
   STICKER_COLLECTIONS_KEY,
   STICKER_LABELS_KEY,
   toggleFavoriteSticker,
@@ -22,6 +28,7 @@ import {
   type StickerCollection,
 } from '../domain/stickers';
 import { useCards } from '../state/CardsContext';
+import { saveStickerCollections, saveStickerFavorites, saveStickerLabels } from '../state/stickerSync';
 import { LINKED_KEY } from '../telegram/deleting';
 import type { TelegramStickerItem, TelegramStickerPack } from '../telegram/stickers';
 import { AnimatedSticker } from './AnimatedSticker';
@@ -61,12 +68,23 @@ function useVisible(ref: React.RefObject<HTMLElement | null>, enabled: boolean):
   return seen && focused;
 }
 
+interface TileDragProps {
+  draggable?: boolean;
+  dropTarget?: boolean;
+  onDragStart?: () => void;
+  onDragOver?: () => void;
+  onDragLeave?: () => void;
+  onDrop?: () => void;
+  onDragEnd?: () => void;
+}
+
 /** One tile for a local (favorite or recent) sticker — animates `.tgs` Lottie and `.webm` video stickers while visible. */
 function LocalStickerTile({
   sticker,
   favorite,
   label,
   busy,
+  drag,
   onPick,
   onToggleFavorite,
   onEditLabel,
@@ -75,6 +93,7 @@ function LocalStickerTile({
   favorite: boolean;
   label?: string;
   busy: boolean;
+  drag?: TileDragProps;
   onPick: () => void;
   onToggleFavorite: () => void;
   onEditLabel: () => void;
@@ -103,7 +122,13 @@ function LocalStickerTile({
 
   return (
     <div
-      className="sticker-tile"
+      className={`sticker-tile${drag?.dropTarget ? ' is-drop-target' : ''}`}
+      draggable={drag?.draggable}
+      onDragStart={drag?.onDragStart}
+      onDragOver={drag?.onDragOver ? (e) => { e.preventDefault(); drag.onDragOver!(); } : undefined}
+      onDragLeave={drag?.onDragLeave}
+      onDrop={drag?.onDrop ? (e) => { e.preventDefault(); drag.onDrop!(); } : undefined}
+      onDragEnd={drag?.onDragEnd}
       onContextMenu={(e) => {
         e.preventDefault();
         onEditLabel();
@@ -177,6 +202,7 @@ function TelegramStickerTile({
   favorite,
   label,
   busy,
+  drag,
   onPick,
   onToggleFavorite,
   onEditLabel,
@@ -185,6 +211,7 @@ function TelegramStickerTile({
   favorite: boolean;
   label?: string;
   busy: boolean;
+  drag?: TileDragProps;
   onPick: () => void;
   onToggleFavorite: () => void;
   onEditLabel: () => void;
@@ -260,7 +287,13 @@ function TelegramStickerTile({
 
   return (
     <div
-      className="sticker-tile"
+      className={`sticker-tile${drag?.dropTarget ? ' is-drop-target' : ''}`}
+      draggable={drag?.draggable}
+      onDragStart={drag?.onDragStart}
+      onDragOver={drag?.onDragOver ? (e) => { e.preventDefault(); drag.onDragOver!(); } : undefined}
+      onDragLeave={drag?.onDragLeave}
+      onDrop={drag?.onDrop ? (e) => { e.preventDefault(); drag.onDrop!(); } : undefined}
+      onDragEnd={drag?.onDragEnd}
       onContextMenu={(e) => {
         e.preventDefault();
         onEditLabel();
@@ -338,11 +371,23 @@ function CustomCollectionTab({
   collection,
   tgItem,
   active,
+  dropTarget,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
   onSelect,
 }: {
   collection: StickerCollection;
   tgItem?: TelegramStickerItem;
   active: boolean;
+  dropTarget?: boolean;
+  onDragStart?: () => void;
+  onDragOver?: () => void;
+  onDragLeave?: () => void;
+  onDrop?: () => void;
+  onDragEnd?: () => void;
   onSelect: () => void;
 }) {
   const first = collection.stickers[0];
@@ -377,8 +422,20 @@ function CustomCollectionTab({
       role="tab"
       aria-selected={active}
       aria-label={collection.name}
-      className={`sticker-picker__tab sticker-picker__tab--pack${active ? ' is-active' : ''}`}
+      className={`sticker-picker__tab sticker-picker__tab--pack${active ? ' is-active' : ''}${dropTarget ? ' is-drop-target' : ''}`}
       title={`${collection.name} (${collection.stickers.length})`}
+      draggable
+      onDragStart={onDragStart}
+      onDragOver={(e) => {
+        e.preventDefault();
+        onDragOver?.();
+      }}
+      onDragLeave={onDragLeave}
+      onDrop={(e) => {
+        e.preventDefault();
+        onDrop?.();
+      }}
+      onDragEnd={onDragEnd}
       onClick={onSelect}
     >
       {iconUrl ? (
@@ -456,7 +513,7 @@ export function StickerPicker({
   onSend: (picked: PickedSticker) => Promise<void>;
   onClose: () => void;
 }) {
-  const { index, vaults, repo, accountId, locked } = useCards();
+  const { index, vaults, repo, drafts, accountId, locked } = useCards();
   const rootRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const pickedTabManually = useRef(false);
@@ -467,6 +524,10 @@ export function StickerPicker({
   const [editing, setEditing] = useState<{ item: Omit<FavoriteSticker, 'addedAt'>; value: string } | null>(null);
   const [newColName, setNewColName] = useState('');
   const [renamingCol, setRenamingCol] = useState<{ id: string; value: string } | null>(null);
+  const [draggingCol, setDraggingCol] = useState<string | null>(null);
+  const [dropCol, setDropCol] = useState<string | null>(null);
+  const [draggingTile, setDraggingTile] = useState<string | null>(null);
+  const [dropTile, setDropTile] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('favorites');
   const [query, setQuery] = useState('');
   const [making, setMaking] = useState(false);
@@ -498,21 +559,25 @@ export function StickerPicker({
 
   useEffect(() => {
     let alive = true;
-    void Promise.all([
-      repo.getMeta(FAVORITE_STICKERS_KEY),
-      repo.getMeta(STICKER_LABELS_KEY),
-      repo.getMeta(STICKER_COLLECTIONS_KEY),
-    ]).then(([rawFavs, rawLabels, rawCols]) => {
-      if (!alive) return;
-      const favs = readFavoriteStickers(rawFavs);
-      setFavorites(favs);
-      setLabels(readStickerLabels(rawLabels));
-      setCollections(readStickerCollections(rawCols));
-      setFavsLoaded(true);
-      if (!pickedTabManually.current && !favs.length && recents.length) setTab('recent');
-    });
+    const loadMeta = (initial: boolean) =>
+      void Promise.all([
+        repo.getMeta(FAVORITE_STICKERS_KEY),
+        repo.getMeta(STICKER_LABELS_KEY),
+        repo.getMeta(STICKER_COLLECTIONS_KEY),
+      ]).then(([rawFavs, rawLabels, rawCols]) => {
+        if (!alive) return;
+        const favs = readFavoriteStickers(rawFavs);
+        setFavorites(favs);
+        setLabels(readStickerLabels(rawLabels));
+        setCollections(readStickerCollections(rawCols));
+        setFavsLoaded(true);
+        if (initial && !pickedTabManually.current && !favs.length && recents.length) setTab('recent');
+      });
+    loadMeta(true);
+    const unsub = repo.subscribeMeta(() => loadMeta(false));
     return () => {
       alive = false;
+      unsub();
     };
   }, [repo]);
 
@@ -706,13 +771,13 @@ export function StickerPicker({
   const toggleFav = async (item: Omit<FavoriteSticker, 'addedAt'>) => {
     const { list } = toggleFavoriteSticker(favorites, item);
     setFavorites(list);
-    await repo.setMeta(FAVORITE_STICKERS_KEY, list);
+    await saveStickerFavorites(repo, drafts, list);
   };
 
   const toggleInCollection = async (collectionId: string, item: Omit<FavoriteSticker, 'addedAt'>) => {
     const { list } = toggleStickerInCollection(collections, collectionId, item);
     setCollections(list);
-    await repo.setMeta(STICKER_COLLECTIONS_KEY, list);
+    await saveStickerCollections(repo, drafts, list);
   };
 
   const addNewCollection = async (e?: FormEvent) => {
@@ -723,7 +788,7 @@ export function StickerPicker({
     if (!collection) return;
     setCollections(list);
     setNewColName('');
-    await repo.setMeta(STICKER_COLLECTIONS_KEY, list);
+    await saveStickerCollections(repo, drafts, list);
   };
 
   const saveCollectionRename = async (e?: FormEvent) => {
@@ -732,7 +797,7 @@ export function StickerPicker({
     const next = renameStickerCollection(collections, renamingCol.id, renamingCol.value);
     setCollections(next);
     setRenamingCol(null);
-    await repo.setMeta(STICKER_COLLECTIONS_KEY, next);
+    await saveStickerCollections(repo, drafts, next);
   };
 
   const removeCollection = async (id: string) => {
@@ -740,8 +805,69 @@ export function StickerPicker({
     setCollections(next);
     if (tab === `col:${id}`) setTab('favorites');
     if (renamingCol?.id === id) setRenamingCol(null);
-    await repo.setMeta(STICKER_COLLECTIONS_KEY, next);
+    await saveStickerCollections(repo, drafts, next);
   };
+
+  const shiftCollection = async (id: string, delta: -1 | 1) => {
+    const next = moveStickerCollection(collections, id, delta);
+    setCollections(next);
+    await saveStickerCollections(repo, drafts, next);
+  };
+
+  const dropCollectionOn = async (fromId: string, toId: string) => {
+    setDraggingCol(null);
+    setDropCol(null);
+    if (fromId === toId) return;
+    const next = reorderStickerCollections(collections, fromId, toId);
+    setCollections(next);
+    await saveStickerCollections(repo, drafts, next);
+  };
+
+  const shiftActiveSticker = async (stickerId: string, delta: -1 | 1) => {
+    if (activeCollection) {
+      const next = moveStickerInCollection(collections, activeCollection.id, stickerId, delta);
+      setCollections(next);
+      await saveStickerCollections(repo, drafts, next);
+    } else if (tab === 'favorites') {
+      const next = moveFavoriteSticker(favorites, stickerId, delta);
+      setFavorites(next);
+      await saveStickerFavorites(repo, drafts, next);
+    }
+  };
+
+  const dropStickerOn = async (fromId: string, toId: string) => {
+    setDraggingTile(null);
+    setDropTile(null);
+    if (fromId === toId) return;
+    if (activeCollection) {
+      const next = reorderStickerInCollection(collections, activeCollection.id, fromId, toId);
+      setCollections(next);
+      await saveStickerCollections(repo, drafts, next);
+    } else if (tab === 'favorites') {
+      const next = reorderFavoriteStickers(favorites, fromId, toId);
+      setFavorites(next);
+      await saveStickerFavorites(repo, drafts, next);
+    }
+  };
+
+  const tileDrag = (stickerId: string): TileDragProps => ({
+    draggable: true,
+    dropTarget: dropTile === stickerId && draggingTile !== stickerId,
+    onDragStart: () => setDraggingTile(stickerId),
+    onDragOver: () => {
+      if (draggingTile && draggingTile !== stickerId) setDropTile(stickerId);
+    },
+    onDragLeave: () => {
+      if (dropTile === stickerId) setDropTile(null);
+    },
+    onDrop: () => {
+      if (draggingTile) void dropStickerOn(draggingTile, stickerId);
+    },
+    onDragEnd: () => {
+      setDraggingTile(null);
+      setDropTile(null);
+    },
+  });
 
   const openManage = (item: Omit<FavoriteSticker, 'addedAt'>) => {
     setEditing({ item, value: labels[item.id] ?? '' });
@@ -754,7 +880,7 @@ export function StickerPicker({
     const next = withStickerLabel(labels, editing.item.id, editing.value);
     setLabels(next);
     setEditing(null);
-    await repo.setMeta(STICKER_LABELS_KEY, next);
+    await saveStickerLabels(repo, drafts, next);
   };
 
   const clearLabel = async () => {
@@ -762,7 +888,7 @@ export function StickerPicker({
     const next = withStickerLabel(labels, editing.item.id, '');
     setLabels(next);
     setEditing(null);
-    await repo.setMeta(STICKER_LABELS_KEY, next);
+    await saveStickerLabels(repo, drafts, next);
   };
 
   const activeColId = tab.startsWith('col:') ? tab.slice(4) : null;
@@ -860,6 +986,21 @@ export function StickerPicker({
                   collection={c}
                   tgItem={tgCover}
                   active={!trimmedQuery && tab === `col:${c.id}`}
+                  dropTarget={dropCol === c.id && draggingCol !== c.id}
+                  onDragStart={() => setDraggingCol(c.id)}
+                  onDragOver={() => {
+                    if (draggingCol && draggingCol !== c.id) setDropCol(c.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dropCol === c.id) setDropCol(null);
+                  }}
+                  onDrop={() => {
+                    if (draggingCol) void dropCollectionOn(draggingCol, c.id);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingCol(null);
+                    setDropCol(null);
+                  }}
                   onSelect={() => {
                     setQuery('');
                     setRenamingCol(null);
@@ -992,6 +1133,37 @@ export function StickerPicker({
                   </button>
                 )}
               </form>
+              {(() => {
+                if (trimmedQuery) return null;
+                const list = activeCollection ? activeCollection.stickers : tab === 'favorites' ? shownFavorites : null;
+                if (!list || list.length < 2) return null;
+                const idx = list.findIndex((x) => x.id === editing.item.id);
+                if (idx < 0) return null;
+                return (
+                  <div className="sticker-picker__reorder" role="group" aria-label="Reorder sticker">
+                    <button
+                      type="button"
+                      className="sticker-picker__reorder-btn"
+                      disabled={idx === 0}
+                      aria-label="Move sticker earlier"
+                      title="Move earlier (first sticker is the collection icon)"
+                      onClick={() => void shiftActiveSticker(editing.item.id, -1)}
+                    >
+                      <Icon name="left" size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="sticker-picker__reorder-btn"
+                      disabled={idx === list.length - 1}
+                      aria-label="Move sticker later"
+                      title="Move later"
+                      onClick={() => void shiftActiveSticker(editing.item.id, 1)}
+                    >
+                      <Icon name="right" size={12} />
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}
@@ -1073,6 +1245,7 @@ export function StickerPicker({
                             favorite
                             label={labels[s.id]}
                             busy={busy}
+                            drag={tileDrag(s.id)}
                             onPick={() => void onSend({ kind: 'telegram', item })}
                             onToggleFavorite={() => void toggleFav(s)}
                             onEditLabel={() => openManage(s)}
@@ -1086,6 +1259,7 @@ export function StickerPicker({
                           favorite
                           label={labels[s.id]}
                           busy={busy}
+                          drag={tileDrag(s.id)}
                           onPick={() => void onSend({ kind: 'local', sticker: s })}
                           onToggleFavorite={() => void toggleFav(s)}
                           onEditLabel={() => openManage(s)}
@@ -1151,6 +1325,33 @@ export function StickerPicker({
                       <>
                         <div className="sticker-picker__pack-title">{activeCollection.name}</div>
                         <div className="sticker-picker__pack-actions">
+                          {shownCollections.length > 1 && (() => {
+                            const colIdx = shownCollections.findIndex((c) => c.id === activeCollection.id);
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  className="sticker-picker__pack-action"
+                                  disabled={colIdx <= 0}
+                                  aria-label="Move collection left"
+                                  title="Move tab left"
+                                  onClick={() => void shiftCollection(activeCollection.id, -1)}
+                                >
+                                  <Icon name="left" size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="sticker-picker__pack-action"
+                                  disabled={colIdx < 0 || colIdx >= shownCollections.length - 1}
+                                  aria-label="Move collection right"
+                                  title="Move tab right"
+                                  onClick={() => void shiftCollection(activeCollection.id, 1)}
+                                >
+                                  <Icon name="right" size={12} />
+                                </button>
+                              </>
+                            );
+                          })()}
                           <button
                             type="button"
                             className="sticker-picker__pack-action"
@@ -1190,6 +1391,7 @@ export function StickerPicker({
                               favorite={isFavoriteSticker(favorites, s.id)}
                               label={labels[s.id]}
                               busy={busy}
+                              drag={tileDrag(s.id)}
                               onPick={() => void onSend({ kind: 'telegram', item })}
                               onToggleFavorite={() => void toggleFav(s)}
                               onEditLabel={() => openManage(s)}
@@ -1203,6 +1405,7 @@ export function StickerPicker({
                             favorite={isFavoriteSticker(favorites, s.id)}
                             label={labels[s.id]}
                             busy={busy}
+                            drag={tileDrag(s.id)}
                             onPick={() => void onSend({ kind: 'local', sticker: s })}
                             onToggleFavorite={() => void toggleFav(s)}
                             onEditLabel={() => openManage(s)}

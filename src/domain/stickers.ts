@@ -218,6 +218,63 @@ export function toggleStickerInCollection(
   return { list: next, added };
 }
 
+function reorderById<T extends { id: string }>(list: readonly T[], fromId: string, toId: string): T[] {
+  if (fromId === toId) return [...list];
+  const from = list.findIndex((x) => x.id === fromId);
+  const to = list.findIndex((x) => x.id === toId);
+  if (from < 0 || to < 0) return [...list];
+  const next = [...list];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
+function moveById<T extends { id: string }>(list: readonly T[], id: string, delta: -1 | 1): T[] {
+  const from = list.findIndex((x) => x.id === id);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= list.length) return [...list];
+  const next = [...list];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
+/** Moves a custom collection one slot earlier (-1) or later (+1) in the tab bar. */
+export const moveStickerCollection = (list: readonly StickerCollection[], id: string, delta: -1 | 1): StickerCollection[] =>
+  moveById(list, id, delta);
+
+/** Reorders custom collections by dragging `fromId` onto `toId`. */
+export const reorderStickerCollections = (list: readonly StickerCollection[], fromId: string, toId: string): StickerCollection[] =>
+  reorderById(list, fromId, toId);
+
+/** Moves a sticker one slot earlier (-1) or later (+1) inside a custom collection. */
+export function moveStickerInCollection(
+  list: readonly StickerCollection[],
+  collectionId: string,
+  stickerId: string,
+  delta: -1 | 1,
+): StickerCollection[] {
+  return list.map((c) => (c.id === collectionId ? { ...c, stickers: moveById(c.stickers, stickerId, delta) } : c));
+}
+
+/** Reorders stickers inside a custom collection by dragging `fromId` onto `toId`. */
+export function reorderStickerInCollection(
+  list: readonly StickerCollection[],
+  collectionId: string,
+  fromId: string,
+  toId: string,
+): StickerCollection[] {
+  return list.map((c) => (c.id === collectionId ? { ...c, stickers: reorderById(c.stickers, fromId, toId) } : c));
+}
+
+/** Moves a sticker one slot earlier (-1) or later (+1) inside Favorites. */
+export const moveFavoriteSticker = (list: readonly FavoriteSticker[], stickerId: string, delta: -1 | 1): FavoriteSticker[] =>
+  moveById(list, stickerId, delta);
+
+/** Reorders stickers inside Favorites by dragging `fromId` onto `toId`. */
+export const reorderFavoriteStickers = (list: readonly FavoriteSticker[], fromId: string, toId: string): FavoriteSticker[] =>
+  reorderById(list, fromId, toId);
+
 /** Normalizes raw custom labels stored under `STICKER_LABELS_KEY` (`stickerKey -> label`). */
 export function readStickerLabels(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};

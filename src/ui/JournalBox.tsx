@@ -10,6 +10,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { diaryVault, quickNotesVault } from '../domain/access';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
 import { FAVORITE_STICKERS_KEY, readFavoriteStickers, readStickerLabels, STICKER_LABELS_KEY, toggleFavoriteSticker, withStickerLabel } from '../domain/stickers';
+import { saveStickerFavorites, saveStickerLabels } from '../state/stickerSync';
 import { readSticker } from '../domain/stickerFile';
 import type { PickedSticker } from './StickerPicker';
 
@@ -331,11 +332,11 @@ export function JournalBox({
           if (picked.sticker.saveFavorite) {
             const prev = readFavoriteStickers(await repo.getMeta(FAVORITE_STICKERS_KEY));
             const { list } = toggleFavoriteSticker(prev, { id: added.node.attrs.id, ...(picked.sticker.emoji ? { emoji: picked.sticker.emoji } : {}) });
-            await repo.setMeta(FAVORITE_STICKERS_KEY, list);
+            await saveStickerFavorites(repo, drafts, list);
           }
           if (picked.sticker.label) {
             const prevLabels = readStickerLabels(await repo.getMeta(STICKER_LABELS_KEY));
-            await repo.setMeta(STICKER_LABELS_KEY, withStickerLabel(prevLabels, added.node.attrs.id, picked.sticker.label));
+            await saveStickerLabels(repo, drafts, withStickerLabel(prevLabels, added.node.attrs.id, picked.sticker.label));
           }
         }
       } else if (picked.kind === 'local') {

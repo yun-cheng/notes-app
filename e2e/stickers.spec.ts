@@ -137,14 +137,59 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     await expect(picker).toBeHidden({ timeout: 15_000 });
     await expect(page.locator('.bubble--sticker')).toHaveCount(stickersBeforeResend + 1, { timeout: 15_000 });
 
-    // 4. Right-click the newly sent sticker and remove it from Favorites via context menu.
+    // 4. Right-click the newly sent sticker -> quick-add to a new custom collection from chat stream, then verify reordering + favorites toggle.
     const latestSticker = page.locator('.bubble--sticker').last();
     await latestSticker.click({ button: 'right' });
     const menu = page.getByRole('menu', { name: 'Entry' });
     await expect(menu).toBeVisible();
-    const favItem = menu.getByRole('menuitemcheckbox', { name: /Favorite sticker|Save to favorite stickers/ });
+    await menu.getByRole('menuitem', { name: 'Add to sticker collection…' }).click();
+    const colMenu = page.getByRole('menu', { name: 'Sticker collections' });
+    await expect(colMenu).toBeVisible();
+    await colMenu.getByLabel('New sticker collection name').fill('From Chat');
+    await colMenu.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page.locator('.toast', { hasText: 'Added to new collection “From Chat”' })).toBeVisible({ timeout: 5_000 });
+    await page.keyboard.press('Escape');
+
+    // Re-open Sticker Picker: "From Chat" collection tab exists, add a second collection "Second", reorder them, then clean up.
+    await stickerBtn.click();
+    await expect(picker.getByRole('tab', { name: 'From Chat' })).toBeVisible();
+    await picker.getByRole('tab', { name: 'From Chat' }).click();
+    await picker.locator('.sticker-tile__tag').first().click();
+    await picker.getByLabel('New collection name').fill('Second');
+    await picker.getByRole('button', { name: 'Add', exact: true }).click();
+    await picker.getByRole('button', { name: 'Close sticker options' }).click();
+
+    await picker.getByRole('tab', { name: 'Second' }).click();
+    await picker.getByRole('button', { name: 'Move collection left' }).click();
+    const tabNames = await picker.locator('.sticker-picker__tabs [role="tab"]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+    expect(tabNames.indexOf('Second')).toBeLessThan(tabNames.indexOf('From Chat'));
+
+    // Clean up both test collections and verify synced sticker metadata reaches /api/drafts.
+    await picker.getByRole('button', { name: 'Delete', exact: true }).click();
+    await picker.getByRole('tab', { name: 'From Chat' }).click();
+    await picker.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.keyboard.press('Escape');
+
+    // Remove the sticker from Favorites via context menu.
+    await latestSticker.click({ button: 'right' });
+    const menu2 = page.getByRole('menu', { name: 'Entry' });
+    await expect(menu2).toBeVisible();
+    const favItem = menu2.getByRole('menuitemcheckbox', { name: /Favorite sticker|Save to favorite stickers/ });
     await expect(favItem).toBeVisible();
     await favItem.click();
+
+    // Verify sticker metadata synced to the server via /api/drafts (`kind: 'stickers'`).
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(async () => {
+            const res = await fetch('/api/drafts');
+            const data = (await res.json()) as { drafts: { kind: string; key: string }[] };
+            return data.drafts.some((d) => d.kind === 'stickers');
+          }),
+        { timeout: 10_000 },
+      )
+      .toBe(true);
 
     // Collect synced card IDs created during this test so we can clean them up cleanly.
     await expect

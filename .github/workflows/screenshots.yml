@@ -133,11 +133,13 @@ jobs:
           target: default
           arch: x86_64
           profile: ${{ matrix.profile }}
+          ram-size: 4096M
+          heap-size: 1024M
           disable-animations: true
           working-directory: android
           script: |
             adb reverse tcp:5191 tcp:5191
-            bash ../scripts/screenshots/with-demo-server.sh ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }} -Pandroid.testInstrumentationRunnerArguments.demoServerUrl=http://127.0.0.1:5191 || (cat app/build/outputs/androidTest-results/connected/debug/*.xml 2>/dev/null || true; exit 1)
+            bash ../scripts/screenshots/with-demo-server.sh ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }} -Pandroid.testInstrumentationRunnerArguments.demoServerUrl=http://127.0.0.1:5191 || (adb logcat -d -s EmuShots | tail -n 50; adb logcat -d -b crash | tail -n 80; cat app/build/outputs/androidTest-results/connected/debug/*.xml 2>/dev/null || true; exit 1)
             rm -rf "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
             adb pull /data/local/tmp/notes-screenshots "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
             find "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}" -maxdepth 3 -type f | sort

@@ -4,6 +4,7 @@ import android.app.UiAutomation
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -163,6 +164,7 @@ class EmulatorScreenshotTest {
             sampleNoteId = seedOfflineFallback(m, mainVault)
         }
 
+        Log.i("EmuShots", "Mounting Root (liveDemo=$liveDemo, cards=${m.cards.size}, vaults=${m.vaults.size})")
         composeRule.setContent {
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides m) {
@@ -170,7 +172,7 @@ class EmulatorScreenshotTest {
                 }
             }
         }
-        composeRule.waitForIdle()
+        Thread.sleep(600L)
 
         val outRoot = args.getString("additionalTestOutputDir")?.takeIf { it.isNotBlank() }?.let(::File)
             ?: context.getExternalFilesDir("screenshots")
@@ -201,18 +203,19 @@ class EmulatorScreenshotTest {
         val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
         var saved = 0
         for (theme in listOf("light", "dark")) {
-            composeRule.runOnIdle { Settings.themeAs(theme) }
-            composeRule.waitForIdle()
+            Log.i("EmuShots", "Switching theme=$theme")
+            composeRule.runOnUiThread { Settings.themeAs(theme) }
+            Thread.sleep(400L)
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
             for ((screenId, settleMs, navigate) in pages) {
-                composeRule.runOnIdle {
+                Log.i("EmuShots", "Capturing $variantPrefix-$theme/$screenId")
+                composeRule.runOnUiThread {
                     m.toast = null
                     navigate()
                 }
-                composeRule.waitForIdle()
                 Thread.sleep(settleMs)
-                composeRule.runOnIdle { m.toast = null }
-                composeRule.waitForIdle()
+                composeRule.runOnUiThread { m.toast = null }
+                Thread.sleep(150L)
                 var shot: Bitmap? = null
                 repeat(3) {
                     if (shot == null) {

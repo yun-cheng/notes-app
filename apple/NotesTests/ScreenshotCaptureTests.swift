@@ -420,7 +420,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         let slices: UInt64 = 5
         let perSlice = max(milliseconds / slices, 20)
         for _ in 0..<slices {
-            RunLoop.main.run(until: Date().addingTimeInterval(Double(perSlice) / 1000.0))
+            await Task.yield()
             try? await Task.sleep(for: .milliseconds(Int(perSlice)))
         }
     }

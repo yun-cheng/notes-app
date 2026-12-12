@@ -992,6 +992,7 @@ class AppModel(private val context: Context, val site: String) {
         onlinePollJob?.cancel()
         onlinePollJob = null
         onlineSpaces = emptySet()
+        calls.cleanup()
         knownCardIds.clear()
         knownCardsSeeded = false
         lastChatNotifiedAt.clear()

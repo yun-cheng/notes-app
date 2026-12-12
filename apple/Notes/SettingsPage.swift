@@ -88,6 +88,12 @@ struct SettingsPage: View {
             window.openYourData = false
             route = .data
         }
+        .onChange(of: window.settingsRoute, initial: true) { _, next in
+            guard !switcher else { return }
+            if next != nil || (!window.openYourData && !Feedback.shared.openPage) {
+                route = next
+            }
+        }
         .onChange(of: Feedback.shared.openPage, initial: true) { _, open in
             guard open, !switcher else { return }
             Feedback.shared.openPage = false

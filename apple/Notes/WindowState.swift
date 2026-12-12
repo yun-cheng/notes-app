@@ -104,6 +104,7 @@ final class WindowState: Identifiable {
     var preview: URL?
     var showPalette = false
     var openYourData = false
+    var settingsRoute: SettingsPage.Route?
     var focusBox = 0
     var replyingTo: Card?
     var jumpToEntry: (id: String, n: Int)?

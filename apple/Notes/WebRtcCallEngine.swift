@@ -404,6 +404,10 @@ final class WebRtcCallEngine {
     }
 
     private func requestMediaPermission(for mediaType: AVMediaType) async -> Bool {
+        // Never pop an interactive OS mic/camera dialog during automated XCTest runs.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return false
+        }
         switch AVCaptureDevice.authorizationStatus(for: mediaType) {
         case .authorized:
             return true

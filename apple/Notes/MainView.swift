@@ -785,6 +785,8 @@ struct Sidebar: View {
         let badge = model.unreadCount(for: vault)
         let muted = shared && (vault.notify?.isMuted() ?? false)
         let pinned = (vault.pinned_at ?? 0) > 0
+        let isOnline = !isLocked && !vault.isWithheld && (model.presence.onlineVaultIds.contains(vault.id) || model.telegram.isChatOnline(vaultId: vault.id))
+        let tgAvatar = (!isLocked && !vault.isWithheld) ? model.telegram.presence(forVault: vault.id)?.avatarData : nil
         let togglePin = {
             let next: Int64? = pinned ? nil : Int64(Date().timeIntervalSince1970 * 1000)
             Task {
@@ -793,11 +795,8 @@ struct Sidebar: View {
         }
         return Button(action: action) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 18)
-                    .padding(.top, 2)
+                SpaceAvatar(vault: vault, fallbackIcon: icon, telegramAvatarData: tgAvatar, size: 24, online: isOnline)
+                    .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(vault.name)
@@ -947,26 +946,6 @@ struct DemoTag: View {
             .padding(.horizontal, 6).padding(.vertical, 1)
             .background(Capsule().fill(Theme.alert.opacity(0.18)))
             .help("The demo account on your local server")
-    }
-}
-
-/// An account's Google photo, or its first letter.
-struct Avatar: View {
-    let account: Account
-    var size: CGFloat = 28
-
-    var body: some View {
-        AsyncImage(url: account.picture.flatMap(URL.init(string:))) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            Text(String(account.name.prefix(1)).uppercased())
-                .font(.system(size: size * 0.45, weight: .semibold))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(red: 0.93, green: 0.55, blue: 0.45))
-                .foregroundStyle(.white)
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
     }
 }
 

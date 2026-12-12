@@ -363,6 +363,8 @@ final class AppModel {
     let people = PhotoPeopleService()
     /// Live Telegram MTProto sync, media downloads, and write-back.
     let telegram = TelegramLiveService()
+    /// Live presence, read receipts, typing indicators, and chat privacy settings for shared spaces.
+    let presence = PresenceService()
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
 
@@ -584,6 +586,7 @@ final class AppModel {
 
     func setLiveActive(_ active: Bool) {
         liveActive = active
+        presence.setAppActive(active, model: self)
         guard let live else { return }
         Task { if active { await live.start() } else { await live.stop() } }
     }
@@ -839,7 +842,10 @@ final class AppModel {
             await self.syncPhotoVision()
         }
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
-        if engine.state != .signedOut, liveActive { await liveClient.start() }
+        if engine.state != .signedOut, liveActive {
+            await liveClient.start()
+            presence.startOnlinePolling(model: self)
+        }
     }
 
     /// Signed in, on its own or as another account: it goes first in the list, and is opened.
@@ -903,6 +909,7 @@ final class AppModel {
         placeRecords = [:]
         looks.forget()
         people.unload()
+        presence.reset()
         forgetPhotoText()
         visionQueryCache = [:]
         visionStopRequested = true
@@ -934,6 +941,17 @@ final class AppModel {
                 for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
             }
             if let next = accounts.first, let t = Keychain.token(for: next.id) { await open(account: next, token: t) } else { phase = .signedOut }
+        }
+    }
+
+    /// Updates the signed-in account's avatar (`picture`) locally after changing custom avatar in Settings.
+    func updateAccountPicture(_ picture: String?) {
+        guard var current = account else { return }
+        current.picture = picture
+        account = current
+        if let idx = accounts.firstIndex(where: { $0.id == current.id }) {
+            accounts[idx].picture = picture
+            saveAccounts()
         }
     }
 

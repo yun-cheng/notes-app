@@ -405,6 +405,7 @@ struct ServiceLineView: View {
                 .font(.caption)
                 .multilineTextAlignment(.center)
             Text(Date(ms: card.createdAt), format: .dateTime.hour().minute())
+            ReadReceiptMark(card: card)
                 .font(.caption2)
                 .opacity(0.75)
         }

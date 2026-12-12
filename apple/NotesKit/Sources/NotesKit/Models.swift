@@ -53,6 +53,8 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     /// Admin-controlled settings for a shared vault / chat room (and space defaults).
     public struct ChatSettings: Codable, Sendable, Hashable {
         public var description: String?
+        /// Optional custom emoji/icon badge for the space (shown in sidebar and header).
+        public var icon: String?
         /// Which layout opens first when opening this space (`nil` or `"list"` means List).
         public var defaultLayout: String?
         public var onlyAdminsPost: Bool?
@@ -66,11 +68,17 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var telegram: TelegramMeta?
 
         public init(
-            description: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
+            description: String? = nil, icon: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
             slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil
         ) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
+            let cleanIcon = icon?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let cleanIcon, !cleanIcon.isEmpty, cleanIcon.count <= 16 {
+                self.icon = cleanIcon
+            } else {
+                self.icon = nil
+            }
             self.defaultLayout = (defaultLayout == nil || defaultLayout == "list") ? nil : defaultLayout
             self.onlyAdminsPost = onlyAdminsPost == true ? true : nil
             self.onlyAdminsPin = onlyAdminsPin == true ? true : nil
@@ -82,10 +90,10 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
 
         public var normalized: ChatSettings? {
             let c = ChatSettings(
-                description: description, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
+                description: description, icon: icon, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
                 slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram
             )
-            return (c.description == nil && c.defaultLayout == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil && c.sharePlaces == nil && c.telegram == nil) ? nil : c
+            return (c.description == nil && c.icon == nil && c.defaultLayout == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil && c.sharePlaces == nil && c.telegram == nil) ? nil : c
         }
 
         /// Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set.
@@ -154,8 +162,29 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var notify: VaultNotify? = nil
     /// Admin-controlled room settings (description, broadcast mode, pin restriction, slow mode).
     public var chat: ChatSettings? = nil
+    /// Other member's display identity in a 2-member shared space (for sidebar/header avatars).
+    public struct Peer: Codable, Sendable, Hashable {
+        public var id: String
+        public var name: String
+        public var picture: String?
+        public var anonymous: Bool?
+
+        public init(id: String, name: String, picture: String? = nil, anonymous: Bool? = nil) {
+            self.id = id
+            self.name = name
+            self.picture = picture
+            self.anonymous = anonymous
+        }
+    }
+
     /// Epoch ms when this account pinned this vault to the top of its vault list, or nil if unpinned.
     public var pinned_at: Int64? = nil
+    /// Friendly alias if this account joined this space anonymously.
+    public var my_alias: String? = nil
+    /// Space-scoped pseudonymous author ID (`anon:<uuid>`) paired with `my_alias`.
+    public var my_alias_id: String? = nil
+    /// In a 2-member shared space, the other member's display identity (or anonymous alias).
+    public var peer: Peer? = nil
 
     public var aiAccessSetting: AIAccessSetting {
         switch ai_access_override {

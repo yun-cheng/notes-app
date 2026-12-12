@@ -39,6 +39,10 @@ public struct VaultPeople: Codable, Sendable, Hashable {
         public var locked: Bool
         /// In an encrypted vault: the public key they asked for its key with, and whether the owner let them in.
         public var key: Key?
+        /// Profile photo URL / custom avatar (omitted for anonymous members).
+        public var picture: String? = nil
+        public var anonymous: Bool? = nil
+        public var is_you: Bool? = nil
         public var id: String { user_id }
     }
     public struct Key: Codable, Sendable, Hashable {
@@ -696,6 +700,54 @@ extension ServerAPI {
     public func sendDrafts(_ drafts: [DraftChange]) async throws {
         struct Body: Encodable { let drafts: [DraftChange] }
         let (_, status) = try await send("/drafts", method: "PUT", body: Body(drafts: drafts))
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
+    // MARK: - Presence, Read Receipts, Typing & Custom Avatars
+
+    public func fetchChatPrivacy() async throws -> ChatPrivacy {
+        try await json(ChatPrivacy.self, "/account/privacy")
+    }
+
+    public func updateChatPrivacy(shareOnline: Bool? = nil, shareRead: Bool? = nil) async throws -> ChatPrivacy {
+        var body: [String: JSONValue] = [:]
+        if let shareOnline { body["shareOnline"] = .bool(shareOnline) }
+        if let shareRead { body["shareRead"] = .bool(shareRead) }
+        let (data, status) = try await send("/account/privacy", method: "PUT", body: body)
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+        return try JSONDecoder().decode(ChatPrivacy.self, from: data)
+    }
+
+    /// Updates or clears (`nil`) the user's custom profile avatar (emoji or resized image data URL <= 64 KB).
+    public func updateAccountAvatar(_ avatar: String?) async throws -> ChatPrivacy {
+        let body: [String: JSONValue] = ["avatar": avatar.map(JSONValue.string) ?? .null]
+        let (data, status) = try await send("/account/avatar", method: "PUT", body: body)
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+        return try JSONDecoder().decode(ChatPrivacy.self, from: data)
+    }
+
+    public func pingPresence() async throws {
+        let (_, status) = try await send("/presence/ping", method: "POST")
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
+    public func fetchOnlineSpaces() async throws -> OnlineSpacesResponse {
+        try await json(OnlineSpacesResponse.self, "/presence/online")
+    }
+
+    public func fetchSpacePresence(_ vaultId: String) async throws -> SpacePresenceResponse {
+        try await json(SpacePresenceResponse.self, "\(Self.vault(vaultId))/presence")
+    }
+
+    public func reportVaultRead(_ vaultId: String, at: Int64) async throws {
+        struct Body: Encodable { let at: Int64 }
+        let (_, status) = try await send("\(Self.vault(vaultId))/read", method: "POST", body: Body(at: at))
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
+    public func sendVaultTyping(_ vaultId: String, typing: Bool) async throws {
+        struct Body: Encodable { let typing: Bool }
+        let (_, status) = try await send("\(Self.vault(vaultId))/typing", method: "POST", body: Body(typing: typing))
         guard (200..<300).contains(status) else { throw APIError.status(status) }
     }
 }

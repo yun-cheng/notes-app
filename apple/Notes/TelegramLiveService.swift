@@ -107,6 +107,19 @@ final class TelegramLiveService {
     private(set) var qrImage: PlatformImage?
     private(set) var syncingChatIds: Set<String> = []
     private(set) var loadingEarlierVaultIds: Set<String> = []
+    /// Live Telegram presence, read receipts (`readOutboxMaxId`), typing indicators, and cached chat avatars by vault ID.
+    private(set) var chatPresence: [String: TelegramChatPresence] = [:]
+    /// Cached Telegram group-sender profile photos keyed by export author ID (e.g. `"user12345"`).
+    private(set) var senderAvatars: [String: Data] = [:]
+
+    @ObservationIgnored private var typingExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var onlineExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var tgUserNames: [Int64: String] = [:]
+    @ObservationIgnored private var downloadedPhotoKeys: Set<String> = []
+    @ObservationIgnored private var tgReadMaxByVault: [String: Int64] = [:]
+    @ObservationIgnored private var tgTypingVaultId: String?
+    @ObservationIgnored private var tgTypingLastSent: Date = .distantPast
+    @ObservationIgnored private var tgTypingIdleTask: Task<Void, Never>?
 
     @ObservationIgnored private var client: TelegramMtProtoClient?
     @ObservationIgnored private var clientSetupTask: Task<TelegramMtProtoClient, Error>?
@@ -181,6 +194,7 @@ final class TelegramLiveService {
         self.savedAuthKey = nil
         self.linked = []
         self.reconnectBackoff = 5
+        clearLivePresence(keepAvatars: false)
 
         guard !accountId.isEmpty else { return }
         let url = storeURL(for: accountId)
@@ -232,6 +246,7 @@ final class TelegramLiveService {
             self.linked = []
             self.dialogs = []
             self.state = .disconnected
+            clearLivePresence(keepAvatars: false)
         }
         TelegramKeychain.clear(for: accountId)
         // Queued after any pending writes (which now skip themselves), so the file can't come back.
@@ -443,6 +458,7 @@ final class TelegramLiveService {
         rebuildPendingComingQueues()
         startBackgroundSyncForLinked()
         retryUnsentLocal()
+        Task { await self.refreshDialogsPresence() }
     }
 
     func resetAuthFlow() {
@@ -1346,8 +1362,276 @@ final class TelegramLiveService {
             guard let channelId = u.long("channel_id") else { return }
             let targets = linked.filter { !$0.unlinked && $0.peerType == .channel && $0.peerId == channelId }
             await deleteMessages(ids, in: targets, model: model)
+        case "updateReadHistoryOutbox":
+            guard let peer = u.obj("peer"),
+                  let (pType, pId) = Self.peerKey(from: peer),
+                  let item = linkedChat(peerType: pType, peerId: pId), !item.unlinked,
+                  let maxId = u.int("max_id").map(Int64.init), maxId > 0 else { return }
+            updatePresence(vaultId: item.vaultId, peerId: item.peerId) { p in
+                p.readOutboxMaxId = max(p.readOutboxMaxId, maxId)
+            }
+        case "updateReadChannelOutbox":
+            guard let channelId = u.long("channel_id"),
+                  let item = linkedChat(peerType: .channel, peerId: channelId), !item.unlinked,
+                  let maxId = u.int("max_id").map(Int64.init), maxId > 0 else { return }
+            updatePresence(vaultId: item.vaultId, peerId: item.peerId) { p in
+                p.readOutboxMaxId = max(p.readOutboxMaxId, maxId)
+            }
+        case "updateUserStatus":
+            guard let uid = u.long("user_id"),
+                  let item = linkedChat(peerType: .user, peerId: uid), !item.unlinked,
+                  item.type != "saved_messages",
+                  let parsed = TelegramMtProtoClient.parseUserStatus(u.obj("status")) else { return }
+            applyUserStatus(vaultId: item.vaultId, peerId: uid, status: parsed.status, lastOnlineAt: parsed.lastOnlineAt, nextOfflineAt: parsed.nextOfflineAt)
+        case "updateUserTyping":
+            guard let uid = u.long("user_id"),
+                  let item = linkedChat(peerType: .user, peerId: uid), !item.unlinked,
+                  item.type != "saved_messages" else { return }
+            let who = tgUserNames[uid] ?? item.name
+            applyTypingUpdate(vaultId: item.vaultId, peerId: uid, typerId: "user\(uid)", typerName: who, actionObj: u.obj("action"))
+        case "updateChatUserTyping":
+            guard let cid = u.long("chat_id"),
+                  let item = linkedChat(peerType: .chat, peerId: cid), !item.unlinked,
+                  let fromPeer = u.obj("from_id"), let (_, fromId) = Self.peerKey(from: fromPeer) else { return }
+            if let me = connectedUserId, fromId == me { return }
+            let who = names.users[fromId] ?? tgUserNames[fromId] ?? "Someone"
+            applyTypingUpdate(vaultId: item.vaultId, peerId: cid, typerId: "user\(fromId)", typerName: who, actionObj: u.obj("action"))
+        case "updateChannelUserTyping":
+            guard let cid = u.long("channel_id"),
+                  let item = linkedChat(peerType: .channel, peerId: cid), !item.unlinked,
+                  let fromPeer = u.obj("from_id"), let (_, fromId) = Self.peerKey(from: fromPeer) else { return }
+            if let me = connectedUserId, fromId == me { return }
+            let who = names.users[fromId] ?? tgUserNames[fromId] ?? "Someone"
+            applyTypingUpdate(vaultId: item.vaultId, peerId: cid, typerId: "user\(fromId)", typerName: who, actionObj: u.obj("action"))
         default:
             break
+        }
+    }
+
+    // MARK: - Live Presence, Read Receipts, Typing & Avatars
+
+    func presence(forVault vaultId: String) -> TelegramChatPresence? {
+        chatPresence[vaultId]
+    }
+
+    func senderAvatar(for authorId: String) -> Data? {
+        senderAvatars[authorId]
+    }
+
+    func isChatOnline(vaultId: String) -> Bool {
+        Presence.isTelegramOnline(chatPresence[vaultId])
+    }
+
+    /// Refreshes read watermarks (`read_outbox_max_id`), user online/last-seen status, and cached 160×160 chat/user photos.
+    func refreshDialogsPresence() async {
+        guard isConnected, let client else { return }
+        let targetAccount = accountId
+        guard let result = try? await client.getDialogsPresence(limit: 100),
+              accountId == targetAccount else { return }
+
+        for (uid, meta) in result.usersById {
+            tgUserNames[uid] = meta.name
+        }
+
+        var photoJobs: [(key: String, vaultId: String?, senderId: String?, peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, photoId: Int64, dcId: Int)] = []
+
+        for info in result.dialogs {
+            guard let item = linkedChat(peerType: info.peerType, peerId: info.peerId), !item.unlinked,
+                  item.type != "saved_messages" else { continue }
+            if info.readOutboxMaxId > 0 {
+                updatePresence(vaultId: item.vaultId, peerId: item.peerId) { p in
+                    p.readOutboxMaxId = max(p.readOutboxMaxId, info.readOutboxMaxId)
+                }
+            }
+            if let status = info.status {
+                applyUserStatus(
+                    vaultId: item.vaultId,
+                    peerId: item.peerId,
+                    status: status,
+                    lastOnlineAt: info.lastOnlineAt,
+                    nextOfflineAt: info.nextOfflineAt
+                )
+            }
+            if let photoId = info.photoId, let dcId = info.photoDcId {
+                let key = "chat:\(item.vaultId):\(photoId)"
+                if !downloadedPhotoKeys.contains(key) {
+                    downloadedPhotoKeys.insert(key)
+                    photoJobs.append((key, item.vaultId, nil, info.peerType, info.peerId, info.accessHash, photoId, dcId))
+                }
+            }
+        }
+
+        // Also cache sender photos for users returned in dialogs.
+        for (uid, meta) in result.usersById {
+            guard let photoId = meta.photoId, let dcId = meta.photoDcId else { continue }
+            let senderId = "user\(uid)"
+            let key = "sender:\(senderId):\(photoId)"
+            if !downloadedPhotoKeys.contains(key) {
+                downloadedPhotoKeys.insert(key)
+                photoJobs.append((key, nil, senderId, .user, uid, meta.accessHash, photoId, dcId))
+            }
+        }
+
+        for job in photoJobs {
+            guard isConnected, accountId == targetAccount, let activeClient = self.client else { break }
+            if let data = try? await activeClient.downloadPeerPhoto(
+                peerType: job.peerType,
+                peerId: job.peerId,
+                accessHash: job.accessHash,
+                photoId: job.photoId,
+                dcId: job.dcId
+            ), !data.isEmpty {
+                guard accountId == targetAccount else { break }
+                if let vid = job.vaultId {
+                    updatePresence(vaultId: vid, peerId: job.peerId) { $0.avatarData = data }
+                }
+                if let sid = job.senderId {
+                    senderAvatars[sid] = data
+                }
+            }
+        }
+    }
+
+    /// Marks incoming messages up to `maxId` as read in Telegram (monotonic per vault, skipped for Saved Messages).
+    func markChatRead(vaultId: String, maxId: Int64) {
+        guard isConnected, maxId > 0,
+              let item = linkedChat(forVault: vaultId), !item.unlinked,
+              item.type != "saved_messages",
+              maxId > (tgReadMaxByVault[vaultId] ?? 0),
+              let client else { return }
+        tgReadMaxByVault[vaultId] = maxId
+        let clamped = Int32(min(maxId, Int64(Int32.max)))
+        Task {
+            try? await client.readHistory(peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, maxId: clamped)
+        }
+    }
+
+    /// Sends throttled outgoing typing indicators to Telegram while composing in a linked chat.
+    func noteTyping(vaultId: String, hasText: Bool) {
+        guard isConnected,
+              let item = linkedChat(forVault: vaultId), !item.unlinked,
+              item.type != "saved_messages" else {
+            stopTyping()
+            return
+        }
+        guard hasText else {
+            stopTyping()
+            return
+        }
+        tgTypingIdleTask?.cancel()
+        tgTypingIdleTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(4500))
+            guard !Task.isCancelled else { return }
+            self?.stopTyping()
+        }
+        let now = Date()
+        if tgTypingVaultId != vaultId || now.timeIntervalSince(tgTypingLastSent) >= 3.5 {
+            if let prev = tgTypingVaultId, prev != vaultId {
+                sendTypingRaw(vaultId: prev, typing: false)
+            }
+            tgTypingVaultId = vaultId
+            tgTypingLastSent = now
+            sendTypingRaw(vaultId: vaultId, typing: true)
+        }
+    }
+
+    func stopTyping() {
+        tgTypingIdleTask?.cancel()
+        tgTypingIdleTask = nil
+        guard let vaultId = tgTypingVaultId else { return }
+        tgTypingVaultId = nil
+        tgTypingLastSent = .distantPast
+        sendTypingRaw(vaultId: vaultId, typing: false)
+    }
+
+    private func sendTypingRaw(vaultId: String, typing: Bool) {
+        guard isConnected, let client,
+              let item = linkedChat(forVault: vaultId), !item.unlinked else { return }
+        Task {
+            try? await client.setTyping(peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, typing: typing)
+        }
+    }
+
+    private func updatePresence(vaultId: String, peerId: Int64, _ mutate: (inout TelegramChatPresence) -> Void) {
+        var cur = chatPresence[vaultId] ?? TelegramChatPresence(peerId: peerId)
+        if cur.peerId == 0 { cur.peerId = peerId }
+        mutate(&cur)
+        chatPresence[vaultId] = cur
+    }
+
+    private func applyUserStatus(
+        vaultId: String,
+        peerId: Int64,
+        status: TelegramOnlineStatus,
+        lastOnlineAt: Int64?,
+        nextOfflineAt: Int64?
+    ) {
+        updatePresence(vaultId: vaultId, peerId: peerId) { p in
+            p.status = status
+            p.lastOnlineAt = lastOnlineAt
+            p.nextOfflineAt = nextOfflineAt
+        }
+        onlineExpiryTasks[vaultId]?.cancel()
+        onlineExpiryTasks.removeValue(forKey: vaultId)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if status == .online, let exp = nextOfflineAt, exp > nowMs {
+            let delayMs = max(100, exp - nowMs + 100)
+            onlineExpiryTasks[vaultId] = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, let self,
+                      let cur = self.chatPresence[vaultId],
+                      cur.status == .online, cur.nextOfflineAt == exp else { return }
+                self.updatePresence(vaultId: vaultId, peerId: peerId) { p in
+                    p.status = .offline
+                    p.lastOnlineAt = exp
+                    p.nextOfflineAt = nil
+                }
+            }
+        }
+    }
+
+    private func applyTypingUpdate(vaultId: String, peerId: Int64, typerId: String, typerName: String, actionObj: TlObject?) {
+        let timerKey = "\(vaultId):\(typerId)"
+        typingExpiryTasks[timerKey]?.cancel()
+        typingExpiryTasks.removeValue(forKey: timerKey)
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        guard let action = TelegramMtProtoClient.parseTypingAction(actionObj) else {
+            updatePresence(vaultId: vaultId, peerId: peerId) { p in
+                p.typing.removeAll { $0.id == typerId || $0.until <= nowMs }
+            }
+            return
+        }
+        let until = nowMs + 6_000
+        updatePresence(vaultId: vaultId, peerId: peerId) { p in
+            p.typing.removeAll { $0.id == typerId || $0.until <= nowMs }
+            p.typing.append(TelegramTypingEntry(id: typerId, name: typerName, action: action, until: until))
+        }
+        typingExpiryTasks[timerKey] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(6100))
+            guard !Task.isCancelled, let self else { return }
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            self.updatePresence(vaultId: vaultId, peerId: peerId) { p in
+                p.typing.removeAll { $0.id == typerId || $0.until <= now }
+            }
+        }
+    }
+
+    private func clearLivePresence(keepAvatars: Bool) {
+        for t in typingExpiryTasks.values { t.cancel() }
+        typingExpiryTasks.removeAll()
+        for t in onlineExpiryTasks.values { t.cancel() }
+        onlineExpiryTasks.removeAll()
+        tgTypingIdleTask?.cancel()
+        tgTypingIdleTask = nil
+        tgTypingVaultId = nil
+        tgTypingLastSent = .distantPast
+        tgReadMaxByVault.removeAll()
+        if !keepAvatars {
+            chatPresence.removeAll()
+            senderAvatars.removeAll()
+            downloadedPhotoKeys.removeAll()
+            tgUserNames.removeAll()
         }
     }
 

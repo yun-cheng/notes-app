@@ -805,6 +805,7 @@ private struct CompactPillMeta: View {
                 if model.unsynced.contains(card.id) { SyncMark() }
                 if card.editedAt != nil { Text("edited").italic() }
                 Text(Date(ms: card.createdAt), format: .dateTime.hour().minute())
+                ReadReceiptMark(card: card)
             }
             .font(.system(size: 10))
             .foregroundStyle(Theme.muted)
@@ -932,40 +933,26 @@ struct MediaBatchBubbleView: View {
 
 /// Sender avatar and name tinted in the sender's deterministic color.
 private struct SenderHeaderView: View {
+    @Environment(AppModel.self) private var model
     let author: CardAuthor
 
     private var color: Color { Theme.senderColor(for: author.id) }
 
     var body: some View {
         HStack(spacing: 5) {
-            Group {
-                if let urlString = author.picture, let url = URL(string: urlString) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().scaledToFill()
-                        } else {
-                            initialCircle
-                        }
-                    }
-                } else {
-                    initialCircle
-                }
-            }
-            .frame(width: 18, height: 18)
-            .clipShape(Circle())
+            PersonAvatar(
+                id: author.id,
+                name: author.name,
+                picture: author.picture,
+                avatarData: model.telegram.senderAvatar(for: author.id),
+                size: 18
+            )
             Text(author.name)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(color)
                 .lineLimit(1)
         }
         .padding(.bottom, 2)
-    }
-
-    private var initialCircle: some View {
-        let letter = author.name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?"
-        return Circle()
-            .fill(color.opacity(0.18))
-            .overlay(Text(letter).font(.system(size: 10, weight: .bold)).foregroundStyle(color))
     }
 }
 
@@ -1670,6 +1657,7 @@ struct BubbleMeta: View {
             if let loc = card.location { BubblePlace(cardId: card.id, location: loc) }
             if card.editedAt != nil { Text("edited").italic() }
             Text(Date(ms: card.createdAt), format: .dateTime.hour().minute()).padding(.leading, 4)
+            ReadReceiptMark(card: card)
         }
         .font(.system(size: 11))
         .foregroundStyle(Theme.muted)
@@ -1708,6 +1696,52 @@ struct SyncMark: View {
             .foregroundStyle(stuck ? Theme.alert : Theme.muted)
             .help(words)
             .accessibilityLabel(words)
+    }
+}
+
+/// Sent (`✓`) or read (`✓✓`) mark on own synced entries in shared spaces (when read receipts are enabled)
+/// or linked Telegram chats (excluding Saved Messages).
+struct ReadReceiptMark: View {
+    @Environment(AppModel.self) private var model
+    let card: Card
+
+    var body: some View {
+        if let state = receiptState {
+            Text(state.read ? "✓✓" : "✓")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(state.read ? Theme.accent : Theme.muted)
+                .help(state.label)
+                .accessibilityLabel(state.label)
+        }
+    }
+
+    private var receiptState: (read: Bool, label: String)? {
+        guard !card.isService, !card.deleted, !model.unsynced.contains(card.id) else { return nil }
+        let vault = model.vault(card.vaultId)
+        guard Presence.isOwnAuthor(card.author?.id, accountId: model.accountId, vault: vault) else { return nil }
+
+        // Shared space read receipts
+        if let vault, (vault.members ?? 1) > 1,
+           let presence = model.presence.presence(for: vault.id),
+           presence.shareRead {
+            let readers = Presence.seenBy(createdAt: card.createdAt, members: presence.members)
+            if !readers.isEmpty {
+                return (true, Presence.formatSeenBy(readers))
+            }
+            return (false, "Sent")
+        }
+
+        // Linked Telegram chat read receipts (excluding Saved Messages)
+        if let vault, vault.chat?.telegram != nil, !vault.isSavedMessages,
+           let tgMsgId = card.telegram?.id, tgMsgId > 0,
+           let tgPresence = model.telegram.presence(forVault: vault.id) {
+            if tgPresence.readOutboxMaxId >= tgMsgId {
+                return (true, "Read")
+            }
+            return (false, "Sent")
+        }
+
+        return nil
     }
 }
 

@@ -286,6 +286,22 @@ struct JournalBox: View {
                 }
             }
             Drafts.shared.set("journal", draftKey, Drafts.doc(new), onlyHere: encrypted)
+            let hasText = !TodoLines.isBlank(new)
+            if let vid = filter.vaultId, let v = model.vault(vid), !model.lockedVaults.contains(vid), !v.isWithheld {
+                if (v.members ?? 1) > 1 && v.canPost {
+                    model.presence.noteTyping(vaultId: vid, hasText: hasText, model: model)
+                } else if v.chat?.telegram != nil && !v.isSavedMessages {
+                    model.telegram.noteTyping(vaultId: vid, hasText: hasText)
+                }
+            }
+        }
+        .onChange(of: filter.vaultId) { _, _ in
+            model.presence.stopTyping(model: model)
+            model.telegram.stopTyping()
+        }
+        .onDisappear {
+            model.presence.stopTyping(model: model)
+            model.telegram.stopTyping()
         }
         #if os(macOS)
         .onChange(of: window.pastePictureToBox) { _, _ in pasteFromClipboard() }
@@ -526,6 +542,8 @@ struct JournalBox: View {
             Drafts.shared.set("journal", draftKey, nil)
             if location == loc { location = nil }
             if window.replyingTo == target { window.replyingTo = nil }
+            model.presence.stopTyping(model: model)
+            model.telegram.stopTyping()
             onSent()
             stagedMedia = []
             // Not waited for: the box is free again meanwhile.
@@ -722,6 +740,8 @@ struct JournalBox: View {
                     if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
                     if location == loc { location = nil }
                     if window.replyingTo == target { window.replyingTo = nil }
+                    model.presence.stopTyping(model: model)
+                    model.telegram.stopTyping()
                     onSent()
                     let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                     attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
@@ -766,6 +786,8 @@ struct JournalBox: View {
                 if text == typed { text = start; pastedBox = nil }
                 if location == loc { location = nil }
                 if window.replyingTo == target { window.replyingTo = nil }
+                model.presence.stopTyping(model: model)
+                model.telegram.stopTyping()
                 onSent()
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                 attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }

@@ -241,13 +241,44 @@ struct JournalView: View {
     }
 
     private func subtitleText(count: Int) -> String {
+        if let vault = liveSharedVault,
+           let sub = Presence.sharedHeaderSubtitle(vault: vault, presence: model.presence.presence(for: vault.id)) {
+            #if os(macOS)
+            return "\(sub.label) · \(count)"
+            #else
+            return sub.label
+            #endif
+        }
+        if let vault = openReadableVault, vault.chat?.telegram != nil, !vault.isSavedMessages {
+            let tgStatus = Presence.formatTelegramStatus(model.telegram.presence(forVault: vault.id))
+            if !tgStatus.label.isEmpty {
+                #if os(macOS)
+                return "\(tgStatus.label) · \(count)"
+                #else
+                return tgStatus.label
+                #endif
+            }
+        }
         #if os(macOS)
-        if let members = liveSharedVault?.members { return "\(members) members · \(count)" }
         return "\(count)"
         #else
-        if let members = liveSharedVault?.members { return "\(members) members" }
         return ""
         #endif
+    }
+
+    private var activeTypingLabel: String? {
+        guard picked.isEmpty, !model.viewOnly else { return nil }
+        if let vault = liveSharedVault,
+           let typing = model.presence.presence(for: vault.id)?.typing,
+           !typing.isEmpty {
+            return Presence.formatTyping(typing)
+        }
+        if let vault = openReadableVault, vault.chat?.telegram != nil, !vault.isSavedMessages,
+           let typing = model.telegram.presence(forVault: vault.id)?.typing,
+           !typing.isEmpty {
+            return Presence.formatTelegramTyping(typing)
+        }
+        return nil
     }
 
     @ViewBuilder
@@ -578,6 +609,9 @@ struct JournalView: View {
                     .navigationBarBackButtonHidden(!picked.isEmpty)
                     #endif
                 }
+                if let typingText = activeTypingLabel {
+                    TypingIndicatorBar(label: typingText)
+                }
                 if !picked.isEmpty {
                     BatchBar(picked: $picked, all: pickableAllIds)
                 } else if model.viewOnly {
@@ -667,6 +701,12 @@ struct JournalView: View {
             guard let vault = liveSharedVault else { return }
             await model.loadSpaceEvents(vault.id)
         }
+        .task(id: liveSharedVault?.id ?? "") {
+            guard let vault = liveSharedVault else { return }
+            model.presence.retainSpace(vault.id, model: model)
+            defer { model.presence.releaseSpace(vault.id) }
+            try? await Task.sleep(for: .seconds(86_400 * 365))
+        }
         .task(id: "\(openReadableVault?.id ?? "")|\(unreadScopeKey ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {
             if let scope = unreadScopeKey {
                 if unreadSnapshot?.key != scope, !all.isEmpty, let vault = openReadableVault {
@@ -694,6 +734,14 @@ struct JournalView: View {
                 }
             } else if grew && tracksReadState && !manual {
                 model.markVaultSeen(vault.id, at: latestAt)
+            }
+            if liveSharedVault?.id == vault.id && latestAt > 0 {
+                model.presence.reportRead(vaultId: vault.id, at: latestAt, model: model)
+            } else if vault.chat?.telegram != nil && !vault.isSavedMessages {
+                let maxTgId = all.compactMap { $0.card.telegram?.id }.max() ?? 0
+                if maxTgId > 0 {
+                    model.telegram.markChatRead(vaultId: vault.id, maxId: maxTgId)
+                }
             }
         }
         .navigationSubtitle(subtitleText(count: pickableAllIds.count))
@@ -1339,6 +1387,32 @@ private struct UnreadDividerView: View {
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Live typing indicator row shown right above the journal composer.
+private struct TypingIndicatorBar: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle()
+                        .fill(Theme.accent.opacity(0.75))
+                        .frame(width: 4, height: 4)
+                }
+            }
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: 720)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 3)
         .accessibilityLabel(label)
     }
 }

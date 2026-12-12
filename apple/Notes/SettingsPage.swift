@@ -1,5 +1,6 @@
 import AuthenticationServices
 import NotesKit
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -186,6 +187,11 @@ private struct SettingsAccountPage: View {
     let openData: () -> Void
     @State private var drive: DriveStorageStatus?
     @State private var offline = false
+    @State private var customEmoji = ""
+    @State private var savingAvatar = false
+    @State private var pickingAvatarPhoto = false
+    @State private var pickedAvatarItem: PhotosPickerItem?
+    @State private var importingAvatarFile = false
 
     var body: some View {
         Form {
@@ -205,6 +211,61 @@ private struct SettingsAccountPage: View {
                     Button("Sign out", action: model.signOut)
                 }
                 .buttonStyle(.bordered)
+            }
+            if let account = model.account {
+                Section {
+                    HStack(spacing: 14) {
+                        Avatar(account: account, size: 52)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                #if os(macOS)
+                                Button("Upload photo…") { importingAvatarFile = true }
+                                    .disabled(savingAvatar)
+                                #else
+                                Button("Choose photo…") { pickingAvatarPhoto = true }
+                                    .disabled(savingAvatar)
+                                #endif
+                                if model.presence.privacy?.avatar != nil {
+                                    Button("Reset") { saveAvatar(nil) }
+                                        .disabled(savingAvatar)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            Text("Shown on your messages and in shared spaces (never in spaces you joined anonymously).")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Presence.avatarEmojiPresets, id: \.self) { emoji in
+                                let selected = model.presence.privacy?.avatar == emoji
+                                Button { saveAvatar(emoji) } label: {
+                                    Text(emoji)
+                                        .font(.system(size: 20))
+                                        .frame(width: 34, height: 34)
+                                        .background(Circle().fill(selected ? Theme.accentSoft : Theme.sunken))
+                                        .overlay(Circle().stroke(selected ? Theme.accent : .clear, lineWidth: 1.5))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(savingAvatar)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    HStack {
+                        TextField("Or type an emoji…", text: $customEmoji)
+                        Button("Set") {
+                            let trimmed = customEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty, trimmed.count <= 16 else { return }
+                            saveAvatar(trimmed)
+                            customEmoji = ""
+                        }
+                        .disabled(savingAvatar || customEmoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || customEmoji.trimmingCharacters(in: .whitespacesAndNewlines).count > 16)
+                    }
+                } header: {
+                    Text("Profile avatar")
+                }
             }
             Section("Google Drive storage") {
                 if offline {
@@ -237,12 +298,62 @@ private struct SettingsAccountPage: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Account and sync")
+        .photosPicker(isPresented: $pickingAvatarPhoto, selection: $pickedAvatarItem, matching: .images)
+        .onChange(of: pickedAvatarItem) { _, item in
+            guard let item else { return }
+            pickedAvatarItem = nil
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    await uploadAvatarPhoto(data)
+                }
+            }
+        }
+        .fileImporter(isPresented: $importingAvatarFile, allowedContentTypes: [.image]) { result in
+            guard case .success(let url) = result else { return }
+            Task {
+                let data: Data? = await Task.detached {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try? Data(contentsOf: url)
+                }.value
+                if let data { await uploadAvatarPhoto(data) }
+            }
+        }
         .task { await load() }
     }
 
     private func load() async {
         offline = false
+        _ = await model.presence.loadPrivacy(model: model)
         do { drive = try await model.api.driveStorage() } catch { offline = true }
+    }
+
+    private func saveAvatar(_ value: String?) {
+        savingAvatar = true
+        Task {
+            defer { savingAvatar = false }
+            do {
+                _ = try await model.presence.updateAvatar(value, model: model)
+                model.say(value == nil ? "Avatar reset" : "Avatar updated")
+            } catch {
+                model.say("Couldn't update avatar.")
+            }
+        }
+    }
+
+    private func uploadAvatarPhoto(_ raw: Data) async {
+        savingAvatar = true
+        defer { savingAvatar = false }
+        guard let encoded = await Task.detached(operation: { AvatarImageCache.encodeProfilePhoto(raw) }).value else {
+            model.say("Choose a smaller image.")
+            return
+        }
+        do {
+            _ = try await model.presence.updateAvatar(encoded, model: model)
+            model.say("Avatar updated")
+        } catch {
+            model.say("Couldn't update avatar.")
+        }
     }
 }
 
@@ -510,10 +621,31 @@ private struct SettingsPrivacyPage: View {
     @State private var aiVaultFilter = ""
     @State private var openHidden = false
     @State private var openSettingsHistory = false
+    @State private var shareOnline: Bool?
+    @State private var shareRead: Bool?
+    @State private var savingPresencePrivacy = false
 
     var body: some View {
         @Bindable var prefs = DisplayPrefs.shared
         Form {
+            Section {
+                Toggle("Share online status", isOn: Binding(
+                    get: { shareOnline ?? model.presence.privacy?.shareOnline ?? true },
+                    set: { on in Task { await togglePresencePrivacy(shareOnline: on) } }
+                ))
+                .disabled(savingPresencePrivacy || (shareOnline == nil && model.presence.privacy == nil))
+                Text("When off, others can't see when you're online or last seen, and you won't see theirs.")
+                    .font(.caption).foregroundStyle(Theme.muted)
+                Toggle("Share read status", isOn: Binding(
+                    get: { shareRead ?? model.presence.privacy?.shareRead ?? true },
+                    set: { on in Task { await togglePresencePrivacy(shareRead: on) } }
+                ))
+                .disabled(savingPresencePrivacy || (shareRead == nil && model.presence.privacy == nil))
+                Text("When off, others won't see when you've read their messages, and you won't see theirs.")
+                    .font(.caption).foregroundStyle(Theme.muted)
+            } header: {
+                Text("Chat presence and receipts")
+            }
             Section {
                 Picker("Lock after", selection: Binding(
                     get: { prefs.lockAfter },
@@ -641,6 +773,28 @@ private struct SettingsPrivacyPage: View {
             defaultAiAccess = info.default_access ?? .off
             settingsAllowed = info.settings == true
             try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
+        }
+        if let p = await model.presence.loadPrivacy(model: model) {
+            shareOnline = p.shareOnline
+            shareRead = p.shareRead
+        }
+    }
+
+    private func togglePresencePrivacy(shareOnline newOnline: Bool? = nil, shareRead newRead: Bool? = nil) async {
+        let prevOnline = shareOnline
+        let prevRead = shareRead
+        if let newOnline { shareOnline = newOnline }
+        if let newRead { shareRead = newRead }
+        savingPresencePrivacy = true
+        defer { savingPresencePrivacy = false }
+        do {
+            let updated = try await model.presence.updatePrivacy(shareOnline: newOnline, shareRead: newRead, model: model)
+            shareOnline = updated.shareOnline
+            shareRead = updated.shareRead
+        } catch {
+            shareOnline = prevOnline
+            shareRead = prevRead
+            model.say("Connect to the internet to change this.")
         }
     }
 

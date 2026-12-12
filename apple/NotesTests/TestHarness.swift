@@ -27,6 +27,11 @@ final class FakeNotesHttpServer: Sendable {
         var chatFolders: [ChatFolder] = []
         var drafts: [String: ServerAPI.ServerDraft] = [:]
         var draftClock: Int64 = 10
+        var privacy = ChatPrivacy(shareOnline: true, shareRead: true, avatar: nil, googlePicture: nil)
+        var onlineVaultIds: [String] = []
+        var presenceByVault: [String: SpacePresenceResponse] = [:]
+        var reportedReadByVault: [String: Int64] = [:]
+        var typingEvents: [(vaultId: String, typing: Bool)] = []
         var seq: Int64 = 0
         var requests: [(method: String, path: String)] = []
         var forceStatusOnSync: Int? = nil
@@ -378,6 +383,31 @@ final class FakeNotesHttpServer: Sendable {
                     struct Res: Encodable { let events: [SpaceEvent] }
                     return encodeJSON(Res(events: s.spaceEventsByVault[vid] ?? []))
                 }
+                if rest.hasSuffix("/presence") {
+                    let vid = String(rest.dropLast("/presence".count))
+                    let resp = s.presenceByVault[vid] ?? SpacePresenceResponse(
+                        shareOnline: s.privacy.shareOnline,
+                        shareRead: s.privacy.shareRead,
+                        members: [],
+                        typing: []
+                    )
+                    return encodeJSON(resp)
+                }
+                if rest.hasSuffix("/read") && method == "POST" {
+                    let vid = String(rest.dropLast("/read".count))
+                    let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                    if let at = obj["at"]?.intValue {
+                        s.reportedReadByVault[vid] = max(s.reportedReadByVault[vid] ?? 0, at)
+                    }
+                    return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                }
+                if rest.hasSuffix("/typing") && method == "POST" {
+                    let vid = String(rest.dropLast("/typing".count))
+                    let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                    let typing = obj["typing"]?.boolValue ?? true
+                    s.typingEvents.append((vid, typing))
+                    return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                }
                 if rest.hasSuffix("/members") {
                     return (200, "application/json", Data(#"{"vault":{"id":"v","role":"owner"},"members":[],"invites":[]}"#.utf8))
                 }
@@ -468,6 +498,28 @@ final class FakeNotesHttpServer: Sendable {
             if path == "/api/versions" { return (200, "application/json", Data(#"{"versions":[],"total":0}"#.utf8)) }
             if path == "/api/ai/apps" { return (200, "application/json", Data(#"{"apps":[],"default_access":"off","settings":false}"#.utf8)) }
             if path == "/api/drive/storage" { return (200, "application/json", Data(#"{"configured":false,"connected":false}"#.utf8)) }
+            if path == "/api/account/privacy" {
+                if method == "PUT" {
+                    let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                    if let so = obj["shareOnline"]?.boolValue { s.privacy.shareOnline = so }
+                    if let sr = obj["shareRead"]?.boolValue { s.privacy.shareRead = sr }
+                }
+                return encodeJSON(s.privacy)
+            }
+            if path == "/api/account/avatar" && method == "PUT" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                if let av = obj["avatar"] {
+                    s.privacy.avatar = av.isNull ? nil : av.stringValue
+                }
+                return encodeJSON(s.privacy)
+            }
+            if path == "/api/presence/ping" && method == "POST" {
+                return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+            }
+            if path == "/api/presence/online" && method == "GET" {
+                let ids = s.privacy.shareOnline ? s.onlineVaultIds : []
+                return encodeJSON(OnlineSpacesResponse(onlineVaultIds: ids, shareOnline: s.privacy.shareOnline))
+            }
             if path == "/api/account/summary" {
                 return (200, "application/json", Data(#"{"cards":\#(s.records.count),"vaults":\#(s.vaults.count)}"#.utf8))
             }

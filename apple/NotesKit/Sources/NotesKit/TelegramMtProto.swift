@@ -2116,6 +2116,161 @@ public actor TelegramMtProtoClient {
         return out
     }
 
+    /// Snapshot of read watermark, online status, and profile photo metadata for one Telegram dialog.
+    public struct DialogPresenceInfo: Sendable {
+        public var peerType: TelegramPeerType
+        public var peerId: Int64
+        public var accessHash: Int64
+        public var readOutboxMaxId: Int64
+        public var status: TelegramOnlineStatus?
+        public var lastOnlineAt: Int64?
+        public var nextOfflineAt: Int64?
+        public var photoId: Int64?
+        public var photoDcId: Int?
+    }
+
+    /// Parses a TL `UserStatus` object (or bot flag) into `(status, lastOnlineAt, nextOfflineAt)`.
+    public static func parseUserStatus(
+        _ statusObj: TlObject?,
+        isBot: Bool = false
+    ) -> (status: TelegramOnlineStatus, lastOnlineAt: Int64?, nextOfflineAt: Int64?)? {
+        if isBot { return (.bot, nil, nil) }
+        guard let statusObj else { return nil }
+        switch statusObj.name {
+        case "userStatusOnline":
+            let exp = statusObj.int("expires").map { Int64($0) * 1000 }
+            return (.online, nil, exp)
+        case "userStatusOffline":
+            let was = statusObj.int("was_online").map { Int64($0) * 1000 }
+            return (.offline, was, nil)
+        case "userStatusRecently":
+            return (.recently, nil, nil)
+        case "userStatusLastWeek":
+            return (.withinWeek, nil, nil)
+        case "userStatusLastMonth":
+            return (.withinMonth, nil, nil)
+        case "userStatusEmpty":
+            return (.longTimeAgo, nil, nil)
+        default:
+            return nil
+        }
+    }
+
+    /// Maps a TL `SendMessageAction` to our typing action (`nil` for cancel / unrecognized).
+    public static func parseTypingAction(_ actionObj: TlObject?) -> TelegramTypingAction? {
+        guard let name = actionObj?.name else { return nil }
+        switch name {
+        case "sendMessageCancelAction": return nil
+        case "sendMessageRecordAudioAction", "sendMessageRecordRoundAction": return .recording
+        case "sendMessageUploadPhotoAction", "sendMessageUploadVideoAction", "sendMessageUploadDocumentAction", "sendMessageUploadAudioAction", "sendMessageUploadRoundAction":
+            return .uploading
+        case "sendMessageTypingAction": return .typing
+        default: return nil
+        }
+    }
+
+    /// Fetches read watermarks, user online status, and profile photo IDs for recent dialogs in one lightweight RPC.
+    public func getDialogsPresence(limit: Int32 = 100) async throws -> (dialogs: [DialogPresenceInfo], usersById: [Int64: (name: String, photoId: Int64?, photoDcId: Int?, accessHash: Int64)]) {
+        guard case .object(let res) = try await invoke(TlObject("messages.getDialogs", [
+            "offset_date": .int(0),
+            "offset_id": .int(0),
+            "offset_peer": .object(TlObject("inputPeerEmpty")),
+            "limit": .int(limit),
+            "hash": .long(0),
+        ])) else { return ([], [:]) }
+
+        let index = DialogPageIndex(response: res)
+        var usersMeta: [Int64: (name: String, photoId: Int64?, photoDcId: Int?, accessHash: Int64)] = [:]
+        for (uid, u) in index.usersById {
+            let first = u.str("first_name") ?? ""
+            let last = u.str("last_name") ?? ""
+            let name = [first, last].filter { !$0.isEmpty }.joined(separator: " ")
+            let photo = u.obj("photo")
+            let photoId = photo?.name == "userProfilePhoto" ? photo?.long("photo_id") : nil
+            let dc = photo?.name == "userProfilePhoto" ? photo?.int("dc_id").map(Int.init) : nil
+            usersMeta[uid] = (name: name.isEmpty ? "User \(uid)" : name, photoId: photoId, photoDcId: dc, accessHash: u.long("access_hash") ?? 0)
+        }
+
+        var out: [DialogPresenceInfo] = []
+        for dialog in res.objects("dialogs") where dialog.name == "dialog" {
+            guard let peer = dialog.obj("peer") else { continue }
+            let readOutbox = Int64(dialog.int("read_outbox_max_id") ?? 0)
+            switch peer.name {
+            case "peerUser":
+                guard let uid = peer.long("user_id") else { continue }
+                let u = index.usersById[uid]
+                let isBot = u?.bool("bot") == true
+                let st = Self.parseUserStatus(u?.obj("status"), isBot: isBot)
+                let photo = u?.obj("photo")
+                let photoId = photo?.name == "userProfilePhoto" ? photo?.long("photo_id") : nil
+                let photoDc = photo?.name == "userProfilePhoto" ? photo?.int("dc_id").map(Int.init) : nil
+                out.append(DialogPresenceInfo(
+                    peerType: .user, peerId: uid, accessHash: u?.long("access_hash") ?? 0,
+                    readOutboxMaxId: readOutbox, status: st?.status, lastOnlineAt: st?.lastOnlineAt,
+                    nextOfflineAt: st?.nextOfflineAt, photoId: photoId, photoDcId: photoDc
+                ))
+            case "peerChat":
+                guard let cid = peer.long("chat_id") else { continue }
+                let c = index.chatsById[cid]
+                let photo = c?.obj("photo")
+                let photoId = photo?.name == "chatPhoto" ? photo?.long("photo_id") : nil
+                let photoDc = photo?.name == "chatPhoto" ? photo?.int("dc_id").map(Int.init) : nil
+                out.append(DialogPresenceInfo(
+                    peerType: .chat, peerId: cid, accessHash: 0,
+                    readOutboxMaxId: readOutbox, status: nil, lastOnlineAt: nil,
+                    nextOfflineAt: nil, photoId: photoId, photoDcId: photoDc
+                ))
+            case "peerChannel":
+                guard let cid = peer.long("channel_id") else { continue }
+                let c = index.chatsById[cid]
+                let photo = c?.obj("photo")
+                let photoId = photo?.name == "chatPhoto" ? photo?.long("photo_id") : nil
+                let photoDc = photo?.name == "chatPhoto" ? photo?.int("dc_id").map(Int.init) : nil
+                out.append(DialogPresenceInfo(
+                    peerType: .channel, peerId: cid, accessHash: c?.long("access_hash") ?? 0,
+                    readOutboxMaxId: readOutbox, status: nil, lastOnlineAt: nil,
+                    nextOfflineAt: nil, photoId: photoId, photoDcId: photoDc
+                ))
+            default:
+                continue
+            }
+        }
+        return (out, usersMeta)
+    }
+
+    /// Marks incoming messages up to `maxId` as read in a Telegram chat or supergroup.
+    public func readHistory(peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, maxId: Int32) async throws {
+        if peerType == .channel {
+            _ = try await invoke(TlObject("channels.readHistory", [
+                "channel": .object(TlObject("inputChannel", ["channel_id": .long(peerId), "access_hash": .long(accessHash)])),
+                "max_id": .int(maxId),
+            ]))
+        } else {
+            _ = try await invoke(TlObject("messages.readHistory", [
+                "peer": .object(Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)),
+                "max_id": .int(maxId),
+            ]))
+        }
+    }
+
+    /// Sends or cancels a live typing indicator in a linked Telegram chat.
+    public func setTyping(peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, typing: Bool) async throws {
+        let action = TlObject(typing ? "sendMessageTypingAction" : "sendMessageCancelAction")
+        _ = try await invoke(TlObject("messages.setTyping", [
+            "peer": .object(Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)),
+            "action": .object(action),
+        ]))
+    }
+
+    /// Downloads the small (160×160) profile photo for a Telegram user, group, or channel.
+    public func downloadPeerPhoto(peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, photoId: Int64, dcId: Int) async throws -> Data {
+        let loc = TlObject("inputPeerPhotoFileLocation", [
+            "peer": .object(Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)),
+            "photo_id": .long(photoId),
+        ])
+        return try await downloadFile(dcId: dcId, location: loc, maxBytes: 512 * 1024)
+    }
+
     public func getHistory(
         peerType: TelegramPeerType, peerId: Int64, accessHash: Int64,
         offsetId: Int32 = 0, limit: Int32 = 50

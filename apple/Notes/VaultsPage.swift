@@ -381,6 +381,7 @@ struct VaultDetail: View {
     @State private var confirmRemove = false
     @State private var deviceOn = false
     @State private var roomDescription = ""
+    @State private var customSpaceIcon = ""
 
     var body: some View {
         if let vault = model.vault(id) {
@@ -411,6 +412,7 @@ struct VaultDetail: View {
                                         Text(opt.label).tag(opt.id)
                                     }
                                 }
+                                spaceIconPicker(vault)
                             } else if let layout = vault.chat?.defaultLayout, let opt = Vault.ChatSettings.defaultLayoutOptions.first(where: { $0.id == layout }) {
                                 LabeledContent("Default layout", value: opt.label)
                             }
@@ -483,6 +485,60 @@ struct VaultDetail: View {
             }
         } else {
             ContentUnavailableView("Not found", systemImage: "questionmark.folder")
+        }
+    }
+
+    @ViewBuilder
+    private func spaceIconPicker(_ vault: Vault) -> some View {
+        let current = vault.chat?.icon
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Space icon")
+                Spacer()
+                if let current {
+                    Text(current).font(.system(size: 18))
+                    Button("Clear") {
+                        var updated = vault.chat ?? Vault.ChatSettings()
+                        updated.icon = nil
+                        change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Space icon cleared")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(Theme.muted)
+                } else {
+                    Text("Default").foregroundStyle(Theme.muted)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Presence.spaceIconPresets, id: \.self) { emoji in
+                        let selected = current == emoji
+                        Button {
+                            var updated = vault.chat ?? Vault.ChatSettings()
+                            updated.icon = emoji
+                            change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Space icon updated")
+                        } label: {
+                            Text(emoji)
+                                .font(.system(size: 18))
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(selected ? Theme.accentSoft : Theme.sunken))
+                                .overlay(Circle().stroke(selected ? Theme.accent : .clear, lineWidth: 1.5))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            HStack {
+                TextField("Custom emoji…", text: $customSpaceIcon)
+                Button("Set") {
+                    let trimmed = customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, trimmed.count <= 16 else { return }
+                    var updated = vault.chat ?? Vault.ChatSettings()
+                    updated.icon = trimmed
+                    customSpaceIcon = ""
+                    change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Space icon updated")
+                }
+                .disabled(customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines).count > 16)
+            }
         }
     }
 
@@ -745,11 +801,21 @@ struct VaultPeopleSection: View {
     var body: some View {
         Section {
             if offline { Text("Connect to the internet to see who can see this space.").foregroundStyle(Theme.muted) }
+            let presenceMembers = Dictionary(uniqueKeysWithValues: (model.presence.presence(for: vault.id)?.members ?? []).map { ($0.id, $0) })
             ForEach(people?.members ?? []) { m in
-                let canManage = m.user_id != model.accountId && m.role != .owner && (vault.isOwner || (vault.isAdmin && m.role != .admin))
-                HStack {
+                let isSelf = m.is_you == true || m.user_id == model.accountId
+                let canManage = !isSelf && m.role != .owner && (vault.isOwner || (vault.isAdmin && m.role != .admin))
+                let isOnline = presenceMembers[m.user_id]?.online == true
+                HStack(spacing: 10) {
+                    PersonAvatar(
+                        id: m.user_id,
+                        name: m.name,
+                        picture: m.anonymous == true ? nil : (m.picture ?? presenceMembers[m.user_id]?.picture),
+                        size: 28,
+                        online: isOnline
+                    )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(m.name + (m.user_id == model.accountId ? " (you)" : ""))
+                        Text(m.name + (isSelf ? " (you)" : ""))
                         Text(detail(m)).font(.caption).foregroundStyle(Theme.muted)
                     }
                     Spacer()

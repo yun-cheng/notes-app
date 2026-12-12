@@ -96,9 +96,11 @@ public enum VaultSeen {
         var sharedIds = Set<String>()
         var telegramIds = Set<String>()
         var readableIds = Set<String>()
+        var ownAliasByVault: [String: String] = [:]
         for v in vaults {
             if locked.contains(v.id) || v.isWithheld { continue }
             readableIds.insert(v.id)
+            if let aliasId = v.my_alias_id, !aliasId.isEmpty { ownAliasByVault[v.id] = aliasId }
             if (v.members ?? 1) > 1 {
                 sharedIds.insert(v.id)
             } else if v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?? 0) > 0 {
@@ -113,6 +115,7 @@ public enum VaultSeen {
                 let vaultIds = [card.vaultId] + (sharedInto[card.id] ?? []).filter { $0 != card.vaultId }
                 for vaultId in vaultIds {
                     guard sharedIds.contains(vaultId) || telegramIds.contains(vaultId) else { continue }
+                    if let aliasId = ownAliasByVault[vaultId], author.id == aliasId { continue }
                     if card.createdAt > (seen[vaultId]?.at ?? 0) {
                         counts[vaultId, default: 0] += 1
                     }
@@ -142,7 +145,7 @@ public enum VaultSeen {
         for item in items {
             let card = item.card
             if SpaceEvents.isEventLine(card.id) || card.isService { continue }
-            guard let author = card.author, author.id != accountId else { continue }
+            guard let author = card.author, !Presence.isOwnAuthor(author.id, accountId: accountId, vault: vault) else { continue }
             if card.createdAt > prevSeen {
                 if beforeId == nil { beforeId = card.id }
                 count += 1

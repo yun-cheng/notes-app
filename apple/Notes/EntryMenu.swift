@@ -56,6 +56,12 @@ struct EntryMenu: View {
     @ViewBuilder
     private var menu: some View {
         let edit = model.canEdit(card)
+        if let seenLabel = seenByLabel {
+            Section {
+                Button {} label: { Label(seenLabel, systemImage: "checkmark.circle") }
+                    .disabled(true)
+            }
+        }
         Section {
             Button { window.openEntry = card.id } label: { Label(edit ? "Edit" : "Open", systemImage: edit ? "pencil" : "arrow.up.forward.square") }
             if !model.viewOnly && !card.archived {
@@ -184,6 +190,16 @@ struct EntryMenu: View {
 
     private func setColor(_ color: CardColor?) {
         model.update(card.id) { $0.color = color }
+    }
+
+    private var seenByLabel: String? {
+        guard !card.isService, !card.deleted, !model.unsynced.contains(card.id),
+              let vault = model.vault(card.vaultId), (vault.members ?? 1) > 1,
+              Presence.isOwnAuthor(card.author?.id, accountId: model.accountId, vault: vault),
+              let presence = model.presence.presence(for: vault.id), presence.shareRead else { return nil }
+        let readers = Presence.seenBy(createdAt: card.createdAt, members: presence.members)
+        guard !readers.isEmpty else { return nil }
+        return Presence.formatSeenBy(readers)
     }
 }
 

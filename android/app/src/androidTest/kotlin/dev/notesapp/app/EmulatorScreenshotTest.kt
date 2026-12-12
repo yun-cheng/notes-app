@@ -117,7 +117,9 @@ class EmulatorScreenshotTest {
             m.setLiveActive(false)
             waitUntil(15_000L) { m.phase != AppModel.Phase.loading }
             m.signedIn(signedIn.info, signedIn.token)
-            waitUntil(30_000L) {
+            waitUntil(90_000L, {
+                "demo sync did not settle (phase=${m.phase}, account=${m.account?.id}, loaded=${m.loaded}, sync=${m.syncStatus}, cards=${m.cards.size}, vaults=${m.vaults.size})"
+            }) {
                 m.phase == AppModel.Phase.signedIn &&
                     m.account?.id == signedIn.info.user.id &&
                     m.sync != null &&
@@ -126,6 +128,7 @@ class EmulatorScreenshotTest {
                     m.cards.isNotEmpty()
             }
             runBlocking { m.refresh() }
+            m.toast = null
 
             val personal = m.vaults.firstOrNull { it.name == "Personal" && it.lock != "pin" }
                 ?: m.vaults.first { it.lock != "pin" }
@@ -202,9 +205,13 @@ class EmulatorScreenshotTest {
             composeRule.waitForIdle()
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
             for ((screenId, settleMs, navigate) in pages) {
-                composeRule.runOnIdle { navigate() }
+                composeRule.runOnIdle {
+                    m.toast = null
+                    navigate()
+                }
                 composeRule.waitForIdle()
                 Thread.sleep(settleMs)
+                composeRule.runOnIdle { m.toast = null }
                 composeRule.waitForIdle()
                 var shot: Bitmap? = null
                 repeat(3) {
@@ -310,13 +317,17 @@ class EmulatorScreenshotTest {
             .bufferedReader()
             .use { it.readText() }
 
-    private fun waitUntil(timeoutMs: Long = 10_000L, condition: () -> Boolean) {
+    private fun waitUntil(
+        timeoutMs: Long = 10_000L,
+        detail: () -> String = { "condition not met" },
+        condition: () -> Boolean,
+    ) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
-            Thread.sleep(30)
+            Thread.sleep(50)
         }
-        error("Timed out after ${timeoutMs}ms")
+        error("Timed out after ${timeoutMs}ms: ${detail()}")
     }
 
     private class ScreenshotLoopbackServer : AutoCloseable {

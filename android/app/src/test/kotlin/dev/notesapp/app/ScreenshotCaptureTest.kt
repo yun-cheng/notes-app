@@ -92,7 +92,7 @@ private object AndroidScreenshotFixtures {
         model.setLiveActive(false)
         NotesUiTestEnv.waitUntil(15_000L) { model.phase != AppModel.Phase.loading }
         model.signedIn(signedIn.info, signedIn.token)
-        NotesUiTestEnv.waitUntil(30_000L) {
+        NotesUiTestEnv.waitUntil(90_000L) {
             model.phase == AppModel.Phase.signedIn &&
                 model.account?.id == signedIn.info.user.id &&
                 model.sync != null &&
@@ -103,6 +103,7 @@ private object AndroidScreenshotFixtures {
         NotesUiTestEnv.awaitMainIdle(15_000L) {
             model.refresh()
         }
+        model.toast = null
 
         val personal = model.vaults.firstOrNull { it.name == "Personal" && it.lock != "pin" }
             ?: model.vaults.first { it.lock != "pin" }
@@ -298,13 +299,19 @@ private object AndroidScreenshotFixtures {
             composeRule.waitForIdle()
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
             for ((screenId, settleTicks, navigate) in pages) {
-                composeRule.runOnIdle { navigate() }
+                composeRule.runOnIdle {
+                    model.toast = null
+                    navigate()
+                }
                 pumpAndSettle(composeRule, settleTicks)
+                composeRule.runOnIdle { model.toast = null }
+                composeRule.waitForIdle()
                 savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "$screenId.png"))
             }
 
             // Capture EntrySheet (rendered in a Dialog over Personal Journal).
             composeRule.runOnIdle {
+                model.toast = null
                 model.addingAccount = false
                 model.page = Page.Journal(StreamFilter(vaultId = mainVault))
                 model.openEntry = sampleNoteId

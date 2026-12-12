@@ -267,6 +267,8 @@ final class ScreenshotCaptureTests: XCTestCase {
 
         var totalWritten = 0
         for theme in ["light", "dark"] {
+            print("[AppleShots] Switching theme=\(theme) variant=\(variantPrefix)")
+            fflush(stdout)
             DisplayPrefs.shared.theme = theme
             hostState.colorScheme = (theme == "dark") ? .dark : .light
             screenCapture.applyTheme(theme)
@@ -276,6 +278,8 @@ final class ScreenshotCaptureTests: XCTestCase {
             try FileManager.default.createDirectory(at: variantDir, withIntermediateDirectories: true)
 
             for step in steps {
+                print("[AppleShots] Capturing \(variantPrefix)-\(theme)/\(step.id)")
+                fflush(stdout)
                 m.toast = nil
                 step.navigate()
                 await pumpRunLoop(milliseconds: step.settleMs)

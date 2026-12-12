@@ -240,7 +240,7 @@ jobs:
               -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
               -only-testing:NotesTests/ScreenshotCaptureTests \
               CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
-              test
+              test || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; exit 1; }
           find "$SHOT_OUT" -maxdepth 3 -type f | sort
       - uses: actions/upload-artifact@v6
         with:
@@ -305,7 +305,7 @@ jobs:
               'CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]=NO' \
               CODE_SIGNING_REQUIRED=NO \
               DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO ENABLE_APP_SANDBOX=NO \
-              test
+              test || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; ls -lt ~/Library/Logs/DiagnosticReports/Notes* 2>/dev/null | head -n 5 || true; exit 1; }
           find "$SHOT_OUT" -maxdepth 3 -type f | sort
       - uses: actions/upload-artifact@v6
         with:

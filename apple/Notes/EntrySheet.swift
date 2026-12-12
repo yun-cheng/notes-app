@@ -21,7 +21,7 @@ struct EntryOverlay: View {
                     .onTapGesture { window.openEntry = nil }
                     .accessibilityLabel("Close")
                     .accessibilityAddTraits(.isButton)
-                EntrySheet(id: id)
+                EntrySheet(id: id, maxScrollHeight: min(640, max(160, geo.size.height * 0.88 - 120)))
                     .id(id)
                     .frame(width: min(660, geo.size.width - 32))
                     .frame(maxHeight: geo.size.height * 0.88)
@@ -51,6 +51,9 @@ struct EntrySheet: View {
     @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
     let id: String
+    #if os(macOS)
+    var maxScrollHeight: CGFloat = 640
+    #endif
     @State private var page = 0
     /// How tall its content is, so the sheet on a Mac fits it, as the web's does, up to most of the window.
     @State private var contentHeight: CGFloat = 240
@@ -153,7 +156,7 @@ struct EntrySheet: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
             #if os(macOS)
-            .frame(height: min(max(contentHeight, 140), 640))
+            .frame(height: min(max(contentHeight, 140), maxScrollHeight))
             #endif
             #if os(iOS)
             // As tall as what's in it, as the web's sheet on a phone, up to most of the screen.

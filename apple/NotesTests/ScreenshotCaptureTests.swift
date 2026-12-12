@@ -23,6 +23,16 @@ private final class CaptureHostState {
     var colorScheme: ColorScheme = .light
 }
 
+#if os(macOS)
+/// Prevents AppKit from shrinking the 1440x900 desktop capture window to fit
+/// headless CI runners' smaller virtual display (1024x768).
+private final class CaptureWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+#endif
+
 /// Cross-platform screenshot capture suite for iPhone, iPad, and macOS.
 ///
 /// Guarded by the `NOTES_SCREENSHOTS_DIR` environment variable (forwarded by `xcodebuild test`
@@ -38,6 +48,35 @@ final class ScreenshotCaptureTests: XCTestCase {
         let window: WindowState
         let host: CaptureHostState
 
+        #if os(macOS)
+        @ViewBuilder
+        private var macMainContent: some View {
+            // Render the real Sidebar + detail layout directly so macOS 26's NavigationSplitView
+            // Liquid Glass (`NSGlassEffectView`) doesn't paint a solid white mask during cacheDisplay.
+            HStack(spacing: 0) {
+                Sidebar()
+                    .scrollContentBackground(.hidden)
+                    .background(Theme.surface)
+                    .frame(width: 248)
+                Divider()
+                VStack(spacing: 0) {
+                    MacTabBar()
+                    NavigationStack {
+                        PageView(page: window.page)
+                            .id(window.activeTabId)
+                    }
+                    .sessionBanner()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .id(model.accountId)
+            .overlay { if let id = window.openEntry { EntryOverlay(id: id) } }
+            .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil } } }
+            .overlay(alignment: .bottom) { ToastView() }
+            .tint(Theme.accent)
+        }
+        #endif
+
         var body: some View {
             ZStack {
                 switch host.mode {
@@ -46,9 +85,17 @@ final class ScreenshotCaptureTests: XCTestCase {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.bg)
                 case .main:
+                    #if os(macOS)
+                    macMainContent
+                    #else
                     MainView()
+                    #endif
                 case .macSearchOverlay:
+                    #if os(macOS)
+                    macMainContent
+                    #else
                     MainView()
+                    #endif
                         .overlay {
                             ZStack {
                                 Color.black.opacity(0.32)
@@ -480,7 +527,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         )
         #else
         let rect = NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let nsWindow = NSWindow(
+        let nsWindow = CaptureWindow(
             contentRect: rect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -489,6 +536,8 @@ final class ScreenshotCaptureTests: XCTestCase {
         // ARC owns `nsWindow`; without this, AppKit releases it again on `close()` and crashes in tearDown.
         nsWindow.isReleasedWhenClosed = false
         nsWindow.title = "Notes"
+        nsWindow.toolbarStyle = .unified
+        nsWindow.toolbar = NSToolbar(identifier: "NotesCaptureToolbar")
         let controller = NSHostingController(rootView: view)
         controller.view.frame = rect
         nsWindow.contentViewController = controller
@@ -505,12 +554,13 @@ final class ScreenshotCaptureTests: XCTestCase {
                 guard let contentView = nsWindow.contentView else {
                     throw NSError(domain: "ScreenshotCaptureTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Missing NSWindow contentView"])
                 }
-                contentView.layoutSubtreeIfNeeded()
-                let bounds = contentView.bounds
-                guard let rep = contentView.bitmapImageRepForCachingDisplay(in: bounds) else {
+                let targetView = contentView.superview ?? contentView
+                targetView.layoutSubtreeIfNeeded()
+                let bounds = targetView.bounds
+                guard let rep = targetView.bitmapImageRepForCachingDisplay(in: bounds) else {
                     throw NSError(domain: "ScreenshotCaptureTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate NSBitmapImageRep"])
                 }
-                contentView.cacheDisplay(in: bounds, to: rep)
+                targetView.cacheDisplay(in: bounds, to: rep)
                 guard let data = rep.representation(using: .png, properties: [:]) else {
                     throw NSError(domain: "ScreenshotCaptureTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to encode NSBitmapImageRep as PNG"])
                 }

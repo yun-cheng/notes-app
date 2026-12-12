@@ -1,23 +1,49 @@
 import { useSyncExternalStore } from 'react';
 import type { CardIndex } from '../domain/cardIndex';
+import { isChatSpace, isSavedMessages } from '../domain/chatSettings';
 import type { Vault } from '../domain/types';
+import type { Drafts } from '../state/drafts';
+
+/**
+ * Per-space read state (`at` timestamp + optional manual `unread` flag), kept locally in `localStorage` and synced
+ * privately across the user's own devices via `Drafts` (`kind: 'seen'`, never shared with other members).
+ */
+
+export interface SeenEntry {
+  at: number;
+  unread?: true;
+}
+
+export type SeenMap = Record<string, SeenEntry>;
 
 const keyFor = (accountId: string) => `notes-app:vault-seen:${accountId}`;
-const cache = new Map<string, Record<string, number>>();
+const cache = new Map<string, SeenMap>();
 const listeners = new Set<() => void>();
+const boundDrafts = new Map<string, Drafts>();
 
-function load(accountId: string): Record<string, number> {
+function parseEntry(raw: unknown): SeenEntry | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return { at: raw };
+  if (raw && typeof raw === 'object') {
+    const r = raw as { at?: unknown; unread?: unknown };
+    const at = typeof r.at === 'number' && Number.isFinite(r.at) && r.at >= 0 ? r.at : 0;
+    return r.unread === true ? { at, unread: true } : { at };
+  }
+  return null;
+}
+
+function load(accountId: string): SeenMap {
   const existing = cache.get(accountId);
   if (existing) return existing;
-  let parsed: Record<string, number> = {};
+  const parsed: SeenMap = {};
   try {
     const raw = localStorage.getItem(keyFor(accountId));
     if (raw) {
       const obj = JSON.parse(raw) as unknown;
       if (obj && typeof obj === 'object') {
-        parsed = Object.fromEntries(
-          Object.entries(obj as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)),
-        ) as Record<string, number>;
+        for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+          const entry = parseEntry(v);
+          if (entry) parsed[k] = entry;
+        }
       }
     }
   } catch {
@@ -27,11 +53,7 @@ function load(accountId: string): Record<string, number> {
   return parsed;
 }
 
-/** Records that this device has seen entries in `vaultId` up to `at` (ms). */
-export function markVaultSeen(accountId: string, vaultId: string, at: number): void {
-  const current = load(accountId);
-  if ((current[vaultId] ?? 0) >= at) return;
-  const next = { ...current, [vaultId]: at };
+function persist(accountId: string, next: SeenMap) {
   cache.set(accountId, next);
   try {
     localStorage.setItem(keyFor(accountId), JSON.stringify(next));
@@ -41,7 +63,88 @@ export function markVaultSeen(accountId: string, vaultId: string, at: number): v
   for (const fn of listeners) fn();
 }
 
-export function useVaultSeen(accountId: string): Readonly<Record<string, number>> {
+/** Timestamp (ms) up to which `accountId` has seen `vaultId`, or 0 if never seen. */
+export function getVaultSeen(accountId: string, vaultId: string): number {
+  return load(accountId)[vaultId]?.at ?? 0;
+}
+
+/** Whether `vaultId` was explicitly marked as unread by the user. */
+export function isVaultManuallyUnread(accountId: string, vaultId: string): boolean {
+  return !!load(accountId)[vaultId]?.unread;
+}
+
+/** Records that this account has seen entries in `vaultId` up to `at` (ms) and clears any manual unread flag. */
+export function markVaultSeen(accountId: string, vaultId: string, at: number): void {
+  const current = load(accountId);
+  const prev = current[vaultId];
+  const nextAt = Math.max(prev?.at ?? 0, at);
+  if (prev && prev.at === nextAt && !prev.unread) return;
+  const entry: SeenEntry = { at: nextAt };
+  persist(accountId, { ...current, [vaultId]: entry });
+  boundDrafts.get(accountId)?.set('seen', vaultId, entry);
+}
+
+/** Marks `vaultId` as unread manually (and syncs to the user's other devices). */
+export function markVaultUnread(accountId: string, vaultId: string): void {
+  const current = load(accountId);
+  const prev = current[vaultId];
+  if (prev?.unread) return;
+  const entry: SeenEntry = { at: prev?.at ?? 0, unread: true };
+  persist(accountId, { ...current, [vaultId]: entry });
+  boundDrafts.get(accountId)?.set('seen', vaultId, entry);
+}
+
+/** Clears an account's cached and stored read state (called on sign-out and in tests). */
+export function forgetVaultSeen(accountId: string): void {
+  cache.delete(accountId);
+  try {
+    localStorage.removeItem(keyFor(accountId));
+  } catch {
+    // Ignore storage errors.
+  }
+  for (const fn of listeners) fn();
+}
+
+/** Merges a remote `seen` watermark from another device (newer timestamp or explicit unread toggle wins). */
+function applyRemote(accountId: string, vaultId: string, raw: unknown): void {
+  const remote = parseEntry(raw);
+  if (!remote) return;
+  const current = load(accountId);
+  const local = current[vaultId];
+  if (local && local.at === remote.at && !!local.unread === !!remote.unread) return;
+  // Never regress a read watermark unless remote explicitly toggled manual unread at >= our local watermark.
+  if (local && remote.at < local.at && !remote.unread) return;
+  const merged: SeenEntry = remote.unread
+    ? { at: Math.max(local?.at ?? 0, remote.at), unread: true }
+    : { at: Math.max(local?.at ?? 0, remote.at) };
+  persist(accountId, { ...current, [vaultId]: merged });
+}
+
+/** Connects `vaultSeen` to `Drafts` for cross-device sync and `storage` events for cross-tab sync. */
+export function bindVaultSeenDrafts(accountId: string, drafts: Drafts): () => void {
+  boundDrafts.set(accountId, drafts);
+  // Hydrate any synced seen entries already fetched on this device.
+  for (const [vaultId, val] of Object.entries(drafts.list('seen'))) {
+    applyRemote(accountId, vaultId, val);
+  }
+  const unsubDrafts = drafts.subscribe((kind, key) => {
+    if (kind !== 'seen') return;
+    applyRemote(accountId, key, drafts.get('seen', key));
+  });
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== keyFor(accountId)) return;
+    cache.delete(accountId);
+    for (const fn of listeners) fn();
+  };
+  if (typeof window !== 'undefined') window.addEventListener('storage', onStorage);
+  return () => {
+    if (boundDrafts.get(accountId) === drafts) boundDrafts.delete(accountId);
+    unsubDrafts();
+    if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage);
+  };
+}
+
+export function useVaultSeen(accountId: string): Readonly<SeenMap> {
   return useSyncExternalStore(
     (onStoreChange) => {
       listeners.add(onStoreChange);
@@ -51,29 +154,42 @@ export function useVaultSeen(accountId: string): Readonly<Record<string, number>
   );
 }
 
-type Unread = { index: CardIndex; sharedInto: ReadonlyMap<string, readonly string[]>; vaults: readonly Vault[]; locked: ReadonlySet<string>; accountId: string; seen: Readonly<Record<string, number>> };
+type Unread = { index: CardIndex; sharedInto: ReadonlyMap<string, readonly string[]>; vaults: readonly Vault[]; locked: ReadonlySet<string>; accountId: string; seen: Readonly<SeenMap> };
 let lastUnread: { args: Unread; counts: Map<string, number> } | null = null;
 
 /**
- * How many entries other members wrote in each shared space this device can read, after it last saw that space:
- * spaces with none are left out. One pass over the cards for every space, kept until the cards, spaces or what's
- * been seen change, as the sidebar and the browser tab's title both ask on every redraw.
+ * How many entries other members wrote in each shared or Telegram chat space this device can read, after it last saw
+ * that space, plus any space manually marked as unread (showing at least 1). Spaces with none are left out.
  */
 export function unreadBySpace(args: Unread): Map<string, number> {
   const last = lastUnread?.args;
   if (last && (Object.keys(args) as (keyof Unread)[]).every((k) => last[k] === args[k])) return lastUnread!.counts;
   const { index, sharedInto, vaults, locked, accountId, seen } = args;
-  const counted = new Set(vaults.filter((v) => (v.members ?? 1) > 1 && !locked.has(v.id) && !v.withheld).map((v) => v.id));
+  const sharedIds = new Set<string>();
+  const telegramIds = new Set<string>();
+  const readableIds = new Set<string>();
+  for (const v of vaults) {
+    if (locked.has(v.id) || v.withheld) continue;
+    readableIds.add(v.id);
+    if ((v.members ?? 1) > 1) sharedIds.add(v.id);
+    // Telegram chats count unread messages arriving after the space was last visited (so a fresh archive import stays calm).
+    else if (isChatSpace(v) && !isSavedMessages(v) && (seen[v.id]?.at ?? 0) > 0) telegramIds.add(v.id);
+  }
   const counts = new Map<string, number>();
   const count = (vaultId: string, createdAt: number) => {
-    if (counted.has(vaultId) && createdAt > (seen[vaultId] ?? 0)) counts.set(vaultId, (counts.get(vaultId) ?? 0) + 1);
+    if (!sharedIds.has(vaultId) && !telegramIds.has(vaultId)) return;
+    if (createdAt > (seen[vaultId]?.at ?? 0)) counts.set(vaultId, (counts.get(vaultId) ?? 0) + 1);
   };
-  if (counted.size) {
+  if (sharedIds.size || telegramIds.size) {
     for (const card of index.live) {
       if (card.type === 'tag' || card.archived || card.template || !card.author || card.author.id === accountId) continue;
       count(card.vaultId, card.createdAt);
       for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt);
     }
+  }
+  // Any readable space explicitly marked as unread shows at least 1 even if no new message arrived from another member.
+  for (const vaultId of readableIds) {
+    if (seen[vaultId]?.unread && !counts.has(vaultId)) counts.set(vaultId, 1);
   }
   lastUnread = { args, counts };
   return counts;

@@ -119,7 +119,8 @@ export class Drafts {
       const entries: Record<string, Entry> = {};
       const now = this.now();
       for (const [k, e] of Object.entries(raw?.entries ?? {})) {
-        if (e && typeof e === 'object' && typeof e.at === 'number' && (e.dirty || (e.value != null && now - e.at < KEEP_MS))) entries[k] = e;
+        const keepForever = k.startsWith('seen:');
+        if (e && typeof e === 'object' && typeof e.at === 'number' && (e.dirty || (e.value != null && (keepForever || now - e.at < KEEP_MS)))) entries[k] = e;
       }
       return { entries, fetched: typeof raw?.fetched === 'number' ? raw.fetched : 0 };
     } catch {
@@ -148,9 +149,21 @@ export class Drafts {
     const k = id(kind, key);
     if (this.memory.has(k)) return this.memory.get(k);
     const entry = this.read().entries[k];
-    // Kept in memory past 30 days, one sent is forgotten as it would be on reading storage again.
-    if (!entry || (!entry.dirty && this.now() - entry.at >= KEEP_MS)) return undefined;
+    // Kept in memory past 30 days, one sent is forgotten as it would be on reading storage again (except read watermarks).
+    if (!entry || (!entry.dirty && kind !== 'seen' && this.now() - entry.at >= KEEP_MS)) return undefined;
     return entry.value ?? undefined;
+  }
+
+  /** All stored entries of `kind` (`key -> value`), for hydrating synced read watermarks on startup. */
+  list(kind: DraftKind): Record<string, unknown> {
+    const prefix = `${kind}:`;
+    const out: Record<string, unknown> = {};
+    for (const [k, e] of Object.entries(this.read().entries)) {
+      if (!k.startsWith(prefix) || e.value == null) continue;
+      if (!e.dirty && kind !== 'seen' && this.now() - e.at >= KEEP_MS) continue;
+      out[k.slice(prefix.length)] = e.value;
+    }
+    return out;
   }
 
   /**

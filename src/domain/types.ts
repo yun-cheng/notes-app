@@ -52,6 +52,8 @@ export interface CardReply {
   id: string;
   authorName?: string;
   preview?: string;
+  /** Highlighted excerpt quoted from the original entry (shown instead of its whole title). */
+  quote?: string;
 }
 
 /** A color an entry's bubble can be tinted with. */

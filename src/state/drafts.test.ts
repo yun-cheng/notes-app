@@ -150,6 +150,24 @@ describe('drafts', () => {
     expect(store.data.size).toBe(0);
   });
 
+  it('keeps seen entries past 30 days and lists them by kind', () => {
+    const store = memory();
+    const s = server();
+    let now = 0;
+    const d = new Drafts('me', s.api, store, () => now);
+    d.set('seen', 'v-1', { at: 1234 });
+    d.set('comment', 'old', 'stale');
+    const kept = JSON.parse(store.data.get(draftsKey('me'))!);
+    delete kept.entries['seen:v-1'].dirty;
+    delete kept.entries['comment:old'].dirty;
+    store.setItem(draftsKey('me'), JSON.stringify(kept));
+    now = 90 * DAY;
+    const later = new Drafts('me', s.api, store, () => now);
+    expect(later.get('comment', 'old')).toBeUndefined();
+    expect(later.get('seen', 'v-1')).toEqual({ at: 1234 });
+    expect(later.list('seen')).toEqual({ 'v-1': { at: 1234 } });
+  });
+
   it('read nothing from storage they can’t make sense of', () => {
     const store = memory();
     store.setItem(draftsKey('me'), 'not json');

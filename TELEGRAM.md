@@ -8,7 +8,7 @@ features `notes-app` currently supports, which work differently, and which are n
 - ❌ Not supported yet
 - ➖ Different paradigm / likely out of scope for a notes-first app
 
-_Last updated 2026-12-11._
+_Last updated 2026-12-12._
 
 ---
 
@@ -20,16 +20,16 @@ _Last updated 2026-12-11._
 | Left/right alignment, sender avatar & name, grouped bursts | ✅ | Active in shared vaults (`members > 1`) in written order: own entries align right with outgoing tint and flipped tail; others align left with avatar & name grouped within 5 minutes. Solo vaults stay left-aligned. |
 | Saved Messages (chat with yourself) | ✅ | Every personal vault (`Personal`, `Diary`, etc.) already works as a dedicated Saved Messages stream. |
 | Reply / Quote a message & jump to original | ✅ | Reply from entry menu or bubble reply button; shows reply banner above composer; tapping the quoted header scrolls to and highlights the original (works offline and in E2EE vaults). |
-| Quote a specific highlighted snippet of a message | ❌ | Replies quote the whole entry's first line/title, not a user-selected substring. |
+| Quote a specific highlighted snippet of a message | ✅ | Highlight text in any bubble and choose **Reply to selection** (`EntryMenu` → `TextMenu`); saves `replyTo.quote` (plus `preview` fallback) and displays the quoted passage in the composer banner and reply header (web; native apps fall back to `preview`). |
 | Edit sent messages | ✅ | Double-click / tap opens the entry to edit, plus full version history and restore (stronger than Telegram's plain "edited" badge). |
 | Delete messages | ⚠️ | Move to Trash (with 30-day restore and undo) removes it for all vault members; no "delete for me only" option. |
 | Multi-select & batch actions | ✅ | Pick multiple entries (circles, Shift-click, box-drag, long-press) to copy, cut, move, tag, stack, archive, or trash together. |
-| Forward messages to another chat | ⚠️ | `Vaults…` lets you move an entry to another vault or share it into additional vaults (`Also in`), keeping it live-linked rather than copying with a "Forwarded from" header. No quick "Forward to…" copy action yet. |
+| Forward messages to another chat | ✅ | **Forward to…** in the single-entry and multi-select menus copies one or more entries into any writable unlocked space with `forwardedFrom` attribution and vault-scoped attachment copies (E2EE/Drive safe), with **Open** + **Undo** toast actions; `Vaults…` still lets you move or live-share (`Also in`). |
 | Pin messages to the top of a chat | ✅ | Any entry can be pinned/unpinned from its menu (`pinnedAt` in the card payload, offline & E2EE safe). A slim banner at the top of the vault jumps smoothly to and highlights the pinned entry, cycles through multiple pins, and opens a full pinned-messages list. |
 | Mention members (`@name`) with autocomplete & `@` badge | ❌ | `@` is currently reserved for todo due dates/times/repeats; no member mentions yet. |
 | Hashtags (`#tag`) | ✅ | First-class `#tag` creation, autocomplete, tag groups, colors, and vault-scoped tags. |
-| Unread messages divider line & jump to first unread | ❌ | Opening a shared vault jumps to the bottom (or last scroll place), not an "Unread messages" banner inside the stream. |
-| Mark chat as unread manually | ❌ | Vaults mark read automatically when opened; no manual "Mark as unread". |
+| Unread messages divider line & jump to first unread | ✅ | Opening an unfiltered shared or visited Telegram chat space inserts an `"N unread messages"` separator above the first unread message from others, scrolls to it on open, and clears it once you reply or revisit (web). |
+| Mark chat as unread manually | ✅ | Right-click (or hold on touch) any unlocked space in the sidebar and choose **Mark as unread** / **Mark as read**; synced privately across your own devices via `drafts` (`kind: 'seen'`, never shared with other members). |
 | Copy direct link to a specific message | ⚠️ | Public read-only link (`Share…`) and internal `[[card]]` links exist; no quick "Copy message link" for vault members in the menu. |
 | Scheduled messages & "Send silently" | ❌ | Not supported (entries can be written onto another date filter, but not scheduled for future delivery). |
 | Disappearing / self-destructing messages | ❌ | Not supported (Trash auto-purges after 30 days, not timed expiry on live messages). |
@@ -83,7 +83,7 @@ _Last updated 2026-12-11._
 
 | Telegram feature | Status | How `notes-app` handles it today |
 |---|---|---|
-| Unread count badges per room | ✅ | Shared vaults show a chat icon and an accent unread badge in the sidebar/drawer for new messages from other members. (Currently tracked per device, not synced across your own devices.) |
+| Unread count badges per room | ✅ | Shared spaces, visited Telegram chats, and manually unread spaces show an accent unread badge in the sidebar/drawer, with per-account read state synced privately across your own devices via `drafts` (`kind: 'seen'`, no read receipts leaked to other members). |
 | Chat list sorted by latest activity with last-message preview | ✅ | Vaults in the sidebar/drawer sort by recent activity and render a 2-line chat-style row with last-message preview (including sender prefix in shared rooms), compact relative timestamp, muted indicator, and unread count badge. |
 | Cross-device synced drafts | ✅ | Unsent composer drafts (per view) and comment drafts sync across devices automatically (kept local-only for encrypted vaults). |
 | In-chat & global search | ✅ | Live in-place search (`/`), date/range picker, media filters (`Photos`, `Links`, `Files`), and global `Cmd+K` search. |
@@ -130,18 +130,18 @@ Grouped by impact and effort if we want to push the chat side closer to Telegram
 ### High-impact, lightweight (fits current architecture cleanly)
 1. ~~**Chat-style vault list**~~ — **Done:** Vaults in the sidebar/drawer show last message preview, sender, compact relative timestamp, muted indicator, and unread badge, sorted by recent activity, with built-in (`All` / `Shared` / `Personal`) and synced custom **Chat folders**.
 2. ~~**Pinned messages in a vault**~~ — **Done:** Pin/unpin any entry from its menu, with a slim top banner that jumps to and highlights the pin, cycles through multiple pins, and lists all pinned messages.
-3. **Unread divider & "Mark as unread"** — show an "Unread messages" separator in the stream on open, plus a manual "Mark as unread" action on a vault.
-4. **Member `@mentions`** — autocomplete vault members in the composer (e.g. `@Sam`), highlight mentions in bubbles, and badge unread mentions.
-5. **Quick Forward (`Forward to…`)** — send a copy (or link) of an entry straight into another vault from its menu.
+3. ~~**Unread divider & "Mark as unread"**~~ — **Done (web & server):** Synced per-account read state (`drafts` `kind: 'seen'`), manual **Mark as unread** / **Mark as read** in the space menu, and an `"N unread messages"` stream separator that scrolls into view on open.
+4. **Member `@mentions`** — out of scope for now (`@` stays reserved for todo due dates/times/repeats).
+5. ~~**Quick Forward (`Forward to…`)**~~ — **Done (web):** Forward single or multi-selected entries into any writable unlocked space as independent copies with `forwardedFrom` attribution and re-attached/sealed media.
 6. **Room info popover** — click `2 members` in the header to see members, avatars, roles, and invite/leave right from the room without leaving the chat.
-7. **Sync read state across your own devices** — store `vaultSeen` on the server so reading a chat on iPhone clears the unread badge on Mac and Web.
+7. ~~**Sync read state across your own devices**~~ — **Done (web & server):** Per-account `seen` watermarks sync via `drafts` (`kind: 'seen'`, exempt from 30-day draft cleanup) without exposing read receipts to other members.
 8. **Simple polls** — a lightweight poll block inside a card payload (one choice or multiple choice, votes keyed by account ID, works offline & in E2EE vaults).
 
 ### Medium effort (adds server/push plumbing)
 9. ~~**Push notifications for new chat messages & replies**~~ — **Done:** Web Push + native OS notifications with per-vault mode, temporary silence, throttle, and scheduled quiet hours.
 10. **Invite links for vaults** — shareable join link with optional expiration/role instead of requiring email invites.
-11. **Quote a selected text snippet** — highlight part of a bubble and choose "Reply to selection".
-12. **Read receipts (`✓✓` / "Seen by")** — piggyback on synced `vaultSeen` timestamps per member.
+11. ~~**Quote a selected text snippet**~~ — **Done (web):** Highlight text in a bubble and choose **Reply to selection** (`CardReply.quote`).
+12. **Read receipts (`✓✓` / "Seen by")** — intentionally omitted for a calm, notes-first experience (read state stays private to each user's own devices).
 
 ### Heavier / real-time infra (Durable Objects or WebSockets)
 13. ~~**Instant push delivery (<100ms)** replacing 4-second polling.~~ — **Done:** Server-Sent Events (`/api/sync/events`) with instant in-isolate wakeups and 1s cross-isolate fallback.

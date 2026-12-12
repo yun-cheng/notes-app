@@ -1,0 +1,232 @@
+import { useCallback } from 'react';
+import { useNavigate } from 'react-router';
+import { canPostWithRole, isChatSpace } from '../domain/chatSettings';
+import {
+  fileAttachments,
+  isVideo,
+  motionId,
+  originalId,
+  photoFacts,
+  photoIds,
+  posterId,
+  storedPages,
+  walk,
+  type FileInfo,
+  type PhotoMotion,
+  type PhotoOriginal,
+} from '../domain/content';
+import { sortVaults } from '../domain/locks';
+import type { JSONNode, NoteCard, TodoCard, Vault } from '../domain/types';
+import { withCopies } from '../photos/reseal';
+import type { PhotoService } from '../photos/service';
+import { useCards } from '../state/CardsContext';
+import { entries } from './entryActions';
+import { spacePath } from './paths';
+import { useToast } from './Toast';
+import { useAuthor } from './useSaveEntry';
+import { useUndo } from './useUndo';
+
+type Entry = NoteCard | TodoCard;
+
+/** Writable, unlocked spaces that can receive forwarded entries. */
+export function forwardDestinations(vaults: readonly Vault[], locked: ReadonlySet<string>): Vault[] {
+  return sortVaults([...vaults]).filter((v) => !locked.has(v.id) && !v.withheld && canPostWithRole(v.role, v.chat));
+}
+
+/** Attribution label for a forwarded copy: preserves existing `forwardedFrom`, else the author or source space name. */
+export function forwardAttribution(card: Entry, sourceVaultName?: string): string | undefined {
+  if (card.forwardedFrom?.trim()) return card.forwardedFrom.trim();
+  if (card.author?.name?.trim()) return card.author.name.trim();
+  if (sourceVaultName?.trim()) return sourceVaultName.trim();
+  return undefined;
+}
+
+/** Clones a document for forwarding, remapping copied attachments and optionally stripping Telegram-only sticker file IDs. */
+export function prepareForwardedDoc(
+  doc: JSONNode,
+  renamed: ReadonlyMap<string, string | null>,
+  stripTelegramIds: boolean,
+): JSONNode {
+  const copy = renamed.size ? withCopies(doc, renamed) : structuredClone(doc);
+  if (stripTelegramIds) {
+    walk(copy, (n) => {
+      if ((n.type === 'photo' || n.type === 'file') && n.attrs && 'tgFileId' in n.attrs) {
+        const { tgFileId: _drop, ...rest } = n.attrs;
+        n.attrs = rest;
+      }
+    });
+  }
+  return copy;
+}
+
+/**
+ * Copies every attachment held in `cards` into `dest` under fresh IDs so forwarded entries are independent of their
+ * source vault (safe for E2EE sealing, Drive sharing, and AttachmentKeeper sweeping).
+ */
+export async function copyEntryAttachments(
+  cards: readonly Entry[],
+  dest: Vault,
+  photos: Pick<PhotoService, 'copyAs' | 'places'>,
+  newId: () => string = () => crypto.randomUUID(),
+): Promise<{ renamed: Map<string, string | null>; failed: number }> {
+  const held = new Map<string, FileInfo | null>();
+  const originals = new Map<string, PhotoOriginal>();
+  const motions = new Map<string, PhotoMotion>();
+  for (const card of cards) {
+    for (const page of [card.content, ...storedPages(card)]) {
+      for (const id of photoIds(page)) if (!held.has(id)) held.set(id, null);
+      for (const file of fileAttachments(page)) if (!held.has(file.id)) held.set(file.id, file);
+      walk(page, (n) => {
+        if (n.type !== 'photo' || typeof n.attrs?.id !== 'string') return;
+        const facts = photoFacts(n.attrs);
+        if (facts.original && !originals.has(n.attrs.id)) originals.set(n.attrs.id, facts.original);
+        if (facts.motion && !motions.has(n.attrs.id)) motions.set(n.attrs.id, facts.motion);
+        if (facts.edited && !held.has(facts.edited)) held.set(facts.edited, null);
+      });
+    }
+  }
+  const renamed = new Map<string, string | null>();
+  let failed = 0;
+  if (!held.size) return { renamed, failed };
+
+  const seal = !!dest.encryption;
+  const hides = seal && !(photos.places?.sharesPlaces(dest.id) ?? true);
+
+  for (const [id, file] of held) {
+    const by = newId();
+    const facts = file
+      ? { file: true, mime: file.mime ?? undefined, name: file.name, width: file.width, height: file.height, duration: file.duration }
+      : { file: false };
+    const clean = !!file && isVideo(file) && hides ? ('video' as const) : undefined;
+    const copiedMain = await photos.copyAs(id, by, dest.id, seal, facts, clean);
+    if (!copiedMain) {
+      failed++;
+      continue;
+    }
+    renamed.set(id, by);
+
+    const original = file ? undefined : originals.get(id);
+    if (original) {
+      const origBy = originalId(by);
+      const ok = await photos.copyAs(
+        original.id,
+        origBy,
+        dest.id,
+        seal,
+        { file: true, mime: original.mime, name: original.name, width: original.width, height: original.height },
+        hides,
+      );
+      renamed.set(original.id, ok ? origBy : null);
+    }
+
+    const motion = file ? undefined : motions.get(id);
+    if (motion) {
+      const motBy = motionId(by);
+      const ok = await photos.copyAs(
+        motion.id,
+        motBy,
+        dest.id,
+        seal,
+        { file: true, mime: motion.mime, duration: motion.duration ?? null },
+        hides ? 'video' : undefined,
+      );
+      renamed.set(motion.id, ok ? motBy : null);
+    }
+
+    if (file?.poster) {
+      const postBy = posterId(by);
+      const ok = await photos.copyAs(file.poster, postBy, dest.id, seal, { file: false });
+      renamed.set(file.poster, ok ? postBy : null);
+    }
+  }
+
+  return { renamed, failed };
+}
+
+/** Forwards one or more entries into a destination space as copies carrying `forwardedFrom` attribution. */
+export function useForwardEntries() {
+  const { repo, vaults, photos } = useCards();
+  const author = useAuthor();
+  const toast = useToast();
+  const { undoButton } = useUndo();
+  const navigate = useNavigate();
+
+  return useCallback(
+    async (cards: readonly Entry[], dest: Vault) => {
+      const targets = cards
+        .filter((c) => !c.deleted && !(c.type === 'note' && c.service))
+        .sort((a, b) => a.createdAt - b.createdAt);
+      if (!targets.length) return;
+
+      const vaultNames = new Map(vaults.map((v) => [v.id, v.name]));
+      const { renamed, failed } = await copyEntryAttachments(targets, dest, photos);
+      const stripTg = !dest.chat?.telegram;
+      const batches = new Map<string, string>();
+      const batchFor = (old?: string | null) => {
+        if (!old) return undefined;
+        let next = batches.get(old);
+        if (!next) {
+          next = crypto.randomUUID();
+          batches.set(old, next);
+        }
+        return next;
+      };
+
+      // Request all creates synchronously under one undoable action.
+      const action = repo.action();
+      const writes = targets.map((card) => {
+        const content = prepareForwardedDoc(card.content, renamed, stripTg);
+        const pages = storedPages(card).map((p) => prepareForwardedDoc(p, renamed, stripTg));
+        const forwardedFrom = forwardAttribution(card, vaultNames.get(card.vaultId));
+        const shared = {
+          title: card.title,
+          content,
+          ...(pages.length ? { pages } : {}),
+          vaultId: dest.id,
+          ...(author ? { author } : {}),
+          ...(forwardedFrom ? { forwardedFrom } : {}),
+          ...(card.color ? { color: card.color } : {}),
+          ...(card.preview ? { preview: card.preview } : {}),
+          ...(card.location ? { location: card.location } : {}),
+        };
+        if (card.type === 'todo') {
+          return repo.createTodo({
+            ...shared,
+            due: card.due,
+            dueTime: card.dueTime,
+            start: card.start,
+            repeat: card.repeat,
+            done: card.status === 'done',
+            waiting: card.waiting,
+          });
+        }
+        return repo.createNote({
+          ...shared,
+          ...(card.media ? { media: card.media } : {}),
+          ...(card.batch ? { batch: batchFor(card.batch) } : {}),
+        });
+      });
+      await Promise.all(writes);
+
+      const summary =
+        targets.length === 1
+          ? `Forwarded to “${dest.name}”`
+          : `Forwarded ${entries(targets.length)} to “${dest.name}”`;
+      const msg = failed > 0 ? `${summary} (${failed} attachment${failed === 1 ? '' : 's'} not available offline)` : summary;
+      toast(msg, {
+        actions: [
+          { label: 'Open', run: () => void navigate(spacePath(dest)) },
+          undoButton(action),
+        ],
+      });
+    },
+    [repo, vaults, photos, author, toast, undoButton, navigate],
+  );
+}
+
+/** Icon hint for a space row in the Forward destination menu. */
+export function forwardSpaceIcon(vault: Vault): 'lock' | 'comment' | 'vault' {
+  if (vault.lock === 'pin') return 'lock';
+  if (isChatSpace(vault) || (vault.members ?? 1) > 1) return 'comment';
+  return 'vault';
+}

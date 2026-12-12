@@ -44,9 +44,11 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
       )
       .bind(now - 7 * 86_400_000),
     db.prepare(`DELETE FROM photo_vision WHERE updated_at < ? AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`).bind(now - 7 * 86_400_000),
-    db.prepare(`DELETE FROM drafts WHERE updated_at < ?`).bind(now - DRAFT_DAYS * 86_400_000),
+    db.prepare(`DELETE FROM drafts WHERE kind != 'seen' AND updated_at < ?`).bind(now - DRAFT_DAYS * 86_400_000),
     // Drive keeps a resumable upload's session for a week.
     db.prepare(`DELETE FROM attachment_uploads WHERE created_at < ?`).bind(now - 7 * 86_400_000),
+    // Ended call signaling rows are ephemeral; history lives as cards in each space.
+    db.prepare(`DELETE FROM calls WHERE state = 'ended' AND ended_at < ?`).bind(now - 86_400_000),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
 }

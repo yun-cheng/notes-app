@@ -36,6 +36,7 @@ import { useUndo } from './useUndo';
 import { askToDeleteForEveryone } from '../telegram/deleting';
 import { telegramOn } from '../telegram/status';
 import { FAVORITE_STICKERS_KEY, isFavoriteSticker, readFavoriteStickers, stickerOfCard, toggleFavoriteSticker } from '../domain/stickers';
+import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
 
 type Entry = NoteCard | TodoCard;
 
@@ -56,8 +57,8 @@ export const Shield = ({ children }: { children: ReactNode }) => (
 export interface MenuExtras {
   /** Opens the entry in its sheet, to edit where it may be changed. */
   open?: (edit?: boolean) => void;
-  /** Starts a reply to this entry in the journal box. */
-  reply?: () => void;
+  /** Starts a reply to this entry (optionally quoting highlighted text) in the journal box. */
+  reply?: (quote?: string) => void;
   translate?: () => void;
   /** Showing a translation: the item takes it away instead. */
   translated?: boolean;
@@ -119,7 +120,7 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
                 <LinkItems href={link} onClose={() => setAt(null)} />
               </ContextMenu>
             ) : words ? (
-              <TextMenu card={card} words={words.text} end={words.end} at={at} onClose={() => setAt(null)} />
+              <TextMenu card={card} words={words.text} end={words.end} at={at} onReply={extras.reply} onClose={() => setAt(null)} />
             ) : (
               <EntryMenu card={card} at={at} extras={extras} onShare={() => setSharing(true)} onPlace={() => setPlacing(true)} onClose={() => setAt(null)} />
             )}
@@ -170,9 +171,25 @@ const quoted = (words: string) => {
  * a new note going in the same vault as the entry where this account may write there. Shift with the right-click
  * still gives the browser's own menu.
  */
-function TextMenu({ card, words, end, at, onClose }: { card: Entry; words: string; end: ChipAnchor; at: Point; onClose: () => void }) {
+function TextMenu({
+  card,
+  words,
+  end,
+  at,
+  onReply,
+  onClose,
+}: {
+  card: Entry;
+  words: string;
+  end: ChipAnchor;
+  at: Point;
+  onReply?: (quote?: string) => void;
+  onClose: () => void;
+}) {
   const may = usePermissions();
+  const viewOnly = useViewOnly();
   const toast = useToast();
+  const canReply = !!onReply && !viewOnly && !card.archived && !card.deleted;
   // In the Copy setting's style, with the chip under where the words end.
   const copy = async () => {
     const style = clipboardPrefs().copy;
@@ -186,6 +203,11 @@ function TextMenu({ card, words, end, at, onClose }: { card: Entry; words: strin
         <Item icon="copy" onClick={() => (onClose(), void copy())}>
           Copy
         </Item>
+        {canReply && (
+          <Item icon="reply" onClick={() => (onClose(), onReply!(words))}>
+            Reply to selection
+          </Item>
+        )}
       </div>
       <WordItems words={words} vaultId={may(card).edit ? card.vaultId : undefined} onClose={onClose} />
       <span className="context-menu__note">Shift-right-click for the browser's menu</span>
@@ -411,10 +433,13 @@ export function LinkItems({ href, onClose }: { href: string; onClose: () => void
 
 /** What one entry can do, or, right-clicked among several picked ones, what all of them can. */
 function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
-  const { repo, index, vaults, accountId } = useCards();
+  const { repo, index, vaults, locked, accountId } = useCards();
   const author = useAuthor();
   const toast = useToast();
-  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | null>(null);
+  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | 'forward' | null>(null);
+  const [forwardQuery, setForwardQuery] = useState('');
+  const forwardTo = useForwardEntries();
+  const forwardSpaces = forwardDestinations(vaults, locked);
   // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
   const line = card.type === 'note' && !!card.service;
   const movable = useCanChangeVaults(card) && !line;
@@ -502,9 +527,58 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     );
   }
 
-  if (selection && selection.has(card.id) && selection.ids.length > 1) {
-    const ids = selection.ids;
-    const pickedCards = ids.map((id) => index.byId.get(id)).filter((c): c is Entry => !!c && c.type !== 'tag' && !c.deleted);
+  const several = !!selection && selection.has(card.id) && selection.ids.length > 1;
+  const pickedCards = several
+    ? selection!.ids.map((id) => index.byId.get(id)).filter((c): c is Entry => !!c && c.type !== 'tag' && !c.deleted)
+    : [];
+  const forwardable = several
+    ? pickedCards.filter((c) => !(c.type === 'note' && c.service))
+    : line || card.deleted
+      ? []
+      : [card];
+  const canForward = !viewOnly && forwardable.length > 0 && forwardSpaces.length > 0;
+
+  if (panel === 'forward') {
+    const q = forwardQuery.trim().toLowerCase();
+    const shownSpaces = q ? forwardSpaces.filter((v) => v.name.toLowerCase().includes(q)) : forwardSpaces;
+    return (
+      <ContextMenu at={at} label="Forward to" onClose={onClose} layout={panel}>
+        <PanelHeader title={several ? `Forward ${entries(forwardable.length)} to` : 'Forward to'} onBack={() => setPanel(null)} />
+        {forwardSpaces.length >= 8 && (
+          <div className="style-menu__search">
+            <input
+              type="search"
+              className="pick-menu__search"
+              placeholder="Find a space…"
+              aria-label="Filter spaces"
+              value={forwardQuery}
+              onChange={(e) => setForwardQuery(e.target.value)}
+              autoFocus
+            />
+          </div>
+        )}
+        <div className="style-menu__group style-menu__scroll">
+          {shownSpaces.map((dest) => (
+            <Item
+              key={dest.id}
+              icon={forwardSpaceIcon(dest)}
+              hint={dest.id === card.vaultId && !several ? 'Here' : undefined}
+              onClick={run(() => {
+                if (several) selection!.clear();
+                return forwardTo(forwardable, dest);
+              })}
+            >
+              {dest.name}
+            </Item>
+          ))}
+          {shownSpaces.length === 0 && <span className="style-menu__label">No matching spaces</span>}
+        </div>
+      </ContextMenu>
+    );
+  }
+
+  if (several) {
+    const ids = selection!.ids;
     const manageable = pickedCards.filter((c) => may(c).manage);
     const pinnable = pickedCards.filter((c) => !c.archived && !c.template && may(c).pin);
     const removable = manageable.length;
@@ -519,12 +593,17 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           <Item icon="copy" onClick={run(() => actions.copy(ids))}>
             Copy
           </Item>
+          {canForward && (
+            <Item icon="forward" onClick={() => setPanel('forward')}>
+              Forward to…
+            </Item>
+          )}
           {removable > 0 && (
-            <Item icon="cut" onClick={run(() => (selection.clear(), actions.cut(ids)))}>
+            <Item icon="cut" onClick={run(() => (selection!.clear(), actions.cut(ids)))}>
               Cut
             </Item>
           )}
-          <Item icon="check" onClick={run(selection.clear)}>
+          <Item icon="check" onClick={run(selection!.clear)}>
             Stop selecting
           </Item>
         </div>
@@ -533,17 +612,17 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
             {pinnable.length > 0 && (
               <Item
                 icon="pin"
-                onClick={run(() => (selection.clear(), actions.pin(ids, pinning)))}
+                onClick={run(() => (selection!.clear(), actions.pin(ids, pinning)))}
               >
                 {pinning ? 'Pin' : 'Unpin'}
               </Item>
             )}
             {removable > 0 && (
               <>
-                <Item icon="archive" onClick={run(() => (selection.clear(), actions.archive(ids, archiving)))}>
+                <Item icon="archive" onClick={run(() => (selection!.clear(), actions.archive(ids, archiving)))}>
                   {archiving ? 'Archive' : 'Unarchive'}
                 </Item>
-                <Item icon="trash" danger onClick={run(() => (selection.clear(), actions.trash(ids)))}>
+                <Item icon="trash" danger onClick={run(() => (selection!.clear(), actions.trash(ids)))}>
                   Move to Trash
                 </Item>
               </>
@@ -615,7 +694,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   // from changes), then where it goes (its vaults, out of its stack, the Archive, the Trash).
   return (
     <ContextMenu at={at} label="Entry" onClose={onClose} layout="entry">
-      {(extras.open || extras.reply || useIt || can.edit) && (
+      {(extras.open || extras.reply || canForward || useIt || can.edit) && (
         <div className="style-menu__group">
           {/* An entry shared only to read, or set to view only, just opens. */}
           {extras.open && (
@@ -624,8 +703,13 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
             </Item>
           )}
           {extras.reply && !viewOnly && !card.archived && (
-            <Item icon="reply" onClick={run(extras.reply)}>
+            <Item icon="reply" onClick={run(() => extras.reply!())}>
               Reply
+            </Item>
+          )}
+          {canForward && (
+            <Item icon="forward" onClick={() => setPanel('forward')}>
+              Forward to…
             </Item>
           )}
           {can.pin && !card.archived && !card.template && (

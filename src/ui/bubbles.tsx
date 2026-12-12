@@ -82,7 +82,7 @@ export function PickCircle({ id }: { id: string | string[] }) {
 
 /** Reply and jump-to-quoted-entry hooks provided by the journal stream so bubbles stay memoized. */
 export interface StreamChatActions {
-  reply: (card: NoteCard | TodoCard) => void;
+  reply: (card: NoteCard | TodoCard, quote?: string) => void;
   jump: (id: string) => void;
 }
 const StreamChatContext = createContext<StreamChatActions | null>(null);
@@ -124,7 +124,7 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   // In the color of who wrote it, as their name is; one's own, and an entry with no author, in the app's.
   const by = liveEntry?.author?.id;
   const color = by && by !== accountId ? ` sender--${senderColor(by)}` : '';
-  const snippet = liveEntry ? displayTitle(liveEntry) : reply.preview || 'Original message';
+  const snippet = reply.quote ? `“${reply.quote}”` : liveEntry ? displayTitle(liveEntry) : reply.preview || 'Original message';
   const onClick = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
     e.stopPropagation();
     e.preventDefault();
@@ -763,7 +763,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const chat = useContext(StreamChatContext);
   const menu = useEntryMenu(card, {
     open,
-    reply: chat ? () => chat.reply(card) : undefined,
+    reply: chat ? (quote?: string) => chat.reply(card, quote) : undefined,
     translate: () => void translate(),
     translated: !!done,
     keptIn: kept && !done ? languageName(kept.to) : undefined,
@@ -930,7 +930,7 @@ function ComingBubble({ card, at, mine, grouped, coming, caption }: { card: Note
   const selection = useSelection();
   const openSheet = useOpen(card);
   const chat = useContext(StreamChatContext);
-  const menu = useEntryMenu(card, { open: openSheet, reply: chat ? () => chat.reply(card) : undefined });
+  const menu = useEntryMenu(card, { open: openSheet, reply: chat ? (quote?: string) => chat.reply(card, quote) : undefined });
   const selected = selection?.has(card.id) ?? false;
   const video = coming.kind === 'video';
   // As it will show (`aloneStyles`), so nothing moves when it comes.
@@ -1019,7 +1019,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
 
   const menu = useEntryMenu(card, {
     open: openSheet,
-    reply: chat ? () => chat.reply(card) : undefined,
+    reply: chat ? (quote?: string) => chat.reply(card, quote) : undefined,
   });
   const selected = selection?.has(card.id) ?? false;
 
@@ -1215,7 +1215,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
   const openMenuCard = useOpen(menuCard);
   const menu = useEntryMenu(menuCard, {
     open: openMenuCard,
-    reply: chat ? () => chat.reply(lead) : undefined,
+    reply: chat ? (quote?: string) => chat.reply(lead, quote) : undefined,
   });
 
   if (!entries.length) return null;

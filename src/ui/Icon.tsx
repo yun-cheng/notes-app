@@ -67,6 +67,7 @@ const PATHS = {
   checklist: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM8 12l3 3 5-6',
   comment: 'M5 5h14a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-8l-5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z',
   reply: 'M9 17l-5-5 5-5M4 12h11a5 5 0 0 1 5 5v2',
+  forward: 'M15 17l5-5-5-5M20 12H9a5 5 0 0 0-5 5v2',
   feedback: 'M4 5h16v12h-9l-4 4v-4H4ZM12 8v4M12 14.5h.01',
   template: 'M5 4h10l4 4v12H5ZM15 4v4h4M8 12h8M8 16h5',
   translate: 'M4 5h8M8 3v2M10 5c-1 4-3.5 7-6 8.5M6 9c1 2 3 3.5 5 4.5M13 21l4-10 4 10M14.5 17.5h5',

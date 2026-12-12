@@ -95,8 +95,29 @@ function tokenHighlight(today: () => string) {
   });
 }
 
+/** An entry being replied to, optionally quoting a highlighted passage from it. */
+export interface ReplyTarget {
+  card: NoteCard | TodoCard;
+  quote?: string;
+}
+
+/** Normalizes a highlighted passage for a quoted reply. */
+export function normalizeReplyQuote(quote?: string): string | undefined {
+  const clean = quote?.replace(/\s+/g, ' ').trim();
+  return clean ? clean.slice(0, 240) : undefined;
+}
+
 /** What an entry keeps of the one it replies to. */
-const replyOf = (card: NoteCard | TodoCard): CardReply => ({ id: card.id, ...(card.author?.name ? { authorName: card.author.name } : {}), preview: displayTitle(card).slice(0, 120) });
+export function replyOf(target: ReplyTarget): CardReply {
+  const { card } = target;
+  const quote = normalizeReplyQuote(target.quote);
+  return {
+    id: card.id,
+    ...(card.author?.name ? { authorName: card.author.name } : {}),
+    preview: (quote ?? displayTitle(card)).slice(0, 120),
+    ...(quote ? { quote } : {}),
+  };
+}
 
 const matches = (words: string, query: string) => words.toLowerCase().includes(query.trim().toLowerCase());
 
@@ -106,7 +127,7 @@ const matches = (words: string, query: string) => words.toLowerCase().includes(q
  * a todo and the rest as a note (see `entriesFromDoc`), into whatever the journal is narrowed to: its tag and
  * vault, a todo when it shows todos (due today when it shows what's due today), and the day it shows.
  */
-export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFilter; replyTo?: NoteCard | TodoCard | null; onClearReply?: () => void }) {
+export function JournalBox({ filter, replyTo, onClearReply, onSent }: { filter: StreamFilter; replyTo?: ReplyTarget | null; onClearReply?: () => void; onSent?: () => void }) {
   const { index, vaults, accountId, locked, drafts, sharedInto, photos, repo } = useCards();
   const today = useToday();
   const keptHere = useKeptHere();
@@ -173,8 +194,8 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, slowSeconds, slowRemaining });
-  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, slowSeconds, slowRemaining };
+  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining });
+  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining };
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });
@@ -216,6 +237,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
     editorRef.current?.commands.setContent(start, { emitUpdate: false });
     setLocation(null);
     clearReply?.();
+    latest.current.onSent?.();
     drafts.set('journal', draftKey, null);
     if (latest.current.slowSeconds > 0) {
       const t = Date.now();
@@ -346,6 +368,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       if (result.saved) {
         setStickersOpen(false);
         clearReply?.();
+        latest.current.onSent?.();
         if (latest.current.slowSeconds > 0) {
           const t = Date.now();
           setNowSec(t);
@@ -595,8 +618,8 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       {replyTo && (
         <div className="composer__reply">
           <div className="composer__reply-body">
-            <span className="composer__reply-label">Replying to {replyTo.author?.name || 'entry'}</span>
-            <span className="composer__reply-preview">{displayTitle(replyTo)}</span>
+            <span className="composer__reply-label">Replying to {replyTo.card.author?.name || 'entry'}</span>
+            <span className="composer__reply-preview">{replyTo.quote ? `“${replyTo.quote}”` : displayTitle(replyTo.card)}</span>
           </div>
           <button type="button" className="composer__reply-close" aria-label="Cancel reply" onClick={() => onClearReply?.()}>
             <Icon name="close" size={14} />

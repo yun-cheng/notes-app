@@ -68,13 +68,18 @@ describe('drafts that follow an account between devices', () => {
     expect((await call('/api/drafts')).status).toBe(401);
   });
 
-  it('forgets those left 30 days, at the daily cleanup', async () => {
+  it('forgets those left 30 days, at the daily cleanup, but keeps seen read watermarks', async () => {
     const { ann, put, get, db } = await withAccounts();
-    await put(ann.cookie, [{ kind: 'comment', key: 'c', value: 'old' }]);
+    await put(ann.cookie, [
+      { kind: 'comment', key: 'c', value: 'old' },
+      { kind: 'seen', key: 'vault-1', value: { at: 999_000, unread: true } },
+    ]);
     await removeExpired(db, 1_000_000 + (DRAFT_DAYS - 1) * DAY);
-    expect((await get(ann.cookie)).drafts).toHaveLength(1);
+    expect((await get(ann.cookie)).drafts).toHaveLength(2);
     await removeExpired(db, 1_000_000 + (DRAFT_DAYS + 1) * DAY);
-    expect((await get(ann.cookie)).drafts).toHaveLength(0);
+    const remaining = (await get(ann.cookie)).drafts;
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]).toMatchObject({ kind: 'seen', key: 'vault-1', value: { at: 999_000, unread: true } });
   });
 
   it('allows updating an existing draft when already at MAX_DRAFTS, while rejecting new ones', async () => {

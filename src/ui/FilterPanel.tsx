@@ -42,7 +42,7 @@ import {
   type When,
 } from '../domain/stream';
 import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
-import { markVaultSeen, unreadBySpace, useVaultSeen } from './vaultSeen';
+import { markVaultSeen, markVaultUnread, unreadBySpace, useVaultSeen } from './vaultSeen';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { LONG_PRESS_MS } from './selection';
 import { DatesDialog } from './DatesDialog';
@@ -1233,6 +1233,11 @@ export const FilterPanel = memo(function FilterPanel({
                 unread={(unread.get(spaceMenu.vault.id) ?? 0) > 0}
                 onPin={(on) => void repo.updateVaultLocal(spaceMenu.vault.id, { pinned_at: on ? Date.now() : null }).then(() => void engine.sync())}
                 onRead={() => markVaultSeen(accountId, spaceMenu.vault.id, Date.now())}
+                onUnread={
+                  !locked.has(spaceMenu.vault.id) && !spaceMenu.vault.withheld
+                    ? () => markVaultUnread(accountId, spaceMenu.vault.id)
+                    : undefined
+                }
                 onClose={() => setSpaceMenu(null)}
               />
             )}
@@ -1413,8 +1418,24 @@ function useHoldForMenu<T>(open: (what: T, at: Point) => void) {
   });
 }
 
-/** What a space's row offers in its menu: pinning it to the top, marking it read, its settings. */
-function SpaceRowMenu({ vault, at, unread, onPin, onRead, onClose }: { vault: Vault; at: Point; unread: boolean; onPin: (on: boolean) => void; onRead: () => void; onClose: () => void }) {
+/** What a space's row offers in its menu: pinning it to the top, marking it read or unread, its settings. */
+function SpaceRowMenu({
+  vault,
+  at,
+  unread,
+  onPin,
+  onRead,
+  onUnread,
+  onClose,
+}: {
+  vault: Vault;
+  at: Point;
+  unread: boolean;
+  onPin: (on: boolean) => void;
+  onRead: () => void;
+  onUnread?: () => void;
+  onClose: () => void;
+}) {
   const navigate = useNavigate();
   const pinned = !!vault.pinned_at;
   const run = (act: () => void) => () => {
@@ -1429,10 +1450,16 @@ function SpaceRowMenu({ vault, at, unread, onPin, onRead, onClose }: { vault: Va
         <Item icon="pin" onClick={run(() => onPin(!pinned))}>
           {pinned ? 'Unpin' : 'Pin to top'}
         </Item>
-        {unread && (
+        {unread ? (
           <Item icon="check" onClick={run(onRead)}>
             Mark as read
           </Item>
+        ) : (
+          onUnread && (
+            <Item icon="comment" onClick={run(onUnread)}>
+              Mark as unread
+            </Item>
+          )
         )}
       </div>
       <div className="style-menu__group">

@@ -186,7 +186,7 @@ export interface LinkPreview {
 }
 
 /** The boxes whose drafts are kept for an account: the journal box, one for each view, and a comment box, one for each entry. */
-export const DRAFT_KINDS = ['journal', 'comment'] as const;
+export const DRAFT_KINDS = ['journal', 'comment', 'seen'] as const;
 export type DraftKind = (typeof DRAFT_KINDS)[number];
 
 /** A draft as a device sends it (`PUT /api/drafts`): `value` is the draft, or null once it's sent or emptied. */

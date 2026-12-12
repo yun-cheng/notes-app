@@ -178,7 +178,9 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .pick-sheet { --row: 44px; --row-font: 16px; }
 .style-menu.pick-menu { width: max-content; min-width: 180px; max-width: 280px; max-height: min(420px, 60dvh); gap: 4px; }
 .style-menu.pick-menu--search { width: 280px; }
-.pick-menu__search { flex: none; width: 100%; min-height: var(--row); padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); color: var(--text); font: inherit; font-size: var(--row-font); }
+.pick-menu__search { flex: none; width: 100%; min-height: var(--row, 32px); padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); color: var(--text); font: inherit; font-size: var(--row-font, 14px); }
+.style-menu__search { padding: 4px 6px 6px; }
+.style-menu__scroll { max-height: min(320px, 50dvh); overflow-y: auto; overscroll-behavior: contain; }
 .pick-menu__list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .pick-menu .pick-menu__list > button { min-height: var(--row); padding-right: 10px; font-size: var(--row-font); }
 .pick-menu .pick-menu__list > button.tint > svg { color: var(--tint); }
@@ -749,6 +751,15 @@ a.change__title:hover { color: var(--accent); }
 }
 .stream__day--pick { border: 0; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .stream__day--pick:hover { background: var(--accent-soft); color: var(--text); }
+.stream__unread {
+  display: flex; align-items: center; gap: 10px; width: 100%; margin: 12px 0 8px;
+  color: var(--accent); font-size: 12px; font-weight: 600;
+}
+.stream__unread::before, .stream__unread::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--accent) 32%, var(--line)); }
+.stream__unread > span {
+  flex: none; padding: 2px 10px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent);
+}
 .bubble {
   display: flex; flex-direction: column; gap: 2px; max-width: 85%; padding: 7px 12px 5px;
   border-radius: 16px 16px 16px 4px; background: var(--surface); border: 1px solid var(--line); overflow-wrap: anywhere;

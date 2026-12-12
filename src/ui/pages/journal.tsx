@@ -25,7 +25,7 @@ import { MOD } from '../Shortcuts';
 import { usePageSearch } from '../PageSearch';
 import { LockedVault } from '../LockedVault';
 import { cardPath, entryPath, journalPath, lastSpaceKey, rememberSpace, sheetState, spacePath } from '../paths';
-import { JournalBox } from '../JournalBox';
+import { JournalBox, normalizeReplyQuote, type ReplyTarget } from '../JournalBox';
 import { BatchBar } from '../BatchBar';
 import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelectionState } from '../selection';
 import { entries } from '../entryActions';
@@ -38,7 +38,7 @@ import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
 import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
-import { markVaultSeen } from '../vaultSeen';
+import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen';
 import { isEventLine, withEvents } from '../../domain/spaceEvents';
 import { useSpaceEvents } from '../useSpaceEvents';
 
@@ -191,7 +191,7 @@ function JournalStream() {
   useEntryShortcuts(selection, filter, !vaultLocked);
   const navigate = useNavigate();
   const location = useLocation();
-  const [replyingTo, setReplyingTo] = useState<NoteCard | TodoCard | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
   const replyStateId = (location.state as ShowState | null)?.replyTo;
   useEffect(() => {
     if (!replyStateId) setReplyingTo(null);
@@ -202,7 +202,7 @@ function JournalStream() {
     if (!replyStateId) return;
     const target = index.byId.get(replyStateId);
     if (!target || target.type === 'tag' || target.deleted || target.archived) return;
-    setReplyingTo(target);
+    setReplyingTo({ card: target });
     const showId = (location.state as ShowState | null)?.show;
     void navigate(`${location.pathname}${location.search}`, { replace: true, state: showId ? ({ show: showId } satisfies ShowState) : null });
     requestAnimationFrame(() => {
@@ -223,14 +223,55 @@ function JournalStream() {
       }
     return isOneOnOne(vault, others.size);
   }, [vault, index, accountId]);
-  const liveSharedVaultId = vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld ? vault.id : null;
-  // Mark a shared vault read up to its newest visible entry while it is open.
+  const openReadableVaultId = vault && !vaultLocked && !vault.withheld ? vault.id : null;
+  const trackRead = !!openReadableVaultId && ((vault!.members ?? 1) > 1 || (isChatSpace(vault!) && !isSavedMessages(vault!)));
+  // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
+  const unreadScopeKey =
+    trackRead && !isNarrowed(filter) && (filter.sort ?? 'written') === 'written' && !filter.board && !words
+      ? `${accountId}:${vault!.id}`
+      : null;
+  const unreadSnap = useRef<{ key: string | null; visit: number; divider: { beforeId: string; count: number } | null }>({
+    key: null,
+    visit: 0,
+    divider: null,
+  });
+  const [unreadDismissed, setUnreadDismissed] = useState(0);
+  if (unreadSnap.current.key !== unreadScopeKey) {
+    if (!unreadScopeKey) {
+      unreadSnap.current = { key: null, visit: unreadSnap.current.visit + 1, divider: null };
+    } else if (items.length > 0 && vault) {
+      const prevSeen = getVaultSeen(accountId, vault.id);
+      const isShared = (vault.members ?? 1) > 1;
+      let divider: { beforeId: string; count: number } | null = null;
+      if (isShared || prevSeen > 0) {
+        let beforeId: string | null = null;
+        let count = 0;
+        for (const item of items) {
+          if (isEventLine(item.card.id) || item.card.service) continue;
+          if (!item.card.author || item.card.author.id === accountId) continue;
+          if (item.card.createdAt > prevSeen) {
+            if (!beforeId) beforeId = item.card.id;
+            count++;
+          }
+        }
+        if (beforeId && count > 0) divider = { beforeId, count };
+      }
+      unreadSnap.current = { key: unreadScopeKey, visit: unreadSnap.current.visit + 1, divider };
+    }
+  }
+  const activeUnreadDivider =
+    unreadScopeKey && unreadSnap.current.key === unreadScopeKey && unreadDismissed !== unreadSnap.current.visit
+      ? unreadSnap.current.divider
+      : null;
+  // Mark a shared/Telegram chat space (or any space manually marked unread) read up to its newest visible entry on open.
   useEffect(() => {
-    if (!liveSharedVaultId) return;
+    if (!openReadableVaultId) return;
+    const manual = isVaultManuallyUnread(accountId, openReadableVaultId);
+    if (!trackRead && !manual) return;
     let latestAt = 0;
     for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
-    if (latestAt > 0) markVaultSeen(accountId, liveSharedVaultId, latestAt);
-  }, [liveSharedVaultId, listed, accountId]);
+    if (latestAt > 0 || manual) markVaultSeen(accountId, openReadableVaultId, latestAt || Date.now());
+  }, [openReadableVaultId, trackRead, listed, accountId]);
   // The space open here, for the journal to open at next time (`SpaceOrSpaces`).
   const openSpace = location.pathname === '/journal' ? vault?.id : undefined;
   useEffect(() => {
@@ -266,7 +307,13 @@ function JournalStream() {
     },
     [navigate],
   );
-  const chatActions = useMemo(() => ({ reply: (card: NoteCard | TodoCard) => setReplyingTo(card), jump: jumpToEntry }), [jumpToEntry]);
+  const chatActions = useMemo(
+    () => ({
+      reply: (card: NoteCard | TodoCard, quote?: string) => setReplyingTo({ card, quote: normalizeReplyQuote(quote) }),
+      jump: jumpToEntry,
+    }),
+    [jumpToEntry],
+  );
 
   const selecting = selection.selecting;
   // The list of entries, which keeps its own place once it has any, rather than the board or a vault's lock.
@@ -391,6 +438,7 @@ function JournalStream() {
               sort={filter.sort ?? 'written'}
               chatRoom={chatRoom}
               jumpTo={pendingJump}
+              unreadDivider={activeUnreadDivider}
               telegramChat={vault?.chat?.telegram?.chat}
               telegramVault={vault?.chat?.telegram && !words && !isFiltered({ ...filter, vaultId: undefined }) ? vault.id : undefined}
               empty={
@@ -434,6 +482,7 @@ function JournalStream() {
                     filter={filter}
                     replyTo={replyingTo}
                     onClearReply={() => setReplyingTo(null)}
+                    onSent={() => setUnreadDismissed(unreadSnap.current.visit)}
                   />
                 </div>
               </div>
@@ -473,6 +522,7 @@ export function Stream({
   place: view,
   chatRoom = false,
   jumpTo = null,
+  unreadDivider = null,
   telegramVault,
   telegramChat,
 }: {
@@ -482,6 +532,7 @@ export function Stream({
   place: string;
   chatRoom?: boolean;
   jumpTo?: { id: string; n: number } | null;
+  unreadDivider?: { beforeId: string; count: number } | null;
   /** A space linked to Telegram, whose earlier messages may come as it's scrolled to the top (`TelegramEarlier`). */
   telegramVault?: string;
   /** A space from Telegram: its chat, whose photos and files on screen are brought in first (`useTelegramOnScreen`). */
@@ -493,13 +544,14 @@ export function Stream({
   const place = `${accountId} ${view}`;
   const navigate = useNavigate();
   const location = useLocation();
-  // An entry to go to (`useShowInJournal`): it, or the stack it's in, is drawn however far back it is.
+  // An entry to go to (`useShowInJournal`), or the unread divider on open: drawn however far back it is.
   const show = (location.state as ShowState | null)?.show;
-  const holder = show && (items.some((i) => i.card.id === show) ? show : stacksOf(index).get(show));
+  const targetId = show || unreadDivider?.beforeId;
+  const holder = targetId && (items.some((i) => i.card.id === targetId) ? targetId : stacksOf(index).get(targetId));
   const reach = holder ? items.findIndex((i) => i.card.id === holder) : -1;
-  // Where it was left, unless going to an entry.
+  // Where it was left, unless going to an entry or landing on unread messages.
   const [back] = useState(() => {
-    const kept = show ? undefined : placeOf(place);
+    const kept = show || unreadDivider ? undefined : placeOf(place);
     if (!kept) return null;
     const at = items.findIndex((i) => i.card.id === kept.id);
     return at < 0 ? null : { at, top: kept.top };
@@ -512,6 +564,11 @@ export function Stream({
     scrolled.current = true;
     const el = show && root.current?.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(show)}"], [data-entry-id="${CSS.escape(show)}"]`);
     if (!el) {
+      const dividerEl = !show && unreadDivider ? root.current?.querySelector<HTMLElement>('.stream__unread') : null;
+      if (dividerEl) {
+        dividerEl.scrollIntoView({ block: 'center' });
+        return;
+      }
       if (back && root.current && goToPlace(root.current, back.at, back.top)) return;
       return void window.scrollTo(0, chat ? document.documentElement.scrollHeight : 0);
     }
@@ -613,6 +670,14 @@ export function Stream({
             at += dayItems.length;
             return units.map((unit, u) => {
               const firstItem = unit.kind === 'batch' ? unit.items[0] : unit.item;
+              const isUnreadStart =
+                !!unreadDivider &&
+                (unit.kind === 'batch' ? unit.items.some((x) => x.card.id === unreadDivider.beforeId) : unit.item.card.id === unreadDivider.beforeId);
+              const unreadBar = isUnreadStart ? (
+                <div className="stream__unread" role="separator">
+                  <span>{unreadDivider.count === 1 ? '1 unread message' : `${unreadDivider.count} unread messages`}</span>
+                </div>
+              ) : null;
               const prevUnit = u > 0 ? units[u - 1] : undefined;
               const prev = prevUnit ? (prevUnit.kind === 'batch' ? prevUnit.items[prevUnit.items.length - 1] : prevUnit.item) : undefined;
               // A line about the chat ("Ann added Sam") sits in the middle, nobody's, and joins no run.
@@ -620,25 +685,31 @@ export function Stream({
               const mine = chatRoom && !service && firstItem.card.author?.id === accountId;
               // Written within 5 minutes of the one before, by the same person (or both one's own), it joins it, as
               // a chat app groups a run of messages: closer, and with the corner between them smaller.
-              const grouped = pickable && !!prev && !service && !prev.card.service && prev.card.author?.id === firstItem.card.author?.id && Math.abs(firstItem.at - prev.at) <= GROUP_WITHIN;
+              const grouped = !isUnreadStart && pickable && !!prev && !service && !prev.card.service && prev.card.author?.id === firstItem.card.author?.id && Math.abs(firstItem.at - prev.at) <= GROUP_WITHIN;
               if (unit.kind === 'batch') {
                 return (
-                  <div key={`batch:${unit.batch}:${firstItem.card.id}`} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
-                    <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}`} data-entry-id={firstItem.card.id} data-rail-at={unit.start}>
-                      {selection && <PickCircle id={unit.items.map((x) => x.card.id)} />}
-                      <MediaBatchBubble items={unit.items} mine={mine} grouped={grouped} />
+                  <Fragment key={`batch:${unit.batch}:${firstItem.card.id}`}>
+                    {unreadBar}
+                    <div className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
+                      <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}`} data-entry-id={firstItem.card.id} data-rail-at={unit.start}>
+                        {selection && <PickCircle id={unit.items.map((x) => x.card.id)} />}
+                        <MediaBatchBubble items={unit.items} mine={mine} grouped={grouped} />
+                      </div>
                     </div>
-                  </div>
+                  </Fragment>
                 );
               }
               const item = unit.item;
               return (
-                <div key={item.card.id} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
-                  <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}${service ? ' stream__entry--service' : ''}`} data-entry-id={item.card.id} data-rail-at={unit.start}>
-                    {selection && !isEventLine(item.card.id) && <PickCircle id={item.card.id} />}
-                    <EntryBubble card={item.card} at={item.at} mine={mine} grouped={grouped} />
+                <Fragment key={item.card.id}>
+                  {unreadBar}
+                  <div className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
+                    <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}${service ? ' stream__entry--service' : ''}`} data-entry-id={item.card.id} data-rail-at={unit.start}>
+                      {selection && !isEventLine(item.card.id) && <PickCircle id={item.card.id} />}
+                      <EntryBubble card={item.card} at={item.at} mine={mine} grouped={grouped} />
+                    </div>
                   </div>
-                </div>
+                </Fragment>
               );
             });
           })()}

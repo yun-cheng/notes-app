@@ -11,8 +11,7 @@ on:
       - 'public/**'
       - 'e2e/**'
       - 'e2e-prod/**'
-      - 'scripts/**'
-      - '!scripts/screenshots/**'
+      - 'scripts/demo*'
       - 'index.html'
       - 'package.json'
       - 'package-lock.json'
@@ -30,8 +29,7 @@ on:
       - 'public/**'
       - 'e2e/**'
       - 'e2e-prod/**'
-      - 'scripts/**'
-      - '!scripts/screenshots/**'
+      - 'scripts/demo*'
       - 'index.html'
       - 'package.json'
       - 'package-lock.json'
@@ -80,7 +78,7 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - name: Install Chromium for Playwright
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium || npx playwright install --with-deps chromium
       - name: Build web assets for Wrangler static directory
         run: npm run build
       - name: Apply local D1 migrations
@@ -119,7 +117,7 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - name: Install Chromium for Playwright
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium || npx playwright install --with-deps chromium
       - name: Build production web & PWA bundle
         run: npm run build
       - name: Apply local D1 migrations

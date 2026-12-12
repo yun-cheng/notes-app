@@ -286,15 +286,29 @@ function JournalStream() {
     unreadScopeKey && unreadSnap.current.key === unreadScopeKey && unreadDismissed !== unreadSnap.current.visit
       ? unreadSnap.current.divider
       : null;
-  // Mark a shared/Telegram chat space (or any space manually marked unread) read up to its newest visible entry on open.
+  // Mark a shared/Telegram chat space (or any space manually marked unread) read on open, and advance as new messages arrive
+  // without wiping a manual "Mark as unread" flag set while the space is already open.
+  const seenSpaceRef = useRef<{ vaultId: string; latestAt: number }>({ vaultId: '', latestAt: 0 });
   const reportedReadRef = useRef<{ vaultId: string; at: number }>({ vaultId: '', at: 0 });
   useEffect(() => {
-    if (!openReadableVaultId) return;
-    const manual = isVaultManuallyUnread(accountId, openReadableVaultId);
-    if (!trackRead && !manual) return;
+    if (!openReadableVaultId) {
+      seenSpaceRef.current = { vaultId: '', latestAt: 0 };
+      return;
+    }
     let latestAt = 0;
     for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
-    if (latestAt > 0 || manual) markVaultSeen(accountId, openReadableVaultId, latestAt || Date.now());
+    const justOpened = seenSpaceRef.current.vaultId !== openReadableVaultId;
+    const grew = latestAt > seenSpaceRef.current.latestAt;
+    seenSpaceRef.current = { vaultId: openReadableVaultId, latestAt };
+
+    const manual = isVaultManuallyUnread(accountId, openReadableVaultId);
+    if (justOpened) {
+      if ((trackRead && latestAt > 0) || manual) {
+        markVaultSeen(accountId, openReadableVaultId, latestAt || Date.now());
+      }
+    } else if (grew && trackRead && !manual) {
+      markVaultSeen(accountId, openReadableVaultId, latestAt);
+    }
     if (isSharedOpen && latestAt > 0) {
       if (reportedReadRef.current.vaultId !== openReadableVaultId || latestAt > reportedReadRef.current.at) {
         reportedReadRef.current = { vaultId: openReadableVaultId, at: latestAt };

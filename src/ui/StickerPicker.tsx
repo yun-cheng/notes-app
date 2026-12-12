@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   FAVORITE_STICKERS_KEY,
   isFavoriteSticker,
@@ -359,6 +359,7 @@ export function StickerPicker({
 }) {
   const { index, vaults, repo, accountId, locked } = useCards();
   const rootRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const pickedTabManually = useRef(false);
   const [favorites, setFavorites] = useState<FavoriteSticker[]>([]);
   const [favsLoaded, setFavsLoaded] = useState(false);
@@ -385,7 +386,13 @@ export function StickerPicker({
   const selectTab = (next: Tab) => {
     pickedTabManually.current = true;
     setTab(next);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
   };
+
+  // Always start at the top when switching tabs or changing the search/mood filter.
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [tab, query]);
 
   useEffect(() => {
     let alive = true;
@@ -706,7 +713,7 @@ export function StickerPicker({
           </form>
         )}
 
-        <div className="sticker-picker__body">
+        <div ref={bodyRef} className="sticker-picker__body">
           {searchResults ? (
             searchResults.localHits.length > 0 || searchResults.tgHits.length > 0 ? (
               <>

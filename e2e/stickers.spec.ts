@@ -86,12 +86,27 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     await search.fill('ship it');
     await expect(picker.locator('.sticker-tile__btn').first()).toBeVisible({ timeout: 10_000 });
 
-    // Quick emoji chip toggles filter cleanly.
+    // Quick emoji chip toggles filter cleanly, and switching tabs resets the picker's scroll position to top.
     const fireChip = picker.getByRole('button', { name: 'Filter by 🔥' });
     await fireChip.click();
     await expect(fireChip).toHaveAttribute('aria-pressed', 'true');
     await fireChip.click();
     await expect(fireChip).toHaveAttribute('aria-pressed', 'false');
+
+    await picker.getByRole('tab', { name: 'Recent' }).click();
+    const body = picker.locator('.sticker-picker__body');
+    await body.evaluate((el) => {
+      // Force overflow briefly so we can verify switching tabs resets scrollTop to 0.
+      const spacer = document.createElement('div');
+      spacer.dataset.testSpacer = '1';
+      spacer.style.height = '1200px';
+      el.appendChild(spacer);
+      el.scrollTop = 400;
+    });
+    expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await picker.getByRole('tab', { name: 'Favorites' }).click();
+    expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+    await body.evaluate((el) => el.querySelector('[data-test-spacer]')?.remove());
 
     // Search by updated custom label and click to resend.
     await search.fill('ship it');

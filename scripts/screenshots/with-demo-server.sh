@@ -15,36 +15,47 @@ cd "$REPO_ROOT"
 # Wrangler validates that `assets.directory` (`dist/`) exists even when Vite serves dev assets.
 mkdir -p dist
 
+API_PORT="${NOTES_API_PORT:-8788}"
+WEB_PORT="${NOTES_WEB_PORT:-5191}"
+export NOTES_API_PORT="$API_PORT"
+export NOTES_WEB_PORT="$WEB_PORT"
+
 API_PID=""
 WEB_PID=""
 
 cleanup() {
-  [ -n "$API_PID" ] && kill "$API_PID" 2>/dev/null || true
-  [ -n "$WEB_PID" ] && kill "$WEB_PID" 2>/dev/null || true
+  if [ -n "$API_PID" ]; then
+    pkill -P "$API_PID" 2>/dev/null || true
+    kill "$API_PID" 2>/dev/null || true
+  fi
+  if [ -n "$WEB_PID" ]; then
+    pkill -P "$WEB_PID" 2>/dev/null || true
+    kill "$WEB_PID" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 
 start_servers() {
   cleanup
-  npm run dev:api -- --local > /tmp/wrangler-shots.log 2>&1 &
+  npx wrangler dev --port "$API_PORT" --var OWNER_EMAILS:demo@demo.test --local > /tmp/wrangler-shots.log 2>&1 &
   API_PID=$!
-  npm run dev -- --host 127.0.0.1 > /tmp/vite-shots.log 2>&1 &
+  npx vite --host 127.0.0.1 --port "$WEB_PORT" > /tmp/vite-shots.log 2>&1 &
   WEB_PID=$!
 
   for _ in $(seq 1 60); do
-    if curl -sf http://127.0.0.1:8788/api/config >/dev/null && curl -sf http://127.0.0.1:5191 >/dev/null; then
+    if curl -sf "http://127.0.0.1:${API_PORT}/api/config" >/dev/null && curl -sf "http://127.0.0.1:${WEB_PORT}" >/dev/null; then
       return 0
     fi
     sleep 1
   done
 
-  if ! curl -sf http://127.0.0.1:8788/api/config >/dev/null; then
-    echo "Wrangler API did not become ready on :8788:" >&2
+  if ! curl -sf "http://127.0.0.1:${API_PORT}/api/config" >/dev/null; then
+    echo "Wrangler API did not become ready on :${API_PORT}:" >&2
     tail -n 80 /tmp/wrangler-shots.log >&2 || true
     return 1
   fi
-  if ! curl -sf http://127.0.0.1:5191 >/dev/null; then
-    echo "Vite dev server did not become ready on :5191:" >&2
+  if ! curl -sf "http://127.0.0.1:${WEB_PORT}" >/dev/null; then
+    echo "Vite dev server did not become ready on :${WEB_PORT}:" >&2
     tail -n 80 /tmp/vite-shots.log >&2 || true
     return 1
   fi
@@ -61,7 +72,7 @@ for attempt in 1 2 3; do
   fi
   echo "npm run demo failed on attempt ${attempt}; checking servers before retry..." >&2
   sleep 3
-  if ! curl -sf http://127.0.0.1:8788/api/config >/dev/null || ! curl -sf http://127.0.0.1:5191 >/dev/null; then
+  if ! curl -sf "http://127.0.0.1:${API_PORT}/api/config" >/dev/null || ! curl -sf "http://127.0.0.1:${WEB_PORT}" >/dev/null; then
     echo "Restarting Wrangler/Vite before retry..." >&2
     start_servers
   fi
@@ -74,7 +85,7 @@ if [ "$SEEDED" -ne 1 ]; then
 fi
 
 # Warm up the native app demo session endpoint once so it is ready before tests connect.
-curl -sf -X POST http://127.0.0.1:5191/api/demo-session/app >/dev/null
+curl -sf -X POST "http://127.0.0.1:${WEB_PORT}/api/demo-session/app" >/dev/null
 
 cd "$CALLER_DIR"
 "$@"

@@ -25,7 +25,8 @@ import { history, type HistoryPlace } from './demoHistory';
 import { demoEmbed } from './demoEmbed.mjs';
 import { ago, at, bullets, photoNode, checklist, code, doc, h, h3, lines, list, nested, p, quote, rule, steps, text } from './demoDoc';
 
-const API = 'http://localhost:8788/api';
+const API_PORT = process.env.NOTES_API_PORT || '8788';
+const API = `http://localhost:${API_PORT}/api`;
 export const DEMO_PIN = '1234';
 const SESSION_FILE = '.wrangler/demo-session.json';
 

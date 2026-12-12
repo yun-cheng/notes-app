@@ -10,6 +10,19 @@ import UIKit
 import AppKit
 #endif
 
+private enum CaptureMode: Equatable {
+    case main
+    case signIn
+    case macSearchOverlay
+}
+
+@MainActor
+@Observable
+private final class CaptureHostState {
+    var mode: CaptureMode = .main
+    var colorScheme: ColorScheme = .light
+}
+
 /// Cross-platform screenshot capture suite for iPhone, iPad, and macOS.
 ///
 /// Guarded by the `NOTES_SCREENSHOTS_DIR` environment variable (forwarded by `xcodebuild test`
@@ -20,19 +33,6 @@ import AppKit
 /// spaces, cards, photos, files, and locked Diary. Otherwise falls back to `FakeNotesHttpServer`.
 @MainActor
 final class ScreenshotCaptureTests: XCTestCase {
-    private enum CaptureMode: Equatable {
-        case main
-        case signIn
-        case macSearchOverlay
-    }
-
-    @MainActor
-    @Observable
-    private final class CaptureHostState {
-        var mode: CaptureMode = .main
-        var colorScheme: ColorScheme = .light
-    }
-
     private struct CaptureRootView: View {
         let model: AppModel
         let window: WindowState

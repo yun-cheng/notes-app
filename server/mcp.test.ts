@@ -1115,9 +1115,15 @@ describe('MCP server', () => {
     expect(data.items.some((i) => i.kind === 'card' && i.card_id === createdId && i.action === 'trashed')).toBe(true);
     expect(pinItem?.is_latest).toBe(true);
 
-    // Filter by app name excludes non-matching apps.
+    // Filter by app name excludes non-matching apps, and limit=0 returns summary counts only with zero items.
     const filtered = (await (await call('/api/ai/activity?app=OtherApp', {}, ann.cookie)).json()) as { items: unknown[] };
     expect(filtered.items).toHaveLength(0);
+    const summaryOnly = (await (await call('/api/ai/activity?limit=0', {}, ann.cookie)).json()) as {
+      items: unknown[];
+      counts_7d: Record<string, number>;
+    };
+    expect(summaryOnly.items).toHaveLength(0);
+    expect(summaryOnly.counts_7d.Claude).toBeGreaterThanOrEqual(5);
 
     // Another user cannot see Ann's AI activity.
     const bob = await signIn('bob');
@@ -1165,18 +1171,55 @@ describe('MCP server', () => {
     expect(res.text).not.toContain('photo-secret-sem');
   });
 
-  it('reads plain-text attachments in open spaces and refuses binary, sealed, or closed-space files', async () => {
+  it('reads plain-text attachments only on live visible cards and refuses moved, trashed, binary, sealed, or closed-space files', async () => {
     const files: Record<string, { body: Uint8Array; status?: number }> = {
       'drv-csv': { body: new TextEncoder().encode('item,cost\nRail pass,300\nHotel,500\n') },
       'drv-bin': { body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]) },
     };
-    const googleFetch: GoogleFetch = async (url) => {
+    const seenRanges: string[] = [];
+    const googleFetch: GoogleFetch = async (url, init) => {
+      const range = (init?.headers as Record<string, string> | undefined)?.range;
+      if (range) seenRanges.push(range);
       for (const [fid, data] of Object.entries(files)) {
         if (url.includes(fid)) return new Response(data.body as BodyInit, { status: data.status ?? 200 });
       }
       return new Response('not found', { status: 404 });
     };
-    const { tool, db, ann, secret } = await world('write', Date.parse('2026-11-12T12:00:00Z'), { googleFetch, clientSecret: 'sec' });
+    const { tool, push, db, ann, secret } = await world('write', Date.parse('2026-11-12T12:00:00Z'), { googleFetch, clientSecret: 'sec' });
+
+    await push(ann.cookie, [
+      rec(ann.vault, 'csv-card', {
+        payload: payload({
+          type: 'note',
+          title: 'Budget sheet',
+          content: doc({ type: 'file', attrs: { id: 'att-csv', name: 'budget.csv', mime: 'text/csv', size: 34 } }),
+        }),
+      }),
+      rec(ann.vault, 'png-card', {
+        payload: payload({
+          type: 'note',
+          title: 'Screenshot',
+          content: doc({ type: 'file', attrs: { id: 'att-png', name: 'pic.png', mime: 'image/png', size: 6 } }),
+        }),
+      }),
+      // Card originally uploaded to open vault, then moved to secret/closed vault.
+      rec(secret.id, 'moved-card', {
+        payload: payload({
+          type: 'note',
+          title: 'Moved private file',
+          content: doc({ type: 'file', attrs: { id: 'att-moved', name: 'moved.txt', mime: 'text/plain', size: 34 } }),
+        }),
+      }),
+      // Card trashed in open vault.
+      rec(ann.vault, 'trashed-file-card', {
+        deleted: true,
+        payload: payload({
+          type: 'note',
+          title: 'Trashed file',
+          content: doc({ type: 'file', attrs: { id: 'att-trashed', name: 'trashed.txt', mime: 'text/plain', size: 34 } }),
+        }),
+      }),
+    ]);
 
     db.raw
       .prepare(`INSERT INTO drive_accounts (user_id, email, refresh_token, access_token, access_expires_at, folder_id, connected_at) VALUES (?, ?, ?, ?, ?, NULL, ?)`)
@@ -1188,6 +1231,8 @@ describe('MCP server', () => {
 
     addAtt('att-csv', ann.vault, 'drv-csv', 'text/csv', 34, 'budget.csv', 0);
     addAtt('att-png', ann.vault, 'drv-bin', 'image/png', 6, 'pic.png', 0);
+    addAtt('att-moved', ann.vault, 'drv-csv', 'text/plain', 34, 'moved.txt', 0);
+    addAtt('att-trashed', ann.vault, 'drv-csv', 'text/plain', 34, 'trashed.txt', 0);
     addAtt('att-sealed', ann.vault, 'drv-csv', 'application/octet-stream', 34, 'secret.txt', 1);
     addAtt('att-closed', secret.id, 'drv-csv', 'text/plain', 34, 'diary.txt', 0);
 
@@ -1195,10 +1240,58 @@ describe('MCP server', () => {
     expect(ok.error).toBe(false);
     expect(ok.text).toContain('# Attachment: budget.csv');
     expect(ok.text).toContain('Rail pass,300');
+    expect(seenRanges[0]).toBe('bytes=0-2097152');
 
+    expect((await tool('read_attachment', { id: 'att-moved' })).error).toBe(true);
+    expect((await tool('read_attachment', { id: 'att-trashed' })).error).toBe(true);
     expect((await tool('read_attachment', { id: 'att-png' })).error).toBe(true);
     expect((await tool('read_attachment', { id: 'att-sealed' })).error).toBe(true);
     expect((await tool('read_attachment', { id: 'att-closed' })).error).toBe(true);
+  });
+
+  it('enforces batch_edit_cards atomicity, refuses resolve_comment on trashed cards, deletes folders with stale space IDs, and surfaces comments on shared-in briefing cards', async () => {
+    const { tool, push, call, ann, signIn } = await world('write', Date.parse('2026-11-12T12:00:00Z'));
+
+    // 1. batch_edit_cards refuses batches where cards + newly created tags exceed PUSH_LIMIT (40).
+    const bulkCards = Array.from({ length: 39 }, (_, i) =>
+      rec(ann.vault, `bulk-${i}`, { payload: payload({ type: 'note', title: `Bulk ${i}` }) }),
+    );
+    await push(ann.cookie, bulkCards);
+    const tooMany = await tool('batch_edit_cards', {
+      ids: bulkCards.map((c) => c.id),
+      add_tags: ['NewTagA', 'NewTagB'],
+    });
+    expect(tooMany.error).toBe(true);
+    expect(tooMany.text).toContain('atomic save limit of 40');
+
+    // 2. resolve_comment refuses trashed cards.
+    const addedComment = await tool('add_comment', { id: 'note-2', body: 'Check before trashing' });
+    const commentId = /id: ([^)]+)/.exec(addedComment.text)![1];
+    await tool('trash_card', { id: 'note-2' });
+    expect((await tool('resolve_comment', { id: 'note-2', comment_id: commentId })).error).toBe(true);
+
+    // 3. manage_folder allows deleting a folder whose only non-open entry is a stale deleted space ID.
+    await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: true }) }, ann.cookie);
+    await call(
+      '/api/chat-folders',
+      { method: 'PUT', body: JSON.stringify({ folders: [{ id: 'stale', name: 'Old', vaultIds: [ann.vault, 'deleted-space-id'] }] }) },
+      ann.cookie,
+    );
+    expect((await tool('manage_folder', { action: 'delete', id: 'stale' })).error).toBe(false);
+
+    // 4. get_daily_briefing includes open comments on a card shared into Ann's open space from Bob's open space.
+    const bob = await signIn('bob');
+    await call(`/api/vaults/${bob.vault}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'read' }) }, bob.cookie);
+    await push(bob.cookie, [rec(bob.vault, 'bob-shared', { payload: payload({ type: 'note', title: 'Shared spec' }) })]);
+    await call(`/api/cards/bob-shared/comments`, { method: 'POST', body: JSON.stringify({ body: 'Needs sign-off' }) }, bob.cookie);
+    // Share Bob's card into Ann's open space (requires Bob to have access to Ann's vault as editor).
+    await call(`/api/vaults/${ann.vault}/members`, { method: 'POST', body: JSON.stringify({ email: bob.user.email, role: 'editor' }) }, ann.cookie);
+    await call(`/api/cards/bob-shared/shares`, { method: 'POST', body: JSON.stringify({ vault_id: ann.vault, role: 'view' }) }, bob.cookie);
+
+    const brief = await tool('get_daily_briefing', { days: 7 });
+    expect(brief.error).toBe(false);
+    expect(brief.text).toContain('Shared spec');
+    expect(brief.text).toContain('1 open comment');
   });
 
   it('lists and organizes sidebar folders while preserving closed spaces and logging to AI Activity', async () => {

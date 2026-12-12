@@ -208,6 +208,8 @@ export const SETTINGS_TOOLS: Tool[] = [
       if (!(await aiMayChangeSettings(w))) throw new ToolError(SETTINGS_REFUSED);
       const action = enumArg(args, 'action', ['create', 'update', 'delete', 'reorder'] as const, 'create');
       const current = await getChatFolders(w.db, w.caller.user.id);
+      // Actual closed/private/encrypted spaces belonging to this user (distinct from stale deleted space IDs).
+      const closedIds = new Set(w.scope.all.map((v) => v.id).filter((vid) => !w.scope.vaults.has(vid)));
       let next: ChatFolder[];
       let reply: string;
 
@@ -230,8 +232,8 @@ export const SETTINGS_TOOLS: Tool[] = [
         if (newName === undefined && !replaceOpen && !addOpen && !removeOpen) {
           throw new ToolError('Give name, vault_ids, add_vault_ids, or remove_vault_ids to update.');
         }
-        // Silently preserve any closed/private/encrypted spaces already in this folder so AI can neither see nor remove them.
-        const hiddenIds = existing.vaultIds.filter((vid) => !w.scope.vaults.has(vid));
+        // Silently preserve actual closed/private/encrypted spaces already in this folder so AI can neither see nor remove them.
+        const hiddenIds = existing.vaultIds.filter((vid) => closedIds.has(vid));
         let openIds = replaceOpen ? [...replaceOpen] : existing.vaultIds.filter((vid) => w.scope.vaults.has(vid));
         if (addOpen) {
           for (const vid of addOpen) if (!openIds.includes(vid)) openIds.push(vid);
@@ -247,7 +249,7 @@ export const SETTINGS_TOOLS: Tool[] = [
         const id = str(args, 'id', { max: 64 })!.trim();
         const existing = current.find((f) => f.id === id);
         if (!existing) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
-        if (existing.vaultIds.some((vid) => !w.scope.vaults.has(vid))) {
+        if (existing.vaultIds.some((vid) => closedIds.has(vid))) {
           throw new ToolError(`"${existing.name}" cannot be deleted by AI. Manage it in the app.`);
         }
         next = current.filter((f) => f.id !== id);

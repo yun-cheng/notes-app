@@ -150,11 +150,11 @@ export const fetchAiApps = async (): Promise<{ apps: AiAppsResponse['apps']; def
   return { apps: res.apps, default_access: res.default_access ?? 'off', settings: !!res.settings };
 };
 
-/** Recent card edits and settings changes made by AI apps on this account's behalf. */
+/** Recent card edits and settings changes made by AI apps on this account's behalf. Pass limit=0 for 7-day counts only. */
 export const fetchAiActivity = (appName?: string, limit?: number) => {
   const params = new URLSearchParams();
   if (appName) params.set('app', appName);
-  if (limit) params.set('limit', String(limit));
+  if (limit !== undefined) params.set('limit', String(limit));
   const qs = params.toString();
   return request<AiActivityResponse>(`/ai/activity${qs ? `?${qs}` : ''}`);
 };

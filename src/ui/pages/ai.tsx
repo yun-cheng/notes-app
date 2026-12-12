@@ -11,7 +11,7 @@ import { useCards } from '../../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../../sync/engine';
 import { answerOAuth, disconnectAiApp, fetchAiActivity, fetchAiApps, fetchOAuthClient, updateAiSettingsAllowed } from '../../sync/http';
 import { AI_DEFAULT_ACCESS_KEY } from '../../storage/vaultOps';
-import type { AiActivityItem, AiActivityResponse, AiCardAction, AiCardActivityItem, ConnectedApp, RecentVersion } from '../../sync/protocol';
+import type { AiActivityItem, AiCardAction, AiCardActivityItem, ConnectedApp, RecentVersion } from '../../sync/protocol';
 import { Empty, Section } from '../components';
 import { revertSettingsChange } from '../revertSettings';
 import { useToast } from '../Toast';
@@ -183,21 +183,22 @@ function toRecentVersion(item: AiCardActivityItem): RecentVersion | null {
 
 function AiActivityFeed({
   appName,
-  items,
   vaultsById,
   locked,
-  onChanged,
+  onCounts,
 }: {
   appName: string;
-  items: AiActivityItem[];
   vaultsById: Map<string, Vault>;
   locked: ReadonlySet<string>;
-  onChanged: () => void;
+  onCounts: (counts: Record<string, number>) => void;
 }) {
   const { index, repo, engine, vaults, accountId } = useCards();
   const canRevert = useCanRevert();
   const { undoAction } = useUndo();
   const toast = useToast();
+  const [items, setItems] = useState<AiActivityItem[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [round, setRound] = useState(0);
   const [decoded, setDecoded] = useState<Map<string, Change>>(() => new Map());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
@@ -207,9 +208,29 @@ function AiActivityFeed({
     void engine.sync();
   }, [engine]);
 
+  // Fetch this specific app's recent activity on demand so busy apps never crowd out quieter ones,
+  // and opening Privacy settings doesn't download card bodies until needed.
   useEffect(() => {
     let live = true;
-    const undoable = items.filter((item): item is AiCardActivityItem => item.kind === 'card' && !item.locked && !!item.undo);
+    fetchAiActivity(appName, 20).then(
+      (res) => {
+        if (!live) return;
+        setItems(res.items);
+        setFailed(false);
+        onCounts(res.counts_7d);
+      },
+      () => {
+        if (live) setFailed(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [appName, round]);
+
+  useEffect(() => {
+    let live = true;
+    const undoable = (items ?? []).filter((item): item is AiCardActivityItem => item.kind === 'card' && !item.locked && !!item.undo);
     if (!undoable.length) {
       setDecoded(new Map());
       return;
@@ -236,6 +257,8 @@ function AiActivityFeed({
     };
   }, [items, repo, locked]);
 
+  const reload = () => setRound((n) => n + 1);
+
   const undoCard = async (item: AiCardActivityItem, change: Change) => {
     setBusyId(item.id);
     try {
@@ -244,7 +267,7 @@ function AiActivityFeed({
       const action = await repo.takeBack(change);
       if (!action) {
         toast("That change can't be undone any more: the entry was changed again.");
-        onChanged();
+        reload();
         return;
       }
       setUndoneIds((prev) => new Set(prev).add(item.id));
@@ -258,12 +281,12 @@ function AiActivityFeed({
                 next.delete(item.id);
                 return next;
               });
-              void engine.sync().then(onChanged, onChanged);
+              void engine.sync().then(reload, reload);
             });
           },
         },
       });
-      void engine.sync().then(onChanged, onChanged);
+      void engine.sync().then(reload, reload);
     } finally {
       setBusyId(null);
     }
@@ -275,13 +298,28 @@ function AiActivityFeed({
       await revertSettingsChange(c, { repo, engine, vaults, accountId });
       setUndoneIds((prev) => new Set(prev).add(itemId));
       toast('Changed back');
-      onChanged();
+      reload();
     } catch {
       toast("That couldn't be changed back here. Change it in the settings it belongs to.");
     } finally {
       setBusyId(null);
     }
   };
+
+  if (failed) {
+    return (
+      <div className="ai-activity">
+        <p className="prose-note">Connect to the internet to see recent activity for {appName}.</p>
+      </div>
+    );
+  }
+  if (items === null) {
+    return (
+      <div className="ai-activity">
+        <p className="prose-note">Loading recent activity…</p>
+      </div>
+    );
+  }
 
   const visible = items.filter((item) => {
     const vid = item.kind === 'card' ? item.vault_id : item.change.vault_id;
@@ -387,7 +425,7 @@ export function AiAppsSection() {
   const { vaults, locked, repo, engine, accountId } = useCards();
   const toast = useToast();
   const [apps, setApps] = useState<ConnectedApp[] | null>(null);
-  const [activity, setActivity] = useState<AiActivityResponse | null>(null);
+  const [counts7d, setCounts7d] = useState<Record<string, number>>({});
   const [expandedAppId, setExpandedAppId] = useState<string | null>(null);
   const [defaultAccess, setDefaultAccess] = useState<AiAccess | null>(null);
   const [savingDefault, setSavingDefault] = useState(false);
@@ -395,10 +433,6 @@ export function AiAppsSection() {
   const [settingsAllowed, setSettingsAllowed] = useState<boolean | null>(null);
   const [filter, setFilter] = useState('');
   const [offline, setOffline] = useState(false);
-
-  const refreshActivity = () => {
-    fetchAiActivity(undefined, 60).then(setActivity, () => undefined);
-  };
 
   useEffect(() => {
     void repo.getMeta(AI_DEFAULT_ACCESS_KEY).then((stored) => {
@@ -415,7 +449,11 @@ export function AiAppsSection() {
       },
       () => setOffline(true),
     );
-    fetchAiActivity(undefined, 60).then(setActivity, () => setActivity({ items: [], counts_7d: {} }));
+    // Load only lightweight 7-day counts on mount; each app's detailed activity loads when expanded.
+    fetchAiActivity(undefined, 0).then(
+      (res) => setCounts7d(res.counts_7d),
+      () => undefined,
+    );
   }, [repo]);
 
   const changeDefault = async (next: AiAccess) => {
@@ -474,8 +512,6 @@ export function AiAppsSection() {
   const shownVaults = query ? ownedConfigurable.filter((v) => v.name.toLowerCase().includes(query)) : ownedConfigurable;
 
   const vaultsById = new Map(vaults.map((v) => [v.id, v]));
-  const counts7d = activity?.counts_7d ?? {};
-  const activityItems = activity?.items ?? [];
 
   return (
     <Section title="AI apps">
@@ -517,8 +553,8 @@ export function AiAppsSection() {
         </label>
         <p className="prose-note">
           In spaces they may read and write: a space’s name, description, rules and archiving (where you’re its owner or an admin), your notifications for it, and
-          pinning it; and your default for shared spaces’ notifications. Never AI access, PINs, encryption, hidden spaces or people. Each change is kept in your{' '}
-          <Link to="/history?settings=1">settings history</Link>, marked with the app, and can be changed back there.
+          pinning it; your sidebar folders; and your default for shared spaces’ notifications. Never AI access, PINs, encryption, hidden spaces or people. Each change is kept in
+          your <Link to="/history?settings=1">settings history</Link>, marked with the app, and can be changed back there.
         </p>
       </div>
 
@@ -564,7 +600,6 @@ export function AiAppsSection() {
         <div className="list vault-gap">
           {apps.map((app) => {
             const expanded = expandedAppId === app.id;
-            const appItems = activityItems.filter((item) => item.via === app.name);
             return (
               <div className="ai-app-item" key={app.id}>
                 <div className="row">
@@ -588,9 +623,7 @@ export function AiAppsSection() {
                     </button>
                   </span>
                 </div>
-                {expanded && (
-                  <AiActivityFeed appName={app.name} items={appItems} vaultsById={vaultsById} locked={locked} onChanged={refreshActivity} />
-                )}
+                {expanded && <AiActivityFeed appName={app.name} vaultsById={vaultsById} locked={locked} onCounts={setCounts7d} />}
               </div>
             );
           })}

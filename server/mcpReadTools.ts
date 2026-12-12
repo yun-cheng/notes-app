@@ -1,4 +1,4 @@
-import { cardPages, displayTitle, linkUrls, photoIds, plainText } from '../src/domain/content';
+import { cardPages, displayTitle, linkUrls, photoIds, plainText, walk } from '../src/domain/content';
 import { addDays, toDateKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
 import { decodeEmbedding, SEMANTIC_MIN_SCORE, semanticPhotoMatches } from '../src/domain/photoVision';
@@ -540,8 +540,57 @@ export const READ_TOOLS: Tool[] = [
         .bind(id)
         .first<{ id: string; owner_id: string; vault_id: string; drive_file_id: string; mime: string; size: number; name: string | null; sealed: number }>();
 
-      const vault = row ? w.scope.vaults.get(row.vault_id) : undefined;
-      if (!row || !vault) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
+      const openIds = [...w.scope.vaults.keys()];
+      if (!row || !openIds.length) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
+
+      // Verify at least one live (non-trashed) card currently visible to AI actually attaches this file.
+      // This prevents reading files whose card was moved to a private/closed space or trashed after upload.
+      const closedIds = w.scope.all.map((v) => v.id).filter((vid) => !w.scope.vaults.has(vid));
+      const { results: holders } = await w.db
+        .prepare(
+          `SELECT c.id, c.vault_id, c.payload
+           FROM cards c
+           JOIN vaults v ON v.id = c.vault_id
+           WHERE c.deleted = 0 AND c.payload NOT LIKE 'e1:%' AND instr(c.payload, ?) > 0
+             AND v.encryption IS NULL
+             AND (
+               c.vault_id IN ${IN_JSON}
+               OR (
+                 (v.lock = 'none' OR v.ai_access_override IN ('read', 'write'))
+                 AND c.vault_id NOT IN ${IN_JSON}
+                 AND EXISTS (
+                   SELECT 1 FROM card_shares s
+                   WHERE s.card_id = c.id AND s.target_type = 'vault' AND s.target_id IN ${IN_JSON}
+                 )
+               )
+             )
+           LIMIT 20`,
+        )
+        .bind(row.id, JSON.stringify(openIds), JSON.stringify(closedIds), JSON.stringify(openIds))
+        .all<{ id: string; vault_id: string; payload: string }>();
+
+      let holderVaultName: string | null = null;
+      for (const h of holders) {
+        try {
+          const parsed = parsePayload(h.payload);
+          const card = { ...parsed, id: h.id, vaultId: h.vault_id, updatedAt: 0, deleted: false, seq: 0 } as Card;
+          let attached = false;
+          for (const doc of [card.content, ...cardPages(card)]) {
+            walk(doc, (n) => {
+              if (n.type === 'file' && n.attrs?.id === row.id) attached = true;
+            });
+            if (attached) break;
+          }
+          if (attached) {
+            holderVaultName = w.scope.vaults.get(h.vault_id)?.name ?? w.scope.vaults.get(row.vault_id)?.name ?? 'Open space';
+            break;
+          }
+        } catch {
+          // Ignore malformed payloads.
+        }
+      }
+
+      if (!holderVaultName) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
       if (!isTextReadableAttachment(row.mime, row.name)) {
         throw new ToolError(`"${row.name ?? row.id}" (${row.mime}) is not a plain-text file. Only text, Markdown, CSV, JSON, YAML, XML, and code files can be read directly.`);
       }
@@ -552,7 +601,7 @@ export const READ_TOOLS: Tool[] = [
 
       let res: Response;
       try {
-        res = await downloadFile(w.db, w.drive, row.owner_id, row.drive_file_id, w.now());
+        res = await downloadFile(w.db, w.drive, row.owner_id, row.drive_file_id, w.now(), `bytes=0-${MAX_MCP_TEXT_BYTES}`);
       } catch (err) {
         if (err instanceof DriveNotConnected) throw new ToolError('The space owner has not connected Google Drive, so this attachment cannot be read.');
         if (err instanceof DriveFailed) throw new ToolError('Could not download the attachment right now. Try again shortly.');
@@ -560,7 +609,8 @@ export const READ_TOOLS: Tool[] = [
       }
 
       const buf = new Uint8Array(await res.arrayBuffer());
-      if (buf.byteLength > MAX_MCP_TEXT_BYTES) {
+      const contentRangeTotal = Number(/\/(\d+)$/.exec(res.headers.get('content-range') ?? '')?.[1] ?? 0);
+      if (buf.byteLength > MAX_MCP_TEXT_BYTES || contentRangeTotal > MAX_MCP_TEXT_BYTES) {
         throw new ToolError(`"${row.name ?? row.id}" is larger than 2 MB and cannot be read inline.`);
       }
       for (let i = 0; i < Math.min(buf.length, 4096); i++) {
@@ -572,7 +622,7 @@ export const READ_TOOLS: Tool[] = [
       const bodyText = clipped ? fullText.slice(0, maxChars) : fullText;
       const lines = [
         `# Attachment: ${row.name ?? row.id}`,
-        `ID: ${row.id} · Space: ${vault.name} · Type: ${row.mime} · Size: ${buf.byteLength} bytes`,
+        `ID: ${row.id} · Space: ${holderVaultName} · Type: ${row.mime} · Size: ${buf.byteLength} bytes`,
         '',
         bodyText,
       ];
@@ -616,21 +666,33 @@ export const READ_TOOLS: Tool[] = [
       const pinned = entries.filter((c) => !!c.pinnedAt).sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
       const recent = entries.filter((c) => c.updatedAt >= sinceMs).slice(0, 10);
 
-      // Unresolved comments on visible cards only.
+      // Unresolved comments on visible cards only (including cards shared into an open space).
       const visibleIds = new Set(entries.map((c) => c.id));
       const openComments: { card_id: string; open: number }[] = [];
       if (visibleIds.size) {
         const openVaultIds = vault ? [vault.id] : [...scope.vaults.keys()];
-        const { results } = await db
-          .prepare(
-            `SELECT k.card_id, COUNT(*) AS open
-             FROM comments k JOIN cards c ON c.id = k.card_id
-             WHERE k.resolved_at IS NULL AND k.body NOT LIKE 'e1:%' AND c.deleted = 0
-               AND c.vault_id IN ${IN_JSON}
-             GROUP BY k.card_id ORDER BY open DESC LIMIT 20`,
-          )
-          .bind(JSON.stringify(openVaultIds))
-          .all<{ card_id: string; open: number }>();
+        const sharedVisibleIds = entries.filter((c) => !scope.vaults.has(c.vaultId)).map((c) => c.id);
+        const { results } = sharedVisibleIds.length
+          ? await db
+              .prepare(
+                `SELECT k.card_id, COUNT(*) AS open
+                 FROM comments k JOIN cards c ON c.id = k.card_id
+                 WHERE k.resolved_at IS NULL AND k.body NOT LIKE 'e1:%' AND c.deleted = 0
+                   AND (c.vault_id IN ${IN_JSON} OR c.id IN ${IN_JSON})
+                 GROUP BY k.card_id ORDER BY open DESC LIMIT 20`,
+              )
+              .bind(JSON.stringify(openVaultIds), JSON.stringify(sharedVisibleIds))
+              .all<{ card_id: string; open: number }>()
+          : await db
+              .prepare(
+                `SELECT k.card_id, COUNT(*) AS open
+                 FROM comments k JOIN cards c ON c.id = k.card_id
+                 WHERE k.resolved_at IS NULL AND k.body NOT LIKE 'e1:%' AND c.deleted = 0
+                   AND c.vault_id IN ${IN_JSON}
+                 GROUP BY k.card_id ORDER BY open DESC LIMIT 20`,
+              )
+              .bind(JSON.stringify(openVaultIds))
+              .all<{ card_id: string; open: number }>();
         for (const r of results) if (visibleIds.has(r.card_id)) openComments.push(r);
       }
 

@@ -8,6 +8,7 @@ import { tagNamedIn } from '../src/domain/tagScope';
 import { fromTemplate, isTemplate } from '../src/domain/templates';
 import { completeTodo } from '../src/domain/todos';
 import { EMPTY_DOC, type Card, type NoteCard, type TagCard, type TodoCard } from '../src/domain/types';
+import { PUSH_LIMIT } from '../src/sync/protocol';
 import { inEncryptedVault } from './access';
 import { notifyVaultMembers } from './live';
 import { ToolError } from './mcpRpc';
@@ -467,13 +468,13 @@ export const WRITE_TOOLS: Tool[] = [
     name: 'batch_edit_cards',
     title: 'Batch edit multiple cards',
     description:
-      'Applies uniform metadata changes (add/remove tags, archive/unarchive, move space, bubble color, or todo waiting status) to up to 50 writable cards in one atomic save.',
+      'Applies uniform metadata changes (add/remove tags, archive/unarchive, move space, bubble color, or todo waiting status) to up to 40 writable cards (including any newly created tags) in one atomic save.',
     write: true,
     destructive: true,
     inputSchema: {
       type: 'object',
       properties: {
-        ids: { type: 'array', items: { type: 'string' }, description: 'Up to 50 card IDs to update' },
+        ids: { type: 'array', items: { type: 'string' }, description: 'Up to 40 card IDs to update' },
         add_tags: { type: 'array', items: { type: 'string' }, description: 'Tags to add by name' },
         remove_tags: { type: 'array', items: { type: 'string' }, description: 'Tags to remove by name or ID' },
         archived: { type: 'boolean' },
@@ -484,7 +485,7 @@ export const WRITE_TOOLS: Tool[] = [
       required: ['ids'],
     },
     run: async (args, w) => {
-      const ids = idList(args, 'ids', 50);
+      const ids = idList(args, 'ids', PUSH_LIMIT);
       if (!ids?.length) throw new ToolError('"ids" must contain at least one card ID.');
       const addTags = names(args, 'add_tags');
       const removeTags = names(args, 'remove_tags');
@@ -530,6 +531,12 @@ export const WRITE_TOOLS: Tool[] = [
         if (color !== undefined) next.color = color;
         if (waiting !== undefined && next.type === 'todo') next.waiting = waiting;
         updated.push(next);
+      }
+
+      if (created.length + updated.length > PUSH_LIMIT) {
+        throw new ToolError(
+          `This batch would save ${created.length + updated.length} records (${updated.length} cards plus ${created.length} new tags), exceeding the single atomic save limit of ${PUSH_LIMIT}. Split the batch or create tags first with manage_tag.`,
+        );
       }
 
       await save(w, [...created, ...updated]);
@@ -583,6 +590,7 @@ export const WRITE_TOOLS: Tool[] = [
     run: async (args, w) => {
       const card = visibleCard(w.scope, str(args, 'id'));
       requireWrite(w.scope, card);
+      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
       const commentId = str(args, 'comment_id')!.trim();
       const exists = await w.db.prepare(`SELECT id FROM comments WHERE id = ? AND card_id = ?`).bind(commentId, card.id).first<{ id: string }>();
       if (!exists) throw new ToolError(`No comment with ID ${commentId} exists on "${displayTitle(card)}".`);

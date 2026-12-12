@@ -228,12 +228,12 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
     (await revokeGrant(c.env.DB, c.get('user').id, c.req.param('id'))) ? c.json({ ok: true }) : c.json({ error: 'Not found' }, 404),
   );
 
-  /** Recent card edits and settings changes made by AI apps on this account's behalf, plus 7-day per-app totals. */
+  /** Recent card edits and settings changes made by AI apps on this account's behalf, plus 7-day per-app totals. Pass limit=0 for 7-day counts only. */
   app.get('/ai/activity', async (c) => {
     const me = c.get('user').id;
     const appFilter = c.req.query('app')?.trim() || null;
     const rawLimit = Number(c.req.query('limit') ?? 50);
-    const max = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 50;
+    const max = Number.isInteger(rawLimit) && rawLimit >= 0 ? Math.min(rawLimit, 100) : 50;
     const cutoff7d = now() - 7 * 86_400_000;
 
     interface CardVersionActivityRow {
@@ -255,46 +255,50 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const [{ results: cardRows }, { results: settingRows }, { results: cardCounts }, { results: settingCounts }] = await Promise.all([
-      c.env.DB.prepare(
-        `SELECT v.id AS version_id, v.card_id, v.started_at, v.saved_at, v.payload, v.via, v.deleted AS version_deleted,
-                c.vault_id, c.deleted AS card_deleted,
-                va.name AS vault_name, va.encryption AS vault_encryption,
-                (SELECT pv.payload FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id ORDER BY pv.id DESC LIMIT 1) AS prev_payload,
-                (SELECT pv.deleted FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id ORDER BY pv.id DESC LIMIT 1) AS prev_deleted,
-                EXISTS (SELECT 1 FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id) AS has_prev,
-                NOT EXISTS (SELECT 1 FROM card_versions nv WHERE nv.card_id = v.card_id AND nv.id > v.id) AS is_latest
-         FROM card_versions v
-         JOIN cards c ON c.id = v.card_id
-         LEFT JOIN vaults va ON va.id = c.vault_id
-         WHERE v.author_id = ? AND v.via IS NOT NULL
-           AND (? IS NULL OR v.via = ?)
-           AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = c.vault_id AND m.user_id = ?)
-         ORDER BY v.saved_at DESC, v.id DESC
-         LIMIT ?`,
-      )
-        .bind(me, appFilter, appFilter, me, max)
-        .all<CardVersionActivityRow>(),
-      c.env.DB.prepare(
-        `SELECT s.id, s.at, s.scope, s.vault_id, va.name AS vault_name, s.user_id, s.actor_id, u.name AS actor_name, s.via, s.field, s.before, s.after,
-                NOT EXISTS (
-                  SELECT 1 FROM settings_changes ns
-                  WHERE ns.scope = s.scope AND ns.field = s.field
-                    AND ((ns.vault_id IS NULL AND s.vault_id IS NULL) OR ns.vault_id = s.vault_id)
-                    AND (s.scope = 'space' OR ns.user_id = s.user_id)
-                    AND (ns.at > s.at OR (ns.at = s.at AND ns.rowid > s.rowid))
-                ) AS is_latest
-         FROM settings_changes s
-         LEFT JOIN vaults va ON va.id = s.vault_id
-         LEFT JOIN users u ON u.id = s.actor_id
-         WHERE s.actor_id = ? AND s.via IS NOT NULL
-           AND (? IS NULL OR s.via = ?)
-           AND ((s.scope = 'space' AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = s.vault_id AND m.user_id = ?))
-                OR (s.scope != 'space' AND s.user_id = ?))
-         ORDER BY s.at DESC, s.rowid DESC
-         LIMIT ?`,
-      )
-        .bind(me, appFilter, appFilter, me, me, max)
-        .all<Record<string, unknown>>(),
+      max > 0
+        ? c.env.DB.prepare(
+            `SELECT v.id AS version_id, v.card_id, v.started_at, v.saved_at, v.payload, v.via, v.deleted AS version_deleted,
+                    c.vault_id, c.deleted AS card_deleted,
+                    va.name AS vault_name, va.encryption AS vault_encryption,
+                    (SELECT pv.payload FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id ORDER BY pv.id DESC LIMIT 1) AS prev_payload,
+                    (SELECT pv.deleted FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id ORDER BY pv.id DESC LIMIT 1) AS prev_deleted,
+                    EXISTS (SELECT 1 FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id) AS has_prev,
+                    NOT EXISTS (SELECT 1 FROM card_versions nv WHERE nv.card_id = v.card_id AND nv.id > v.id) AS is_latest
+             FROM card_versions v
+             JOIN cards c ON c.id = v.card_id
+             LEFT JOIN vaults va ON va.id = c.vault_id
+             WHERE v.author_id = ? AND v.via IS NOT NULL
+               AND (? IS NULL OR v.via = ?)
+               AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = c.vault_id AND m.user_id = ?)
+             ORDER BY v.saved_at DESC, v.id DESC
+             LIMIT ?`,
+          )
+            .bind(me, appFilter, appFilter, me, max)
+            .all<CardVersionActivityRow>()
+        : Promise.resolve({ results: [] as CardVersionActivityRow[] }),
+      max > 0
+        ? c.env.DB.prepare(
+            `SELECT s.id, s.at, s.scope, s.vault_id, va.name AS vault_name, s.user_id, s.actor_id, u.name AS actor_name, s.via, s.field, s.before, s.after,
+                    NOT EXISTS (
+                      SELECT 1 FROM settings_changes ns
+                      WHERE ns.scope = s.scope AND ns.field = s.field
+                        AND ((ns.vault_id IS NULL AND s.vault_id IS NULL) OR ns.vault_id = s.vault_id)
+                        AND (s.scope = 'space' OR ns.user_id = s.user_id)
+                        AND (ns.at > s.at OR (ns.at = s.at AND ns.rowid > s.rowid))
+                    ) AS is_latest
+             FROM settings_changes s
+             LEFT JOIN vaults va ON va.id = s.vault_id
+             LEFT JOIN users u ON u.id = s.actor_id
+             WHERE s.actor_id = ? AND s.via IS NOT NULL
+               AND (? IS NULL OR s.via = ?)
+               AND ((s.scope = 'space' AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = s.vault_id AND m.user_id = ?))
+                    OR (s.scope != 'space' AND s.user_id = ?))
+             ORDER BY s.at DESC, s.rowid DESC
+             LIMIT ?`,
+          )
+            .bind(me, appFilter, appFilter, me, me, max)
+            .all<Record<string, unknown>>()
+        : Promise.resolve({ results: [] as Record<string, unknown>[] }),
       c.env.DB.prepare(
         `SELECT v.via, COUNT(*) AS n
          FROM card_versions v

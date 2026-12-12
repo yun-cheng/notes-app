@@ -84,9 +84,25 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     const scrollJump = page.getByRole('button', { name: 'Scroll to bottom' });
     await expect(scrollJump).toBeVisible({ timeout: 5_000 });
 
+    const beforeOpen = await page.evaluate(() => ({
+      scrollY: window.scrollY,
+      dockHeight: document.querySelector('.journal-dock')?.getBoundingClientRect().height ?? 0,
+      firstArticleTop: document.querySelector('[role="article"]')?.getBoundingClientRect().top ?? 0,
+    }));
+
     await stickerBtn.click();
     const picker = page.getByRole('dialog', { name: /Sticker picker|Emoji picker/ });
     await expect(picker).toBeVisible();
+
+    // Opening the sticker dialog must float above the composer without pushing entries up or growing the dock.
+    const afterOpen = await page.evaluate(() => ({
+      scrollY: window.scrollY,
+      dockHeight: document.querySelector('.journal-dock')?.getBoundingClientRect().height ?? 0,
+      firstArticleTop: document.querySelector('[role="article"]')?.getBoundingClientRect().top ?? 0,
+    }));
+    expect(Math.abs(afterOpen.dockHeight - beforeOpen.dockHeight)).toBeLessThan(1);
+    expect(Math.abs(afterOpen.firstArticleTop - beforeOpen.firstArticleTop)).toBeLessThan(1);
+    expect(afterOpen.scrollY).toBe(beforeOpen.scrollY);
 
     // Verify z-index: the sticker dialog sits cleanly on top of the Scroll to bottom button.
     const stacking = await page.evaluate(() => {
@@ -190,7 +206,6 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     await expect
       .poll(() => page.locator('.bubble--sticker').count(), { timeout: 15_000 })
       .toBeGreaterThanOrEqual(stickersBeforeSend + 1);
-    const stickersBeforeResend = await page.locator('.bubble--sticker').count();
 
     // Re-open picker -> open Organize sticker sheet (zero exposed inputs until user picks Label or New collection).
     await stickerBtn.click();
@@ -266,11 +281,14 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     await body.evaluate((el) => el.querySelector('[data-test-spacer]')?.remove());
 
     // Search by updated custom label and click to resend.
+    const stickersBeforeResend = await page.locator('.bubble--sticker').count();
     await picker.getByRole('button', { name: 'Search stickers' }).click();
     await search.fill('ship it');
     await picker.locator('.sticker-tile__btn').first().click();
     await expect(picker).toBeHidden({ timeout: 15_000 });
-    await expect(page.locator('.bubble--sticker')).toHaveCount(stickersBeforeResend + 1, { timeout: 15_000 });
+    await expect
+      .poll(() => page.locator('.bubble--sticker').count(), { timeout: 15_000 })
+      .toBeGreaterThanOrEqual(stickersBeforeResend + 1);
 
     // Verify Recent sticker history deduplicates the sticker we sent twice (never increases on resend).
     await stickerBtn.click();

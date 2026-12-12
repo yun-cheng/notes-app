@@ -2,14 +2,15 @@ import { useEffect, useState } from 'react';
 import { askedScope } from '../../domain/aiScope';
 import { formatMoment } from '../../domain/dates';
 import { count as plural } from '../../domain/plural';
+import { describeSettingsChange } from '../../domain/settingsChanges';
 import type { AiAccess, Vault } from '../../domain/types';
 import { Link, useLocation } from 'react-router';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards } from '../../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../../sync/engine';
-import { answerOAuth, disconnectAiApp, fetchAiApps, fetchOAuthClient, updateAiSettingsAllowed } from '../../sync/http';
+import { answerOAuth, disconnectAiApp, fetchAiActivity, fetchAiApps, fetchOAuthClient, updateAiSettingsAllowed } from '../../sync/http';
 import { AI_DEFAULT_ACCESS_KEY } from '../../storage/vaultOps';
-import type { ConnectedApp } from '../../sync/protocol';
+import type { AiActivityItem, AiActivityResponse, AiCardAction, ConnectedApp } from '../../sync/protocol';
 import { Empty, Section } from '../components';
 import { useToast } from '../Toast';
 import { AI_ACCESS_LABEL, AiAccessField } from '../AiAccessField';
@@ -99,11 +100,24 @@ export function ConnectPage() {
               <p className="connect__warn">No space is open to AI yet, so {client.name} will see nothing until you turn it on.</p>
             )}
             {!reports && (
-              <p className="prose-note">
-                You can set a default for all open spaces or change individual spaces any time in{' '}
-                <Link to="/settings/privacy">Settings, Privacy and security</Link>. Private spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
-                change it makes is kept in history, marked as made by {client.name}, and can be undone.
-              </p>
+              <>
+                <ul className="connect__caps">
+                  <li>
+                    <strong>Read</strong> notes, todos, stacks, tags, saved links, photo descriptions, and version history in open spaces.
+                  </li>
+                  <li>
+                    <strong>Edit</strong> (in spaces set to Read and write): create or update entries, manage tags and stacks, pin items, comment, and move items to reversible Trash.
+                  </li>
+                  <li>
+                    <strong>Never</strong> permanently delete anything, read end-to-end encrypted spaces, or change locks, sharing, or AI access.
+                  </li>
+                </ul>
+                <p className="prose-note">
+                  You can set a default for all open spaces or change individual spaces any time in{' '}
+                  <Link to="/settings/privacy">Settings, Privacy and security</Link>. Private spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
+                  change it makes is kept in history, marked as made by {client.name}, and can be undone.
+                </p>
+              </>
             )}
 
             <div className="button-row">
@@ -131,9 +145,99 @@ function ReportsReach({ name }: { name: string }) {
   );
 }
 
-function lastUsed(app: ConnectedApp): string {
-  const what = app.scope === 'reports' ? 'Reports only, no notes. ' : '';
-  return what + (app.last_used_at ? `Last used ${formatMoment(app.last_used_at)}` : 'Not used yet');
+const ACTION_LABEL: Record<AiCardAction, string> = {
+  created: 'Created',
+  edited: 'Edited',
+  trashed: 'Trashed',
+  restored: 'Restored',
+};
+
+function lastUsed(app: ConnectedApp, recentCount: number): string {
+  const parts: string[] = [];
+  if (app.scope === 'reports') parts.push('Reports only, no notes');
+  parts.push(app.last_used_at ? `Last used ${formatMoment(app.last_used_at)}` : 'Not used yet');
+  if (app.scope === 'notes' && recentCount > 0) parts.push(`${plural(recentCount, 'change')} in last 7 days`);
+  return parts.join(' · ');
+}
+
+function AiActivityFeed({
+  appName,
+  items,
+  vaultsById,
+  locked,
+}: {
+  appName: string;
+  items: AiActivityItem[];
+  vaultsById: Map<string, Vault>;
+  locked: ReadonlySet<string>;
+}) {
+  const visible = items.filter((item) => {
+    const vid = item.kind === 'card' ? item.vault_id : item.change.vault_id;
+    if (!vid) return true;
+    const v = vaultsById.get(vid);
+    return !(v?.hidden && locked.has(vid));
+  });
+
+  if (!visible.length) {
+    return (
+      <div className="ai-activity">
+        <p className="prose-note">No recent edits or settings changes from {appName} yet.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="ai-activity" aria-label={`Recent activity for ${appName}`}>
+      <ul className="ai-activity__list">
+        {visible.slice(0, 15).map((item) => {
+          if (item.kind === 'setting') {
+            const desc = describeSettingsChange(item.change);
+            const space = item.change.vault_name ?? (item.change.vault_id ? vaultsById.get(item.change.vault_id)?.name : null);
+            return (
+              <li className="ai-activity__row" key={item.id}>
+                <span className="ai-activity__badge ai-activity__badge--setting">Setting</span>
+                <span className="ai-activity__main">
+                  <Link className="ai-activity__link" to="/history?settings=1">
+                    {desc.what}
+                    {desc.to ? `: ${desc.to}` : ''}
+                  </Link>
+                  <span className="ai-activity__meta">
+                    {space ? `${space} · ` : ''}
+                    {formatMoment(item.at)}
+                  </span>
+                </span>
+              </li>
+            );
+          }
+          const isLocked = item.locked || locked.has(item.vault_id);
+          const space = item.vault_name ?? vaultsById.get(item.vault_id)?.name ?? null;
+          const label = isLocked ? 'Locked entry' : item.title || 'Untitled';
+          const href = isLocked ? null : item.deleted ? '/trash' : `/journal/${encodeURIComponent(item.card_id)}`;
+          return (
+            <li className="ai-activity__row" key={item.id}>
+              <span className={`ai-activity__badge ai-activity__badge--${item.action}`}>{ACTION_LABEL[item.action]}</span>
+              <span className="ai-activity__main">
+                {href ? (
+                  <Link className="ai-activity__link" to={href}>
+                    {label}
+                  </Link>
+                ) : (
+                  <span className="ai-activity__title">{label}</span>
+                )}
+                <span className="ai-activity__meta">
+                  {space ? `${space} · ` : ''}
+                  {formatMoment(item.at)}
+                </span>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="ai-activity__foot">
+        <Link to="/history">View full history</Link>
+      </div>
+    </div>
+  );
 }
 
 /** Settings: how to connect an AI app, default & per-vault AI access, and the apps already connected. */
@@ -141,6 +245,8 @@ export function AiAppsSection() {
   const { vaults, locked, repo, engine, accountId } = useCards();
   const toast = useToast();
   const [apps, setApps] = useState<ConnectedApp[] | null>(null);
+  const [activity, setActivity] = useState<AiActivityResponse | null>(null);
+  const [expandedAppId, setExpandedAppId] = useState<string | null>(null);
   const [defaultAccess, setDefaultAccess] = useState<AiAccess | null>(null);
   const [savingDefault, setSavingDefault] = useState(false);
   // Whether AI apps may change settings: off unless turned on, read from the server (null until it says).
@@ -163,6 +269,7 @@ export function AiAppsSection() {
       },
       () => setOffline(true),
     );
+    fetchAiActivity(undefined, 60).then(setActivity, () => setActivity({ items: [], counts_7d: {} }));
   }, [repo]);
 
   const changeDefault = async (next: AiAccess) => {
@@ -220,10 +327,15 @@ export function AiAppsSection() {
   const query = filter.trim().toLowerCase();
   const shownVaults = query ? ownedConfigurable.filter((v) => v.name.toLowerCase().includes(query)) : ownedConfigurable;
 
+  const vaultsById = new Map(vaults.map((v) => [v.id, v]));
+  const counts7d = activity?.counts_7d ?? {};
+  const activityItems = activity?.items ?? [];
+
   return (
     <Section title="AI apps">
       <p className="prose-note">
-        Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector (in Claude: Settings, Connectors) with this address:
+        Claude and other AI apps can search, organize, and edit spaces you open to them (including reusable prompts like Daily briefing and Triage overdue, plus live read-only
+        digests). Every edit is reversible in history, and AI apps can never permanently delete anything or see encrypted spaces. In Claude: Settings, Connectors, add this address:
       </p>
       <div className="lock-panel__row vault-gap">
         <input className="text-input" readOnly value={mcpUrl()} aria-label="Connector address" onFocus={(e) => e.target.select()} />
@@ -304,17 +416,36 @@ export function AiAppsSection() {
         <Empty>Connect to the internet to see connected apps.</Empty>
       ) : apps === null ? null : apps.length ? (
         <div className="list vault-gap">
-          {apps.map((app) => (
-            <div className="row" key={app.id}>
-              <span className="row__body">
-                <span className="row__title">{app.name}</span>
-                <span className="row__preview">{lastUsed(app)}</span>
-              </span>
-              <button type="button" className="btn" onClick={() => void disconnect(app)}>
-                Disconnect
-              </button>
-            </div>
-          ))}
+          {apps.map((app) => {
+            const expanded = expandedAppId === app.id;
+            const appItems = activityItems.filter((item) => item.via === app.name);
+            return (
+              <div className="ai-app-item" key={app.id}>
+                <div className="row">
+                  <span className="row__body">
+                    <span className="row__title">{app.name}</span>
+                    <span className="row__preview">{lastUsed(app, counts7d[app.name] ?? 0)}</span>
+                  </span>
+                  <span className="ai-app-item__actions">
+                    {app.scope === 'notes' && (
+                      <button
+                        type="button"
+                        className="btn"
+                        aria-expanded={expanded}
+                        onClick={() => setExpandedAppId((cur) => (cur === app.id ? null : app.id))}
+                      >
+                        {expanded ? 'Hide activity' : 'Activity'}
+                      </button>
+                    )}
+                    <button type="button" className="btn" onClick={() => void disconnect(app)}>
+                      Disconnect
+                    </button>
+                  </span>
+                </div>
+                {expanded && <AiActivityFeed appName={app.name} items={appItems} vaultsById={vaultsById} locked={locked} />}
+              </div>
+            );
+          })}
         </div>
       ) : (
         <Empty>No AI app is connected.</Empty>

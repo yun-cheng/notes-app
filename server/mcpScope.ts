@@ -149,7 +149,7 @@ export function clearMcpScopeCache() {
 }
 
 /** Full scope load with incremental delta sync: after a write, only rows with `seq > maxSeq` are read and parsed. */
-async function loadScope(db: Database, userId: string, withCards = true): Promise<Scope> {
+export async function loadScope(db: Database, userId: string, withCards = true): Promise<Scope> {
   const meta = await loadVaultMeta(db, userId);
   const { vaults, all, open, closed, closedSet } = meta;
   if (!withCards) return { vaults, all, index: buildIndex([], new Set()), records: new Map(), sharedInto: new Map() };

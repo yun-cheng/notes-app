@@ -8,7 +8,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -148,6 +148,15 @@ export const answerOAuth = async (params: Record<string, string>, approve: boole
 export const fetchAiApps = async (): Promise<{ apps: AiAppsResponse['apps']; default_access: AiAccess; settings: boolean }> => {
   const res = await request<AiAppsResponse>('/ai/apps');
   return { apps: res.apps, default_access: res.default_access ?? 'off', settings: !!res.settings };
+};
+
+/** Recent card edits and settings changes made by AI apps on this account's behalf. */
+export const fetchAiActivity = (appName?: string, limit?: number) => {
+  const params = new URLSearchParams();
+  if (appName) params.set('app', appName);
+  if (limit) params.set('limit', String(limit));
+  const qs = params.toString();
+  return request<AiActivityResponse>(`/ai/activity${qs ? `?${qs}` : ''}`);
 };
 
 /** Whether AI apps may change this account's settings. */

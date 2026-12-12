@@ -1,7 +1,11 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { askedScope, REPORTS_MCP, type AiScope } from '../src/domain/aiScope';
-import type { AiAccess } from '../src/domain/types';
+import { displayTitle } from '../src/domain/content';
+import { parsePayload } from '../src/domain/payload';
+import type { SettingsChange } from '../src/domain/settingsChanges';
+import type { AiAccess, Card } from '../src/domain/types';
+import type { AiActivityItem, AiActivityResponse, AiCardAction } from '../src/sync/protocol';
 import type { AppEnv } from './db';
 import { handleMcp } from './mcp';
 import { isOwner } from './reports';
@@ -221,4 +225,151 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
   app.delete('/ai/apps/:id', async (c) =>
     (await revokeGrant(c.env.DB, c.get('user').id, c.req.param('id'))) ? c.json({ ok: true }) : c.json({ error: 'Not found' }, 404),
   );
+
+  /** Recent card edits and settings changes made by AI apps on this account's behalf, plus 7-day per-app totals. */
+  app.get('/ai/activity', async (c) => {
+    const me = c.get('user').id;
+    const appFilter = c.req.query('app')?.trim() || null;
+    const rawLimit = Number(c.req.query('limit') ?? 50);
+    const max = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 50;
+    const cutoff7d = now() - 7 * 86_400_000;
+
+    interface CardVersionActivityRow {
+      version_id: number;
+      card_id: string;
+      saved_at: number;
+      payload: string;
+      via: string;
+      version_deleted: number | null;
+      vault_id: string;
+      card_deleted: number;
+      vault_name: string | null;
+      vault_encryption: string | null;
+      prev_deleted: number | null;
+      has_prev: number;
+    }
+
+    const [{ results: cardRows }, { results: settingRows }, { results: cardCounts }, { results: settingCounts }] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT v.id AS version_id, v.card_id, v.saved_at, v.payload, v.via, v.deleted AS version_deleted,
+                c.vault_id, c.deleted AS card_deleted,
+                va.name AS vault_name, va.encryption AS vault_encryption,
+                (SELECT pv.deleted FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id ORDER BY pv.id DESC LIMIT 1) AS prev_deleted,
+                EXISTS (SELECT 1 FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id) AS has_prev
+         FROM card_versions v
+         JOIN cards c ON c.id = v.card_id
+         LEFT JOIN vaults va ON va.id = c.vault_id
+         WHERE v.author_id = ? AND v.via IS NOT NULL
+           AND (? IS NULL OR v.via = ?)
+           AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = c.vault_id AND m.user_id = ?)
+         ORDER BY v.saved_at DESC, v.id DESC
+         LIMIT ?`,
+      )
+        .bind(me, appFilter, appFilter, me, max)
+        .all<CardVersionActivityRow>(),
+      c.env.DB.prepare(
+        `SELECT s.id, s.at, s.scope, s.vault_id, va.name AS vault_name, s.user_id, s.actor_id, u.name AS actor_name, s.via, s.field, s.before, s.after
+         FROM settings_changes s
+         LEFT JOIN vaults va ON va.id = s.vault_id
+         LEFT JOIN users u ON u.id = s.actor_id
+         WHERE s.actor_id = ? AND s.via IS NOT NULL
+           AND (? IS NULL OR s.via = ?)
+           AND ((s.scope = 'space' AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = s.vault_id AND m.user_id = ?))
+                OR (s.scope != 'space' AND s.user_id = ?))
+         ORDER BY s.at DESC, s.id DESC
+         LIMIT ?`,
+      )
+        .bind(me, appFilter, appFilter, me, me, max)
+        .all<Record<string, unknown>>(),
+      c.env.DB.prepare(
+        `SELECT v.via, COUNT(*) AS n
+         FROM card_versions v
+         JOIN cards c ON c.id = v.card_id
+         WHERE v.author_id = ? AND v.via IS NOT NULL AND v.saved_at >= ?
+           AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = c.vault_id AND m.user_id = ?)
+         GROUP BY v.via`,
+      )
+        .bind(me, cutoff7d, me)
+        .all<{ via: string; n: number }>(),
+      c.env.DB.prepare(
+        `SELECT s.via, COUNT(*) AS n
+         FROM settings_changes s
+         WHERE s.actor_id = ? AND s.via IS NOT NULL AND s.at >= ?
+           AND ((s.scope = 'space' AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = s.vault_id AND m.user_id = ?))
+                OR (s.scope != 'space' AND s.user_id = ?))
+         GROUP BY s.via`,
+      )
+        .bind(me, cutoff7d, me, me)
+        .all<{ via: string; n: number }>(),
+    ]);
+
+    const parseJson = (v: unknown) => {
+      if (typeof v !== 'string') return null;
+      try {
+        return JSON.parse(v) as unknown;
+      } catch {
+        return null;
+      }
+    };
+
+    const items: AiActivityItem[] = [];
+    for (const r of cardRows) {
+      const action: AiCardAction =
+        r.version_deleted === 1
+          ? 'trashed'
+          : r.has_prev && r.prev_deleted === 1
+            ? 'restored'
+            : !r.has_prev
+              ? 'created'
+              : 'edited';
+      const locked = !!r.vault_encryption || r.payload.startsWith('e1:');
+      let title: string | null = null;
+      let cardType: 'note' | 'todo' | 'tag' | null = null;
+      if (!locked) {
+        try {
+          const payload = parsePayload(r.payload);
+          const card = { ...payload, id: r.card_id, vaultId: r.vault_id, updatedAt: r.saved_at, deleted: !!r.version_deleted, seq: 0 } as Card;
+          title = displayTitle(card);
+          cardType = payload.type === 'todo' || payload.type === 'tag' ? payload.type : 'note';
+        } catch {
+          title = null;
+        }
+      }
+      items.push({
+        kind: 'card',
+        id: `v:${r.version_id}`,
+        at: r.saved_at,
+        via: r.via,
+        action,
+        card_id: r.card_id,
+        version_id: r.version_id,
+        vault_id: r.vault_id,
+        vault_name: r.vault_name,
+        title,
+        card_type: cardType,
+        deleted: !!r.card_deleted,
+        locked,
+      });
+    }
+
+    for (const r of settingRows) {
+      const change = { ...r, before: parseJson(r.before), after: parseJson(r.after) } as SettingsChange;
+      items.push({
+        kind: 'setting',
+        id: `s:${change.id}`,
+        at: change.at,
+        via: change.via ?? 'AI app',
+        change,
+      });
+    }
+
+    items.sort((a, b) => b.at - a.at);
+    const counts_7d: Record<string, number> = {};
+    for (const row of [...cardCounts, ...settingCounts]) {
+      counts_7d[row.via] = (counts_7d[row.via] ?? 0) + Number(row.n);
+    }
+
+    const response: AiActivityResponse = { items: items.slice(0, max), counts_7d };
+    return c.json(response);
+  });
 }

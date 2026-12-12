@@ -1,6 +1,7 @@
 import type { AiScope } from '../domain/aiScope';
 import type { ChatFolder } from '../domain/chatFolders';
 import type { NotifyMode } from '../domain/notifications';
+import type { SettingsChange } from '../domain/settingsChanges';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
 import type { AiAccess, CardRecord, Vault } from '../domain/types';
 
@@ -104,6 +105,40 @@ export interface AiAppsResponse {
   default_access?: AiAccess;
   /** Whether AI apps may change this account's settings (the few they're let). Missing on older servers. */
   settings?: boolean;
+}
+
+export type AiCardAction = 'created' | 'edited' | 'trashed' | 'restored';
+
+export interface AiCardActivityItem {
+  kind: 'card';
+  id: string;
+  at: number;
+  via: string;
+  action: AiCardAction;
+  card_id: string;
+  version_id: number;
+  vault_id: string;
+  vault_name: string | null;
+  title: string | null;
+  card_type: 'note' | 'todo' | 'tag' | null;
+  deleted: boolean;
+  locked: boolean;
+}
+
+export interface AiSettingActivityItem {
+  kind: 'setting';
+  id: string;
+  at: number;
+  via: string;
+  change: SettingsChange;
+}
+
+export type AiActivityItem = AiCardActivityItem | AiSettingActivityItem;
+
+export interface AiActivityResponse {
+  items: AiActivityItem[];
+  /** Count of edits & settings changes made per AI app name in the last 7 days. */
+  counts_7d: Record<string, number>;
 }
 
 export interface PullResponse {

@@ -208,10 +208,28 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
     await page.goto(`/journal?vault=${encodeURIComponent(openVaultId!)}`);
     await expect(page.locator('.bubble__lines', { hasText: aiWrittenMarker })).toBeVisible({ timeout: 15_000 });
 
-    // 6. Disconnect the AI app in Settings -> Privacy and security and verify the token is immediately rejected (401).
+    // 6. Verify MCP Prompts/Resources respect the same boundaries, check the in-app AI Activity log, then Disconnect and verify 401.
+    const promptsRes = await page.request.post('/api/mcp', {
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      data: { jsonrpc: '2.0', id: 10, method: 'prompts/list', params: {} },
+    });
+    expect(promptsRes.status()).toBe(200);
+    expect(JSON.stringify(await promptsRes.json())).toContain('daily_briefing');
+
+    const resourcesRes = await page.request.post('/api/mcp', {
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      data: { jsonrpc: '2.0', id: 11, method: 'resources/list', params: {} },
+    });
+    expect(resourcesRes.status()).toBe(200);
+    const resourcesText = JSON.stringify(await resourcesRes.json());
+    expect(resourcesText).toContain(`notes://vault/${encodeURIComponent(openVaultId!)}`);
+    expect(resourcesText).not.toContain(secretVaultName);
+
     await page.goto('/settings/privacy');
     const appRow = page.locator('.row', { hasText: clientName });
     await expect(appRow).toBeVisible({ timeout: 15_000 });
+    await appRow.getByRole('button', { name: 'Activity' }).click();
+    await expect(page.getByLabel(`Recent activity for ${clientName}`)).toContainText(aiWrittenMarker, { timeout: 15_000 });
     await appRow.getByRole('button', { name: 'Disconnect' }).click();
     await expect(appRow).toHaveCount(0, { timeout: 15_000 });
 

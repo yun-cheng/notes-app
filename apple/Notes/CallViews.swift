@@ -180,6 +180,7 @@ struct CallPipBar: View {
                     .background(Circle().fill(Theme.sunken))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(model.calls.muted ? "Unmute" : "Mute")
             Button { model.calls.minimized = false } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.caption)
@@ -311,6 +312,7 @@ struct CallStageView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Open call in browser")
+                .accessibilityLabel("Open call in browser")
             }
             Button {
                 model.calls.minimized = true

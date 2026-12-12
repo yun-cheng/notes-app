@@ -182,6 +182,7 @@ struct EmojiStickersTray: View {
                         .foregroundStyle(Theme.muted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 9)
@@ -318,6 +319,7 @@ struct EmojiStickersTray: View {
                 }
                 .buttonStyle(.plain)
                 .help("New sticker collection")
+                .accessibilityLabel("New sticker collection")
 
                 if allowTelegramStickers {
                     if !model.stickers.telegramFaved.isEmpty {
@@ -797,11 +799,13 @@ struct SettingsStickersPage: View {
                             }
                             .buttonStyle(.borderless)
                             .disabled(idx == 0)
+                            .accessibilityLabel("Move \(col.name) up")
                             Button { model.stickers.moveCollection(id: col.id, delta: 1) } label: {
                                 Image(systemName: "arrow.down")
                             }
                             .buttonStyle(.borderless)
                             .disabled(idx == model.stickers.collections.count - 1)
+                            .accessibilityLabel("Move \(col.name) down")
                             Button("Rename") {
                                 renaming = col
                                 renameText = col.name
@@ -813,6 +817,7 @@ struct SettingsStickersPage: View {
                                 Image(systemName: "trash")
                             }
                             .buttonStyle(.borderless)
+                            .accessibilityLabel("Delete \(col.name)")
                         }
                     }
                 }

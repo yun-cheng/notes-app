@@ -375,7 +375,7 @@ public enum Calls {
             )
         case .answered, .started:
             let title = outgoing ? "Outgoing \(kindWord)" : "Incoming \(kindWord)"
-            let subtitle = (call.duration ?? 0) > 0 ? formatDuration(call.duration!) : "Connected"
+            let subtitle = call.duration.flatMap { $0 > 0 ? formatDuration($0) : nil } ?? "Connected"
             return Presentation(title: title, subtitle: subtitle, missed: false)
         }
     }

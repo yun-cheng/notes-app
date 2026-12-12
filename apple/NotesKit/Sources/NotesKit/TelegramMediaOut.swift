@@ -296,7 +296,7 @@ public enum TelegramMediaOut {
             } else if motionId != nil || isAnimatedFile {
                 fileName = "sticker.tgs"
             } else if isVideo {
-                fileName = (name?.isEmpty == false) ? name! : "sticker.webm"
+                fileName = name.flatMap { $0.isEmpty ? nil : $0 } ?? "sticker.webm"
             } else {
                 fileName = "sticker.webp"
             }
@@ -308,7 +308,7 @@ public enum TelegramMediaOut {
                 TlObject("documentAttributeFilename", ["file_name": .string(fileName)]),
             ]
         case .video(_, let name, _, _, let width, let height, let duration, let look):
-            let safeDuration = (duration?.isFinite == true && (duration ?? 0) > 0) ? min(duration!, Double(Int32.max)) : 0
+            let safeDuration = duration.flatMap { $0.isFinite && $0 > 0 ? min($0, Double(Int32.max)) : nil } ?? 0
             var videoFields: [String: TlValue] = [
                 "supports_streaming": .bool(true),
                 "duration": .double(safeDuration),

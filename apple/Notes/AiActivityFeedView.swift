@@ -72,8 +72,9 @@ struct AiActivityFeedView: View {
         let undone = undoneIds.contains(item.id)
         let liveCard = model.card(item.card_id)
         let change = decoded[item.id]
-        let canUndo = !isLocked && !undone && change != nil && liveCard.map { Changes.canUndo(change!, $0) } == true
-        let titleText = isLocked ? "Private space" : ((item.title?.isEmpty == false ? item.title! : nil) ?? "Untitled")
+        let canUndo = !isLocked && !undone && change.flatMap { ch in liveCard.map { Changes.canUndo(ch, $0) } } == true
+        let nonEmptyTitle = item.title.flatMap { $0.isEmpty ? nil : $0 }
+        let titleText = isLocked ? "Private space" : (nonEmptyTitle ?? "Untitled")
         let spaceName = item.vault_name ?? model.vault(item.vault_id)?.name
         let timeText = Date(ms: item.at).formatted(date: .abbreviated, time: .shortened)
         let meta = [spaceName, timeText].compactMap { $0 }.joined(separator: " · ")

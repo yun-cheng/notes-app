@@ -1777,7 +1777,7 @@ final class TelegramLiveService {
                     && c.author?.id == me && c.createdAt >= since
                     && unsentReasons[c.id] == nil else { continue }
                 if let retryAt = retryAfterByCard[c.id], retryAt > now {
-                    if soonestFutureRetry == nil || retryAt < soonestFutureRetry! { soonestFutureRetry = retryAt }
+                    soonestFutureRetry = soonestFutureRetry.map { min($0, retryAt) } ?? retryAt
                     continue
                 }
                 eligible.append(c)
@@ -1874,7 +1874,7 @@ final class TelegramLiveService {
                 fileName = "sticker.tgs"
                 fileMime = StickerFile.animationMime
             } else if isVideo {
-                fileName = (name?.isEmpty == false) ? name! : "sticker.webm"
+                fileName = name.flatMap { $0.isEmpty ? nil : $0 } ?? "sticker.webm"
                 fileMime = mime ?? "video/webm"
             } else {
                 let fmt = TelegramMediaOut.inferImageFormat(bytes)

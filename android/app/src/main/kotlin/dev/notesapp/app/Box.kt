@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Mood
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
@@ -157,6 +158,7 @@ fun JournalBox(
     val context = LocalContext.current
     var stagedMedia by remember(targetVault, draftKey) { mutableStateOf<List<StagedMediaDraft>>(emptyList()) }
     var sending by remember(targetVault, draftKey) { mutableStateOf(false) }
+    var pickerOpen by remember(draftKey) { mutableStateOf(false) }
     var sendingStaged by remember { mutableStateOf(false) }
     var sendProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var recordNow by remember { mutableStateOf(0) }
@@ -468,12 +470,15 @@ fun JournalBox(
             unlock?.let { UnlockView(it, Modifier.heightIn(max = 300.dp)) }
             // What's typed after a / that starts the last line, while the menu of things to add is open.
             val slash = text.substringAfterLast('\n').removePrefix(TodoLines.BOX).takeIf { it.startsWith("/") && ' ' !in it }?.drop(1)
-            // The `#` or `@` word being typed at the end, as the web's box suggests tags and due dates for it.
-            val word = text.substringAfterLast(' ').substringAfterLast('\n').takeIf { slash == null && (it.startsWith("#") || it.startsWith("@")) }
+            // The `#`, `@`, or `:shortcode` word being typed at the end, for tags, mentions/dates, or emoji.
+            val word = text.substringAfterLast(' ').substringAfterLast('\n').takeIf {
+                slash == null && (it.startsWith("#") || it.startsWith("@") || (it.startsWith(":") && it.length >= 3 && !it.endsWith(":")))
+            }
             val suggestions = word?.let { typeahead(model, it.first(), it.drop(1), targetVault, members) }.orEmpty()
             if (word != null && suggestions.isNotEmpty()) {
                 val menuTitle = when {
                     word.startsWith("#") -> "Tags"
+                    word.startsWith(":") -> "Emoji"
                     members.isNotEmpty() -> "Mention or due date"
                     else -> "Due date"
                 }
@@ -558,6 +563,24 @@ fun JournalBox(
             }
             pastedBox?.takeIf { it.styles.size > 1 }?.let { offer ->
                 PasteChoiceChip(offer.style, offer.styles, { pastedBox = offer.copy(style = it) }) { pastedBox = null }
+            }
+            if (pickerOpen) {
+                EmojiStickerTray(
+                    filter = filter,
+                    onPickEmoji = { em ->
+                        textState.edit { replace(selection.min, selection.max, em) }
+                    },
+                    onPickSticker = { st ->
+                        val (target, reply) = currentReply()
+                        pickerOpen = false
+                        model.sendSticker(st, filter, replyTo = reply) {
+                            if (model.replyingTo?.card?.id == target?.card?.id) model.replyingTo = null
+                            stopTyping()
+                            onSent()
+                        }
+                    },
+                    onClose = { pickerOpen = false },
+                )
             }
             val empty = TodoLines.isBlank(text) && attached.isEmpty() && location == null
             var plusOpen by remember { mutableStateOf(false) }
@@ -676,6 +699,14 @@ fun JournalBox(
                     cursorBrush = SolidColor(Theme.accent),
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 8),
                 )
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape)
+                        .background(if (pickerOpen) Theme.accentSoft else Color.Transparent)
+                        .clickable { pickerOpen = !pickerOpen },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Mood, "Emoji & stickers", Modifier.size(21.dp), tint = if (pickerOpen) Theme.accent else Theme.muted)
+                }
                 VoiceRecordButton(targetVault, recording, recordNow) { attached.add(it) }
                 if (!empty) {
                     Box(
@@ -895,6 +926,21 @@ private fun typeahead(
     members: List<dev.notesapp.core.SpaceMemberItem> = emptyList(),
 ): List<TypeaheadItem> {
     val q = query.trim().lowercase()
+    if (mark == ':') {
+        if (q.length < 2) return emptyList()
+        val seen = LinkedHashSet<String>()
+        val out = mutableListOf<TypeaheadItem>()
+        for (g in EmojiData.groups) {
+            for (e in g.emoji) {
+                if (e.char in seen) continue
+                val matchedWord = e.words.firstOrNull { it.startsWith(q) } ?: continue
+                seen.add(e.char)
+                out.add(TypeaheadItem("em:${e.char}", "${e.char}  :$matchedWord:", null, Icons.Outlined.Mood, e.char))
+                if (out.size >= 8) return out
+            }
+        }
+        return out
+    }
     if (mark == '#') {
         val tags = dev.notesapp.core.tagsFor(model.index.tags, vaultId, model.sharedInto)
         val found = tags.filter { q.isEmpty() || it.title.lowercase().contains(q) }

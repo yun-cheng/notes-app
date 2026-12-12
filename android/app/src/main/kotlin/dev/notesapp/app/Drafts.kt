@@ -66,7 +66,7 @@ object Drafts {
         val now = System.currentTimeMillis()
         val kept = stored?.let { k ->
             k.copy(entries = k.entries.filter { (key, e) ->
-                val keepForever = key.startsWith("seen:")
+                val keepForever = key.startsWith("seen:") || key.startsWith("stickers:")
                 e.dirty == true || (!e.value.isNull && (keepForever || now - e.at < 30 * 86_400_000L))
             })
         } ?: Kept()

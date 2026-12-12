@@ -1449,4 +1449,37 @@ class TelegramMtProtoClient(
         val geo = TlObject("inputMediaGeoPoint", mapOf("geo_point" to TlObject("inputGeoPoint", mapOf("lat" to lat, "long" to lng))))
         return sendMedia(scope, peerType, peerId, accessHash, geo, TelegramText("", emptyList()), replyToId, randomId)
     }
+
+    data class StickerSetSummary(val id: Long, val accessHash: Long, val shortName: String, val title: String, val count: Int)
+
+    /** Lists the user's installed Telegram sticker sets. */
+    suspend fun getAllStickers(scope: CoroutineScope): List<StickerSetSummary> {
+        val res = invoke(scope, TlObject("messages.getAllStickers", mapOf("hash" to 0L))) as? TlObject ?: return emptyList()
+        if (res.name != "messages.allStickers") return emptyList()
+        return res.objList("sets").mapNotNull { s ->
+            val id = s.long("id") ?: return@mapNotNull null
+            StickerSetSummary(
+                id = id,
+                accessHash = s.long("access_hash") ?: 0L,
+                shortName = s.str("short_name").orEmpty(),
+                title = s.str("title").orEmpty().ifEmpty { "Stickers" },
+                count = s.int("count") ?: 0,
+            )
+        }
+    }
+
+    /** Fetches documents inside one installed Telegram sticker set. */
+    suspend fun getStickerSet(scope: CoroutineScope, setId: Long, accessHash: Long): List<TlObject> {
+        val input = TlObject("inputStickerSetID", mapOf("id" to setId, "access_hash" to accessHash))
+        val res = invoke(scope, TlObject("messages.getStickerSet", mapOf("stickerset" to input, "hash" to 0))) as? TlObject ?: return emptyList()
+        if (res.name != "messages.stickerSet") return emptyList()
+        return res.objList("documents")
+    }
+
+    /** Fetches the user's favorited Telegram sticker documents. */
+    suspend fun getFavedStickers(scope: CoroutineScope): List<TlObject> {
+        val res = invoke(scope, TlObject("messages.getFavedStickers", mapOf("hash" to 0L))) as? TlObject ?: return emptyList()
+        if (res.name != "messages.favedStickers") return emptyList()
+        return res.objList("stickers")
+    }
 }

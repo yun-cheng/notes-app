@@ -1,0 +1,67 @@
+package dev.notesapp.core
+
+import kotlinx.serialization.json.JsonObject
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class StickersTest {
+    private fun stickerCard(id: String, attId: String, createdAt: Long, emoji: String = "🔥", tgFileId: String? = null): Card {
+        val attrs = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "id" to j(attId),
+            "look" to j("sticker"),
+            "emoji" to j(emoji),
+        )
+        if (tgFileId != null) attrs["tgFileId"] = j(tgFileId)
+        val doc = Doc.of(listOf(jobj("type" to j("photo"), "attrs" to JsonObject(attrs))))
+        val payload = jobj(
+            "type" to j("note"),
+            "title" to j(""),
+            "content" to doc,
+            "tags" to jarr(emptyList()),
+            "media" to j("photo"),
+            "createdAt" to j(createdAt),
+            "author" to CardAuthor("me", "Me").json,
+        )
+        return Card(id, "v1", createdAt, false, 1L, payload)
+    }
+
+    @Test
+    fun `stickerOfCard and recentStickers deduplicate by sourceId`() {
+        val c1 = stickerCard("c1", "a1", 100L, tgFileId = "tg1")
+        val c2 = stickerCard("c2", "a2", 200L, tgFileId = "tg1")
+        val c3 = stickerCard("c3", "a3", 150L, emoji = "🎉")
+        val extracted = Stickers.stickerOfCard(c1)
+        assertNotNull(extracted)
+        assertEquals("tg:tg1", extracted.sourceId)
+
+        val recents = Stickers.recentStickers(listOf(c1, c2, c3), "me", emptySet())
+        assertEquals(listOf("a2", "a3"), recents.map { it.id })
+    }
+
+    @Test
+    fun `favorites, collections, visibility, and labels work end-to-end`() {
+        val local = FavoriteSticker("s1", emoji = "🎉")
+        val tg = FavoriteSticker("tg-doc-1", emoji = "🔥", tgPackId = "pack1")
+        val (favs1, added) = Stickers.toggleFavorite(emptyList(), local, now = 10L)
+        assertTrue(added)
+        val (favs2, _) = Stickers.toggleFavorite(favs1, tg, now = 20L)
+        assertEquals(1, Stickers.visibleSavedStickers(favs2, allowTelegram = false).size)
+        assertEquals(2, Stickers.visibleSavedStickers(favs2, allowTelegram = true).size)
+
+        val (cols1, col) = Stickers.createCollection(emptyList(), "Reactions", local, now = 30L) { "col-1" }
+        assertNotNull(col)
+        val cols2 = Stickers.renameCollection(cols1, "col-1", "Moods")
+        assertEquals("Moods", cols2[0].name)
+        val (cols3, removedFlag) = Stickers.toggleInCollection(cols2, "col-1", local)
+        assertFalse(removedFlag)
+        assertTrue(cols3[0].stickers.isEmpty())
+
+        val labels = Stickers.withLabel(emptyMap(), "s1", "party celebrate")
+        assertTrue(Stickers.matchesQuery(local, "party", labels["s1"]))
+        assertTrue(Stickers.matchesQuery(local, "🎉", labels["s1"]))
+        assertFalse(Stickers.matchesQuery(local, "sad", labels["s1"]))
+    }
+}

@@ -94,6 +94,7 @@ import dev.notesapp.core.TelegramMtProtoClient
 import dev.notesapp.core.TelegramRpcException
 import dev.notesapp.core.TelegramSessionState
 import dev.notesapp.core.TelegramSource
+import dev.notesapp.core.TelegramText
 import dev.notesapp.core.TelegramToText
 import dev.notesapp.core.TlObject
 import dev.notesapp.core.Vault

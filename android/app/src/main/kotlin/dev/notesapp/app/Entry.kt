@@ -490,8 +490,10 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
     val context = LocalContext.current
     var forwarding by remember(card.id) { mutableStateOf(false) }
     var quoting by remember(card.id) { mutableStateOf(false) }
+    var organizingSticker by remember(card.id) { mutableStateOf(false) }
     val forwardTargets = remember(model.vaults, model.lockedVaults) { dev.notesapp.core.ForwardEntry.destinations(model.vaults, model.lockedVaults) }
-    if (!open && !forwarding && !quoting) return
+    if (!open && !forwarding && !quoting && !organizingSticker) return
+    val cardSticker = remember(card.id, card.content) { dev.notesapp.core.Stickers.stickerOfCard(card) }
     val edit = model.canEdit(card)
     fun item(label: String, color: Color? = null, action: () -> Unit) = @Composable {
         DropdownMenuItem(text = { Text(label, color = color ?: Theme.text) }, onClick = { onDismiss(); action() })
@@ -567,6 +569,15 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         if (!model.viewOnly && forwardTargets.isNotEmpty()) {
             item("Forward to…") { forwarding = true }()
         }
+        if (cardSticker != null) {
+            val isFavSticker = dev.notesapp.core.Stickers.isFavorite(model.favoriteStickers, cardSticker.id, cardSticker.sourceId)
+            item(if (isFavSticker) "Remove from favorite stickers" else "Add to favorite stickers") {
+                val (next, added) = dev.notesapp.core.Stickers.toggleFavorite(model.favoriteStickers, cardSticker)
+                model.saveFavoriteStickers(next)
+                model.say(if (added) "Added to favorite stickers" else "Removed from favorite stickers")
+            }()
+            item("Organize sticker…") { organizingSticker = true }()
+        }
         if (model.canPin(card) && !card.archived && !card.template) {
             val pinning = card.pinnedAt == null
             item(if (pinning) "Pin" else "Unpin") {
@@ -635,6 +646,12 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
                 if (inSheet) model.openEntry = null
                 model.startReply(card, snippet)
             },
+        )
+    }
+    if (organizingSticker && cardSticker != null) {
+        OrganizeStickerDialog(
+            sticker = cardSticker,
+            onDismiss = { organizingSticker = false },
         )
     }
 }

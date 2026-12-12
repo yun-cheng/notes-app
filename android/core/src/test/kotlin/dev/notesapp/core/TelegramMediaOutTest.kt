@@ -7,7 +7,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class TelegramMediaOutTest {
-    private fun cardWith(content: JsonObject, authorId: String? = "me", tgChat: String? = "100", tgId: Long? = 1L): Card {
+    private fun cardWith(content: kotlinx.serialization.json.JsonElement, authorId: String? = "me", tgChat: String? = "100", tgId: Long? = 1L): Card {
         val fields = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
             "type" to j("note"),
             "title" to j(""),

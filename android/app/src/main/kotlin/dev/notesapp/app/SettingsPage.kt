@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mood
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
@@ -81,7 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-enum class SettingsRoute { Account, Notifications, Appearance, Writing, Privacy, Data, Feedback }
+enum class SettingsRoute { Account, Notifications, Appearance, Writing, Stickers, Privacy, Data, Feedback }
 
 /**
  * Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to its
@@ -127,6 +128,7 @@ fun SettingsPage(
             SettingsRoute.Notifications -> SettingsNotificationsPage(back = close)
             SettingsRoute.Appearance -> SettingsAppearancePage(back = close)
             SettingsRoute.Writing -> SettingsWritingPage(back = close)
+            SettingsRoute.Stickers -> SettingsStickersPage(back = close)
             SettingsRoute.Privacy -> SettingsPrivacyPage(back = close)
             SettingsRoute.Data -> SettingsDataPage(back = close)
             SettingsRoute.Feedback -> FeedbackPage(back = close)
@@ -150,6 +152,8 @@ fun SettingsPage(
                 OpenRow("Appearance", Icons.Outlined.Image, "Theme, text size, previews, calendar") { route = SettingsRoute.Appearance }
                 FormDivider()
                 OpenRow("Writing", Icons.Outlined.Edit, "Copy as, paste as, location") { route = SettingsRoute.Writing }
+                FormDivider()
+                OpenRow("Stickers", Icons.Outlined.Mood, "Favorite stickers, sticker maker, Telegram stickers") { route = SettingsRoute.Stickers }
                 FormDivider()
                 OpenRow("Privacy and security", Icons.Outlined.Lock, "Online & read status, locks, hidden spaces, AI apps") { route = SettingsRoute.Privacy }
                 FormDivider()

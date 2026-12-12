@@ -48,9 +48,9 @@ final class ScreenshotCaptureTests: XCTestCase {
         let window: WindowState
         let host: CaptureHostState
 
-        #if os(macOS)
         @ViewBuilder
-        private var macMainContent: some View {
+        private var mainContent: some View {
+            #if os(macOS)
             // Render the real Sidebar + detail layout directly so macOS 26's NavigationSplitView
             // Liquid Glass (`NSGlassEffectView`) doesn't paint a solid white mask during cacheDisplay.
             HStack(spacing: 0) {
@@ -74,8 +74,10 @@ final class ScreenshotCaptureTests: XCTestCase {
             .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil } } }
             .overlay(alignment: .bottom) { ToastView() }
             .tint(Theme.accent)
+            #else
+            MainView()
+            #endif
         }
-        #endif
 
         var body: some View {
             ZStack {
@@ -85,17 +87,9 @@ final class ScreenshotCaptureTests: XCTestCase {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.bg)
                 case .main:
-                    #if os(macOS)
-                    macMainContent
-                    #else
-                    MainView()
-                    #endif
+                    mainContent
                 case .macSearchOverlay:
-                    #if os(macOS)
-                    macMainContent
-                    #else
-                    MainView()
-                    #endif
+                    mainContent
                         .overlay {
                             ZStack {
                                 Color.black.opacity(0.32)

@@ -280,7 +280,7 @@ jobs:
             -derivedDataPath "$CACHE/dd-ios" \
             -clonedSourcePackagesDirPath "$CACHE/spm-cache-ios" \
             -only-testing:NotesTests/ScreenshotCaptureTests \
-            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM="" \
             build-for-testing
           xcrun simctl boot "$SIM_ID" || true
           xcrun simctl bootstatus "$SIM_ID" -b
@@ -297,7 +297,7 @@ jobs:
               -derivedDataPath "$CACHE/dd-ios" \
               -clonedSourcePackagesDirPath "$CACHE/spm-cache-ios" \
               -only-testing:NotesTests/ScreenshotCaptureTests \
-              CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="" \
+              CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM="" \
               test-without-building || { echo "=== Partial screenshots ==="; find "$SHOT_OUT" -maxdepth 3 -type f | sort; exit 1; }
           find "$SHOT_OUT" -maxdepth 3 -type f | sort
       - name: Shut down simulators on self-hosted Mac

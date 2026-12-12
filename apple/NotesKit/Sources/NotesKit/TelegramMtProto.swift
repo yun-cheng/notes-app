@@ -2393,6 +2393,151 @@ public actor TelegramMtProtoClient {
         }
     }
 
+    /// Uploads raw bytes to Telegram in 512 KB parts, returning `inputFile` (≤ 10 MB) or `inputFileBig` (> 10 MB).
+    public func uploadFile(bytes: Data, fileName: String) async throws -> TlObject {
+        let fileId = Int64.random(in: Int64.min...Int64.max)
+        let chunkSize = 512 * 1024
+        let totalParts = max(1, (bytes.count + chunkSize - 1) / chunkSize)
+        let isBig = bytes.count > 10 * 1024 * 1024
+        for part in 0..<totalParts {
+            let start = bytes.index(bytes.startIndex, offsetBy: min(bytes.count, part * chunkSize))
+            let end = bytes.index(bytes.startIndex, offsetBy: min(bytes.count, (part + 1) * chunkSize))
+            let slice = Data(bytes[start..<end])
+            if isBig {
+                _ = try await invoke(TlObject("upload.saveBigFilePart", [
+                    "file_id": .long(fileId),
+                    "file_part": .int(Int32(part)),
+                    "file_total_parts": .int(Int32(totalParts)),
+                    "bytes": .bytes(slice),
+                ]))
+            } else {
+                _ = try await invoke(TlObject("upload.saveFilePart", [
+                    "file_id": .long(fileId),
+                    "file_part": .int(Int32(part)),
+                    "bytes": .bytes(slice),
+                ]))
+            }
+        }
+        if isBig {
+            return TlObject("inputFileBig", [
+                "id": .long(fileId),
+                "parts": .int(Int32(totalParts)),
+                "name": .string(fileName),
+            ])
+        } else {
+            return TlObject("inputFile", [
+                "id": .long(fileId),
+                "parts": .int(Int32(totalParts)),
+                "name": .string(fileName),
+                "md5_checksum": .string(""),
+            ])
+        }
+    }
+
+    /// Sends a single media message (`inputMediaUploadedPhoto`, `inputMediaUploadedDocument`, `inputMediaGeoPoint`, etc.).
+    public func sendMedia(
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64,
+        media: TlObject, caption: TelegramText, replyToMsgId: Int32? = nil, randomId: Int64
+    ) async throws -> Int64? {
+        var fields: [String: TlValue] = [
+            "peer": .object(Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)),
+            "media": .object(media),
+            "message": .string(caption.text),
+            "random_id": .long(randomId),
+        ]
+        if !caption.entities.isEmpty { fields["entities"] = .vector(Self.toTlEntities(caption.entities)) }
+        if let rid = replyToMsgId {
+            fields["reply_to"] = .object(TlObject("inputReplyToMessage", ["reply_to_msg_id": .int(rid)]))
+        }
+        let res = try await invoke(TlObject("messages.sendMedia", fields))
+        guard case .object(let obj) = res else { return nil }
+        if obj.name == "updateShortSentMessage", let id = obj.int("id") { return Int64(id) }
+        for u in obj.objects("updates") {
+            if u.name == "updateMessageID", let id = u.int("id") { return Int64(id) }
+            if let m = u.obj("message"), let id = m.int("id") { return Int64(id) }
+        }
+        return nil
+    }
+
+    /// Uploads an `inputMediaUploaded*` without sending, returning a server-referenced `inputMediaPhoto`/`inputMediaDocument` for `sendMultiMedia`.
+    public func uploadMediaForAlbum(
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, media: TlObject
+    ) async throws -> TlObject? {
+        guard case .object(let res) = try await invoke(TlObject("messages.uploadMedia", [
+            "peer": .object(Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)),
+            "media": .object(media),
+        ])) else { return nil }
+        switch res.name {
+        case "messageMediaPhoto":
+            guard let p = res.obj("photo"), let pid = p.long("id") else { return nil }
+            let inputPhoto = TlObject("inputPhoto", [
+                "id": .long(pid),
+                "access_hash": .long(p.long("access_hash") ?? 0),
+                "file_reference": .bytes(p.bytes("file_reference") ?? Data()),
+            ])
+            return TlObject("inputMediaPhoto", ["id": .object(inputPhoto)])
+        case "messageMediaDocument":
+            guard let doc = res.obj("document"), let did = doc.long("id") else { return nil }
+            let inputDoc = TlObject("inputDocument", [
+                "id": .long(did),
+                "access_hash": .long(doc.long("access_hash") ?? 0),
+                "file_reference": .bytes(doc.bytes("file_reference") ?? Data()),
+            ])
+            return TlObject("inputMediaDocument", ["id": .object(inputDoc)])
+        default:
+            return nil
+        }
+    }
+
+    /// Sends a media album (`messages.sendMultiMedia`) and returns `[randomId: sentMessageId]`.
+    public func sendMultiMedia(
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64,
+        items: [(media: TlObject, caption: TelegramText, randomId: Int64)],
+        replyToMsgId: Int32? = nil
+    ) async throws -> [Int64: Int64] {
+        let singles: [TlValue] = items.map { item in
+            var f: [String: TlValue] = [
+                "media": .object(item.media),
+                "random_id": .long(item.randomId),
+                "message": .string(item.caption.text),
+            ]
+            if !item.caption.entities.isEmpty {
+                f["entities"] = .vector(Self.toTlEntities(item.caption.entities))
+            }
+            return .object(TlObject("inputSingleMedia", f))
+        }
+        var fields: [String: TlValue] = [
+            "peer": .object(Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)),
+            "multi_media": .vector(singles),
+        ]
+        if let rid = replyToMsgId {
+            fields["reply_to"] = .object(TlObject("inputReplyToMessage", ["reply_to_msg_id": .int(rid)]))
+        }
+        guard case .object(let res) = try await invoke(TlObject("messages.sendMultiMedia", fields)) else { return [:] }
+        var byRandom: [Int64: Int64] = [:]
+        for u in res.objects("updates") {
+            if u.name == "updateMessageID", let rid = u.long("random_id"), let mid = u.int("id") {
+                byRandom[rid] = Int64(mid)
+            }
+        }
+        return byRandom
+    }
+
+    /// Sends a location pin (`inputMediaGeoPoint`) to a Telegram chat.
+    public func sendLocation(
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64,
+        lat: Double, lng: Double, replyToMsgId: Int32? = nil, randomId: Int64
+    ) async throws -> Int64? {
+        let geo = TlObject("inputMediaGeoPoint", [
+            "geo_point": .object(TlObject("inputGeoPoint", ["lat": .double(lat), "long": .double(lng)])),
+        ])
+        return try await sendMedia(
+            peerType: peerType, peerId: peerId, accessHash: accessHash,
+            media: geo, caption: TelegramText(text: "", entities: []),
+            replyToMsgId: replyToMsgId, randomId: randomId
+        )
+    }
+
     public func downloadFile(
         dcId targetDc: Int,
         location: TlObject,

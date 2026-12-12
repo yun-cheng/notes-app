@@ -994,6 +994,7 @@ struct ToastView: View {
                 if toast.undo {
                     Button("Undo") {
                         model.toast = nil
+                        toast.onUndo?()
                         model.undo()
                     }
                     .fontWeight(.semibold)

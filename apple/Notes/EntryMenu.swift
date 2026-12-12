@@ -46,6 +46,7 @@ struct EntryMenu: View {
         if model.canRestore(card) {
             Button {
                 let id = card.id
+                model.telegram.cancelDeletions(cardIds: [id])
                 model.perform { try await $0.setDeleted(id, false) }
                 model.say("Restored", undoable: true)
             } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
@@ -164,13 +165,12 @@ struct EntryMenu: View {
                 Button { model.archive([card.id], !card.archived) } label: { Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
                 Button(role: .destructive) { model.trash([card.id]) } label: { Label("Move to Trash", systemImage: "trash") }
                 if model.telegram.isConnected,
-                   card.telegram != nil,
-                   card.author?.id == model.accountId,
+                   TelegramMediaOut.canDeleteInTelegram(card: card, vault: model.vault(card.vaultId), accountId: model.accountId),
                    model.activeTelegramLink(forVault: card.vaultId) != nil {
-                    Button(role: .destructive) {
-                        Task { await model.telegram.deleteForEveryone(card: card, model: model) }
+                    Button {
+                        model.trash([card.id], keepInTelegram: true)
                     } label: {
-                        Label("Delete for everyone", systemImage: "trash.slash")
+                        Label("Remove here only", systemImage: "trash")
                     }
                 }
             }
@@ -302,9 +302,39 @@ extension AppModel {
         say(label, undoable: true)
     }
 
-    func trash(_ ids: [String]) {
-        performEach(ids, say: ids.count == 1 ? "Moved to Trash" : "Moved \(ids.count) entries to Trash") { repo, id, group in
-            try await repo.setDeleted(id, true, group: group)
+    func trash(_ ids: [String], keepInTelegram: Bool = false) {
+        guard !ids.isEmpty else { return }
+        let cards = ids.compactMap { card($0) }
+        let base = ids.count == 1 ? "Moved to Trash" : "Moved \(ids.count) entries to Trash"
+        let eligibleForTelegram: [Card] = (!keepInTelegram && telegram.isConnected)
+            ? cards.filter { c in
+                TelegramMediaOut.canDeleteInTelegram(card: c, vault: vault(c.vaultId), accountId: accountId)
+                    && activeTelegramLink(forVault: c.vaultId) != nil
+            }
+            : []
+        let group = repo.action()
+        perform { [weak self] repo in
+            for id in ids { try await repo.setDeleted(id, true, group: group) }
+            guard !eligibleForTelegram.isEmpty else { return }
+            await MainActor.run {
+                guard let self else { return }
+                let queued = self.telegram.queueDeletions(cards: eligibleForTelegram, model: self)
+                guard !queued.isEmpty else { return }
+                self.toast = Toast(
+                    message: "\(base) · Deleting in Telegram…",
+                    undo: true,
+                    action: .init(name: "Keep in Telegram") { [weak self] in
+                        self?.telegram.cancelDeletions(cardIds: queued)
+                        self?.say("Kept in Telegram")
+                    },
+                    onUndo: { [weak self] in
+                        self?.telegram.cancelDeletions(cardIds: queued)
+                    }
+                )
+            }
+        }
+        if eligibleForTelegram.isEmpty {
+            say(base, undoable: true)
         }
     }
 
@@ -409,6 +439,14 @@ extension AppModel {
         }
 
         await caughtUp()
+        if !created.isEmpty, telegram.isConnected, activeTelegramLink(forVault: dest.id) != nil {
+            let newIds = created.map(\.id)
+            if newIds.contains(where: { index.byId[$0] == nil }) {
+                await refresh()
+                await caughtUp()
+            }
+            telegram.syncLocalSend(cardIds: newIds, model: self)
+        }
         let msg = Forwarding.summaryMessage(count: targets.count, destinationName: dest.name, failedAttachments: failed)
         let targetWindow = window ?? activeWindow
         toast = Toast(

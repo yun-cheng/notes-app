@@ -64,7 +64,9 @@ final class PresenceAndAvatarIntegrationTests: XCTestCase {
         await model.sync?.sync()
         try await NotesTestEnv.waitUntil { self.model.vault(shared.id) != nil }
 
-        // Retaining space polls presence and populates members + typing + online dot.
+        // Retaining space while live/foreground polls presence and populates members + typing + online dot.
+        model.setLiveActive(true)
+        defer { model.setLiveActive(false) }
         model.presence.retainSpace(shared.id, model: model)
         defer { model.presence.releaseSpace(shared.id) }
         try await NotesTestEnv.waitUntil { self.model.presence.presence(for: shared.id) != nil }

@@ -459,26 +459,8 @@ public final class TlSchema: Sendable {
         return schema
     }()
 
-    /// Supplemental Layer-236 RPC method definitions not pruned into `telegram-tl-236.json.gz`.
-    private static let supplementalDefs: [Def] = [
-        // messages.readHistory#e306d3a peer:InputPeer max_id:int = messages.AffectedMessages
-        Def(id: 0x0e306d3a, name: "messages.readHistory", args: [
-            Arg(name: "peer", type: "InputPeer", flagField: nil, flagBit: 0, isVector: false, isBareVector: false, isBareType: false, bareCtorId: 0),
-            Arg(name: "max_id", type: "int", flagField: nil, flagBit: 0, isVector: false, isBareVector: false, isBareType: false, bareCtorId: 0),
-        ]),
-        // channels.readHistory#cc104937 channel:InputChannel max_id:int = Bool
-        Def(id: Int32(bitPattern: 0xcc104937), name: "channels.readHistory", args: [
-            Arg(name: "channel", type: "InputChannel", flagField: nil, flagBit: 0, isVector: false, isBareVector: false, isBareType: false, bareCtorId: 0),
-            Arg(name: "max_id", type: "int", flagField: nil, flagBit: 0, isVector: false, isBareVector: false, isBareType: false, bareCtorId: 0),
-        ]),
-        // messages.setTyping#58943ee2 flags:# peer:InputPeer top_msg_id:flags.0?int action:SendMessageAction = Bool
-        Def(id: 0x58943ee2, name: "messages.setTyping", args: [
-            Arg(name: "flags", type: "#", flagField: nil, flagBit: 0, isVector: false, isBareVector: false, isBareType: false, bareCtorId: 0),
-            Arg(name: "peer", type: "InputPeer", flagField: nil, flagBit: 0, isVector: false, isBareVector: false, isBareType: false, bareCtorId: 0),
-            Arg(name: "top_msg_id", type: "int", flagField: "flags", flagBit: 0, isVector: false, isBareVector: false, isBareType: false, bareCtorId: 0),
-            Arg(name: "action", type: "SendMessageAction", flagField: nil, flagBit: 0, isVector: false, isBareVector: false, isBareType: false, bareCtorId: 0),
-        ]),
-    ]
+    /// Supplemental Layer-236 definitions if any are missing from `telegram-tl-236.json.gz`.
+    private static let supplementalDefs: [Def] = []
 
     public init(layer: Int, defs: [Def]) {
         self.layer = layer

@@ -93,9 +93,18 @@ final class TelegramLiveService {
         case error(String)
     }
 
+    struct PendingTelegramDelete: Codable, Sendable, Equatable {
+        var cardId: String
+        var vaultId: String
+        var chatId: String
+        var msgId: Int32
+        var queuedAt: Int64
+    }
+
     private struct PersistedState: Codable {
         var session: TelegramSessionState
         var linked: [TelegramLinkedChat]
+        var pendingDeletes: [PendingTelegramDelete]? = nil
     }
 
     private(set) var accountId: String = ""
@@ -140,6 +149,11 @@ final class TelegramLiveService {
     @ObservationIgnored private var writeBackInFlight: Set<String> = []
     @ObservationIgnored private var pendingEditTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastSentEditHash: [String: String] = [:]
+    @ObservationIgnored private var pendingDeletes: [String: PendingTelegramDelete] = [:]
+    @ObservationIgnored private var deleteFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var sendRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var retryAfterByCard: [String: Date] = [:]
+    @ObservationIgnored private var unsentReasons: [String: String] = [:]
     @ObservationIgnored private var savedAuthKey: String?
     /// Seconds before the next reconnect try after a failed one; doubles up to 5 minutes, back to 5 s once connected.
     @ObservationIgnored private var reconnectBackoff = 5
@@ -193,6 +207,9 @@ final class TelegramLiveService {
         self.session = TelegramSessionState()
         self.savedAuthKey = nil
         self.linked = []
+        self.pendingDeletes = [:]
+        self.retryAfterByCard = [:]
+        self.unsentReasons = [:]
         self.reconnectBackoff = 5
         clearLivePresence(keepAvatars: false)
 
@@ -222,6 +239,10 @@ final class TelegramLiveService {
                 }
                 self.session = decoded.session
                 self.linked = decoded.linked
+                self.pendingDeletes = Dictionary(
+                    (decoded.pendingDeletes ?? []).map { ($0.cardId, $0) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
                 // Chats linked before link times were kept count from now, so older local entries are never sent.
                 if self.linked.contains(where: { $0.linkedAt == nil }) {
                     let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -244,6 +265,9 @@ final class TelegramLiveService {
             self.session = TelegramSessionState()
             self.savedAuthKey = nil
             self.linked = []
+            self.pendingDeletes = [:]
+            self.retryAfterByCard = [:]
+            self.unsentReasons = [:]
             self.dialogs = []
             self.state = .disconnected
             clearLivePresence(keepAvatars: false)
@@ -285,7 +309,11 @@ final class TelegramLiveService {
         // Never write authKeyBase64 to disk JSON — Keychain holds it exclusively.
         var redacted = session
         redacted.authKeyBase64 = nil
-        let payload = PersistedState(session: redacted, linked: linked)
+        let payload = PersistedState(
+            session: redacted,
+            linked: linked,
+            pendingDeletes: pendingDeletes.isEmpty ? nil : Array(pendingDeletes.values)
+        )
         let url = storeURL(for: targetAccount)
         persistGen[targetAccount, default: 0] &+= 1
         let gen = persistGen[targetAccount, default: 0]
@@ -322,6 +350,10 @@ final class TelegramLiveService {
         for t in downloadWorkers.values { t.cancel() }
         downloadWorkers.removeAll()
         cancelPendingEdits(clearHashes: true)
+        deleteFlushTask?.cancel()
+        deleteFlushTask = nil
+        sendRetryTask?.cancel()
+        sendRetryTask = nil
         comingQueues.removeAll()
         comingIdSets.removeAll()
         mediaRefsByKey.removeAll()
@@ -458,6 +490,7 @@ final class TelegramLiveService {
         rebuildPendingComingQueues()
         startBackgroundSyncForLinked()
         retryUnsentLocal()
+        scheduleDeleteFlush()
         Task { await self.refreshDialogsPresence() }
     }
 
@@ -1683,44 +1716,248 @@ final class TelegramLiveService {
     // MARK: - Write-Back to Telegram
 
     func syncLocalSend(cardId: String, model: AppModel) {
-        guard isConnected,
-              let card = model.index.byId[cardId],
-              let item = linkedChat(forVault: card.vaultId),
-              !item.unlinked else { return }
-        Task { await sendLocal(card, item: item, model: model) }
+        syncLocalSend(cardIds: [cardId], model: model)
+    }
+
+    func syncLocalSend(cardIds: [String], model: AppModel) {
+        guard isConnected, !cardIds.isEmpty else { return }
+        let cards = cardIds.compactMap { model.index.byId[$0] }.filter { card in
+            card.telegram == nil && !card.isService && !card.deleted && !card.template
+                && unsentReasons[card.id] == nil
+                && linkedChat(forVault: card.vaultId)?.unlinked == false
+        }
+        guard !cards.isEmpty else { return }
+        Task { await sendCards(cards, model: model) }
     }
 
     private func retryUnsentLocal() {
         guard isConnected, let model = boundModel else { return }
         let me = model.accountId
-        var jobs: [(card: Card, item: TelegramLinkedChat)] = []
+        var cards: [Card] = []
+        let now = Date()
         for item in linked where !item.unlinked {
             guard let since = item.linkedAt else { continue }
             let unsent = model.index.live
                 .filter { c in
-                    c.vaultId == item.vaultId && c.isEntry && c.telegram == nil && !c.isService
+                    c.vaultId == item.vaultId && c.isEntry && c.telegram == nil && !c.isService && !c.template
                         && c.author?.id == me && c.createdAt >= since
+                        && unsentReasons[c.id] == nil
+                        && (retryAfterByCard[c.id].map { $0 <= now } ?? true)
                 }
                 .sorted { $0.createdAt < $1.createdAt }
                 .prefix(Self.mostUnsentPerChat)
-            jobs += unsent.map { (card: $0, item: item) }
+            cards.append(contentsOf: unsent)
         }
-        guard !jobs.isEmpty else { return }
+        guard !cards.isEmpty else { return }
         let targetAccount = accountId
         Task {
-            for job in jobs {
-                guard isConnected, accountId == targetAccount else { return }
-                // Read it again: it may have been sent or deleted since the list was made.
-                guard let fresh = model.index.byId[job.card.id] else { continue }
-                await sendLocal(fresh, item: job.item, model: model)
+            guard isConnected, accountId == targetAccount else { return }
+            let fresh = cards.compactMap { model.index.byId[$0.id] }
+            await sendCards(fresh, model: model)
+        }
+    }
+
+    private func scheduleSendRetry(afterSeconds seconds: TimeInterval = 30) {
+        guard sendRetryTask == nil, isConnected else { return }
+        let targetAccount = accountId
+        sendRetryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.sendRetryTask = nil
+            guard self.accountId == targetAccount, self.isConnected else { return }
+            self.retryUnsentLocal()
+        }
+    }
+
+    private func sendCards(_ cards: [Card], model: AppModel) async {
+        // Group pure visual batch entries (`card.batch` with ≥ 2 unsent entries) into Telegram media albums.
+        var batchGroups: [String: (item: TelegramLinkedChat, entries: [(card: Card, media: TelegramMediaOut.OutgoingMedia, text: TelegramText)])] = [:]
+        var singles: [(card: Card, item: TelegramLinkedChat)] = []
+
+        for card in cards {
+            guard card.telegram == nil, !card.isService, !card.deleted, !card.template,
+                  let item = linkedChat(forVault: card.vaultId), !item.unlinked else { continue }
+            if let batch = card.batch, !batch.isEmpty, card.type == .note {
+                let extracted = TelegramMediaOut.extract(from: card)
+                if extracted.count == 1, TelegramMediaOut.isAlbumMedia(extracted[0]) {
+                    let key = "\(card.vaultId):\(batch)"
+                    var group = batchGroups[key] ?? (item: item, entries: [])
+                    group.entries.append((card, extracted[0], TelegramToText.fromCard(card)))
+                    batchGroups[key] = group
+                    continue
+                }
+            }
+            singles.append((card, item))
+        }
+
+        for (_, group) in batchGroups {
+            if group.entries.count < 2 {
+                for entry in group.entries { singles.append((entry.card, group.item)) }
+            } else {
+                let sorted = group.entries.sorted {
+                    if $0.card.createdAt != $1.card.createdAt { return $0.card.createdAt < $1.card.createdAt }
+                    return $0.card.id < $1.card.id
+                }
+                await sendAlbum(entries: sorted, item: group.item, model: model)
+            }
+        }
+
+        for (card, item) in singles {
+            guard isConnected else { return }
+            guard let fresh = model.index.byId[card.id], fresh.telegram == nil, !fresh.deleted else { continue }
+            await sendLocal(fresh, item: item, model: model)
+        }
+    }
+
+    private func buildUploadedMedia(
+        _ media: TelegramMediaOut.OutgoingMedia,
+        client: TelegramMtProtoClient,
+        model: AppModel
+    ) async throws -> TlObject? {
+        switch media {
+        case .photo(let id):
+            guard let bytes = await Attachments.shared.data(id, model: model), !bytes.isEmpty else { return nil }
+            let fmt = TelegramMediaOut.inferImageFormat(bytes)
+            let uploaded = try await client.uploadFile(bytes: bytes, fileName: "photo.\(fmt.ext)")
+            return TlObject("inputMediaUploadedPhoto", ["file": .object(uploaded)])
+
+        case .sticker(let id, let motionId, let isVideo, let isAnimatedFile, _, _, let name, let mime):
+            let sourceId = motionId ?? id
+            guard let bytes = await Attachments.shared.data(sourceId, model: model), !bytes.isEmpty else { return nil }
+            let fileName: String
+            let fileMime: String
+            if motionId != nil || isAnimatedFile {
+                fileName = "sticker.tgs"
+                fileMime = StickerFile.animationMime
+            } else if isVideo {
+                fileName = (name?.isEmpty == false) ? name! : "sticker.webm"
+                fileMime = mime ?? "video/webm"
+            } else {
+                let fmt = TelegramMediaOut.inferImageFormat(bytes)
+                fileName = "sticker.\(fmt.ext)"
+                fileMime = fmt.mime
+            }
+            let uploaded = try await client.uploadFile(bytes: bytes, fileName: fileName)
+            let attrs = TelegramMediaOut.documentAttributes(for: media).map(TlValue.object)
+            return TlObject("inputMediaUploadedDocument", [
+                "file": .object(uploaded),
+                "mime_type": .string(fileMime),
+                "attributes": .vector(attrs),
+            ])
+
+        case .video(let id, let name, let mime, let poster, _, _, _, let look):
+            guard let bytes = await Attachments.shared.data(id, model: model), !bytes.isEmpty else { return nil }
+            let uploaded = try await client.uploadFile(bytes: bytes, fileName: name)
+            var fields: [String: TlValue] = [
+                "file": .object(uploaded),
+                "mime_type": .string(mime),
+                "attributes": .vector(TelegramMediaOut.documentAttributes(for: media).map(TlValue.object)),
+            ]
+            if look == .gif { fields["nosound_video"] = .bool(true) }
+            if let poster, let thumbBytes = await Attachments.shared.data(poster, model: model),
+               TelegramMediaOut.isUsableVideoThumb(thumbBytes) {
+                let thumbFile = try await client.uploadFile(bytes: thumbBytes, fileName: "thumb.jpg")
+                fields["thumb"] = .object(thumbFile)
+            }
+            return TlObject("inputMediaUploadedDocument", fields)
+
+        case .voice(let id, let name, let mime, _, _),
+             .audio(let id, let name, let mime, _),
+             .document(let id, let name, let mime):
+            guard let bytes = await Attachments.shared.data(id, model: model), !bytes.isEmpty else { return nil }
+            let uploaded = try await client.uploadFile(bytes: bytes, fileName: name)
+            return TlObject("inputMediaUploadedDocument", [
+                "file": .object(uploaded),
+                "mime_type": .string(mime),
+                "attributes": .vector(TelegramMediaOut.documentAttributes(for: media).map(TlValue.object)),
+            ])
+        }
+    }
+
+    private func sendAlbum(
+        entries: [(card: Card, media: TelegramMediaOut.OutgoingMedia, text: TelegramText)],
+        item: TelegramLinkedChat,
+        model: AppModel
+    ) async {
+        let keys = entries.map { "send:\($0.card.id)" }
+        for k in keys where writeBackInFlight.contains(k) { return }
+        for k in keys { writeBackInFlight.insert(k) }
+        defer { for k in keys { writeBackInFlight.remove(k) } }
+
+        do {
+            let c = try await ensureClient()
+            var uploadedMedias: [TlObject] = []
+            uploadedMedias.reserveCapacity(entries.count)
+            for entry in entries {
+                guard let raw = try await buildUploadedMedia(entry.media, client: c, model: model),
+                      let albumMedia = try await c.uploadMediaForAlbum(
+                          peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, media: raw
+                      ) else {
+                    let retryAt = Date().addingTimeInterval(30)
+                    for e in entries { retryAfterByCard[e.card.id] = retryAt }
+                    scheduleSendRetry()
+                    return
+                }
+                uploadedMedias.append(albumMedia)
+            }
+
+            let firstReplyId: Int32? = entries.first?.card.replyTo.flatMap { r in
+                model.index.byId[r.id]?.telegram.flatMap { Int32(exactly: $0.id) }
+            }
+
+            var offset = 0
+            while offset < entries.count {
+                let end = min(entries.count, offset + TelegramMediaOut.maxAlbumItems)
+                let slice = Array(entries[offset..<end])
+                let mediaSlice = Array(uploadedMedias[offset..<end])
+                var multiItems: [(media: TlObject, caption: TelegramText, randomId: Int64)] = []
+                for i in slice.indices {
+                    let text = slice[i].text
+                    let cap = (!text.text.isEmpty && text.text.count <= TelegramMediaOut.maxCaption)
+                        ? text
+                        : TelegramText(text: "", entities: [])
+                    multiItems.append((mediaSlice[i], cap, TelegramToText.randomId(slice[i].card.id)))
+                }
+                let sentMap = try await c.sendMultiMedia(
+                    peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                    items: multiItems, replyToMsgId: offset == 0 ? firstReplyId : nil
+                )
+                for i in slice.indices {
+                    let randId = multiItems[i].randomId
+                    guard let sentId = sentMap[randId] else { continue }
+                    let entry = slice[i]
+                    if entry.text.text.count > TelegramMediaOut.maxCaption {
+                        _ = try? await c.sendMessage(
+                            peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                            text: entry.text.text, entities: entry.text.entities,
+                            replyToMsgId: Int32(exactly: sentId),
+                            randomId: TelegramToText.randomId("\(entry.card.id):text")
+                        )
+                    }
+                    await recordSentCard(entry.card.id, chatId: item.chatId, msgId: sentId, text: entry.text, model: model)
+                }
+                offset = end
+            }
+        } catch {
+            if TelegramMediaOut.shouldRetry(error) {
+                let retryAt = Date().addingTimeInterval(30)
+                for e in entries { retryAfterByCard[e.card.id] = retryAt }
+                scheduleSendRetry()
+            } else {
+                let code = (error as? TelegramRpcError)?.rpcMessage ?? "refused"
+                for e in entries { unsentReasons[e.card.id] = code }
+                model.say("Not sent to Telegram. \(TelegramMediaOut.refusalMessage(for: error))")
             }
         }
     }
 
     private func sendLocal(_ card: Card, item: TelegramLinkedChat, model: AppModel) async {
-        guard card.telegram == nil, !card.isService else { return }
+        guard card.telegram == nil, !card.isService, !card.deleted, !card.template, unsentReasons[card.id] == nil else { return }
         let tgText = TelegramToText.fromCard(card)
-        guard !tgText.text.isEmpty else { return }
+        let media = TelegramMediaOut.extract(from: card)
+        let geoOnly = tgText.text.isEmpty && media.isEmpty && card.location != nil
+        guard !tgText.text.isEmpty || !media.isEmpty || geoOnly else { return }
+
         let replyMsgId: Int32? = card.replyTo.flatMap { r in
             model.index.byId[r.id]?.telegram.flatMap { Int32(exactly: $0.id) }
         }
@@ -1728,19 +1965,144 @@ final class TelegramLiveService {
         let key = "send:\(card.id)"
         guard writeBackInFlight.insert(key).inserted else { return }
         defer { writeBackInFlight.remove(key) }
+
         do {
             let c = try await ensureClient()
-            if let sentId = try await c.sendMessage(
-                peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
-                text: tgText.text, entities: tgText.entities, replyToMsgId: replyMsgId, randomId: randId
-            ) {
-                lastSentEditHash[card.id] = TelegramToText.textKey(tgText)
-                _ = try? await model.repo.update(card.id, auto: true) { c in
-                    c.telegram = TelegramSource(chat: item.chatId, id: sentId)
+            if geoOnly, let loc = card.location {
+                if let sentId = try await c.sendLocation(
+                    peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                    lat: loc.lat, lng: loc.lng, replyToMsgId: replyMsgId, randomId: randId
+                ) {
+                    await recordSentCard(card.id, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
                 }
-                await model.caughtUp()
+                return
             }
-        } catch {}
+
+            if media.isEmpty {
+                if let sentId = try await c.sendMessage(
+                    peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                    text: tgText.text, entities: tgText.entities, replyToMsgId: replyMsgId, randomId: randId
+                ) {
+                    await recordSentCard(card.id, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
+                }
+                return
+            }
+
+            if media.count == 1 {
+                let single = media[0]
+                let canCaption = !tgText.text.isEmpty && tgText.text.count <= TelegramMediaOut.maxCaption && TelegramMediaOut.supportsCaption(single)
+                guard let tlMedia = try await buildUploadedMedia(single, client: c, model: model) else {
+                    retryAfterByCard[card.id] = Date().addingTimeInterval(30)
+                    scheduleSendRetry()
+                    return
+                }
+                let caption = canCaption ? tgText : TelegramText(text: "", entities: [])
+                if let sentId = try await c.sendMedia(
+                    peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                    media: tlMedia, caption: caption, replyToMsgId: replyMsgId, randomId: randId
+                ) {
+                    if !tgText.text.isEmpty && !canCaption {
+                        _ = try? await c.sendMessage(
+                            peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                            text: tgText.text, entities: tgText.entities,
+                            replyToMsgId: Int32(exactly: sentId),
+                            randomId: TelegramToText.randomId("\(card.id):text")
+                        )
+                    }
+                    await recordSentCard(card.id, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
+                }
+                return
+            }
+
+            // Multiple inline attachments in one card.
+            let allAlbum = media.allSatisfy(TelegramMediaOut.isAlbumMedia)
+            var captionUsed = false
+            var built: [(tlMedia: TlObject, caption: TelegramText)] = []
+            built.reserveCapacity(media.count)
+            for m in media {
+                let useCap = !captionUsed && !tgText.text.isEmpty && tgText.text.count <= TelegramMediaOut.maxCaption && TelegramMediaOut.supportsCaption(m)
+                if useCap { captionUsed = true }
+                guard let raw = try await buildUploadedMedia(m, client: c, model: model) else {
+                    retryAfterByCard[card.id] = Date().addingTimeInterval(30)
+                    scheduleSendRetry()
+                    return
+                }
+                if allAlbum {
+                    guard let albumMedia = try await c.uploadMediaForAlbum(
+                        peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, media: raw
+                    ) else {
+                        retryAfterByCard[card.id] = Date().addingTimeInterval(30)
+                        scheduleSendRetry()
+                        return
+                    }
+                    built.append((albumMedia, useCap ? tgText : TelegramText(text: "", entities: [])))
+                } else {
+                    built.append((raw, useCap ? tgText : TelegramText(text: "", entities: [])))
+                }
+            }
+
+            var sentIds: [Int64] = []
+            if allAlbum {
+                var offset = 0
+                while offset < built.count {
+                    let end = min(built.count, offset + TelegramMediaOut.maxAlbumItems)
+                    let multi = (offset..<end).map { idx in
+                        (media: built[idx].tlMedia, caption: built[idx].caption, randomId: TelegramToText.randomId("\(card.id):\(idx)"))
+                    }
+                    let sentMap = try await c.sendMultiMedia(
+                        peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                        items: multi, replyToMsgId: offset == 0 ? replyMsgId : nil
+                    )
+                    for item in multi {
+                        if let sid = sentMap[item.randomId] { sentIds.append(sid) }
+                    }
+                    offset = end
+                }
+            } else {
+                for (i, part) in built.enumerated() {
+                    if let sid = try await c.sendMedia(
+                        peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                        media: part.tlMedia, caption: part.caption,
+                        replyToMsgId: i == 0 ? replyMsgId : nil,
+                        randomId: TelegramToText.randomId("\(card.id):\(i)")
+                    ) {
+                        sentIds.append(sid)
+                    }
+                }
+            }
+
+            if !tgText.text.isEmpty && !captionUsed {
+                let extraReply = sentIds.first.flatMap(Int32.init(exactly:)) ?? replyMsgId
+                _ = try? await c.sendMessage(
+                    peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
+                    text: tgText.text, entities: tgText.entities,
+                    replyToMsgId: extraReply,
+                    randomId: TelegramToText.randomId("\(card.id):text")
+                )
+            }
+            if let primaryId = sentIds.first {
+                await recordSentCard(card.id, chatId: item.chatId, msgId: primaryId, text: tgText, model: model)
+            }
+        } catch {
+            if TelegramMediaOut.shouldRetry(error) {
+                retryAfterByCard[card.id] = Date().addingTimeInterval(30)
+                scheduleSendRetry()
+            } else {
+                unsentReasons[card.id] = (error as? TelegramRpcError)?.rpcMessage ?? "refused"
+                model.say("Not sent to Telegram. \(TelegramMediaOut.refusalMessage(for: error))")
+            }
+        }
+    }
+
+    private func recordSentCard(_ cardId: String, chatId: String, msgId: Int64, text: TelegramText, model: AppModel) async {
+        retryAfterByCard.removeValue(forKey: cardId)
+        lastSentEditHash[cardId] = TelegramToText.textKey(text)
+        _ = try? await model.repo.update(cardId, auto: true) { c in
+            if c.telegram == nil {
+                c.telegram = TelegramSource(chat: chatId, id: msgId)
+            }
+        }
+        await model.caughtUp()
     }
 
     func syncLocalEdit(before: Card?, after: Card, model: AppModel) {
@@ -1752,7 +2114,9 @@ final class TelegramLiveService {
               after.author?.id == model.accountId else { return }
         let cardId = after.id
         let nextText = TelegramToText.fromCard(after)
-        guard !nextText.text.isEmpty else {
+        let hasMedia = !TelegramMediaOut.extract(from: after).isEmpty
+        // A text-only message cannot be left empty, while a media caption can be cleared.
+        guard !nextText.text.isEmpty || hasMedia else {
             pendingEditTasks.removeValue(forKey: cardId)?.cancel()
             return
         }
@@ -1782,7 +2146,13 @@ final class TelegramLiveService {
                     msgId: msgId, text: nextText.text, entities: nextText.entities
                 )
                 self.lastSentEditHash[cardId] = nextKey
-            } catch {}
+            } catch {
+                if !TelegramMediaOut.shouldRetry(error),
+                   (error as? TelegramRpcError)?.rpcMessage != "MESSAGE_NOT_MODIFIED" {
+                    self.lastSentEditHash[cardId] = nextKey
+                    model.say("Not changed in Telegram. \(TelegramMediaOut.refusalMessage(for: error))")
+                }
+            }
         }
     }
 
@@ -1800,26 +2170,175 @@ final class TelegramLiveService {
                     peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
                     msgId: msgId, emojis: mine
                 )
-            } catch {}
+            } catch {
+                if !TelegramMediaOut.shouldRetry(error) {
+                    model.say(TelegramMediaOut.refusalMessage(for: error))
+                }
+            }
         }
     }
 
-    func deleteForEveryone(card: Card, model: AppModel) async {
-        guard isConnected,
-              let tg = card.telegram,
-              let msgId = Int32(exactly: tg.id),
-              let item = linkedChat(forVault: card.vaultId),
-              !item.unlinked else { return }
-        do {
-            let c = try await ensureClient()
-            try await c.deleteMessages(
-                peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
-                ids: [msgId], revoke: true
+    /// Queues eligible trashed entries in linked Telegram chats to be deleted in Telegram after the 5-second Undo window.
+    /// Call *after* setting `deleted = true` in the repository. Returns the queued card IDs.
+    @discardableResult
+    func queueDeletions(cards: [Card], model: AppModel) -> [String] {
+        guard isConnected, !cards.isEmpty else { return [] }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var queued: [String] = []
+        for card in cards {
+            guard let tg = card.telegram,
+                  let msgId = Int32(exactly: tg.id),
+                  let item = linkedChat(forVault: card.vaultId), !item.unlinked,
+                  TelegramMediaOut.canDeleteInTelegram(card: card, vault: model.vault(card.vaultId), accountId: model.accountId) else {
+                continue
+            }
+            pendingDeletes[card.id] = PendingTelegramDelete(
+                cardId: card.id,
+                vaultId: card.vaultId,
+                chatId: item.chatId,
+                msgId: msgId,
+                queuedAt: nowMs
             )
-            model.trash([card.id])
-            model.say("Deleted for everyone on Telegram")
-        } catch {
-            model.say("Couldn't delete on Telegram: \(error.localizedDescription)")
+            queued.append(card.id)
+        }
+        if !queued.isEmpty {
+            persist()
+            scheduleDeleteFlush()
+        }
+        return queued
+    }
+
+    /// Cancels queued Telegram deletions (when the user taps Undo or "Keep in Telegram").
+    func cancelDeletions(cardIds: [String]) {
+        guard !cardIds.isEmpty else { return }
+        var changed = false
+        for id in cardIds where pendingDeletes.removeValue(forKey: id) != nil {
+            changed = true
+        }
+        if changed {
+            persist()
+            if pendingDeletes.isEmpty {
+                deleteFlushTask?.cancel()
+                deleteFlushTask = nil
+            }
+        }
+    }
+
+    /// Drops any queued Telegram deletion whose card has been restored (e.g. via Undo or Restore from Trash).
+    func cancelRestoredDeletions(model: AppModel) {
+        guard !pendingDeletes.isEmpty else { return }
+        let restored = pendingDeletes.keys.filter { id in
+            if let card = model.index.byId[id], !card.deleted { return true }
+            return false
+        }
+        if !restored.isEmpty { cancelDeletions(cardIds: restored) }
+    }
+
+    private func scheduleDeleteFlush() {
+        deleteFlushTask?.cancel()
+        deleteFlushTask = nil
+        guard isConnected, !pendingDeletes.isEmpty else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let soonest = pendingDeletes.values.map { max(Int64(50), ($0.queuedAt + TelegramMediaOut.deleteGraceMs) - nowMs) }.min() ?? 50
+        let targetAccount = accountId
+        deleteFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(soonest))
+            guard !Task.isCancelled, let self, self.accountId == targetAccount, self.isConnected else { return }
+            self.deleteFlushTask = nil
+            await self.flushPendingDeletes()
+        }
+    }
+
+    private func flushPendingDeletes() async {
+        guard isConnected, let model = boundModel, !pendingDeletes.isEmpty else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var byChat: [String: (item: TelegramLinkedChat, entries: [PendingTelegramDelete])] = [:]
+        var changed = false
+
+        for (cardId, entry) in Array(pendingDeletes) {
+            let liveCard = model.index.byId[cardId]
+            let isStillDeleted: Bool
+            if let liveCard {
+                isStillDeleted = liveCard.deleted && liveCard.telegram != nil
+            } else {
+                let dbCard = try? await model.repo.card(cardId)
+                isStillDeleted = dbCard?.deleted == true && dbCard?.telegram != nil
+            }
+            guard isStillDeleted, let item = linkedChat(forVault: entry.vaultId), !item.unlinked else {
+                pendingDeletes.removeValue(forKey: cardId)
+                changed = true
+                continue
+            }
+            if entry.queuedAt + TelegramMediaOut.deleteGraceMs > nowMs { continue }
+            var bucket = byChat[item.chatId] ?? (item: item, entries: [])
+            bucket.entries.append(entry)
+            byChat[item.chatId] = bucket
+        }
+
+        var needsRetry = false
+        for (_, bucket) in byChat {
+            guard isConnected else { break }
+            let ids = bucket.entries.map(\.msgId)
+            do {
+                let c = try await ensureClient()
+                try await c.deleteMessages(
+                    peerType: bucket.item.peerType, peerId: bucket.item.peerId, accessHash: bucket.item.accessHash,
+                    ids: ids, revoke: true
+                )
+                for e in bucket.entries {
+                    pendingDeletes.removeValue(forKey: e.cardId)
+                    changed = true
+                }
+            } catch {
+                if TelegramMediaOut.shouldRetry(error) {
+                    needsRetry = true
+                } else if bucket.entries.count > 1 {
+                    var toldOnce = false
+                    for e in bucket.entries {
+                        do {
+                            let c = try await ensureClient()
+                            try await c.deleteMessages(
+                                peerType: bucket.item.peerType, peerId: bucket.item.peerId, accessHash: bucket.item.accessHash,
+                                ids: [e.msgId], revoke: true
+                            )
+                            pendingDeletes.removeValue(forKey: e.cardId)
+                            changed = true
+                        } catch let singleErr {
+                            if TelegramMediaOut.shouldRetry(singleErr) {
+                                needsRetry = true
+                            } else {
+                                pendingDeletes.removeValue(forKey: e.cardId)
+                                changed = true
+                                if !toldOnce {
+                                    toldOnce = true
+                                    model.say(TelegramMediaOut.refusalMessage(for: singleErr))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for e in bucket.entries {
+                        pendingDeletes.removeValue(forKey: e.cardId)
+                        changed = true
+                    }
+                    model.say(TelegramMediaOut.refusalMessage(for: error))
+                }
+            }
+        }
+
+        if changed { persist() }
+        if !pendingDeletes.isEmpty {
+            if needsRetry {
+                let targetAccount = accountId
+                deleteFlushTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(30))
+                    guard !Task.isCancelled, let self, self.accountId == targetAccount, self.isConnected else { return }
+                    self.deleteFlushTask = nil
+                    await self.flushPendingDeletes()
+                }
+            } else {
+                scheduleDeleteFlush()
+            }
         }
     }
 }

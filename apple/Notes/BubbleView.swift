@@ -2257,6 +2257,13 @@ struct SeveralMenu: View {
                 if !manageable.isEmpty {
                     Button { stop(); model.archive(manageable.map(\.id), archiving) } label: { Label(archiving ? "Archive" : "Unarchive", systemImage: "archivebox") }
                     Button(role: .destructive) { stop(); model.trash(manageable.map(\.id)) } label: { Label("Move to Trash", systemImage: "trash") }
+                    if model.telegram.isConnected,
+                       manageable.contains(where: { c in
+                           TelegramMediaOut.canDeleteInTelegram(card: c, vault: model.vault(c.vaultId), accountId: model.accountId)
+                               && model.activeTelegramLink(forVault: c.vaultId) != nil
+                       }) {
+                        Button { stop(); model.trash(manageable.map(\.id), keepInTelegram: true) } label: { Label("Remove here only", systemImage: "trash") }
+                    }
                 }
             }
         }

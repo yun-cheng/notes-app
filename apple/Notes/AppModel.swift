@@ -1440,7 +1440,16 @@ final class AppModel {
     func undo() {
         perform { repo in
             let n = try await repo.undo()
-            await MainActor.run { if n == 0 { self.say("Nothing to undo") } }
+            await MainActor.run {
+                if n == 0 {
+                    self.say("Nothing to undo")
+                } else {
+                    Task {
+                        await self.caughtUp()
+                        self.telegram.cancelRestoredDeletions(model: self)
+                    }
+                }
+            }
         }
     }
 
@@ -1506,7 +1515,7 @@ final class AppModel {
                         await refresh()
                         await caughtUp()
                     }
-                    for id in ids { telegram.syncLocalSend(cardId: id, model: self) }
+                    telegram.syncLocalSend(cardIds: ids, model: self)
                 }
             }
             return result
@@ -1582,6 +1591,13 @@ final class AppModel {
             say(label, undoable: true)
             await caughtUp()
             activeWindow?.lastSaved = ids.last
+            if telegram.isConnected, let targetVaultId, activeTelegramLink(forVault: targetVaultId) != nil {
+                if ids.contains(where: { index.byId[$0] == nil }) {
+                    await refresh()
+                    await caughtUp()
+                }
+                telegram.syncLocalSend(cardIds: ids, model: self)
+            }
         }
         return ids
     }
@@ -1613,6 +1629,7 @@ struct Toast: Equatable, Identifiable {
     /// Offers Your data in Settings, where Google Drive is connected.
     var settings = false
     var action: Action?
+    var onUndo: (@MainActor () -> Void)? = nil
 
     static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
 }

@@ -473,6 +473,7 @@ struct SheetBar: View {
             }
         }
         icon("square.on.square", "Copy") { Clipboard.copyEntry(card, model: model) }
+        icon("link", "Copy link") { model.copyEntryLink(card) }
         if model.canManage(card) {
             icon("square.and.arrow.up", "Share") { window.panel = .share(card.id) }
             icon("archivebox", card.archived ? "Unarchive: back to the journal" : "Archive: out of the journal, still in search") {

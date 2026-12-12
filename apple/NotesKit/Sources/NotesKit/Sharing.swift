@@ -42,7 +42,7 @@ public struct VaultPeople: Codable, Sendable, Hashable {
         /// Profile photo URL / custom avatar (omitted for anonymous members).
         public var picture: String? = nil
         public var anonymous: Bool? = nil
-        public var is_you: Bool? = nil
+        public var isYou: Bool? = nil
         public var id: String { user_id }
     }
     public struct Key: Codable, Sendable, Hashable {
@@ -58,6 +58,112 @@ public struct VaultPeople: Codable, Sendable, Hashable {
     public init(members: [Member], invites: [Invite]) {
         self.members = members
         self.invites = invites
+    }
+}
+
+/// An active shareable invite link for joining a space (`/join/<token>`).
+public struct VaultInviteLink: Codable, Sendable, Equatable, Identifiable {
+    public var token: String
+    public var role: Vault.Role
+    public var allowAnonymous: Bool
+    public var createdAt: Int64
+    public var expiresAt: Int64?
+    public var maxUses: Int?
+    public var uses: Int
+    public var createdByName: String
+    public var id: String { token }
+
+    public init(
+        token: String,
+        role: Vault.Role = .editor,
+        allowAnonymous: Bool = false,
+        createdAt: Int64 = 0,
+        expiresAt: Int64? = nil,
+        maxUses: Int? = nil,
+        uses: Int = 0,
+        createdByName: String = ""
+    ) {
+        self.token = token
+        self.role = role
+        self.allowAnonymous = allowAnonymous
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.maxUses = maxUses
+        self.uses = uses
+        self.createdByName = createdByName
+    }
+}
+
+/// Public preview of a space invite link before accepting it (`GET /api/join/:token`).
+public struct InviteLinkPreview: Codable, Sendable, Equatable {
+    public var vaultName: String
+    public var inviterName: String
+    public var role: Vault.Role
+    public var allowAnonymous: Bool
+    public var suggestedAlias: String?
+    public var encrypted: Bool
+    public var membersNeedPin: Bool
+    public var membersCount: Int
+    public var expiresAt: Int64?
+    public var remainingUses: Int?
+
+    public init(
+        vaultName: String,
+        inviterName: String,
+        role: Vault.Role = .editor,
+        allowAnonymous: Bool = false,
+        suggestedAlias: String? = nil,
+        encrypted: Bool = false,
+        membersNeedPin: Bool = false,
+        membersCount: Int = 1,
+        expiresAt: Int64? = nil,
+        remainingUses: Int? = nil
+    ) {
+        self.vaultName = vaultName
+        self.inviterName = inviterName
+        self.role = role
+        self.allowAnonymous = allowAnonymous
+        self.suggestedAlias = suggestedAlias
+        self.encrypted = encrypted
+        self.membersNeedPin = membersNeedPin
+        self.membersCount = membersCount
+        self.expiresAt = expiresAt
+        self.remainingUses = remainingUses
+    }
+}
+
+/// Result of accepting a space invite link (`POST /api/join/:token`).
+public struct JoinInviteResult: Codable, Sendable, Equatable {
+    public var vaultId: String
+    public var vaultName: String
+    public var role: Vault.Role
+    public var alreadyMember: Bool
+    public var anonymous: Bool?
+    public var alias: String?
+    public var aliasId: String?
+    public var encrypted: Bool
+    public var membersNeedPin: Bool
+
+    public init(
+        vaultId: String,
+        vaultName: String,
+        role: Vault.Role = .editor,
+        alreadyMember: Bool = false,
+        anonymous: Bool? = nil,
+        alias: String? = nil,
+        aliasId: String? = nil,
+        encrypted: Bool = false,
+        membersNeedPin: Bool = false
+    ) {
+        self.vaultId = vaultId
+        self.vaultName = vaultName
+        self.role = role
+        self.alreadyMember = alreadyMember
+        self.anonymous = anonymous
+        self.alias = alias
+        self.aliasId = aliasId
+        self.encrypted = encrypted
+        self.membersNeedPin = membersNeedPin
     }
 }
 
@@ -749,6 +855,75 @@ extension ServerAPI {
         struct Body: Encodable { let typing: Bool }
         let (_, status) = try await send("\(Self.vault(vaultId))/typing", method: "POST", body: Body(typing: typing))
         guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
+    // MARK: - Invite Links & Anonymous Member Management
+
+    /// Updates an existing member's role by `user_id` or anonymous `alias_id` (`PATCH /api/vaults/:id/members/:memberId`).
+    public func updateMemberRole(_ vaultId: String, memberId: String, role: Vault.Role) async throws -> VaultPeople {
+        struct Body: Encodable { let role: Vault.Role }
+        let (data, status) = try await send("\(Self.vault(vaultId))/members/\(Self.part(memberId))", method: "PATCH", body: Body(role: role))
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+        return try JSONDecoder().decode(VaultPeople.self, from: data)
+    }
+
+    public func vaultInviteLinks(_ vaultId: String) async throws -> [VaultInviteLink] {
+        struct Resp: Decodable { let links: [VaultInviteLink] }
+        return try await json(Resp.self, "\(Self.vault(vaultId))/invite-links").links
+    }
+
+    public func createVaultInviteLink(
+        _ vaultId: String,
+        role: Vault.Role,
+        expiresInDays: Int? = nil,
+        maxUses: Int? = nil,
+        allowAnonymous: Bool = false
+    ) async throws -> (link: VaultInviteLink, links: [VaultInviteLink]) {
+        var body: [String: JSONValue] = [
+            "role": .string(role.rawValue),
+            "allowAnonymous": .bool(allowAnonymous),
+        ]
+        if let expiresInDays { body["expiresInDays"] = .int(Int64(expiresInDays)) }
+        if let maxUses { body["maxUses"] = .int(Int64(maxUses)) }
+        let (data, status) = try await send("\(Self.vault(vaultId))/invite-links", method: "POST", body: body)
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+        struct Resp: Decodable { let link: VaultInviteLink; let links: [VaultInviteLink] }
+        let r = try JSONDecoder().decode(Resp.self, from: data)
+        return (r.link, r.links)
+    }
+
+    public func revokeVaultInviteLink(_ vaultId: String, token: String) async throws -> [VaultInviteLink] {
+        struct Resp: Decodable { let links: [VaultInviteLink] }
+        let (data, status) = try await send("\(Self.vault(vaultId))/invite-links/\(Self.part(token))", method: "DELETE")
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+        return try JSONDecoder().decode(Resp.self, from: data).links
+    }
+
+    public func previewInviteLink(token: String) async throws -> InviteLinkPreview {
+        let (data, status) = try await send("/join/\(Self.part(token))", method: "GET")
+        if (200..<300).contains(status) {
+            return try JSONDecoder().decode(InviteLinkPreview.self, from: data)
+        }
+        throw Self.decodedError(data: data, status: status, fallback: "This invite link could not be opened.")
+    }
+
+    public func acceptInviteLink(token: String, anonymous: Bool = false, alias: String? = nil) async throws -> JoinInviteResult {
+        let body: [String: JSONValue]? = anonymous
+            ? ["anonymous": .bool(true), "alias": .string(alias ?? "")]
+            : nil
+        let (data, status) = try await send("/join/\(Self.part(token))", method: "POST", body: body)
+        if (200..<300).contains(status) {
+            return try JSONDecoder().decode(JoinInviteResult.self, from: data)
+        }
+        throw Self.decodedError(data: data, status: status, fallback: "Could not join this space.")
+    }
+
+    private static func decodedError(data: Data, status: Int, fallback: String) -> Error {
+        struct ErrBody: Decodable { let error: String? }
+        if let msg = (try? JSONDecoder().decode(ErrBody.self, from: data))?.error, !msg.isEmpty {
+            return NSError(domain: "NotesAPI", code: status, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        return APIError.status(status)
     }
 }
 

@@ -109,7 +109,18 @@ struct JournalBox: View {
             if let query = slashQuery {
                 SlashMenu(query: query) { pickSlash($0) }
             } else if let (mark, query) = typedWord, !typeahead(mark, query).isEmpty {
-                TypeaheadMenu(title: mark == "#" ? "Tags" : "Due date", items: typeahead(mark, query)) { pickTypeahead($0) }
+                let menuTitle = mark == "#" ? "Tags" : (filter.vaultId.flatMap { model.spaceMembersByVault[$0] }?.isEmpty == false ? "People & due dates" : "Due date")
+                TypeaheadMenu(title: menuTitle, items: typeahead(mark, query)) { pickTypeahead($0) }
+            }
+            if let alias = filter.vaultId.flatMap({ model.vault($0)?.my_alias }), !alias.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.fill.questionmark").font(.system(size: 11))
+                    Text("Posting anonymously as \(alias)")
+                        .font(.caption)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Theme.muted)
+                .padding(.horizontal, 6)
             }
             if recording.isRecording { VoiceRecordingBar(recording: recording) }
             if let target = window.replyingTo {
@@ -410,11 +421,26 @@ struct JournalBox: View {
             }
             return Array(found)
         }
+        var items: [TypeaheadMenu.Item] = []
+        if let vid = filter.vaultId, let members = model.spaceMembersByVault[vid], !members.isEmpty {
+            let matched = members.filter { m in
+                q.isEmpty || m.handle.lowercased().contains(q) || m.name.lowercased().contains(q)
+            }.prefix(6)
+            items += matched.map { m in
+                TypeaheadMenu.Item(
+                    id: "mention:\(m.id)",
+                    label: "@\(m.handle)",
+                    hint: m.isYou ? "\(m.name) (you)" : m.name,
+                    icon: "at",
+                    insert: "@\(m.handle) "
+                )
+            }
+        }
         let today = model.today
         let weekday = { (d: String) in DateKey.date(d).map { $0.formatted(.dateTime.weekday(.wide)).lowercased() } ?? "" }
         let words = ["today", "tomorrow"] + (2...7).map { weekday(DateKey.adding($0, to: today)) }
         let typed = q.wholeMatch(of: /\d{4}-\d{2}-\d{2}/) != nil && EntryParser.parseDue(q, today: today) != nil ? [q] : []
-        var items = (words + typed).filter { $0.hasPrefix(q) }.compactMap { w -> TypeaheadMenu.Item? in
+        items += (words + typed).filter { $0.hasPrefix(q) }.compactMap { w -> TypeaheadMenu.Item? in
             guard let due = EntryParser.parseDue(w, today: today) else { return nil }
             return TypeaheadMenu.Item(id: w, label: "@" + w, hint: DateKey.relativeDay(due, today: today), icon: "calendar", insert: "@\(w) ")
         }

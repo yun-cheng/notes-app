@@ -47,6 +47,9 @@ struct MainView: View {
         // While an entry is open on a phone its panels (tags, dates, sharing) open from it: iOS shows one sheet at a time
         // from a view, so from here they never showed.
         .sheet(item: Binding(get: { panelHere }, set: { window.panel = $0 })) { panel in EntryPanelView(panel: panel) }
+        .sheet(isPresented: $window.showJoinSheet, onDismiss: { window.joinInviteToken = nil }) {
+            JoinSpaceSheet(initialToken: window.joinInviteToken)
+        }
         #if os(iOS)
         .quickLookPreview($window.preview)
         #endif

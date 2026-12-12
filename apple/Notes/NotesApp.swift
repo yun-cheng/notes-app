@@ -125,7 +125,26 @@ private struct WindowHost: View {
                     VaultActivity.watch(model)
                 }
             }
-            .onOpenURL { _ in Task { await model.sync?.sync() } }
+            .onOpenURL { url in
+                if let link = Aliases.parseDeepLink(url) {
+                    switch link {
+                    case .join(let token):
+                        window.joinInviteToken = token
+                        window.showJoinSheet = true
+                    case .entry(let id):
+                        Task {
+                            await model.sync?.sync()
+                            await model.caughtUp()
+                            if let card = model.card(id) {
+                                window.page = .journal(StreamFilter(vaultId: card.vaultId))
+                            }
+                            window.openEntry = id
+                        }
+                    }
+                    return
+                }
+                Task { await model.sync?.sync() }
+            }
     }
 }
 

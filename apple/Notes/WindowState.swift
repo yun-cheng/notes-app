@@ -112,6 +112,8 @@ final class WindowState: Identifiable {
     var preview: URL?
     var showPalette = false
     var openYourData = false
+    var joinInviteToken: String?
+    var showJoinSheet = false
     var settingsRoute: SettingsPage.Route?
     var focusBox = 0
     var replyingTo: ReplyTarget?
@@ -188,6 +190,8 @@ final class WindowState: Identifiable {
         viewer = nil
         preview = nil
         showPalette = false
+        joinInviteToken = nil
+        showJoinSheet = false
         replyingTo = nil
         jumpToEntry = nil
         pastedToBox = nil

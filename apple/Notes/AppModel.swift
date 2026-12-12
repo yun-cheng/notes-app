@@ -522,6 +522,8 @@ final class AppModel {
     }
 
     private(set) var spaceEventsByVault: [String: [SpaceEvent]] = [:]
+    /// Cached shared-space members formatted for `@mention` autocomplete and bubble pill highlighting.
+    private(set) var spaceMembersByVault: [String: [Aliases.SpaceMemberItem]] = [:]
 
     func loadSpaceEvents(_ vaultId: String) async {
         guard let expectedAccount = account?.id,
@@ -529,6 +531,28 @@ final class AppModel {
         if let events = try? await api.spaceEvents(vaultId), account?.id == expectedAccount {
             spaceEventsByVault[vaultId] = events
         }
+    }
+
+    func loadSpaceMembers(_ vaultId: String) async {
+        guard let expectedAccount = account?.id,
+              let vault = vault(vaultId), (vault.members ?? 1) > 1, !lockedVaults.contains(vaultId), !vault.isWithheld else { return }
+        if let people = try? await api.vaultPeople(vaultId), account?.id == expectedAccount {
+            spaceMembersByVault[vaultId] = Aliases.spaceMemberItems(from: people, accountId: expectedAccount)
+        }
+    }
+
+    /// Author stamped on entries written into `vaultId`, using the space's anonymous alias if joined anonymously.
+    func author(forVault vaultId: String?) -> CardAuthor? {
+        let me = account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
+        return Aliases.authorForVault(me, vault: vaultId.flatMap { vault($0) })
+    }
+
+    /// Copies the direct `/journal/<id>` URL for an entry and informs the user of its access scope.
+    func copyEntryLink(_ card: Card) {
+        let url = Aliases.directEntryURL(site: api.site, cardId: card.id).absoluteString
+        Clipboard.copy(url)
+        let shared = (vault(card.vaultId)?.members ?? 1) > 1
+        say(shared ? "Link copied — anyone in this space can open it" : "Link copied — only you can open it unless shared")
     }
 
     private struct AuthorNamesKey: Equatable {
@@ -767,6 +791,7 @@ final class AppModel {
         openVaults = []
         loaded = false
         spaceEventsByVault = [:]
+        spaceMembersByVault = [:]
         authorNamesMemo = nil
         forgetPhotoCardIndex()
         rawPhotoPlaces = []
@@ -899,6 +924,7 @@ final class AppModel {
         openVaults = []
         loaded = false
         spaceEventsByVault = [:]
+        spaceMembersByVault = [:]
         authorNamesMemo = nil
         forgetPhotoCardIndex()
         rawPhotoPlaces = []
@@ -1455,10 +1481,10 @@ final class AppModel {
         }
         let context = saveContext
         var stamped = opts
-        if stamped.author == nil, let account {
-            stamped.author = CardAuthor(id: account.id, name: account.name, picture: account.picture)
-        }
         let targetVaultId = stamped.vaultId ?? quickNotesVault?.id
+        if stamped.author == nil {
+            stamped.author = author(forVault: targetVaultId)
+        }
         let hasText = entries.contains { e in
             !e.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             !Doc.plainText(e.content).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1523,8 +1549,8 @@ final class AppModel {
                 if let batchId, item.kind == "photo" || item.kind == "video" {
                     extra["batch"] = .string(batchId)
                 }
-                if let account {
-                    extra["author"] = CardAuthor(id: account.id, name: account.name, picture: account.picture).json
+                if let a = author(forVault: targetVaultId) {
+                    extra["author"] = a.json
                 }
                 if index == 0, let replyTo {
                     extra["replyTo"] = replyTo.json

@@ -123,6 +123,7 @@ struct EntryMenu: View {
                 Button { model.saveAsTemplate(card) } label: { Label("Save as template", systemImage: "doc.on.doc") }
             }
             if model.canManage(card) { Button { window.panel = .share(card.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") } }
+            Button { model.copyEntryLink(card) } label: { Label("Copy link", systemImage: "link") }
             if model.canWrite(card) && !model.viewOnly {
                 Toggle(isOn: Binding(get: { card.viewOnly }, set: { on in model.update(card.id) { $0.viewOnly = on } })) { Label("View only", systemImage: "eye") }
             }
@@ -279,10 +280,12 @@ extension AppModel {
         let targets = cards.filter { ($0.pinnedAt != nil) != on }
         guard !targets.isEmpty else { return }
         let now = on ? Int64(Date().timeIntervalSince1970 * 1000) : nil
-        let me = account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
         let sharedVaults = Set(vaults.filter { ($0.members ?? 1) > 1 }.map(\.id))
         let group = repo.action()
         let label = targets.count == 1 ? (on ? "Pinned" : "Unpinned") : (on ? "Pinned \(targets.count)" : "Unpinned \(targets.count)")
+        let authorsByVault = Dictionary(uniqueKeysWithValues: Set(targets.map(\.vaultId)).compactMap { vid in
+            author(forVault: vid).map { (vid, $0) }
+        })
         perform { repo in
             for card in targets {
                 try await repo.update(card.id, group: group) { $0.pinnedAt = now }
@@ -291,7 +294,7 @@ extension AppModel {
                         "service": Card.serviceMark(.pinned),
                         "replyTo": CardReply(id: card.id, authorName: card.author?.name, preview: card.displayTitle).json,
                     ]
-                    if let me { extra["author"] = me.json }
+                    if let me = authorsByVault[card.vaultId] { extra["author"] = me.json }
                     try await repo.createNote(title: "", content: Doc.empty, vaultId: card.vaultId, extra: extra, group: group)
                 }
             }
@@ -354,7 +357,7 @@ extension AppModel {
             return next
         }
 
-        let me = account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
+        let me = author(forVault: dest.id)
         let group = repo.action()
         var created: [Card] = []
         do {

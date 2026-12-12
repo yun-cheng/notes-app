@@ -187,6 +187,8 @@ struct JournalView: View {
 
     private var oneOnOne: Bool {
         guard let vaultId = filter.vaultId, let vault = model.vault(vaultId) else { return false }
+        // Keep sender headers visible in anonymous spaces so aliases and colors stay clear.
+        if vault.my_alias != nil || vault.peer?.anonymous == true { return false }
         // Counting the other writers is left to the last rule, so most spaces never ask for it.
         return vault.isOneOnOne(others: model.otherAuthorsCount(in: vaultId))
     }
@@ -700,6 +702,7 @@ struct JournalView: View {
         .task(id: "\(liveSharedVault?.id ?? "")|\(liveSharedVault?.members ?? 0)|\(liveSharedVault?.name ?? "")") {
             guard let vault = liveSharedVault else { return }
             await model.loadSpaceEvents(vault.id)
+            await model.loadSpaceMembers(vault.id)
         }
         .task(id: liveSharedVault?.id ?? "") {
             guard let vault = liveSharedVault else { return }
@@ -805,7 +808,7 @@ struct JournalView: View {
         pickableVisibleIds: [String]
     ) -> some View {
         if let lead = leadItem(of: unit) {
-            let mine = chatRoom && (lead.card.author == nil || lead.card.author?.id == model.accountId)
+            let mine = chatRoom && Presence.isOwnAuthor(lead.card.author?.id, accountId: model.accountId, vault: openReadableVault)
             let grouped = isGrouped(lead, after: prev)
             switch unit {
             case .single(let item):

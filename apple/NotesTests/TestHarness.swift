@@ -32,6 +32,9 @@ final class FakeNotesHttpServer: Sendable {
         var presenceByVault: [String: SpacePresenceResponse] = [:]
         var reportedReadByVault: [String: Int64] = [:]
         var typingEvents: [(vaultId: String, typing: Bool)] = []
+        var inviteLinksByVault: [String: [VaultInviteLink]] = [:]
+        var joinPreviewsByToken: [String: InviteLinkPreview] = [:]
+        var joinedAliasByToken: [String: (anonymous: Bool, alias: String?)] = [:]
         var seq: Int64 = 0
         var requests: [(method: String, path: String)] = []
         var forceStatusOnSync: Int? = nil
@@ -408,6 +411,47 @@ final class FakeNotesHttpServer: Sendable {
                     s.typingEvents.append((vid, typing))
                     return (200, "application/json", Data(#"{"ok":true}"#.utf8))
                 }
+                if rest.hasSuffix("/invite-links") {
+                    let vid = String(rest.dropLast("/invite-links".count))
+                    if method == "GET" {
+                        struct Resp: Encodable { let links: [VaultInviteLink] }
+                        return encodeJSON(Resp(links: s.inviteLinksByVault[vid] ?? []))
+                    }
+                    if method == "POST" {
+                        let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                        let role = obj["role"]?.stringValue.flatMap(Vault.Role.init(rawValue:)) ?? .editor
+                        let allowAnon = obj["allowAnonymous"]?.boolValue ?? false
+                        let maxUses = obj["maxUses"]?.intValue.map(Int.init)
+                        let token = "tok_\(UUID().uuidString.prefix(8))"
+                        let link = VaultInviteLink(
+                            token: token,
+                            role: role,
+                            allowAnonymous: allowAnon,
+                            createdAt: 1_000,
+                            expiresAt: nil,
+                            maxUses: maxUses,
+                            uses: 0,
+                            createdByName: s.account.name
+                        )
+                        s.inviteLinksByVault[vid, default: []].append(link)
+                        struct Resp: Encodable { let link: VaultInviteLink; let links: [VaultInviteLink] }
+                        return encodeJSON(Resp(link: link, links: s.inviteLinksByVault[vid] ?? []))
+                    }
+                }
+                if let range = rest.range(of: "/invite-links/") {
+                    let vid = String(rest[..<range.lowerBound])
+                    let token = String(rest[range.upperBound...])
+                    if method == "DELETE" {
+                        s.inviteLinksByVault[vid]?.removeAll { $0.token == token }
+                        struct Resp: Encodable { let links: [VaultInviteLink] }
+                        return encodeJSON(Resp(links: s.inviteLinksByVault[vid] ?? []))
+                    }
+                }
+                if let range = rest.range(of: "/members/") {
+                    if method == "PATCH" {
+                        return (200, "application/json", Data(#"{"members":[],"invites":[]}"#.utf8))
+                    }
+                }
                 if rest.hasSuffix("/members") {
                     return (200, "application/json", Data(#"{"vault":{"id":"v","role":"owner"},"members":[],"invites":[]}"#.utf8))
                 }
@@ -498,6 +542,49 @@ final class FakeNotesHttpServer: Sendable {
             if path == "/api/versions" { return (200, "application/json", Data(#"{"versions":[],"total":0}"#.utf8)) }
             if path == "/api/ai/apps" { return (200, "application/json", Data(#"{"apps":[],"default_access":"off","settings":false}"#.utf8)) }
             if path == "/api/drive/storage" { return (200, "application/json", Data(#"{"configured":false,"connected":false}"#.utf8)) }
+            if path.hasPrefix("/api/join/") {
+                let token = String(path.dropFirst("/api/join/".count))
+                if method == "GET" {
+                    if let prev = s.joinPreviewsByToken[token] {
+                        return encodeJSON(prev)
+                    }
+                    return (404, "application/json", Data(#"{"error":"Invite link not found"}"#.utf8))
+                }
+                if method == "POST" {
+                    let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                    let anon = obj["anonymous"]?.boolValue == true
+                    let alias = obj["alias"]?.stringValue
+                    s.joinedAliasByToken[token] = (anon, alias)
+                    let prev = s.joinPreviewsByToken[token]
+                    let newVaultId = "v-joined-\(token)"
+                    let v = Self.makeVault(
+                        id: newVaultId,
+                        name: prev?.vaultName ?? "Joined Space",
+                        ownerId: "acct-sam",
+                        role: prev?.role ?? .editor,
+                        members: 2
+                    )
+                    var mutV = v
+                    if anon, let alias {
+                        mutV.my_alias = alias
+                        mutV.my_alias_id = "anon:\(token)"
+                    }
+                    if !s.vaults.contains(where: { $0.id == newVaultId }) {
+                        s.vaults.append(mutV)
+                    }
+                    return encodeJSON(JoinInviteResult(
+                        vaultId: newVaultId,
+                        vaultName: mutV.name,
+                        role: prev?.role ?? .editor,
+                        alreadyMember: false,
+                        anonymous: anon ? true : nil,
+                        alias: anon ? alias : nil,
+                        aliasId: anon ? "anon:\(token)" : nil,
+                        encrypted: false,
+                        membersNeedPin: false
+                    ))
+                }
+            }
             if path == "/api/account/privacy" {
                 if method == "PUT" {
                     let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]

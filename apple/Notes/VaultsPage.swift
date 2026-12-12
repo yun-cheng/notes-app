@@ -5,6 +5,7 @@ import SwiftUI
 /// hundreds) and the folders (in their order as tabs).
 struct VaultsPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     /// What's open over it. Kept here rather than in the phone's navigation path, which holds pages only.
     @State private var route: Route?
 
@@ -20,6 +21,10 @@ struct VaultsPage: View {
             Section {
                 OpenRow(title: "Spaces", icon: "square.stack.3d.up", detail: "\(spaces) \(spaces == 1 ? "space" : "spaces"): who can see a note, its lock, AI access and people") { route = .spaces }
                 OpenRow(title: "Folders", icon: "folder", detail: "\(folders) \(folders == 1 ? "folder" : "folders"): the tabs above the list of spaces, and their order") { route = .folders }
+                OpenRow(title: "Join via invite link…", icon: "link.badge.plus", detail: "Paste a /join/… link to join a shared space") {
+                    window.joinInviteToken = nil
+                    window.showJoinSheet = true
+                }
             }
         }
         .formStyle(.grouped)
@@ -797,13 +802,19 @@ struct VaultPeopleSection: View {
     @State private var confirmFirst = false
     @State private var confirmLeave = false
     @State private var letting: VaultPeople.Member?
+    @State private var inviteLinks: [VaultInviteLink] = []
+    @State private var newLinkRole: Vault.Role = .editor
+    @State private var newLinkExpiresDays: Int = 7
+    @State private var newLinkMaxUses: Int = 0
+    @State private var newLinkAllowAnonymous = false
+    @State private var creatingLink = false
 
     var body: some View {
         Section {
             if offline { Text("Connect to the internet to see who can see this space.").foregroundStyle(Theme.muted) }
-            let presenceMembers = Dictionary(uniqueKeysWithValues: (model.presence.presence(for: vault.id)?.members ?? []).map { ($0.id, $0) })
+            let presenceMembers = Dictionary((model.presence.presence(for: vault.id)?.members ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             ForEach(people?.members ?? []) { m in
-                let isSelf = m.is_you == true || m.user_id == model.accountId
+                let isSelf = m.isYou == true || m.user_id == model.accountId
                 let canManage = !isSelf && m.role != .owner && (vault.isOwner || (vault.isAdmin && m.role != .admin))
                 let isOnline = presenceMembers[m.user_id]?.online == true
                 HStack(spacing: 10) {
@@ -815,7 +826,17 @@ struct VaultPeopleSection: View {
                         online: isOnline
                     )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(m.name + (isSelf ? " (you)" : ""))
+                        HStack(spacing: 4) {
+                            Text(m.name + (isSelf ? " (you)" : ""))
+                            if m.anonymous == true {
+                                Text("Anonymous")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Theme.sunken))
+                            }
+                        }
                         Text(detail(m)).font(.caption).foregroundStyle(Theme.muted)
                     }
                     Spacer()
@@ -824,7 +845,7 @@ struct VaultPeopleSection: View {
                         Picker("", selection: Binding(
                             get: { m.role },
                             set: { nextRole in
-                                run(done: "\(m.name): \(roleLabel(nextRole))") { try await $0.addMember(vault.id, email: m.email, role: nextRole) }
+                                run(done: "\(m.name): \(roleLabel(nextRole))") { try await $0.updateMemberRole(vault.id, memberId: m.user_id, role: nextRole) }
                             }
                         )) {
                             if vault.isOwner { Text("Admin").tag(Vault.Role.admin) }
@@ -875,7 +896,81 @@ struct VaultPeopleSection: View {
                     : "Everyone here sees every card in this space\(vault.needsMemberPins ? ", once they've locked it with a PIN of their own" : ""). To share just one card, use Share on that card.")
             }
         }
-        .task(id: "\(vault.id)|\(vault.isWithheld)|\(vault.lock)") { run { try await $0.vaultPeople(vault.id) } }
+        if vault.isAdmin && !vault.isWithheld && people != nil {
+            Section {
+                ForEach(inviteLinks) { link in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(roleLabel(link.role)).fontWeight(.medium)
+                                if link.allowAnonymous {
+                                    Text("Anonymous allowed")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.accent)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Theme.accentSoft))
+                                }
+                            }
+                            Text(inviteLinkDetail(link)).font(.caption).foregroundStyle(Theme.muted)
+                        }
+                        Spacer()
+                        Button("Copy link") {
+                            Clipboard.copy(Aliases.inviteLinkURL(site: model.api.site, token: link.token).absoluteString)
+                            model.say("Invite link copied")
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Revoke", role: .destructive) {
+                            Task {
+                                if let next = try? await model.api.revokeVaultInviteLink(vault.id, token: link.token) {
+                                    inviteLinks = next
+                                    model.say("Invite link revoked")
+                                }
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                Picker("Role", selection: $newLinkRole) {
+                    Text("Can edit").tag(Vault.Role.editor)
+                    Text("Can view and comment").tag(Vault.Role.viewer)
+                }
+                Picker("Expires", selection: $newLinkExpiresDays) {
+                    Text("Never").tag(0)
+                    Text("1 day").tag(1)
+                    Text("7 days").tag(7)
+                    Text("30 days").tag(30)
+                }
+                Picker("Max uses", selection: $newLinkMaxUses) {
+                    Text("Unlimited").tag(0)
+                    Text("1 use").tag(1)
+                    Text("5 uses").tag(5)
+                    Text("25 uses").tag(25)
+                }
+                if !vault.isEncrypted {
+                    Toggle("Allow joining anonymously", isOn: $newLinkAllowAnonymous)
+                }
+                Button(creatingLink ? "Creating link…" : "Create invite link") {
+                    Task { await createLink() }
+                }
+                .disabled(creatingLink)
+            } header: {
+                Text("Invite links")
+            } footer: {
+                Text(vault.isEncrypted
+                    ? "Anyone with an invite link can join and request the encryption key."
+                    : "Share a revocable link so people can join without emailing them first.")
+            }
+        }
+        EmptyView()
+        .task(id: "\(vault.id)|\(vault.isWithheld)|\(vault.lock)") {
+            run { try await $0.vaultPeople(vault.id) }
+            if vault.isAdmin && !vault.isWithheld {
+                if let links = try? await model.api.vaultInviteLinks(vault.id) {
+                    inviteLinks = links
+                }
+            }
+        }
         .confirmationDialog("Share \(vault.name)?", isPresented: $confirmFirst) {
             Button("Share", action: add)
         } message: {
@@ -904,11 +999,46 @@ struct VaultPeopleSection: View {
     }
 
     private func detail(_ m: VaultPeople.Member) -> String {
-        var s = "\(m.email) · \(roleLabel(m.role))"
+        var s = m.email.isEmpty ? roleLabel(m.role) : "\(m.email) · \(roleLabel(m.role))"
         if vault.needsMemberPins && !vault.isEncrypted && m.role != .owner && !m.locked { s += " · No PIN yet, so sees nothing in it" }
         if vault.isEncrypted && m.role != .owner && m.key == nil { s += " · Hasn't set a PIN to ask for its key" }
         if vault.isEncrypted, let k = m.key, !k.given { s += " · Asked for its key" }
         return s
+    }
+
+    private func inviteLinkDetail(_ link: VaultInviteLink) -> String {
+        var parts: [String] = []
+        if let maxUses = link.maxUses {
+            parts.append("\(link.uses)/\(maxUses) used")
+        } else {
+            parts.append("\(link.uses) \(link.uses == 1 ? "use" : "uses")")
+        }
+        if let exp = link.expiresAt {
+            parts.append("expires \(Date(ms: exp).formatted(date: .abbreviated, time: .omitted))")
+        }
+        if !link.createdByName.isEmpty {
+            parts.append("by \(link.createdByName)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func createLink() async {
+        creatingLink = true
+        defer { creatingLink = false }
+        do {
+            let res = try await model.api.createVaultInviteLink(
+                vault.id,
+                role: newLinkRole,
+                expiresInDays: newLinkExpiresDays > 0 ? newLinkExpiresDays : nil,
+                maxUses: newLinkMaxUses > 0 ? newLinkMaxUses : nil,
+                allowAnonymous: !vault.isEncrypted && newLinkAllowAnonymous
+            )
+            inviteLinks = res.links
+            Clipboard.copy(Aliases.inviteLinkURL(site: model.api.site, token: res.link.token).absoluteString)
+            model.say("Invite link created and copied")
+        } catch {
+            model.say("Couldn't create invite link.")
+        }
     }
 
     private func add() {

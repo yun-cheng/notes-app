@@ -1143,11 +1143,15 @@ struct BubbleText: View {
             acc.append(before)
             _ = part
         }
+        let mentionMap: [String: Aliases.SpaceMemberItem] = {
+            guard let vid = memo?.card.vaultId, let list = model.spaceMembersByVault[vid], !list.isEmpty else { return [:] }
+            return Dictionary(list.map { ($0.handle.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        }()
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(limited.enumerated()), id: \.offset) { i, part in
                 switch part {
                 case .text(let lines):
-                    let text = Self.attributed(lines.joined(separator: "\n"), revealed: revealed, shown: shown, from: starts[i])
+                    let text = Self.attributed(lines.joined(separator: "\n"), revealed: revealed, shown: shown, from: starts[i], mentions: mentionMap)
                     #if os(macOS)
                     BubbleWords(text: text, toggleHidden: toggle)
                     #else
@@ -1194,9 +1198,15 @@ struct BubbleText: View {
         return lines.joined().filter { String($0) == Doc.hideOpen }.count
     }
 
-    /// Text with inline code in a code font, hidden words as dots (each pressed to show it, and again to hide it), and
-    /// web addresses as links. `from` numbers its first hidden stretch.
-    static func attributed(_ text: String, revealed: Bool, shown: Set<Int> = [], from: Int = 0) -> AttributedString {
+    /// Text with inline code in a code font, hidden words as dots (each pressed to show it, and again to hide it),
+    /// `@Handle` mentions tinted in each member's color, and web addresses as links.
+    static func attributed(
+        _ text: String,
+        revealed: Bool,
+        shown: Set<Int> = [],
+        from: Int = 0,
+        mentions: [String: Aliases.SpaceMemberItem] = [:]
+    ) -> AttributedString {
         var out = AttributedString()
         var rest = Substring(text)
         var inCode = false
@@ -1224,14 +1234,20 @@ struct BubbleText: View {
                 out += a
             } else {
                 for piece in Doc.splitLinks(run) {
-                    var a = AttributedString(piece.text)
                     if let href = piece.href, let url = URL(string: href) {
+                        var a = AttributedString(piece.text)
                         a.link = url
                         a.foregroundColor = Theme.accent
                         a.underlineStyle = .single
+                        if inHidden { a.backgroundColor = Theme.sunken }
+                        out += a
+                    } else if !mentions.isEmpty {
+                        out += Self.styledMentions(piece.text, mentions: mentions, inHidden: inHidden)
+                    } else {
+                        var a = AttributedString(piece.text)
+                        if inHidden { a.backgroundColor = Theme.sunken }
+                        out += a
                     }
-                    if inHidden { a.backgroundColor = Theme.sunken }
-                    out += a
                 }
             }
             run = ""
@@ -1247,6 +1263,41 @@ struct BubbleText: View {
             }
         }
         flush()
+        return out
+    }
+
+    private static func styledMentions(
+        _ text: String,
+        mentions: [String: Aliases.SpaceMemberItem],
+        inHidden: Bool
+    ) -> AttributedString {
+        let found = Aliases.findMentions(in: text)
+        guard !found.isEmpty else {
+            var a = AttributedString(text)
+            if inHidden { a.backgroundColor = Theme.sunken }
+            return a
+        }
+        var out = AttributedString()
+        var cursor = text.startIndex
+        for m in found {
+            guard let member = mentions[m.handle.lowercased()] else { continue }
+            if cursor < m.range.lowerBound {
+                var plain = AttributedString(String(text[cursor..<m.range.lowerBound]))
+                if inHidden { plain.backgroundColor = Theme.sunken }
+                out += plain
+            }
+            var pill = AttributedString(String(text[m.range]))
+            let color = member.isYou ? Theme.accent : Theme.senderColor(for: member.id)
+            pill.foregroundColor = color
+            pill.backgroundColor = member.isYou ? Theme.accentSoft : color.opacity(0.14)
+            out += pill
+            cursor = m.range.upperBound
+        }
+        if cursor < text.endIndex {
+            var tail = AttributedString(String(text[cursor..<text.endIndex]))
+            if inHidden { tail.backgroundColor = Theme.sunken }
+            out += tail
+        }
         return out
     }
 }

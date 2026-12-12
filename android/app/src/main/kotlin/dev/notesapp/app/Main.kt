@@ -1046,7 +1046,7 @@ private fun ToastView(modifier: Modifier = Modifier) {
                 Text(t.message, Modifier.weight(1f, fill = false), color = Theme.text)
                 if (t.settings) Text("Settings", Modifier.clickable { model.toast = null; model.openYourData = true; model.page = Page.Settings }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
                 t.action?.let { (name, run) -> Text(name, Modifier.clickable { model.toast = null; run() }, color = Theme.accent, fontWeight = FontWeight.SemiBold) }
-                if (t.undo) Text("Undo", Modifier.clickable { model.toast = null; model.undo() }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
+                if (t.undo) Text("Undo", Modifier.clickable { model.toast = null; t.onUndo?.invoke() ?: model.undo() }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
             }
         }
     }

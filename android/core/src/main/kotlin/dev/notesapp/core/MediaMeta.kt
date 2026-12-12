@@ -104,7 +104,7 @@ object PhotoMeta {
     }
 
     /** Parses `PhotoFacts` from a `photo` or `file` node's `attrs` object. */
-    private fun photoFacts(attrs: JsonElement?): PhotoFacts {
+    fun photoFacts(attrs: JsonElement?): PhotoFacts {
         val taken = attrs["taken"].str?.takeIf { TAKEN_RX.matches(it) }
         val camera = parseCamera(attrs["camera"])
         val o = attrs["original"]

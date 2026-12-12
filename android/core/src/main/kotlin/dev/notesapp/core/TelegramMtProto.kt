@@ -1301,4 +1301,152 @@ class TelegramMtProtoClient(
         val action = TlObject(if (typing) "sendMessageTypingAction" else "sendMessageCancelAction")
         invoke(scope, TlObject("messages.setTyping", mapOf("peer" to inputPeer(peerType, peerId, accessHash), "action" to action)))
     }
+
+    /** Uploads raw bytes to Telegram in 512 KB chunks, returning an `inputFile` (<= 10 MB) or `inputFileBig` (> 10 MB). */
+    suspend fun uploadFile(scope: CoroutineScope, bytes: ByteArray, fileName: String): TlObject {
+        val fileId = java.security.SecureRandom().nextLong()
+        val chunkSize = 512 * 1024
+        val totalParts = maxOf(1, (bytes.size + chunkSize - 1) / chunkSize)
+        val isBig = bytes.size > 10 * 1024 * 1024
+        for (part in 0 until totalParts) {
+            val start = part * chunkSize
+            val end = minOf(bytes.size, start + chunkSize)
+            val slice = bytes.copyOfRange(start, end)
+            if (isBig) {
+                invoke(
+                    scope,
+                    TlObject(
+                        "upload.saveBigFilePart",
+                        mapOf("file_id" to fileId, "file_part" to part, "file_total_parts" to totalParts, "bytes" to slice),
+                    ),
+                )
+            } else {
+                invoke(
+                    scope,
+                    TlObject(
+                        "upload.saveFilePart",
+                        mapOf("file_id" to fileId, "file_part" to part, "bytes" to slice),
+                    ),
+                )
+            }
+        }
+        return if (isBig) {
+            TlObject("inputFileBig", mapOf("id" to fileId, "parts" to totalParts, "name" to fileName))
+        } else {
+            TlObject("inputFile", mapOf("id" to fileId, "parts" to totalParts, "name" to fileName, "md5_checksum" to ""))
+        }
+    }
+
+    /** Sends a single media message (`inputMediaUploadedPhoto`, `inputMediaUploadedDocument`, `inputMediaGeoPoint`, etc.). */
+    suspend fun sendMedia(
+        scope: CoroutineScope,
+        peerType: String,
+        peerId: Long,
+        accessHash: Long,
+        media: TlObject,
+        caption: TelegramText,
+        replyToId: Int?,
+        randomId: Long,
+    ): Long? {
+        val fields = mutableMapOf<String, Any?>(
+            "peer" to inputPeer(peerType, peerId, accessHash),
+            "media" to media,
+            "message" to caption.text,
+            "random_id" to randomId,
+        )
+        if (replyToId != null) fields["reply_to"] = TlObject("inputReplyToMessage", mapOf("reply_to_msg_id" to replyToId))
+        if (caption.entities.isNotEmpty()) fields["entities"] = toTlEntities(caption.entities)
+        val res = invoke(scope, TlObject("messages.sendMedia", fields)) as? TlObject ?: return null
+        if (res.name == "updateShortSentMessage") return res.int("id")?.toLong()
+        for (u in res.objList("updates")) {
+            if (u.name == "updateMessageID") return u.int("id")?.toLong()
+            if (u.name == "updateNewMessage" || u.name == "updateNewChannelMessage") return u.obj("message")?.int("id")?.toLong()
+        }
+        return null
+    }
+
+    /** Uploads an `inputMediaUploaded*` to Telegram without sending, returning a server-referenced `inputMediaPhoto`/`inputMediaDocument` for `sendMultiMedia`. */
+    suspend fun uploadMediaForAlbum(scope: CoroutineScope, peerType: String, peerId: Long, accessHash: Long, media: TlObject): TlObject? {
+        val res = invoke(
+            scope,
+            TlObject("messages.uploadMedia", mapOf("peer" to inputPeer(peerType, peerId, accessHash), "media" to media)),
+        ) as? TlObject ?: return null
+        return when (res.name) {
+            "messageMediaPhoto" -> {
+                val p = res.obj("photo") ?: return null
+                val inputPhoto = TlObject(
+                    "inputPhoto",
+                    mapOf(
+                        "id" to (p.long("id") ?: return null),
+                        "access_hash" to (p.long("access_hash") ?: 0L),
+                        "file_reference" to (p.bytes("file_reference") ?: ByteArray(0)),
+                    ),
+                )
+                TlObject("inputMediaPhoto", mapOf("id" to inputPhoto))
+            }
+            "messageMediaDocument" -> {
+                val doc = res.obj("document") ?: return null
+                val inputDoc = TlObject(
+                    "inputDocument",
+                    mapOf(
+                        "id" to (doc.long("id") ?: return null),
+                        "access_hash" to (doc.long("access_hash") ?: 0L),
+                        "file_reference" to (doc.bytes("file_reference") ?: ByteArray(0)),
+                    ),
+                )
+                TlObject("inputMediaDocument", mapOf("id" to inputDoc))
+            }
+            else -> null
+        }
+    }
+
+    /** Sends an album (`messages.sendMultiMedia`) and returns a map of `randomId -> sentMessageId`. */
+    suspend fun sendMultiMedia(
+        scope: CoroutineScope,
+        peerType: String,
+        peerId: Long,
+        accessHash: Long,
+        items: List<Triple<TlObject, TelegramText, Long>>,
+        replyToId: Int?,
+    ): Map<Long, Long> {
+        val singles = items.map { (media, caption, randId) ->
+            val f = mutableMapOf<String, Any?>(
+                "media" to media,
+                "random_id" to randId,
+                "message" to caption.text,
+            )
+            if (caption.entities.isNotEmpty()) f["entities"] = toTlEntities(caption.entities)
+            TlObject("inputSingleMedia", f)
+        }
+        val fields = mutableMapOf<String, Any?>(
+            "peer" to inputPeer(peerType, peerId, accessHash),
+            "multi_media" to singles,
+        )
+        if (replyToId != null) fields["reply_to"] = TlObject("inputReplyToMessage", mapOf("reply_to_msg_id" to replyToId))
+        val res = invoke(scope, TlObject("messages.sendMultiMedia", fields)) as? TlObject ?: return emptyMap()
+        val idsByRandom = mutableMapOf<Long, Long>()
+        for (u in res.objList("updates")) {
+            if (u.name == "updateMessageID") {
+                val rid = u.long("random_id")
+                val mid = u.int("id")?.toLong()
+                if (rid != null && mid != null) idsByRandom[rid] = mid
+            }
+        }
+        return idsByRandom
+    }
+
+    /** Sends a location pin (`inputMediaGeoPoint`) to a Telegram chat. */
+    suspend fun sendLocation(
+        scope: CoroutineScope,
+        peerType: String,
+        peerId: Long,
+        accessHash: Long,
+        lat: Double,
+        lng: Double,
+        replyToId: Int?,
+        randomId: Long,
+    ): Long? {
+        val geo = TlObject("inputMediaGeoPoint", mapOf("geo_point" to TlObject("inputGeoPoint", mapOf("lat" to lat, "long" to lng))))
+        return sendMedia(scope, peerType, peerId, accessHash, geo, TelegramText("", emptyList()), replyToId, randomId)
+    }
 }

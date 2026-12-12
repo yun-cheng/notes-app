@@ -925,8 +925,9 @@ private fun AiActivityFeed(
                 } else {
                     for (item in visible.take(15)) {
                         val isUndone = item.id in undoneIds
-                        if (item.kind == "setting" && item.change != null) {
-                            val c = item.change
+                        val settingChange = item.change
+                        if (item.kind == "setting" && settingChange != null) {
+                            val c = settingChange
                             val desc = dev.notesapp.core.SettingsChanges.describe(c)
                             val space = c.vault_name ?: c.vault_id?.let { model.vault(it)?.name }
                             val canUndoSetting = !isUndone && item.is_latest != false && c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE

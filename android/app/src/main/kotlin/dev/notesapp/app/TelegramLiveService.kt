@@ -460,14 +460,33 @@ object TelegramLiveService {
     }
 
     /** Schedules "Delete for everyone" in Telegram after Undo's 5s grace window. */
-    suspend fun askToDeleteForEveryone(model: AppModel, cardId: String, chatId: String): Boolean {
-        val link = TelegramLocalLinks.get(model.repo, chatId) ?: return false
-        if (link.vaultId.isEmpty()) return false
+    suspend fun askToDeleteForEveryone(model: AppModel, cardId: String, chatId: String): Boolean =
+        askToDeleteInTelegram(model, listOf(cardId to chatId)).isNotEmpty()
+
+    /** Queues one or more trashed cards in linked Telegram chats to be deleted after the Undo grace window. */
+    suspend fun askToDeleteInTelegram(model: AppModel, items: List<Pair<String, String>>): List<String> {
+        if (items.isEmpty()) return emptyList()
+        val links = TelegramLocalLinks.all(model.repo)
+        val eligible = items.filter { (_, chatId) -> links[chatId]?.vaultId?.isNotEmpty() == true }
+        if (eligible.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
         writeStateLock.withLock {
-            updateMetaMap(model.repo, TG_DELETING_KEY, longMapSer) { it[cardId] = System.currentTimeMillis() }
+            updateMetaMap(model.repo, TG_DELETING_KEY, longMapSer) { map ->
+                for ((cardId, _) in eligible) map[cardId] = now
+            }
         }
         wakeWriteBack()
-        return true
+        return eligible.map { it.first }
+    }
+
+    /** Cancels queued Telegram deletions (e.g. when the user taps Undo or Keep in Telegram). */
+    suspend fun cancelDeleteInTelegram(model: AppModel, cardIds: List<String>) {
+        if (cardIds.isEmpty()) return
+        writeStateLock.withLock {
+            updateMetaMap(model.repo, TG_DELETING_KEY, longMapSer) { map ->
+                for (id in cardIds) map.remove(id)
+            }
+        }
     }
 
     private suspend fun readComing(repo: Repository): MutableMap<String, StoredComingEntry> {
@@ -1256,7 +1275,210 @@ object TelegramLiveService {
             var soonest = TG_WRITE_IDLE_MS
             var needsRefresh = false
 
+            // 1. Batch due deletions per chat into a single deleteMessages RPC.
+            data class PendingDelete(val card: Card, val link: TelegramLocalLink, val msgId: Int)
+            val dueDeletesByChat = linkedMapOf<String, MutableList<PendingDelete>>()
+            for ((cardId, delAt) in deleting) {
+                val card = allCards[cardId]
+                val link = card?.let { byVault[it.vaultId] }
+                val tg = card?.telegram
+                if (card == null || link == null || card.vaultId !in writableVaultIds || !card.deleted || tg == null) {
+                    deletingRemovals.add(cardId)
+                    continue
+                }
+                val wait = retryAt[cardId]
+                if (wait != null && wait > now) {
+                    soonest = minOf(soonest, wait - now)
+                    continue
+                }
+                val left = delAt + TG_DELETE_GRACE_MS - now
+                if (left > 0) {
+                    soonest = minOf(soonest, left)
+                    continue
+                }
+                dueDeletesByChat.getOrPut(link.chatId) { mutableListOf() }.add(PendingDelete(card, link, tg.id.toInt()))
+            }
+            for ((_, batch) in dueDeletesByChat) {
+                val link = batch[0].link
+                val peerId = link.chatId.toLongOrNull() ?: continue
+                val peerType = link.peerType ?: "user"
+                val accessHash = link.accessHash ?: 0L
+                try {
+                    c.deleteMessages(model.scope, peerType, peerId, accessHash, batch.map { it.msgId }, revoke = true)
+                    for (item in batch) deletingRemovals.add(item.card.id)
+                } catch (e: Exception) {
+                    if (isRetryableRpc(e)) {
+                        for (item in batch) retryAt[item.card.id] = now + TG_WRITE_RETRY_MS
+                    } else {
+                        for (item in batch) deletingRemovals.add(item.card.id)
+                        sayOnMain(describeRpcError(e))
+                    }
+                }
+            }
+
+            suspend fun buildInputMedia(item: dev.notesapp.core.OutgoingTelegramMedia): TlObject? = when (item) {
+                is dev.notesapp.core.OutgoingTelegramMedia.Photo -> {
+                    val bytes = Attachments.data(item.id, model) ?: return null
+                    val file = c.uploadFile(model.scope, bytes, "photo.jpg")
+                    TlObject("inputMediaUploadedPhoto", mapOf("file" to file))
+                }
+                is dev.notesapp.core.OutgoingTelegramMedia.Sticker -> {
+                    val animId = item.motionId
+                    val (bytes, fileName, mime) = when {
+                        animId != null -> Triple(Attachments.data(animId, model) ?: return null, "sticker.tgs", dev.notesapp.core.StickerFile.MIME)
+                        item.isVideo -> Triple(Attachments.data(item.id, model) ?: return null, item.name ?: "sticker.webm", item.mime ?: "video/webm")
+                        else -> Triple(Attachments.data(item.id, model) ?: return null, "sticker.webp", "image/webp")
+                    }
+                    val file = c.uploadFile(model.scope, bytes, fileName)
+                    val attrs = mutableListOf<TlObject>(
+                        TlObject("documentAttributeSticker", mapOf("alt" to (item.emoji ?: ""), "stickerset" to TlObject("inputStickerSetEmpty"))),
+                        TlObject("documentAttributeFilename", mapOf("file_name" to fileName)),
+                    )
+                    TlObject("inputMediaUploadedDocument", mapOf("file" to file, "mime_type" to mime, "attributes" to attrs))
+                }
+                is dev.notesapp.core.OutgoingTelegramMedia.Video -> {
+                    val bytes = Attachments.data(item.id, model) ?: return null
+                    val file = c.uploadFile(model.scope, bytes, item.name)
+                    val thumb = item.poster?.let { pid ->
+                        Attachments.data(pid, model)?.takeIf { it.size <= dev.notesapp.core.TelegramMediaOut.MAX_VIDEO_THUMB_BYTES }
+                            ?.let { tb -> c.uploadFile(model.scope, tb, "thumb.jpg") }
+                    }
+                    val isGif = item.look == "gif"
+                    val isRound = item.look == "round"
+                    val vidFields = mutableMapOf<String, Any?>(
+                        "duration" to (item.duration ?: 0.0),
+                        "w" to (item.width ?: 0),
+                        "h" to (item.height ?: 0),
+                        "supports_streaming" to true,
+                    )
+                    if (isRound) vidFields["round_message"] = true
+                    if (isGif) vidFields["nosound"] = true
+                    val attrs = mutableListOf(
+                        TlObject("documentAttributeVideo", vidFields),
+                        TlObject("documentAttributeFilename", mapOf("file_name" to item.name)),
+                    )
+                    if (isGif) attrs.add(TlObject("documentAttributeAnimated"))
+                    val docFields = mutableMapOf<String, Any?>(
+                        "file" to file,
+                        "mime_type" to item.mime,
+                        "attributes" to attrs,
+                    )
+                    if (thumb != null) docFields["thumb"] = thumb
+                    if (isGif) docFields["nosound_video"] = true
+                    TlObject("inputMediaUploadedDocument", docFields)
+                }
+                is dev.notesapp.core.OutgoingTelegramMedia.Voice -> {
+                    val bytes = Attachments.data(item.id, model) ?: return null
+                    val file = c.uploadFile(model.scope, bytes, item.name)
+                    val wf = dev.notesapp.core.TelegramMediaOut.packWaveform5Bit(item.peaks)
+                    val audioFields = mutableMapOf<String, Any?>(
+                        "voice" to true,
+                        "duration" to (item.duration?.toInt() ?: 0),
+                    )
+                    if (wf.isNotEmpty()) audioFields["waveform"] = wf
+                    val attrs = listOf(
+                        TlObject("documentAttributeAudio", audioFields),
+                        TlObject("documentAttributeFilename", mapOf("file_name" to item.name)),
+                    )
+                    TlObject("inputMediaUploadedDocument", mapOf("file" to file, "mime_type" to item.mime, "attributes" to attrs))
+                }
+                is dev.notesapp.core.OutgoingTelegramMedia.Audio -> {
+                    val bytes = Attachments.data(item.id, model) ?: return null
+                    val file = c.uploadFile(model.scope, bytes, item.name)
+                    val attrs = listOf(
+                        TlObject("documentAttributeAudio", mapOf("duration" to (item.duration?.toInt() ?: 0))),
+                        TlObject("documentAttributeFilename", mapOf("file_name" to item.name)),
+                    )
+                    TlObject("inputMediaUploadedDocument", mapOf("file" to file, "mime_type" to item.mime, "attributes" to attrs))
+                }
+                is dev.notesapp.core.OutgoingTelegramMedia.Document -> {
+                    val bytes = Attachments.data(item.id, model) ?: return null
+                    val file = c.uploadFile(model.scope, bytes, item.name)
+                    val attrs = listOf(TlObject("documentAttributeFilename", mapOf("file_name" to item.name)))
+                    TlObject("inputMediaUploadedDocument", mapOf("file" to file, "mime_type" to item.mime, "attributes" to attrs))
+                }
+            }
+
+            // Collect album groups (multiple pure photo/video cards sharing `batch` in the same linked vault).
+            val handledBatchCards = mutableSetOf<String>()
+            val pendingAlbumGroups = allCards.values
+                .filter { card ->
+                    val link = byVault[card.vaultId]
+                    link != null && card.vaultId in writableVaultIds && !card.deleted && card.telegram == null &&
+                        card.isEntry && !card.isService && !card.template && !card.batch.isNullOrBlank() &&
+                        (card.author?.id == accountId || card.author == null) && card.id !in unsent &&
+                        card.createdAt >= link.since && (card.media == "photo" || card.media == "video")
+                }
+                .groupBy { "${it.vaultId}:${it.batch}" }
+                .filterValues { it.size > 1 }
+
+            for ((_, rawGroup) in pendingAlbumGroups) {
+                val group = rawGroup.sortedBy { it.createdAt }
+                val link = byVault[group[0].vaultId] ?: continue
+                val peerId = link.chatId.toLongOrNull() ?: continue
+                val peerType = link.peerType ?: "user"
+                val accessHash = link.accessHash ?: 0L
+                val newestUpdated = group.maxOf { it.updatedAt }
+                val left = newestUpdated + TG_SETTLE_NEW_MS - now
+                if (left > 0) {
+                    soonest = minOf(soonest, left)
+                    for (g in group) handledBatchCards.add(g.id)
+                    continue
+                }
+                if (group.any { (retryAt[it.id] ?: 0L) > now }) {
+                    for (g in group) {
+                        handledBatchCards.add(g.id)
+                        retryAt[g.id]?.takeIf { it > now }?.let { soonest = minOf(soonest, it - now) }
+                    }
+                    continue
+                }
+                for (g in group) handledBatchCards.add(g.id)
+                for (chunk in group.chunked(dev.notesapp.core.TelegramMediaOut.MAX_ALBUM_ITEMS)) {
+                    try {
+                        val uploaded = mutableListOf<Triple<Card, TlObject, TelegramText>>()
+                        var missingBlob = false
+                        for (cItem in chunk) {
+                            val m = dev.notesapp.core.TelegramMediaOut.extract(cItem).firstOrNull()
+                            if (m == null) { missingBlob = true; break }
+                            val rawInput = buildInputMedia(m)
+                            if (rawInput == null) { missingBlob = true; break }
+                            val serverMedia = c.uploadMediaForAlbum(model.scope, peerType, peerId, accessHash, rawInput)
+                            if (serverMedia == null) { missingBlob = true; break }
+                            val caption = TelegramToText.fromCard(cItem).let {
+                                if (it.text.length <= dev.notesapp.core.TelegramMediaOut.MAX_TELEGRAM_CAPTION) it else TelegramText("", emptyList())
+                            }
+                            uploaded.add(Triple(cItem, serverMedia, caption))
+                        }
+                        if (missingBlob) {
+                            for (cItem in chunk) retryAt[cItem.id] = now + TG_WRITE_RETRY_MS
+                            soonest = minOf(soonest, TG_WRITE_RETRY_MS)
+                            continue
+                        }
+                        val replyMsgId = chunk[0].replyTo?.id?.let { allCards[it] }?.telegram?.takeIf { it.chat == link.chatId }?.id?.toInt()
+                        val multiItems = uploaded.map { (cItem, sm, cap) -> Triple(sm, cap, TelegramToText.randomIdLong(cItem.id)) }
+                        val sentMap = c.sendMultiMedia(model.scope, peerType, peerId, accessHash, multiItems, replyMsgId)
+                        for ((idx, triple) in uploaded.withIndex()) {
+                            val cItem = triple.first
+                            val rid = multiItems[idx].third
+                            val sentId = sentMap[rid] ?: continue
+                            justSent["${cItem.vaultId}:${link.chatId}:$sentId"] = cItem.id
+                            model.repo.rewrite(cItem.id) { cur -> if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur }
+                            knownUpdates[cItem.id] = KnownSentState(TelegramToText.textKey(TelegramToText.fromCard(cItem)), "")
+                            needsRefresh = true
+                        }
+                    } catch (e: Exception) {
+                        if (isRetryableRpc(e)) {
+                            for (cItem in chunk) retryAt[cItem.id] = now + TG_WRITE_RETRY_MS
+                        } else {
+                            for (cItem in chunk) unsentUpdates[cItem.id] = (e as? TelegramRpcException)?.rpcMessage ?: "refused"
+                            sayOnMain("Not sent to Telegram. ${describeRpcError(e)}")
+                        }
+                    }
+                }
+            }
+
             for (card in allCards.values) {
+                if (card.id in handledBatchCards || card.deleted) continue
                 val link = byVault[card.vaultId] ?: continue
                 if (card.vaultId !in writableVaultIds) continue
                 if (!card.isEntry || card.isService || card.template) continue
@@ -1270,47 +1492,17 @@ object TelegramLiveService {
                     continue
                 }
 
-                // 1. Delete for everyone
-                val delAt = deleting[card.id]
-                if (delAt != null) {
-                    val tg = card.telegram
-                    if (!card.deleted || tg == null) {
-                        deletingRemovals.add(card.id)
-                        continue
-                    }
-                    val left = delAt + TG_DELETE_GRACE_MS - now
-                    if (left > 0) {
-                        soonest = minOf(soonest, left)
-                        continue
-                    }
-                    try {
-                        c.deleteMessages(model.scope, peerType, peerId, accessHash, listOf(tg.id.toInt()), revoke = true)
-                        deletingRemovals.add(card.id)
-                    } catch (e: Exception) {
-                        if (isRetryableRpc(e)) {
-                            retryAt[card.id] = now + TG_WRITE_RETRY_MS
-                        } else {
-                            deletingRemovals.add(card.id)
-                            sayOnMain(describeRpcError(e))
-                        }
-                    }
-                    continue
-                }
-                if (card.deleted) continue
-
-                // 2. New entry written here since linking
+                // 2. New entry written here since linking (text, media, stickers, or location)
                 val tg = card.telegram
                 if (tg == null) {
                     if (!mine || card.id in unsent || card.createdAt < link.since) continue
                     val words = TelegramToText.fromCard(card)
-                    val hasMedia = cardHasMedia(card)
-                    if (words.text.isEmpty() && !hasMedia) continue
-                    if (hasMedia) {
-                        unsentUpdates[card.id] = "media"
-                        sayOnMain("Photos and files aren’t sent to Telegram yet: that one stays here for now. Words alone are sent.")
-                        continue
-                    }
-                    val left = card.updatedAt + TG_SETTLE_NEW_MS - now
+                    val mediaItems = dev.notesapp.core.TelegramMediaOut.extract(card)
+                    val loc = card.location
+                    if (words.text.isEmpty() && mediaItems.isEmpty() && loc == null) continue
+                    val isImmediateSticker = mediaItems.size == 1 && mediaItems[0] is dev.notesapp.core.OutgoingTelegramMedia.Sticker && words.text.isEmpty()
+                    val settleMs = if (isImmediateSticker) 0L else TG_SETTLE_NEW_MS
+                    val left = card.updatedAt + settleMs - now
                     if (left > 0) {
                         soonest = minOf(soonest, left)
                         continue
@@ -1318,7 +1510,36 @@ object TelegramLiveService {
                     val replyTarget = card.replyTo?.id?.let { allCards[it] }
                     val replyMsgId = replyTarget?.telegram?.takeIf { it.chat == link.chatId }?.id?.toInt()
                     try {
-                        val sentId = c.sendMessage(model.scope, peerType, peerId, accessHash, words, replyMsgId, TelegramToText.randomIdLong(card.id))
+                        val sentId: Long? = when {
+                            mediaItems.isNotEmpty() -> {
+                                val firstMedia = buildInputMedia(mediaItems[0])
+                                if (firstMedia == null) {
+                                    retryAt[card.id] = now + TG_WRITE_RETRY_MS
+                                    soonest = minOf(soonest, TG_WRITE_RETRY_MS)
+                                    continue
+                                }
+                                val overCaption = words.text.length > dev.notesapp.core.TelegramMediaOut.MAX_TELEGRAM_CAPTION
+                                val caption = if (overCaption) TelegramText("", emptyList()) else words
+                                val id = c.sendMedia(model.scope, peerType, peerId, accessHash, firstMedia, caption, replyMsgId, TelegramToText.randomIdLong(card.id))
+                                // Send any remaining attachments in the same entry + overflow caption as follow-up messages.
+                                if (id != null) {
+                                    for (extraIdx in 1 until mediaItems.size) {
+                                        val extraInput = buildInputMedia(mediaItems[extraIdx]) ?: continue
+                                        c.sendMedia(model.scope, peerType, peerId, accessHash, extraInput, TelegramText("", emptyList()), null, TelegramToText.randomIdLong("${card.id}:$extraIdx"))
+                                    }
+                                    if (overCaption && words.text.isNotEmpty()) {
+                                        c.sendMessage(model.scope, peerType, peerId, accessHash, words, id.toInt(), TelegramToText.randomIdLong("${card.id}:cap"))
+                                    }
+                                }
+                                id
+                            }
+                            words.text.isEmpty() && loc != null -> {
+                                c.sendLocation(model.scope, peerType, peerId, accessHash, loc.lat, loc.lng, replyMsgId, TelegramToText.randomIdLong(card.id))
+                            }
+                            else -> {
+                                c.sendMessage(model.scope, peerType, peerId, accessHash, words, replyMsgId, TelegramToText.randomIdLong(card.id))
+                            }
+                        }
                         if (sentId != null) {
                             justSent["${card.vaultId}:${link.chatId}:$sentId"] = card.id
                             model.repo.rewrite(card.id) { cur -> if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur }
@@ -1336,7 +1557,7 @@ object TelegramLiveService {
                     continue
                 }
 
-                // 3. Existing Telegram message: edits & reactions
+                // 3. Existing Telegram message: edits & reactions (allow clearing captions on media messages)
                 if (tg.chat != link.chatId) continue
                 val words = TelegramToText.fromCard(card)
                 val reacted = TelegramToText.myReactions(card.reactions, accountId)
@@ -1354,7 +1575,7 @@ object TelegramLiveService {
                 }
                 var nextKnown = prevState
                 if (prevState.textKey != currentState.textKey) {
-                    if (mine && words.text.isNotEmpty()) {
+                    if (mine && (words.text.isNotEmpty() || cardHasMedia(card))) {
                         try {
                             c.editMessage(model.scope, peerType, peerId, accessHash, tg.id.toInt(), words)
                         } catch (e: Exception) {

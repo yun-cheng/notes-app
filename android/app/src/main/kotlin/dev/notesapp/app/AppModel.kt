@@ -168,6 +168,8 @@ data class Toast(
     val settings: Boolean = false,
     /** Something else it offers: its name, and what it does. */
     val action: Pair<String, () -> Unit>? = null,
+    /** Optional custom handler invoked instead of plain `model.undo()` when `undo` is tapped. */
+    val onUndo: (() -> Unit)? = null,
 )
 
 /** Where the upload queue stands, as the web's `PhotoState`. */
@@ -1416,8 +1418,45 @@ class AppModel(private val context: Context, val site: String) {
         performEach(ids, done) { repo, id, group -> repo.update(id, group) { it.withArchived(on) } }
     }
 
-    fun trash(ids: List<String>) =
-        performEach(ids, if (ids.size == 1) "Moved to Trash" else "Moved ${ids.size} entries to Trash") { repo, id, group -> repo.setDeleted(id, true, group) }
+    fun trash(ids: List<String>, keepInTelegram: Boolean = false) {
+        if (ids.isEmpty()) return
+        val targets = ids.mapNotNull { card(it) }
+        val group = repo.action()
+        val base = if (ids.size == 1) "Moved to Trash" else "Moved ${ids.size} entries to Trash"
+        scope.launch {
+            try {
+                for (id in ids) repo.setDeleted(id, true, group)
+                val tgItems = if (!keepInTelegram && TelegramLiveService.currentUser != null) {
+                    targets
+                        .filter { dev.notesapp.core.TelegramMediaOut.canDeleteInTelegram(it, vault(it.vaultId), accountId) }
+                        .map { it.id to it.telegram!!.chat }
+                } else emptyList()
+                val tgQueued = if (tgItems.isNotEmpty()) TelegramLiveService.askToDeleteInTelegram(this@AppModel, tgItems) else emptyList()
+                if (tgQueued.isNotEmpty()) {
+                    toast = Toast(
+                        message = "$base · Deleting in Telegram…",
+                        undo = true,
+                        action = "Keep in Telegram" to {
+                            scope.launch {
+                                TelegramLiveService.cancelDeleteInTelegram(this@AppModel, tgQueued)
+                                say("Kept in Telegram")
+                            }
+                        },
+                        onUndo = {
+                            scope.launch { TelegramLiveService.cancelDeleteInTelegram(this@AppModel, tgQueued) }
+                            undo()
+                        },
+                    )
+                } else {
+                    say(base, undoable = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                say("Couldn't move to Trash.")
+            }
+        }
+    }
 
     /**
      * Forwards one or more entries into `dest` as copies carrying `forwardedFrom` attribution, re-copying all

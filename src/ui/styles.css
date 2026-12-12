@@ -4883,3 +4883,38 @@ body:has(.viewer) .reaction-menu { z-index: 75; }
   margin: 0;
 }
 
+/* Connect & Import hub rows and modal integration status bars. */
+.row--btn {
+  width: 100%;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.row--btn:hover .row__title,
+.row--btn:focus-visible .row__title {
+  color: var(--accent);
+}
+.row--btn .row__chevron {
+  align-self: center;
+  color: var(--muted);
+  flex: none;
+}
+.integration-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 14px;
+}
+
+

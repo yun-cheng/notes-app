@@ -1,0 +1,459 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router';
+import { quickNotesVault } from '../domain/access';
+import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { count as plural } from '../domain/plural';
+import type { Vault } from '../domain/types';
+import { useCards } from '../state/CardsContext';
+import { LOG_LIMIT } from '../storage/repository';
+import {
+  closeGooglePhotosSession,
+  createGooglePhotosSession,
+  disconnectGooglePhotos,
+  downloadGooglePickedBlob,
+  fetchGooglePhotosStatus,
+  pollGooglePhotosSession,
+  startGooglePhotosConnect,
+  type GooglePickedMediaItem,
+  type GooglePhotosStatus,
+} from '../sync/http';
+import { useBackToClose } from './backStack';
+import { Icon } from './Icon';
+import { spacePath } from './paths';
+import { authorForVault } from './spaceMembers';
+import { useToast } from './Toast';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useAuthor } from './useSaveEntry';
+import { useUndo } from './useUndo';
+import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
+
+type Stage = 'ready' | 'picking' | 'importing' | 'done';
+
+/** Deterministic ID for a Google Photos picked item inside a space so picking the same photo twice skips duplicates. */
+async function googlePhotoCardId(vaultId: string, itemId: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`gphotos:${vaultId}\0${itemId}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let hex = '';
+  for (let i = 0; i < 12; i++) hex += digest[i].toString(16).padStart(2, '0');
+  return `gp-${hex}`;
+}
+
+/**
+ * Direct Google Photos Picker modal (official `photospicker.mediaitems.readonly` API):
+ * connects once via Google OAuth, opens Google Photos' native picker, pulls chosen originals with dates & EXIF/GPS
+ * intact, and stores them directly in the chosen space (including encrypted spaces).
+ */
+export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
+  const { repo, photos, engine, accountId, vaults, locked } = useCards();
+  const author = useAuthor();
+  const viewOnly = useViewOnly();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const { said } = useUndo();
+
+  const [status, setStatus] = useState<GooglePhotosStatus | null>(null);
+  const [stage, setStage] = useState<Stage>('ready');
+  const [opening, setOpening] = useState(false);
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  const [targetVaultId, setTargetVaultId] = useState<string>('');
+  const [pickerUri, setPickerUri] = useState<string | null>(null);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [result, setResult] = useState<{ vault?: Vault; imported: number; had: number; failed: number; stopped: boolean } | null>(null);
+
+  const mountedRef = useRef(true);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const pollTimerRef = useRef<number | undefined>(undefined);
+  const cancelledRef = useRef(false);
+
+  const writableVaults = useMemo(
+    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
+    [vaults, locked],
+  );
+
+  // Keep targetVaultId pointing at an actually writable vault (resets if a space is locked/removed).
+  useEffect(() => {
+    if (!writableVaults.length) {
+      if (targetVaultId) setTargetVaultId('');
+      return;
+    }
+    if (!writableVaults.some((v) => v.id === targetVaultId)) {
+      setTargetVaultId(quickNotesVault(writableVaults, accountId)?.id ?? writableVaults[0].id);
+    }
+  }, [writableVaults, targetVaultId, accountId]);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current !== undefined) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = undefined;
+    }
+    if (sessionIdRef.current) {
+      const sid = sessionIdRef.current;
+      sessionIdRef.current = null;
+      void closeGooglePhotosSession(sid).catch(() => undefined);
+    }
+  };
+
+  const closeSafe = () => {
+    if (stage === 'importing') {
+      cancelledRef.current = true;
+      return;
+    }
+    cancelledRef.current = true;
+    stopPolling();
+    onClose();
+  };
+  const backdrop = useBackdropClose(closeSafe);
+  useBackToClose(closeSafe);
+  useDialogFocus(dialogRef);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelledRef.current = true;
+      stopPolling();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (stage === 'importing') {
+        cancelledRef.current = true;
+      } else {
+        cancelledRef.current = true;
+        stopPolling();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [stage, onClose]);
+
+  useEffect(() => {
+    let alive = true;
+    fetchGooglePhotosStatus()
+      .then((s) => {
+        if (alive) setStatus(s);
+      })
+      .catch(() => {
+        if (alive) setStatus({ connected: false, email: null, configured: false });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const connect = async () => {
+    try {
+      const { url } = await startGooglePhotosConnect();
+      window.location.href = url;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not connect Google Photos.');
+    }
+  };
+
+  const disconnect = async () => {
+    try {
+      await disconnectGooglePhotos();
+      if (!mountedRef.current) return;
+      setStatus((prev) => ({ connected: false, email: null, configured: prev?.configured ?? true }));
+      toast('Disconnected Google Photos');
+    } catch {
+      if (mountedRef.current) toast('Could not disconnect Google Photos.');
+    }
+  };
+
+  const importPickedItems = async (items: GooglePickedMediaItem[], sid: string) => {
+    try {
+      const vault = writableVaults.find((v) => v.id === targetVaultId);
+      if (!vault) {
+        if (mountedRef.current) {
+          toast('Choose an unlocked space first.');
+          setStage('ready');
+        }
+        return;
+      }
+      if (!mountedRef.current) return;
+      setStage('importing');
+      setProgress({ done: 0, total: items.length });
+      cancelledRef.current = false;
+
+      const vaultAuthor = authorForVault(author, vault);
+      let imported = 0;
+      let had = 0;
+      let failed = 0;
+      const actionId = repo.action();
+      const batch = items.length > 1 ? crypto.randomUUID() : undefined;
+
+      for (let i = 0; i < items.length; i++) {
+        if (cancelledRef.current || !mountedRef.current) break;
+        const item = items[i];
+        try {
+          const cardId = await googlePhotoCardId(vault.id, item.id);
+          if (await repo.isKept(cardId)) {
+            had++;
+            setProgress({ done: i + 1, total: items.length });
+            continue;
+          }
+          const blob = await downloadGooglePickedBlob(item.baseUrl, item.type);
+          if (!blob) {
+            failed++;
+            setProgress({ done: i + 1, total: items.length });
+            continue;
+          }
+          const file = new File([blob], item.filename, { type: item.mimeType || blob.type });
+          const kind = item.type === 'VIDEO' ? 'video' : 'photo';
+          const { node } = await photos.addBlock(kind, file, vault.id);
+          const createdAt = item.createTime ? Date.parse(item.createTime) || Date.now() : Date.now();
+
+          repo.action({ more: actionId });
+          await repo.createNote({
+            id: cardId,
+            title: '',
+            content: { type: 'doc', content: [node] },
+            tags: [],
+            vaultId: vault.id,
+            createdAt,
+            media: kind,
+            ...(batch ? { batch } : {}),
+            ...(vaultAuthor ? { author: vaultAuthor } : {}),
+          });
+          imported++;
+          if (imported % 8 === 0) await photos.upload().catch(() => undefined);
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+            toast('Device storage is full. Import stopped early.');
+            cancelledRef.current = true;
+            break;
+          }
+          failed++;
+        }
+        if (mountedRef.current) setProgress({ done: i + 1, total: items.length });
+      }
+
+      if (imported > 0) {
+        void photos.upload();
+        void engine.sync();
+        if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'item')} from Google Photos`, actionId);
+        else toast(`Imported ${plural(imported, 'item')} from Google Photos`);
+      }
+      if (mountedRef.current) {
+        setResult({ vault, imported, had, failed, stopped: cancelledRef.current });
+        setStage('done');
+      }
+    } finally {
+      if (sessionIdRef.current === sid) sessionIdRef.current = null;
+      void closeGooglePhotosSession(sid).catch(() => undefined);
+    }
+  };
+
+  const openPicker = async () => {
+    if (opening) return;
+    if (viewOnly) {
+      toast(VIEW_ONLY_NOTE);
+      return;
+    }
+    setOpening(true);
+    try {
+      const session = await createGooglePhotosSession();
+      if (!mountedRef.current) {
+        void closeGooglePhotosSession(session.id).catch(() => undefined);
+        return;
+      }
+      sessionIdRef.current = session.id;
+      setPickerUri(session.pickerUri);
+      setStage('picking');
+      const win = window.open(session.pickerUri, '_blank', 'noopener,noreferrer');
+      setPopupBlocked(!win);
+
+      const poll = async () => {
+        if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+        try {
+          const res = await pollGooglePhotosSession(session.id);
+          if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+          if (res.ready) {
+            const allItems = [...res.items];
+            let nextToken = res.nextPageToken;
+            // Fetch any remaining pages for large selections (>500 items).
+            for (let extra = 0; extra < 4 && nextToken; extra++) {
+              if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+              const more = await pollGooglePhotosSession(session.id, nextToken);
+              allItems.push(...more.items);
+              nextToken = more.nextPageToken;
+            }
+            if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+            if (!allItems.length) {
+              toast('No photos were selected.');
+              stopPolling();
+              setStage('ready');
+              return;
+            }
+            await importPickedItems(allItems, session.id);
+            return;
+          }
+        } catch (err) {
+          if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+          toast(err instanceof Error ? err.message : 'Google Photos picker session ended.');
+          stopPolling();
+          setStage('ready');
+          return;
+        }
+        if (mountedRef.current && sessionIdRef.current === session.id) {
+          pollTimerRef.current = window.setTimeout(() => void poll(), session.pollingIntervalMs);
+        }
+      };
+      pollTimerRef.current = window.setTimeout(() => void poll(), session.pollingIntervalMs);
+    } catch (err) {
+      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not open Google Photos picker.');
+    } finally {
+      if (mountedRef.current) setOpening(false);
+    }
+  };
+
+  const pct = progress.total ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
+
+  return createPortal(
+    <div className="dialog-backdrop" {...backdrop}>
+      <div ref={dialogRef} className="dialog" role="dialog" aria-modal="true" aria-label="Import from Google Photos" style={{ maxWidth: 460 }}>
+        <div className="dialog__head">
+          <h2>Google Photos</h2>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={closeSafe}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+
+        {!status && <p className="prose-note">Checking Google Photos connection…</p>}
+
+        {status && !status.configured && (
+          <p className="prose-note">
+            Direct Google Photos picking requires Google OAuth credentials on the server. You can still import any Google Takeout ZIP via <strong>Import photo library</strong>.
+          </p>
+        )}
+
+        {status && status.configured && !status.connected && (
+          <div className="vault-gap">
+            <p className="prose-note">
+              Connect Google Photos to pick photos and videos directly — keeping original quality, dates taken, and locations without exporting a Takeout ZIP.
+            </p>
+            <div className="button-row">
+              <button type="button" className="btn btn--primary" onClick={() => void connect()}>
+                Connect Google Photos
+              </button>
+            </div>
+          </div>
+        )}
+
+        {status?.connected && stage === 'ready' && (
+          <div className="vault-gap">
+            <div className="integration-bar">
+              <span className="prose-note" style={{ margin: 0 }}>
+                Connected{status.email ? ` as ${status.email}` : ''}
+              </span>
+              <button type="button" className="btn btn--quiet" onClick={() => void disconnect()}>
+                Disconnect
+              </button>
+            </div>
+            {writableVaults.length > 0 ? (
+              <>
+                <label className="field-row">
+                  <span className="field-row__label">Import into space</span>
+                  <select value={targetVaultId} onChange={(e) => setTargetVaultId(e.target.value)}>
+                    {writableVaults.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="button-row">
+                  <button type="button" className="btn btn--primary" disabled={!targetVaultId || opening} onClick={() => void openPicker()}>
+                    {opening ? 'Opening Google Photos…' : 'Pick from Google Photos'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="prose-note">Unlock a writable space first to import photos into it.</p>
+            )}
+          </div>
+        )}
+
+        {stage === 'picking' && (
+          <div className="vault-gap">
+            <p className="prose-note">
+              {popupBlocked
+                ? 'Your browser blocked the Google Photos popup. Click below to open Google Photos, choose your items, and click Done.'
+                : 'Waiting for your selection in Google Photos… Choose your photos or videos there and click Done.'}
+            </p>
+            <div className="button-row">
+              {pickerUri && (
+                <a className={popupBlocked ? 'btn btn--primary' : 'btn'} href={pickerUri} target="_blank" rel="noopener noreferrer">
+                  {popupBlocked ? 'Open Google Photos' : 'Re-open Google Photos'}
+                </a>
+              )}
+              <button
+                type="button"
+                className="btn btn--quiet"
+                onClick={() => {
+                  stopPolling();
+                  setStage('ready');
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {stage === 'importing' && (
+          <div className="vault-gap">
+            <p className="prose-note">
+              Downloading &amp; saving… {progress.done} of {progress.total}
+            </p>
+            <div className="dups-progress__track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+              <div className="dups-progress__fill" style={{ width: `${pct}%` }} />
+            </div>
+            <div className="button-row">
+              <button type="button" className="btn" onClick={() => (cancelledRef.current = true)}>
+                Stop
+              </button>
+            </div>
+          </div>
+        )}
+
+        {stage === 'done' && result && (
+          <div className="vault-gap">
+            <p className="prose-note">
+              {result.stopped ? 'Stopped early. ' : ''}
+              Imported <strong>{plural(result.imported, 'item')}</strong>
+              {result.had ? `, ${result.had} already here` : ''}
+              {result.failed ? `, ${result.failed} skipped` : ''}.
+            </p>
+            <div className="button-row">
+              {result.vault && (
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  onClick={() => {
+                    onClose();
+                    void navigate(spacePath(result.vault!));
+                  }}
+                >
+                  Open {result.vault.name}
+                </button>
+              )}
+              <button type="button" className="btn" onClick={onClose}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}

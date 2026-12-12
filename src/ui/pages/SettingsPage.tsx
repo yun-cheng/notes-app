@@ -1,9 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
-import { Link, Navigate, useLocation, useParams } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router';
 import { count } from '../../domain/plural';
 import { formatClock } from '../../domain/dates';
 import { makeBackup, markdownFiles, parseBackup, zipMarkdown } from '../../domain/backup';
-import { filesFromZip, IMPORT_LIMIT, IMPORTABLE, readImport, type TextFile } from '../../domain/importNotes';
 import { isDemoAccount } from '../../auth/account';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards, useSyncStatus, useToday } from '../../state/CardsContext';
@@ -22,17 +21,19 @@ import { NotHere } from '../NotHere';
 import { RemindersSection } from '../RemindersSection';
 import { useReportsSummary } from '../../state/reports';
 import { useToast } from '../Toast';
-import { useSaveEntries } from '../useSaveEntry';
-import { useUndo } from '../useUndo';
 const AiAppsSection = lazy(() => import('./ai').then((m) => ({ default: m.AiAppsSection })));
 import { DriveStorageSection, PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
 import { useTelegramStatus } from '../../telegram/status';
 
+const GooglePhotosPicker = lazy(() => import('../GooglePhotosPicker').then((m) => ({ default: m.GooglePhotosPicker })));
+const NotesImport = lazy(() => import('../NotesImport').then((m) => ({ default: m.NotesImport })));
+const NotionConnect = lazy(() => import('../NotionConnect').then((m) => ({ default: m.NotionConnect })));
 const PhotoLibraryImport = lazy(() => import('../PhotoLibraryImport').then((m) => ({ default: m.PhotoLibraryImport })));
 const StickersSettingsSection = lazy(() => import('../StickersSettingsSection').then((m) => ({ default: m.StickersSettingsSection })));
 const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ default: m.TelegramConnect })));
 const TelegramImport = lazy(() => import('../TelegramImport').then((m) => ({ default: m.TelegramImport })));
+const WhatsAppImport = lazy(() => import('../WhatsAppImport').then((m) => ({ default: m.WhatsAppImport })));
 
 /**
  * Settings, grouped: who's signed in and the others to switch to, then a row for each group, each to a page of its own.
@@ -71,7 +72,7 @@ const GROUPS: readonly Group[] = [
   { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as, location' },
   { to: '/settings/stickers', icon: 'sticker', title: 'Stickers', about: 'Make stickers from photos, manage saved favorites' },
   { to: '/settings/privacy', icon: 'lock', title: 'Privacy and security', about: 'Online & read status, locks, hidden spaces, AI apps' },
-  { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, export, import, Google Drive' },
+  { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, Telegram, Notion, Google Photos, WhatsApp, Keep, Drive' },
 ];
 
 /** The groups of settings, as rows to their pages, then help and feedback, with Delete account apart at the end. */
@@ -477,53 +478,84 @@ function DeleteSettings() {
   return <DeleteAccountSection onExport={useExportMarkdown()} />;
 }
 
-/** Storage, backups, export, import, and Google Drive for photos and files. */
-/** Telegram live: this device signed in to the person's Telegram, keeping the chats they link up to date. */
-function TelegramSection() {
-  const { accountId } = useCards();
-  const status = useTelegramStatus(accountId);
-  const [open, setOpen] = useState(false);
+type DataModal =
+  | null
+  | 'telegram-connect'
+  | 'notion-connect'
+  | 'google-photos'
+  | 'whatsapp-import'
+  | 'notes-import'
+  | 'photos-import'
+  | 'telegram-import';
+
+/** One clickable row inside the Connect & Import hub in Settings → Your data. */
+function HubRow({
+  icon,
+  title,
+  about,
+  onClick,
+}: {
+  icon: IconName;
+  title: string;
+  about: string;
+  onClick: () => void;
+}) {
   return (
-    <Section title="Telegram">
-      <p className="prose-note">
-        {status.kind === 'on'
-          ? `Connected as ${status.name}${status.phone ? ` (+${status.phone})` : ''}. Linked chats are kept up to date while the app is open.`
-          : status.kind === 'starting'
-            ? 'Connecting to Telegram…'
-            : status.kind === 'problem'
-              ? status.message
-              : 'Connect your Telegram account to bring in your chats with people and groups, with their whole history, and keep them up to date as messages come in. This device talks to Telegram itself; nothing goes through this app’s server.'}
-      </p>
-      <div className="button-row">
-        <button type="button" className={status.kind === 'on' ? 'btn' : 'btn btn--primary'} onClick={() => setOpen(true)}>
-          {status.kind === 'on' || status.kind === 'starting' ? 'Choose chats' : 'Connect Telegram'}
-        </button>
-      </div>
-      {open && (
-        <Suspense fallback={null}>
-          <TelegramConnect onClose={() => setOpen(false)} />
-        </Suspense>
-      )}
-    </Section>
+    <button type="button" className="row row--btn" onClick={onClick}>
+      <span className="row__icon">
+        <Icon name={icon} size={18} />
+      </span>
+      <span className="row__body">
+        <span className="row__title">{title}</span>
+        <span className="row__preview">{about}</span>
+      </span>
+      <span className="row__chevron" aria-hidden="true">
+        <Icon name="right" size={16} />
+      </span>
+    </button>
   );
 }
 
+/** Storage, backups, live connections, one-time imports, and Google Drive for photos and files. */
 function DataSettings() {
-  const { index, repo, locked } = useCards();
+  const { repo, locked, accountId } = useCards();
   const today = useToday();
   const toast = useToast();
+  const { search } = useLocation();
+  const navigate = useNavigate();
+  const tgStatus = useTelegramStatus(accountId);
   const [persisted, setPersisted] = useState<boolean | null>(null);
-  const [importingPhotos, setImportingPhotos] = useState(false);
-  const [importingTelegram, setImportingTelegram] = useState(false);
+  const [modal, setModal] = useState<DataModal>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const importInput = useRef<HTMLInputElement>(null);
-  const { saveEntries } = useSaveEntries();
-  const { undoButton } = useUndo();
   const exportMarkdown = useExportMarkdown();
 
   useEffect(() => {
     void navigator.storage?.persisted?.().then(setPersisted);
   }, []);
+
+  // Handle OAuth return params from Notion or Google Photos so the user lands right back in the modal.
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    const notionParam = params.get('notion');
+    const gphotosParam = params.get('gphotos');
+    if (!notionParam && !gphotosParam) return;
+    if (notionParam === 'connected') {
+      toast('Notion connected');
+      setModal('notion-connect');
+    } else if (notionParam === 'error') {
+      toast('Notion connection did not finish. Try again.');
+    }
+    if (gphotosParam === 'connected') {
+      toast('Google Photos connected');
+      setModal('google-photos');
+    } else if (gphotosParam === 'error') {
+      toast('Google Photos connection did not finish. Try again.');
+    }
+    params.delete('notion');
+    params.delete('gphotos');
+    const rest = params.toString();
+    void navigate(`/settings/data${rest ? `?${rest}` : ''}`, { replace: true });
+  }, [search, navigate, toast]);
 
   const exportBackup = async () => {
     const { vaults, cards } = await repo.exportAll(locked);
@@ -543,29 +575,14 @@ function DataSettings() {
     }
   };
 
-  const importFiles = async (e: ChangeEvent<HTMLInputElement>) => {
-    const picked = [...(e.target.files ?? [])];
-    e.target.value = '';
-    if (!picked.length) return;
-    try {
-      const files: TextFile[] = [];
-      for (const file of picked) {
-        if (/\.zip$/i.test(file.name)) files.push(...filesFromZip(new Uint8Array(await file.arrayBuffer())));
-        else if (IMPORTABLE.test(file.name)) files.push({ path: file.name, text: await file.text(), modified: file.lastModified || undefined });
-      }
-      if (!files.length) return toast('No Markdown or text files to import there');
-      if (files.length > IMPORT_LIMIT) return toast(`That's ${files.length} files; import up to ${IMPORT_LIMIT} at a time`);
-      const plan = readImport(files, index, repo.newId);
-      const left = [plan.already && `${plan.already} already here`, plan.skipped && `${plan.skipped} skipped`].filter(Boolean).join(', ');
-      if (!plan.entries.length) return toast(`Nothing new to import${left ? ` (${left})` : ''}`);
-      const { saved, action } = await saveEntries(plan.entries, { writtenHere: false });
-      if (!saved) return;
-      toast(`Imported ${count(saved, 'entry', 'entries')}${left ? `; ${left}` : ''}`, action ? { action: undoButton(action) } : undefined);
-    } catch (err) {
-      console.error('Import failed', err);
-      toast('Those files could not be imported.');
-    }
-  };
+  const telegramSummary =
+    tgStatus.kind === 'on'
+      ? `Connected as ${tgStatus.name}${tgStatus.phone ? ` (+${tgStatus.phone})` : ''}. Choose chats to keep in sync.`
+      : tgStatus.kind === 'starting'
+        ? 'Connecting to Telegram…'
+        : tgStatus.kind === 'problem'
+          ? tgStatus.message
+          : 'Live 2-way chat sync directly from this device (nothing goes through this app’s server).';
 
   return (
     <>
@@ -591,35 +608,70 @@ function DataSettings() {
           <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => void restore(e)} />
         </div>
       </Section>
-      <TelegramSection />
-      <Section title="Import">
-        <p className="prose-note">
-          Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Import a photo library from a Google Takeout ZIP, an iCloud Photos export, or a local folder — keeping dates taken, places, captions, favorites and Live Photos. Or bring in Telegram chats, with their whole history, from Telegram Desktop's export.
-        </p>
-        <div className="button-row">
-          <button type="button" className="btn" onClick={() => importInput.current?.click()}>
-            Import Markdown
-          </button>
-          <button type="button" className="btn" onClick={() => setImportingPhotos(true)}>
-            Import photo library
-          </button>
-          <button type="button" className="btn" onClick={() => setImportingTelegram(true)}>
-            Import from Telegram
-          </button>
-          <input ref={importInput} type="file" multiple accept=".md,.markdown,.mdown,.txt,.zip,text/markdown,text/plain,application/zip" hidden onChange={(e) => void importFiles(e)} />
+      <Section title="Connect & sync">
+        <p className="prose-note">Stay connected to other apps to pull updates or pick photos directly.</p>
+        <div className="list">
+          <HubRow
+            icon="comment"
+            title="Telegram"
+            about={telegramSummary}
+            onClick={() => setModal('telegram-connect')}
+          />
+          <HubRow
+            icon="sync"
+            title="Notion"
+            about="Connect via Notion OAuth or personal token to pull pages & databases and re-sync updates."
+            onClick={() => setModal('notion-connect')}
+          />
+          <HubRow
+            icon="image"
+            title="Google Photos"
+            about="Pick photos and videos directly from Google Photos with dates & GPS intact — no Takeout ZIP needed."
+            onClick={() => setModal('google-photos')}
+          />
         </div>
-        {importingPhotos && (
-          <Suspense fallback={null}>
-            <PhotoLibraryImport onClose={() => setImportingPhotos(false)} />
-          </Suspense>
-        )}
-        {importingTelegram && (
-          <Suspense fallback={null}>
-            <TelegramImport onClose={() => setImportingTelegram(false)} />
-          </Suspense>
-        )}
+      </Section>
+      <Section title="Import from another app">
+        <p className="prose-note">Bring in exports from chats, note apps, journals, and photo libraries. Re-importing WhatsApp, Telegram, Google Keep, Day One, or this app’s exports skips duplicates automatically.</p>
+        <div className="list">
+          <HubRow
+            icon="comment"
+            title="WhatsApp chat"
+            about="Import an iOS or Android WhatsApp export (.zip or .txt) with photos, videos, voice notes, and chat layout."
+            onClick={() => setModal('whatsapp-import')}
+          />
+          <HubRow
+            icon="notes"
+            title="Notes & journals"
+            about="Notion ZIP, Google Keep Takeout, Obsidian, Bear, Day One JSON, or Markdown — including embedded images."
+            onClick={() => setModal('notes-import')}
+          />
+          <HubRow
+            icon="aperture"
+            title="Photo library"
+            about="Google Takeout ZIP, iCloud Photos export, or local folder — keeping dates, places, captions, and Live Photos."
+            onClick={() => setModal('photos-import')}
+          />
+          <HubRow
+            icon="download"
+            title="Telegram export"
+            about="Import a Telegram Desktop JSON export folder or result.json with full history and media."
+            onClick={() => setModal('telegram-import')}
+          />
+        </div>
       </Section>
       <PhotosSection />
+      {modal && (
+        <Suspense fallback={null}>
+          {modal === 'telegram-connect' && <TelegramConnect onClose={() => setModal(null)} />}
+          {modal === 'notion-connect' && <NotionConnect onClose={() => setModal(null)} />}
+          {modal === 'google-photos' && <GooglePhotosPicker onClose={() => setModal(null)} />}
+          {modal === 'whatsapp-import' && <WhatsAppImport onClose={() => setModal(null)} />}
+          {modal === 'notes-import' && <NotesImport onClose={() => setModal(null)} />}
+          {modal === 'photos-import' && <PhotoLibraryImport onClose={() => setModal(null)} />}
+          {modal === 'telegram-import' && <TelegramImport onClose={() => setModal(null)} />}
+        </Suspense>
+      )}
     </>
   );
 }

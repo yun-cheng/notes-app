@@ -64,14 +64,19 @@ test('compound: backup download round-trip restore + Markdown file import sync c
     });
     await expect(page.getByText(/Restored: 1 added/)).toBeVisible({ timeout: 15_000 });
 
-    // 4. Import a Markdown file via the Import Markdown file input and verify the toast.
-    const mdInput = page.locator('input[type="file"][accept*=".md"]');
+    // 4. Import a Markdown file via the unified Notes & journals modal and verify the imported count.
+    await page.getByRole('button', { name: /Notes & journals/i }).click();
+    const dialog = page.getByRole('dialog', { name: /Import notes & journals/i });
+    await expect(dialog).toBeVisible();
+    const mdInput = dialog.locator('input[type="file"][accept*=".md"]');
     await mdInput.setInputFiles({
       name: `e2e-import-${stamp}.md`,
       mimeType: 'text/markdown',
       buffer: Buffer.from(`# ${mdTitle}\n\n${mdBody}\n`, 'utf-8'),
     });
-    await expect(page.getByText(/Imported 1 entry/)).toBeVisible({ timeout: 15_000 });
+    await dialog.getByRole('button', { name: /Import 1 note/i }).click();
+    await expect(dialog.getByText(/Imported 1 entry/)).toBeVisible({ timeout: 15_000 });
+    await dialog.getByRole('button', { name: /^Done$/ }).click();
 
     // 5. Verify both the restored backup card and the imported Markdown card appear in UI and sync to the server.
     await page.goto('/journal?vault=notes-u-demo');

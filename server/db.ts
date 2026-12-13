@@ -35,6 +35,15 @@ export interface Bindings {
   TURN_API_TOKEN?: string;
   /** Optional JSON array of RTCIceServer entries for custom STUN/TURN deployments. */
   ICE_SERVERS_JSON?: string;
+  /** Optional Apple PushKit VoIP credentials (PKCS#8 ES256 private key PEM/base64) for ringing iOS when closed. */
+  APNS_KEY_ID?: string;
+  APNS_TEAM_ID?: string;
+  APNS_PRIVATE_KEY?: string;
+  APNS_BUNDLE_ID?: string;
+  APNS_SANDBOX?: string;
+  /** Optional Firebase Cloud Messaging (FCM v1) credentials for high-priority Android call pushes when closed. */
+  FCM_PROJECT_ID?: string;
+  FCM_ACCESS_TOKEN?: string;
   /** Optional Notion OAuth credentials (personal integration tokens work without these). */
   NOTION_CLIENT_ID?: string;
   NOTION_CLIENT_SECRET?: string;

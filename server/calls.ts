@@ -335,14 +335,129 @@ async function userHasVaultAccess(db: Database, userId: string, vaultId: string)
   return !!row;
 }
 
+async function signApnsJwt(keyId: string, teamId: string, privateKeyPem: string, nowSec: number): Promise<string> {
+  const b64url = (bytes: Uint8Array) => {
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  const header = b64url(new TextEncoder().encode(JSON.stringify({ alg: 'ES256', kid: keyId })));
+  const claims = b64url(new TextEncoder().encode(JSON.stringify({ iss: teamId, iat: nowSec })));
+  const cleanPem = privateKeyPem.replace(/\\n/g, '').replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g, '');
+  const rawKey = Uint8Array.from(atob(cleanPem), (ch) => ch.charCodeAt(0));
+  const cryptoKey = await crypto.subtle.importKey('pkcs8', rawKey, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const sig = new Uint8Array(
+    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, cryptoKey, new TextEncoder().encode(`${header}.${claims}`)),
+  );
+  return `${header}.${claims}.${b64url(sig)}`;
+}
+
+async function notifyNativeCallPushes(
+  db: Database,
+  env: Bindings,
+  caller: Account,
+  session: CallSession,
+  now: number,
+  webFetch: WebFetch,
+): Promise<void> {
+  const hasApns = !!(env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_PRIVATE_KEY && env.APNS_BUNDLE_ID);
+  const hasFcm = !!(env.FCM_PROJECT_ID && env.FCM_ACCESS_TOKEN);
+  if (!hasApns && !hasFcm) return;
+
+  const { results } = await db
+    .prepare(
+      `SELECT d.id, d.platform, d.token
+       FROM vault_access a
+       JOIN device_push_tokens d ON d.user_id = a.user_id
+       WHERE a.vault_id = ? AND a.user_id != ?`,
+    )
+    .bind(session.vaultId, caller.id)
+    .all<{ id: string; platform: 'ios_voip' | 'android_fcm'; token: string }>();
+  if (!results.length) return;
+
+  const stale: string[] = [];
+  let apnsJwt: string | null = null;
+  if (hasApns && results.some((r) => r.platform === 'ios_voip')) {
+    apnsJwt = await signApnsJwt(env.APNS_KEY_ID!, env.APNS_TEAM_ID!, env.APNS_PRIVATE_KEY!, Math.floor(now / 1000)).catch(() => null);
+  }
+  const apnsHost = env.APNS_SANDBOX === 'true' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com';
+
+  for (const row of results) {
+    if (row.platform === 'ios_voip' && apnsJwt) {
+      const res = await webFetch(`${apnsHost}/3/device/${encodeURIComponent(row.token)}`, {
+        method: 'POST',
+        headers: {
+          authorization: `bearer ${apnsJwt}`,
+          'apns-topic': `${env.APNS_BUNDLE_ID}.voip`,
+          'apns-push-type': 'voip',
+          'apns-priority': '10',
+          'apns-expiration': String(Math.floor(now / 1000) + 45),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          callId: session.id,
+          vaultId: session.vaultId,
+          vaultName: session.vaultName,
+          callerName: caller.name,
+          kind: session.kind,
+          mode: session.mode,
+        }),
+      }).catch(() => null);
+      if (res && !res.ok) {
+        if (res.status === 410) {
+          stale.push(row.id);
+        } else if (res.status === 400) {
+          const reason = await res.text().catch(() => '');
+          if (/BadDeviceToken|DeviceTokenNotForTopic|Unregistered/i.test(reason)) stale.push(row.id);
+        }
+      }
+    } else if (row.platform === 'android_fcm' && hasFcm) {
+      const res = await webFetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(env.FCM_PROJECT_ID!)}/messages:send`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${env.FCM_ACCESS_TOKEN}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: {
+            token: row.token,
+            android: { priority: 'HIGH', ttl: '45s' },
+            data: {
+              type: 'incoming_call',
+              callId: session.id,
+              vaultId: session.vaultId,
+              vaultName: session.vaultName,
+              callerName: caller.name,
+              kind: session.kind,
+              mode: session.mode,
+            },
+          },
+        }),
+      }).catch(() => null);
+      if (res && (res.status === 404 || res.status === 410)) stale.push(row.id);
+    }
+  }
+  if (stale.length) {
+    await db
+      .prepare(`DELETE FROM device_push_tokens WHERE id IN (${stale.map(() => '?').join(',')})`)
+      .bind(...stale)
+      .run()
+      .catch(() => undefined);
+  }
+}
+
 async function notifyIncomingCallPush(
   db: Database,
   env: Bindings,
   caller: Account,
   session: CallSession,
   now: number,
+  webFetch: WebFetch,
   override?: SendPush,
 ): Promise<void> {
+  await notifyNativeCallPushes(db, env, caller, session, now, webFetch).catch((err) =>
+    console.error('Native call push failed', err),
+  );
   const send = pushSender(env, now, override);
   if (!send) return;
   const { results } = await db
@@ -766,6 +881,43 @@ export function callRoutes(
   sendPush?: SendPush,
   webFetch: WebFetch = (input, init) => fetch(input, init),
 ) {
+  /** Registers or refreshes a native device push token (iOS PushKit VoIP or Android FCM) for incoming calls. */
+  app.post('/calls/push-token', async (c) => {
+    const user = c.get('user');
+    const body = await c.req.json<{ platform?: unknown; token?: unknown }>().catch(() => null);
+    const platform = body?.platform;
+    const token = typeof body?.token === 'string' ? body.token.trim() : '';
+    if ((platform !== 'ios_voip' && platform !== 'android_fcm') || !token || token.length > 512) {
+      return c.json({ error: 'Specify platform (ios_voip or android_fcm) and token' }, 400);
+    }
+    const at = now();
+    await c.env.DB
+      .prepare(
+        `INSERT INTO device_push_tokens (id, user_id, platform, token, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(platform, token) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`,
+      )
+      .bind(crypto.randomUUID(), user.id, platform, token, at)
+      .run();
+    return c.json({ ok: true });
+  });
+
+  /** Removes a native device push token (e.g. on sign-out). */
+  app.delete('/calls/push-token', async (c) => {
+    const user = c.get('user');
+    const body = await c.req.json<{ platform?: unknown; token?: unknown }>().catch(() => null);
+    const platform = body?.platform;
+    const token = typeof body?.token === 'string' ? body.token.trim() : '';
+    if ((platform !== 'ios_voip' && platform !== 'android_fcm') || !token) {
+      return c.json({ error: 'Specify platform and token' }, 400);
+    }
+    await c.env.DB
+      .prepare(`DELETE FROM device_push_tokens WHERE user_id = ? AND platform = ? AND token = ?`)
+      .bind(user.id, platform, token)
+      .run();
+    return c.json({ ok: true });
+  });
+
   /** ICE server config (STUN + optional Cloudflare Calls TURN credentials). */
   app.get('/calls/ice', async (c) => {
     const iceServers = await resolveIceServers(c.env, webFetch);
@@ -860,7 +1012,7 @@ export function callRoutes(
     const session = (await getCallSession(c.env.DB, callId))!;
 
     if (members.length > 1) {
-      const pushWork = notifyIncomingCallPush(c.env.DB, c.env, user, session, at, sendPush).catch((err) =>
+      const pushWork = notifyIncomingCallPush(c.env.DB, c.env, user, session, at, webFetch, sendPush).catch((err) =>
         console.error('Call push failed', err),
       );
       if (sendPush) {
@@ -894,6 +1046,67 @@ export function callRoutes(
     }
     const updated = (await getCallSession(c.env.DB, callId))!;
     return c.json({ inviteToken: updated.inviteToken, call: updated });
+  });
+
+  /** Host revokes the guest invite link so no new guests can join (existing participants stay connected). */
+  app.delete('/calls/:id/invite', async (c) => {
+    const user = c.get('user');
+    const callId = c.req.param('id');
+    const current = await getCallSession(c.env.DB, callId);
+    if (!current || !(await userHasVaultAccess(c.env.DB, user.id, current.vaultId))) {
+      return c.json({ error: 'Call not found' }, 404);
+    }
+    if (current.createdBy !== user.id) {
+      return c.json({ error: 'Only the host can revoke the invite link' }, 403);
+    }
+    if (current.state === 'ended') {
+      return c.json({ error: 'Call has ended' }, 409);
+    }
+    await c.env.DB.prepare(`UPDATE calls SET invite_token = NULL WHERE id = ?`).bind(callId).run();
+    notifyCall(callId);
+    return c.json({ call: await getCallSession(c.env.DB, callId) });
+  });
+
+  /** Host removes a participant (e.g. a guest) from an active call. */
+  app.post('/calls/:id/kick', async (c) => {
+    const user = c.get('user');
+    const callId = c.req.param('id');
+    const body = await c.req.json<{ peer_id?: unknown }>().catch(() => null);
+    const targetPeer = validPeerId(body?.peer_id);
+    if (!targetPeer) return c.json({ error: 'Missing peer_id' }, 400);
+
+    const current = await getCallSession(c.env.DB, callId);
+    if (!current || !(await userHasVaultAccess(c.env.DB, user.id, current.vaultId))) {
+      return c.json({ error: 'Call not found' }, 404);
+    }
+    if (current.createdBy !== user.id) {
+      return c.json({ error: 'Only the host can remove participants' }, 403);
+    }
+    if (current.state === 'ended') {
+      return c.json({ error: 'Call has ended' }, 409);
+    }
+    const target = current.participants.find((p) => p.peerId === targetPeer && p.state === 'joined');
+    if (!target) return c.json({ error: 'Participant not in call' }, 404);
+    if (target.userId === user.id) return c.json({ error: 'Use leave to exit your own call' }, 400);
+
+    const at = now();
+    await c.env.DB.batch([
+      c.env.DB
+        .prepare(`UPDATE call_participants SET state = 'left', last_seen = ? WHERE call_id = ? AND peer_id = ?`)
+        .bind(at, callId, targetPeer),
+      c.env.DB
+        .prepare(
+          `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
+           VALUES (?, ?, ?, NULL, 'bye', '{"kicked":true}', ?)`,
+        )
+        .bind(callId, targetPeer, target.userId, at),
+    ]);
+    notifyCall(callId);
+    if (!target.isGuest) {
+      const members = await vaultMemberIds(c.env.DB, current.vaultId);
+      await wakeUsers(c.env.DB, members);
+    }
+    return c.json({ call: await getCallSession(c.env.DB, callId) });
   });
 
   /** Joins a ringing or active call (answers a ringing call when a second user joins). */

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CallSession, PublicCallSession } from '../src/calls/protocol';
 import { CALL_INVITE_RING_TIMEOUT_MS, CALL_RING_TIMEOUT_MS, CALL_STALE_PEER_MS } from './calls';
 import { removeExpired } from './cleanup';
-import { people } from './testHarness';
+import { people, setup } from './testHarness';
 
 async function readStreamText(res: Response): Promise<string> {
   const reader = res.body!.getReader();
@@ -281,5 +281,88 @@ describe('calls signaling & lifecycle API', () => {
     const expired = await json<{ call: CallSession }>(send(ann.cookie, 'GET', `/api/calls/${c2.call.id}`));
     expect(expired.call.state).toBe('ended');
     expect(expired.call.endReason).toBe('cancelled');
+  });
+
+  it('lets the host revoke an invite link and remove a guest participant', async () => {
+    const { ann, ben, send, call, json } = await people();
+    const shared = await json<{ id: string }>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Studio' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${shared.id}/members`, { email: ben.user.email, role: 'editor' });
+
+    const started = await json<{ call: CallSession }>(
+      send(ann.cookie, 'POST', '/api/calls', { vault_id: shared.id, kind: 'voice', peer_id: 'host-a', invite: true }),
+    );
+    const token = started.call.inviteToken!;
+
+    // Guest joins via invite link.
+    await call(`/api/public/calls/${encodeURIComponent(token)}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Guest One', peer_id: 'guest-one', video: false }),
+    });
+
+    // Non-host (Ben) cannot revoke invite link or kick participants.
+    const benRevoke = await send(ben.cookie, 'DELETE', `/api/calls/${started.call.id}/invite`);
+    expect(benRevoke.status).toBe(403);
+    const benKick = await send(ben.cookie, 'POST', `/api/calls/${started.call.id}/kick`, { peer_id: 'guest-one' });
+    expect(benKick.status).toBe(403);
+
+    // Host kicks guest -> guest marked left.
+    const kicked = await json<{ call: CallSession }>(
+      send(ann.cookie, 'POST', `/api/calls/${started.call.id}/kick`, { peer_id: 'guest-one' }),
+    );
+    expect(kicked.call.participants.find((p) => p.peerId === 'guest-one')?.state).toBe('left');
+
+    // Host revokes invite link -> token no longer resolves.
+    const revoked = await json<{ call: CallSession }>(
+      send(ann.cookie, 'DELETE', `/api/calls/${started.call.id}/invite`),
+    );
+    expect(revoked.call.inviteToken).toBeUndefined();
+    const afterRevoke = await call(`/api/public/calls/${encodeURIComponent(token)}`);
+    expect(afterRevoke.status).toBe(404);
+
+    // Ended calls reject revoke and kick with 409.
+    await send(ann.cookie, 'POST', `/api/calls/${started.call.id}/leave`, { peer_id: 'host-a' });
+    expect((await send(ann.cookie, 'DELETE', `/api/calls/${started.call.id}/invite`)).status).toBe(409);
+    expect((await send(ann.cookie, 'POST', `/api/calls/${started.call.id}/kick`, { peer_id: 'guest-one' })).status).toBe(409);
+  });
+
+  it('registers, dispatches FCM native call pushes, and prunes stale 410 tokens', async () => {
+    const sent: { url: string; body: Record<string, unknown> }[] = [];
+    const t = setup({
+      webFetch: async (url, init) => {
+        sent.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+        // Simulate stale token on the first recipient token to verify automatic pruning.
+        return new Response('UNREGISTERED', { status: 410 });
+      },
+    });
+    (t.env as Record<string, unknown>).FCM_PROJECT_ID = 'demo-proj';
+    (t.env as Record<string, unknown>).FCM_ACCESS_TOKEN = 'secret-fcm-token';
+
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+
+    const bad = await send(ann.cookie, 'POST', '/api/calls/push-token', { platform: 'web', token: 'abc' });
+    expect(bad.status).toBe(400);
+
+    expect((await send(ben.cookie, 'POST', '/api/calls/push-token', { platform: 'android_fcm', token: 'fcm-ben-1' })).status).toBe(200);
+    expect((await send(ann.cookie, 'POST', '/api/calls/push-token', { platform: 'ios_voip', token: 'voip-ann-1' })).status).toBe(200);
+
+    const shared = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Mobile' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${shared.id}/members`, { email: ben.user.email, role: 'editor' });
+
+    // Starting a call dispatches FCM high-priority push to Ben (and prunes his 410 token).
+    const res = await send(ann.cookie, 'POST', '/api/calls', { vault_id: shared.id, kind: 'video', peer_id: 'p-ann' });
+    expect(res.status).toBe(201);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('fcm.googleapis.com/v1/projects/demo-proj/messages:send');
+    expect((sent[0].body.message as Record<string, unknown>).token).toBe('fcm-ben-1');
+
+    // Stale token was deleted from D1.
+    const left = await t.db.prepare(`SELECT COUNT(*) AS n FROM device_push_tokens WHERE token = 'fcm-ben-1'`).first<{ n: number }>();
+    expect(left?.n).toBe(0);
+
+    // Explicit delete removes Ann's token.
+    expect((await send(ann.cookie, 'DELETE', '/api/calls/push-token', { platform: 'ios_voip', token: 'voip-ann-1' })).status).toBe(200);
   });
 });

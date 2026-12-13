@@ -98,10 +98,41 @@ class Round1ParityTest {
         val orientedAspect = 4.0 / 3.0
         val lockedSquare = 1.0
         val start = PhotoCrop.forAspect(orientedAspect, lockedSquare)
-        val dragged = start.drag(CropHandle.se, -0.2, -0.2, orientedAspect = orientedAspect, lockedAspect = lockedSquare)
-        val actualAspect = (dragged.w * orientedAspect) / dragged.h
-        assertTrue(abs(actualAspect - lockedSquare) < 0.01, "Expected 1:1 aspect, got $actualAspect")
-        assertTrue(dragged.x >= 0.0 && dragged.y >= 0.0 && dragged.x + dragged.w <= 1.0001 && dragged.y + dragged.h <= 1.0001)
+        for ((handle, dx, dy) in listOf(
+            Triple(CropHandle.se, -0.2, -0.2),
+            Triple(CropHandle.nw, 0.15, 0.15),
+            Triple(CropHandle.ne, -0.1, 0.1),
+            Triple(CropHandle.sw, 0.1, -0.1),
+        )) {
+            val dragged = start.drag(handle, dx, dy, orientedAspect = orientedAspect, lockedAspect = lockedSquare)
+            val actualAspect = (dragged.w * orientedAspect) / dragged.h
+            assertTrue(abs(actualAspect - lockedSquare) < 0.01, "Expected 1:1 aspect for $handle, got $actualAspect")
+            assertTrue(dragged.x >= -1e-6 && dragged.y >= -1e-6 && dragged.x + dragged.w <= 1.0001 && dragged.y + dragged.h <= 1.0001)
+        }
         assertNull(PhotoCrop.FULL.normalized())
+    }
+
+    @Test
+    fun resolveCardLinksPreservesSurroundingMarks() {
+        val bold = jarr(listOf(jobj("type" to j("bold"))))
+        val doc = jobj(
+            "type" to j("doc"),
+            "content" to jarr(
+                listOf(
+                    jobj(
+                        "type" to j("paragraph"),
+                        "content" to jarr(
+                            listOf(jobj("type" to j("text"), "text" to j("Read [[Spec]] now"), "marks" to bold)),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val resolved = Doc.resolveCardLinks(doc) { if (it == "Spec") "c-spec" to "Spec" else null }
+        val nodes = resolved["content"].arr!![0]["content"].arr!!
+        assertEquals(3, nodes.size)
+        assertEquals("bold", nodes[0]["marks"].arr!![0]["type"].str)
+        assertEquals("cardLink", nodes[1]["type"].str)
+        assertEquals("bold", nodes[2]["marks"].arr!![0]["type"].str)
     }
 }

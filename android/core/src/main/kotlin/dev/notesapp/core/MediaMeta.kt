@@ -537,11 +537,10 @@ object MediaPatch {
     }
 }
 
-/** Normalized crop rectangle (`0..1`) in post-rotate, post-flip photo space, matching `photoEdit.ts`. */
 /** Handle dragged in the interactive Photo Editor crop frame. */
 enum class CropHandle { move, nw, ne, sw, se }
 
-/** Non-destructive photo crop rectangle, normalized to `[0, 1]`. */
+/** Normalized crop rectangle (`0..1`) in post-rotate, post-flip photo space, matching `photoEdit.ts`. */
 data class PhotoCrop(val x: Double, val y: Double, val w: Double, val h: Double) {
     fun normalized(): PhotoCrop? {
         if (!x.isFinite() || !y.isFinite() || !w.isFinite() || !h.isFinite()) return null

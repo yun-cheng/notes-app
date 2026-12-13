@@ -355,12 +355,16 @@ fun JournalBox(
                 else -> shortCaptionForSheet()
             }
             if (visuals.isNotEmpty() && files.isEmpty() && (stagedMedia.isNotEmpty() || sheetCap != null)) {
-                if (sharedCaption != null && sheetCap != null) model.sharedText = null
                 val raw = visuals.mapIndexedNotNull { i, uri ->
                     readVisualUri(context, uri, if (stagedMedia.isEmpty() && i == 0) (sheetCap ?: "") else "", copy = true)
                 }
                 val added = pairStagedDrafts(raw)
-                if (added.isNotEmpty()) stagedMedia = stagedMedia + added
+                if (added.isNotEmpty()) {
+                    if (sharedCaption != null && sheetCap != null) model.sharedText = null
+                    stagedMedia = stagedMedia + added
+                } else {
+                    model.say("That couldn't be added.")
+                }
             } else {
                 pickers.addUris(uris)
             }
@@ -464,9 +468,10 @@ fun JournalBox(
                 entries.dropLast(1) + last.copy(content = Doc.of(words + added))
             }
         }
-        if (entries.isNotEmpty()) {
+        if (entries.isNotEmpty() && typed.contains("[[")) {
             val byTitle = model.index.live
                 .filter { it.isEntry && !it.archived && !it.template }
+                .sortedBy { it.updatedAt }
                 .associate { it.displayTitle.lowercase() to (it.id to it.displayTitle) }
             entries = entries.map { e ->
                 e.copy(content = Doc.resolveCardLinks(e.content) { name ->
@@ -540,18 +545,14 @@ fun JournalBox(
                         (it is CardLinkOption.Existing && "card:${it.id}" == pickedItem.id) ||
                             (it is CardLinkOption.Create && "create:${it.title}" == pickedItem.id)
                     } ?: return@TypeaheadMenu
-                    val (targetId, targetTitle) = when (opt) {
-                        is CardLinkOption.Existing -> opt.id to opt.title
-                        is CardLinkOption.Create -> {
-                            val newId = java.util.UUID.randomUUID().toString()
-                            model.perform { it.createNote(id = newId, title = opt.title, content = Doc.fromText(opt.title), vaultId = targetVault) }
-                            newId to opt.title
-                        }
-                    }
+                    val (targetId, targetTitle) = resolveCardLinkOption(model, opt, targetVault)
                     linkedEntries[targetTitle.lowercase()] = targetId to targetTitle
-                    val next = text.substring(0, wiki.start) + "[[$targetTitle]] " + text.substring(wiki.end)
-                    setText(next)
-                    Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
+                    val inserted = "[[$targetTitle]] "
+                    textState.edit {
+                        replace(wiki.start, wiki.end, inserted)
+                        selection = androidx.compose.ui.text.TextRange(wiki.start + inserted.length)
+                    }
+                    Drafts.set("journal", draftKey, Drafts.doc(textState.text.toString()), onlyHere = encrypted)
                 }
             }
             // The `#`, `@`, or `:shortcode` word being typed at the end, for tags, mentions/dates, or emoji.
@@ -1018,6 +1019,17 @@ internal sealed class CardLinkOption {
     data class Existing(val id: String, val title: String, val isTodo: Boolean) : CardLinkOption()
     data class Create(val title: String) : CardLinkOption()
 }
+
+/** Resolves a picked `[[` suggestion to `(cardId, title)`, creating a new note when `Create` is chosen. */
+internal fun resolveCardLinkOption(model: AppModel, opt: CardLinkOption, vaultId: String?): Pair<String, String> =
+    when (opt) {
+        is CardLinkOption.Existing -> opt.id to opt.title
+        is CardLinkOption.Create -> {
+            val newId = java.util.UUID.randomUUID().toString()
+            model.perform { it.createNote(id = newId, title = opt.title, vaultId = vaultId) }
+            newId to opt.title
+        }
+    }
 
 internal fun cardLinkSuggestions(model: AppModel, query: String, excludeId: String? = null): List<CardLinkOption> {
     val q = query.trim().lowercase()

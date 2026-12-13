@@ -1016,20 +1016,26 @@ private fun attributed(
                 val sep = text.indexOf(Doc.CARD_SEP, i + 1)
                 val close = if (sep > 0) text.indexOf(Doc.CARD_CLOSE, sep + 1) else -1
                 if (sep > 0 && close > sep) {
-                    flush()
                     val cardId = text.substring(i + 1, sep)
                     val label = text.substring(sep + 1, close)
-                    val dead = isDeadCard?.invoke(cardId) == true
-                    if (dead || onCardLink == null) {
-                        withStyle(SpanStyle(color = muted, background = sunken)) { append(label) }
+                    val hiddenCovered = inHidden && !(revealed || hiddenAt in shown)
+                    if (hiddenCovered) {
+                        run.append(label)
                     } else {
-                        withLink(
-                            LinkAnnotation.Clickable(
-                                "card:$cardId",
-                                TextLinkStyles(SpanStyle(color = accent, fontWeight = FontWeight.Medium, background = accentSoft)),
-                                linkInteractionListener = { onCardLink(cardId) },
-                            ),
-                        ) { append(label) }
+                        flush()
+                        val dead = isDeadCard?.invoke(cardId) == true
+                        val bg = if (inHidden) sunken else accentSoft
+                        if (dead || onCardLink == null) {
+                            withStyle(SpanStyle(color = muted, background = sunken)) { append(label) }
+                        } else {
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    "card:$cardId",
+                                    TextLinkStyles(SpanStyle(color = accent, fontWeight = FontWeight.Medium, background = bg)),
+                                    linkInteractionListener = { onCardLink(cardId) },
+                                ),
+                            ) { append(label) }
+                        }
                     }
                     i = close + 1
                 } else {

@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.combinedClickable
@@ -447,14 +448,7 @@ private fun TextStretch(
                     }
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            val (targetId, targetTitle) = when (opt) {
-                                is CardLinkOption.Existing -> opt.id to opt.title
-                                is CardLinkOption.Create -> {
-                                    val newId = java.util.UUID.randomUUID().toString()
-                                    model.perform { it.createNote(id = newId, title = opt.title, content = dev.notesapp.core.Doc.fromText(opt.title), vaultId = vaultId) }
-                                    newId to opt.title
-                                }
-                            }
+                            val (targetId, targetTitle) = resolveCardLinkOption(model, opt, vaultId)
                             val linkStyles = List(targetTitle.length) { TextStyle(card = targetId) } + listOf(null)
                             val replacement = RichText("$targetTitle ", linkStyles)
                             val next = rich.replace(wiki.start, wiki.end, replacement)
@@ -464,7 +458,7 @@ private fun TextStretch(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(icon, null, Modifier.size(18.dp), tint = Theme.muted)
-                        Text(label, Modifier.weight(1f), color = Theme.text, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text(label, Modifier.weight(1f), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(hint, fontSize = 12.sp, color = Theme.muted)
                     }
                 }

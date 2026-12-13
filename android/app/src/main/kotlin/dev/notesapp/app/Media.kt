@@ -90,7 +90,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -115,7 +114,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.notesapp.core.Card
+import dev.notesapp.core.CropHandle
 import dev.notesapp.core.Doc
+import dev.notesapp.core.PhotoCrop
+import dev.notesapp.core.PhotoEdit
+import dev.notesapp.core.PhotoFacts
 import dev.notesapp.core.PhotoInfo
 import dev.notesapp.core.PhotoMeta
 import dev.notesapp.core.StoredAttachment
@@ -1508,10 +1511,6 @@ suspend fun addStaged(context: android.content.Context, draft: StagedMediaDraft,
     return Attachments.addPhoto(data, vaultId, model, fileName = draft.name, motionVideo = motion)
 }
 
-/**
- * The photo or video at `uri`, to stage; null for anything else. One picked stays readable while the app runs. With
- * `copy`, for one pasted or from the keyboard, which may not, it's kept in the app's cache, for a day at most.
- */
 /** Resolves a content URI's MIME type, falling back to the filename/URI extension when ContentResolver returns null or octet-stream. */
 internal fun resolveUriMime(context: android.content.Context, uri: android.net.Uri, displayName: String? = null): String {
     val resolver = context.contentResolver
@@ -1533,6 +1532,10 @@ internal fun resolveUriMime(context: android.content.Context, uri: android.net.U
 internal fun isVisualMediaMime(mime: String): Boolean =
     mime.startsWith("video/") || (mime.startsWith("image/") && mime != "image/svg+xml")
 
+/**
+ * The photo or video at `uri`, to stage; null for anything else. One picked stays readable while the app runs. With
+ * `copy`, for one pasted or from the keyboard, which may not, it's kept in the app's cache, for a day at most.
+ */
 suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri, caption: String = "", copy: Boolean = false): StagedMediaDraft? {
     val resolver = context.contentResolver
     val mime = resolveUriMime(context, uri)
@@ -1745,12 +1748,12 @@ fun MediaSendSheet(
 private fun PhotoEditorDialog(
     photoId: String,
     card: Card,
-    facts: dev.notesapp.core.PhotoFacts?,
+    facts: PhotoFacts?,
     dismiss: () -> Unit,
 ) {
     val model = LocalModel.current
     val scope = rememberCoroutineScope()
-    var edit by remember(photoId) { mutableStateOf(facts?.edit ?: dev.notesapp.core.PhotoEdit()) }
+    var edit by remember(photoId) { mutableStateOf(facts?.edit ?: PhotoEdit()) }
     var aspectId by remember(photoId) { mutableStateOf("free") }
     var sourceData by remember(photoId) { mutableStateOf<ByteArray?>(null) }
     var sourceBitmap by remember(photoId) { mutableStateOf<Bitmap?>(null) }
@@ -1813,7 +1816,7 @@ private fun PhotoEditorDialog(
                 if (facts?.edit != null) {
                     TextButton(onClick = { model.revertPhotoEdit(card.id, photoId); dismiss() }, enabled = !saving) { Text("Revert") }
                 }
-                TextButton(onClick = { edit = dev.notesapp.core.PhotoEdit(); aspectId = "free" }, enabled = !edit.isEmpty && !saving) { Text("Reset") }
+                TextButton(onClick = { edit = PhotoEdit(); aspectId = "free" }, enabled = !edit.isEmpty && !saving) { Text("Reset") }
                 Button(
                     onClick = {
                         val raw = sourceData ?: return@Button
@@ -1860,7 +1863,7 @@ private fun PhotoEditorDialog(
                     Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
 
                     if (!comparingOriginal) {
-                        val activeCrop = edit.crop ?: dev.notesapp.core.PhotoCrop.FULL
+                        val activeCrop = edit.crop ?: PhotoCrop.FULL
                         val latestCrop by rememberUpdatedState(activeCrop)
                         val latestOriented by rememberUpdatedState(orientedAspect)
                         val latestLocked by rememberUpdatedState(lockedAspect)
@@ -1874,8 +1877,8 @@ private fun PhotoEditorDialog(
                             Modifier
                                 .fillMaxSize()
                                 .pointerInput(imgLeft, imgTop, fitW, fitH) {
-                                    var activeHandle: dev.notesapp.core.CropHandle? = null
-                                    var startCrop = dev.notesapp.core.PhotoCrop.FULL
+                                    var activeHandle: CropHandle? = null
+                                    var startCrop = PhotoCrop.FULL
                                     var accumX = 0f
                                     var accumY = 0f
                                     detectDragGestures(
@@ -1886,17 +1889,17 @@ private fun PhotoEditorDialog(
                                             val r = imgLeft + ((c.x + c.w) * fitW).toFloat()
                                             val b = imgTop + ((c.y + c.h) * fitH).toFloat()
                                             val corners = listOf(
-                                                dev.notesapp.core.CropHandle.nw to Offset(l, t),
-                                                dev.notesapp.core.CropHandle.ne to Offset(r, t),
-                                                dev.notesapp.core.CropHandle.sw to Offset(l, b),
-                                                dev.notesapp.core.CropHandle.se to Offset(r, b),
+                                                CropHandle.nw to Offset(l, t),
+                                                CropHandle.ne to Offset(r, t),
+                                                CropHandle.sw to Offset(l, b),
+                                                CropHandle.se to Offset(r, b),
                                             )
                                             val nearCorner = corners
                                                 .map { (h, pt) -> h to (pos - pt).getDistance() }
                                                 .filter { it.second <= touchSlopPx }
                                                 .minByOrNull { it.second }
                                                 ?.first
-                                            activeHandle = nearCorner ?: if (pos.x in l..r && pos.y in t..b) dev.notesapp.core.CropHandle.move else null
+                                            activeHandle = nearCorner ?: if (pos.x in l..r && pos.y in t..b) CropHandle.move else null
                                             startCrop = c
                                             accumX = 0f
                                             accumY = 0f
@@ -1972,10 +1975,10 @@ private fun PhotoEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, -90), crop = null); aspectId = "free" }) {
+                    OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, -90), crop = null); aspectId = "free" }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
                     }
-                    OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, 90), crop = null); aspectId = "free" }) {
+                    OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, 90), crop = null); aspectId = "free" }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
                     }
                     OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
@@ -2022,7 +2025,7 @@ private fun PhotoEditorDialog(
                                 .clickable {
                                     aspectId = id
                                     if (ratio != null) {
-                                        edit = edit.copy(crop = dev.notesapp.core.PhotoCrop.forAspect(orientedAspect, ratio).normalized())
+                                        edit = edit.copy(crop = PhotoCrop.forAspect(orientedAspect, ratio).normalized())
                                     }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),

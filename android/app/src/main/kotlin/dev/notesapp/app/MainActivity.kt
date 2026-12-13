@@ -185,7 +185,7 @@ internal fun extractSharedUris(intent: Intent): List<Uri> {
             IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(out::add)
         }
         Intent.ACTION_SEND_MULTIPLE -> {
-            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.forEach { if (it != null) out.add(it) }
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.filterNotNull()?.let(out::addAll)
         }
     }
     if (out.isEmpty()) {

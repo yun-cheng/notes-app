@@ -513,10 +513,14 @@ struct CommandPalette: View {
     @Environment(\.openWindow) private var openWindow
     #endif
     @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
+    @State private var query: String
     @State private var kind: SearchKind = .all
     @State private var includeArchived = false
     @FocusState private var focused: Bool
+
+    init(initialQuery: String = "") {
+        _query = State(initialValue: initialQuery)
+    }
 
     private enum SearchKind: CaseIterable, Identifiable {
         case all, note, todo, photo, link, file, tag

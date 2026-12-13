@@ -78,10 +78,10 @@ struct SettingsPage: View {
                 OpenRow(title: "Account and sync", icon: "gearshape", detail: "Sync now, storage, sign out") { route = .account }
                 OpenRow(title: "Spaces and folders", icon: "square.stack.3d.up", detail: "Who can see a note, locks, people; the folder tabs and their order") { route = .vaults }
                 OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
-                OpenRow(title: "Stickers", icon: "face.smiling", detail: "Favorites, collections, photo cutouts and Telegram packs") { route = .stickers }
                 OpenRow(title: "Notifications", icon: "bell", detail: "Reminders on this device, and each shared space") { route = .notifications }
                 OpenRow(title: "Appearance", icon: "photo", detail: "Theme, text size, previews, calendar") { route = .appearance }
                 OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as, location") { route = .writing }
+                OpenRow(title: "Stickers", icon: "face.smiling", detail: "Favorites, collections, photo cutouts and Telegram packs") { route = .stickers }
                 OpenRow(title: "Privacy and security", icon: "lock", detail: "When private spaces lock, hidden spaces, AI apps") { route = .privacy }
                 OpenRow(title: "Your data", icon: "archivebox", detail: "Backup, restore, export, import, Google Drive") { route = .data }
             }
@@ -98,8 +98,8 @@ struct SettingsPage: View {
             Section {
                 Button(role: .destructive) { deleting = true } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "trash").frame(width: 20)
-                        Text("Delete account")
+                        Image(systemName: "trash").frame(width: 20).foregroundStyle(Theme.alert)
+                        Text("Delete account").foregroundStyle(Theme.alert)
                         Spacer()
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.6))
                     }

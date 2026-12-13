@@ -390,6 +390,7 @@ struct VaultDetail: View {
     @State private var deviceOn = false
     @State private var roomDescription = ""
     @State private var customSpaceIcon = ""
+    @State private var editingCustomIcon = false
     @State private var editingDesc = false
 
     var body: some View {
@@ -564,18 +565,37 @@ struct VaultDetail: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    Button {
+                        editingCustomIcon.toggle()
+                    } label: {
+                        Text("+ Custom")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(editingCustomIcon ? Theme.accent : Theme.text)
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(Capsule().fill(editingCustomIcon ? Theme.accentSoft : Theme.sunken))
+                            .overlay(Capsule().stroke(editingCustomIcon ? Theme.accent : Theme.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            HStack {
-                let trimmedIcon = customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines)
-                let isValidIcon = !trimmedIcon.isEmpty && trimmedIcon.utf16.count <= 16
-                TextField("Custom emoji…", text: $customSpaceIcon)
-                Button("Set") {
-                    guard isValidIcon else { return }
-                    customSpaceIcon = ""
-                    setSpaceIcon(vault, trimmedIcon, done: "Space icon updated")
+            if editingCustomIcon {
+                HStack {
+                    let trimmedIcon = customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isValidIcon = !trimmedIcon.isEmpty && trimmedIcon.utf16.count <= 16
+                    TextField("Custom emoji…", text: $customSpaceIcon)
+                    Button("Set") {
+                        guard isValidIcon else { return }
+                        customSpaceIcon = ""
+                        editingCustomIcon = false
+                        setSpaceIcon(vault, trimmedIcon, done: "Space icon updated")
+                    }
+                    .disabled(!isValidIcon)
+                    Button("Cancel") {
+                        customSpaceIcon = ""
+                        editingCustomIcon = false
+                    }
                 }
-                .disabled(!isValidIcon)
             }
         }
     }
@@ -918,6 +938,7 @@ struct VaultPeopleSection: View {
     @State private var confirmLeave = false
     @State private var letting: VaultPeople.Member?
     @State private var inviteLinks: [VaultInviteLink] = []
+    @State private var addingLink = false
     @State private var newLinkRole: Vault.Role = .editor
     @State private var newLinkExpiresDays: Int = 7
     @State private var newLinkMaxUses: Int = 0
@@ -1059,29 +1080,35 @@ struct VaultPeopleSection: View {
                             .buttonStyle(.borderless)
                         }
                     }
-                    Picker("Role", selection: $newLinkRole) {
-                        Text("Can edit").tag(Vault.Role.editor)
-                        Text("Can view and comment").tag(Vault.Role.viewer)
+                    if addingLink {
+                        Picker("Role", selection: $newLinkRole) {
+                            Text("Can edit").tag(Vault.Role.editor)
+                            Text("Can view and comment").tag(Vault.Role.viewer)
+                        }
+                        Picker("Expires", selection: $newLinkExpiresDays) {
+                            Text("Never").tag(0)
+                            Text("1 day").tag(1)
+                            Text("7 days").tag(7)
+                            Text("30 days").tag(30)
+                        }
+                        Picker("Max uses", selection: $newLinkMaxUses) {
+                            Text("Unlimited").tag(0)
+                            Text("1 use").tag(1)
+                            Text("5 uses").tag(5)
+                            Text("25 uses").tag(25)
+                        }
+                        if !vault.isEncrypted {
+                            Toggle("Allow joining anonymously", isOn: $newLinkAllowAnonymous)
+                        }
+                        InlineFormActions(
+                            confirm: creatingLink ? "Creating…" : "Create link",
+                            disabled: creatingLink,
+                            onConfirm: { Task { await createLink() } },
+                            onCancel: { addingLink = false }
+                        )
+                    } else {
+                        Button("Create invite link") { addingLink = true }
                     }
-                    Picker("Expires", selection: $newLinkExpiresDays) {
-                        Text("Never").tag(0)
-                        Text("1 day").tag(1)
-                        Text("7 days").tag(7)
-                        Text("30 days").tag(30)
-                    }
-                    Picker("Max uses", selection: $newLinkMaxUses) {
-                        Text("Unlimited").tag(0)
-                        Text("1 use").tag(1)
-                        Text("5 uses").tag(5)
-                        Text("25 uses").tag(25)
-                    }
-                    if !vault.isEncrypted {
-                        Toggle("Allow joining anonymously", isOn: $newLinkAllowAnonymous)
-                    }
-                    Button(creatingLink ? "Creating link…" : "Create invite link") {
-                        Task { await createLink() }
-                    }
-                    .disabled(creatingLink)
                 } header: {
                     Text("Invite links")
                 } footer: {
@@ -1103,6 +1130,7 @@ struct VaultPeopleSection: View {
         }
         .onChange(of: vault.id) {
             addingPerson = false
+            addingLink = false
             email = ""
         }
         .confirmationDialog("Share \(vault.name)?", isPresented: $confirmFirst) {
@@ -1168,6 +1196,7 @@ struct VaultPeopleSection: View {
                 allowAnonymous: !vault.isEncrypted && newLinkAllowAnonymous
             )
             inviteLinks = res.links
+            addingLink = false
             Clipboard.copy(Aliases.inviteLinkURL(site: model.api.site, token: res.link.token).absoluteString)
             model.say("Invite link created and copied")
         } catch {

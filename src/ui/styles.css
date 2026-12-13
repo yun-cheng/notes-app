@@ -5371,3 +5371,14 @@ body:has(.viewer) .reaction-menu { z-index: 75; }
   background: var(--sunken);
   font-size: 13px;
 }
+
+.space-call-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+@media (max-width: 639px) {
+  .space-call-btns:not(.space-call-btns--active) {
+    display: none;
+  }
+}

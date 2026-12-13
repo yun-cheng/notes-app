@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
@@ -447,7 +448,7 @@ private fun PickMenuSheet(
     val filtered = if (q.isEmpty()) base else base.filter { it.id != "any" && it.label.lowercase().contains(q) }
     val sectionTitle = sectionId?.let { sid -> items.firstOrNull { it.headingId == sid }?.headingTitle }
 
-    Sheet(dismiss) {
+    Sheet(dismiss, full = true) {
         Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (sectionId != null) {
@@ -631,7 +632,7 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
         DatePickerView.Years -> 144
     }
 
-    Sheet(dismiss) {
+    Sheet(dismiss, full = true) {
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Date", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text)
@@ -958,23 +959,42 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
 
 /** A space's `⋯` button in its title bar: Archive, Trash, History, and Space settings, each scoped to that space. */
 @Composable
-fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null) {
+fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boolean = false) {
     val model = LocalModel.current
     val vault = model.vault(vaultId) ?: return
     if (vault.isWithheld) return
+    val runWithPerms = if (includeCalls) rememberCallPermissionRunner() else null
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }) {
         Icon(Icons.Outlined.MoreVert, "More in ${vault.name}", tint = Theme.text)
     }
     if (open) {
-        val items = listOf(
-            FilterPickItem("archive", "Archive", Icons.Outlined.Archive, checked = here == SpacePlace.Archive) {
+        val callItems = if (includeCalls && runWithPerms != null) {
+            val shared = (vault.members ?: 1) > 1
+            val telegram = vault.chat?.telegram != null
+            val calls = model.calls
+            fun start(kind: String) {
+                runWithPerms(kind == "video") {
+                    calls.startCall(vault.id, kind, invite = !shared, postInviteToChat = telegram && !shared)
+                }
+            }
+            listOf(
+                FilterPickItem("call-voice", "Voice call", Icons.Outlined.Call, headingId = "calls", headingTitle = "Call", checked = false) { start("voice") },
+                FilterPickItem("call-video", "Video call", Icons.Outlined.Videocam, headingId = "calls", headingTitle = "Call", checked = false) { start("video") },
+            )
+        } else {
+            emptyList()
+        }
+        val spaceHeadingId = if (callItems.isNotEmpty()) "space" else null
+        val spaceHeadingTitle = if (callItems.isNotEmpty()) "Space" else null
+        val items = callItems + listOf(
+            FilterPickItem("archive", "Archive", Icons.Outlined.Archive, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Archive) {
                 if (here != SpacePlace.Archive) model.page = Page.Journal(StreamFilter(vaultId = vault.id, archived = true, across = false))
             },
-            FilterPickItem("trash", "Trash", Icons.Outlined.Delete, checked = here == SpacePlace.Trash) {
+            FilterPickItem("trash", "Trash", Icons.Outlined.Delete, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Trash) {
                 if (here != SpacePlace.Trash) model.page = Page.Trash(StreamFilter(vaultId = vault.id, across = false))
             },
-            FilterPickItem("history", "History", Icons.Outlined.History, checked = here == SpacePlace.History) {
+            FilterPickItem("history", "History", Icons.Outlined.History, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.History) {
                 if (here != SpacePlace.History) model.page = Page.History(StreamFilter(vaultId = vault.id, across = false))
             },
             FilterPickItem("settings", "Space settings", Icons.Outlined.Settings, headingId = "settings", headingTitle = "Settings", checked = here == SpacePlace.Settings) {

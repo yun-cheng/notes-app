@@ -454,7 +454,7 @@ struct PickMenuChip: View {
     }
 }
 
-private struct PickMenuContent: View {
+struct PickMenuContent: View {
     let title: String
     let searchNoun: String?
     let emptyText: String?
@@ -1226,6 +1226,7 @@ struct SpaceMenuButton: View {
     @Environment(WindowState.self) private var window
     let vaultId: String
     var here: SpacePlace? = nil
+    var includeCalls = false
 
     @State private var open = false
 
@@ -1251,20 +1252,32 @@ struct SpaceMenuButton: View {
     }
 
     private func menuItems(vault: Vault) -> [FilterPickItem] {
-        [
-            FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", checked: here == .archive) {
+        var items: [FilterPickItem] = []
+        if includeCalls {
+            items.append(FilterPickItem(id: "call-voice", label: "Voice call", icon: "phone", headingId: "calls", headingTitle: "Call", checked: false) {
+                Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
+            })
+            items.append(FilterPickItem(id: "call-video", label: "Video call", icon: "video", headingId: "calls", headingTitle: "Call", checked: false) {
+                Task { await model.calls.startCall(in: vault, kind: .video, model: model) }
+            })
+        }
+        let spaceHeadingId = includeCalls ? "space" : nil
+        let spaceHeadingTitle = includeCalls ? "Space" : nil
+        items.append(contentsOf: [
+            FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .archive) {
                 if here != .archive { window.page = .journal(StreamFilter(vaultId: vault.id, archived: true, across: false)) }
             },
-            FilterPickItem(id: "trash", label: "Trash", icon: "trash", checked: here == .trash) {
+            FilterPickItem(id: "trash", label: "Trash", icon: "trash", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .trash) {
                 if here != .trash { window.page = .trash(StreamFilter(vaultId: vault.id, across: false)) }
             },
-            FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", checked: here == .history) {
+            FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .history) {
                 if here != .history { window.page = .history(StreamFilter(vaultId: vault.id, across: false)) }
             },
             FilterPickItem(id: "settings", label: "Space settings", icon: "slider.horizontal.3", headingId: "settings", headingTitle: "Settings", checked: here == .settings) {
                 if here != .settings { window.page = .spaceSettings(vault.id) }
             },
-        ]
+        ])
+        return items
     }
 }
 

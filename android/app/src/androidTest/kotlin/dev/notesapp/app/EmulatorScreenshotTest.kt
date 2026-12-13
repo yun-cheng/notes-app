@@ -12,8 +12,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.rightClick
 import kotlin.math.roundToInt
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -220,6 +228,7 @@ class EmulatorScreenshotTest {
             CaptureStep("settings-notifications", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Notifications) },
             CaptureStep("settings-appearance", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Appearance) },
             CaptureStep("settings-writing", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Writing) },
+            CaptureStep("settings-stickers", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Stickers) },
             CaptureStep("settings-privacy", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Privacy) },
             CaptureStep("settings-data", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Data) },
             CaptureStep("settings-feedback", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Feedback) },
@@ -255,6 +264,7 @@ class EmulatorScreenshotTest {
                 bmp.recycle()
                 saved++
             }
+            saved += captureEmulatorFeatures(uiAutomation, m, mainVault, variantDir, "$variantPrefix-$theme")
             val journalBytes = File(variantDir, "journal.png").readBytes()
             val settingsBytes = File(variantDir, "settings.png").readBytes()
             assertTrue(
@@ -262,7 +272,7 @@ class EmulatorScreenshotTest {
                 !journalBytes.contentEquals(settingsBytes),
             )
         }
-        assertEquals("Expected all light+dark emulator screenshots to be written", pages.size * 2, saved)
+        assertEquals("Expected all light+dark emulator screenshots to be written", (pages.size + 5) * 2, saved)
 
         // UTP uninstalls the debug APK after connectedDebugAndroidTest finishes, which removes
         // /sdcard/Android/data/<pkg>/. Copy the captured PNGs into /data/local/tmp so `adb pull`
@@ -276,6 +286,93 @@ class EmulatorScreenshotTest {
             "Expected screenshots copied from ${outRoot.absolutePath} to $exportDir, got:\n$exported",
             exported.contains("journal.png"),
         )
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun captureEmulatorFeatures(
+        uiAutomation: UiAutomation,
+        m: AppModel,
+        mainVault: String,
+        variantDir: File,
+        prefix: String,
+    ): Int {
+        fun saveShot(id: String) {
+            Log.i("EmuShots", "Capturing $prefix/$id")
+            composeRule.runOnUiThread { m.toast = null }
+            pumpFrames(250L)
+            val bmp = takeScreen(uiAutomation, "$prefix/$id")
+            FileOutputStream(File(variantDir, "$id.png")).use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+        }
+
+        fun resetToJournal() {
+            composeRule.runOnUiThread {
+                m.toast = null
+                m.addingAccount = false
+                m.openEntry = null
+                m.settingsRoute = null
+                m.page = Page.Vaults
+            }
+            pumpFrames(300L)
+            composeRule.runOnUiThread {
+                m.page = Page.Journal(StreamFilter(vaultId = mainVault))
+            }
+            pumpFrames(700L)
+        }
+
+        // 1. Entry context menu (right-click a text/todo bubble near its top-left so photos aren't opened).
+        resetToJournal()
+        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+        if (bubbles.isNotEmpty()) {
+            val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
+                .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+            pumpFrames(400L)
+        }
+        saveShot("feature-context-menu")
+
+        // 2. Space menu (⋯) sheet.
+        resetToJournal()
+        val personalName = m.vault(mainVault)?.name ?: "Personal"
+        runCatching {
+            composeRule.onNodeWithContentDescription("More in $personalName", useUnmergedTree = true).performClick()
+            pumpFrames(450L)
+        }
+        saveShot("feature-space-menu")
+
+        // 3. Emoji & Stickers picker tray above the composer.
+        resetToJournal()
+        runCatching {
+            composeRule.onNodeWithContentDescription("Emoji & stickers", useUnmergedTree = true).performClick()
+            pumpFrames(450L)
+        }
+        saveShot("feature-sticker-picker")
+
+        // 4. Composer Add (+) menu.
+        resetToJournal()
+        runCatching {
+            composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
+            pumpFrames(400L)
+        }
+        saveShot("feature-composer-add")
+
+        // 5. Search results with category filter chips & Archived toggle.
+        composeRule.runOnUiThread {
+            m.toast = null
+            m.addingAccount = false
+            m.openEntry = null
+            m.settingsRoute = null
+            m.page = Page.Search
+        }
+        pumpFrames(500L)
+        runCatching {
+            composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
+            pumpFrames(450L)
+        }
+        saveShot("feature-search-results")
+        return 5
     }
 
     private data class CaptureStep(

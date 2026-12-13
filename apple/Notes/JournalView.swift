@@ -1206,7 +1206,16 @@ struct JournalView: View {
                 Label(model.viewOnly ? "Turn off view only" : "View only", systemImage: model.viewOnly ? "eye.fill" : "eye")
             }
             .help("View only: read without changing anything by mistake")
-            if let vault = openReadableVault, !model.viewOnly, vault.canPost {
+            let isCompactPhone: Bool = {
+                #if os(iOS)
+                sizeClass == .compact
+                #else
+                false
+                #endif
+            }()
+            let canCall = openReadableVault != nil && !model.viewOnly && (openReadableVault?.canPost ?? false)
+            let hasActiveCall = openReadableVault.map { model.calls.activeCall(inVault: $0.id) != nil } ?? false
+            if let vault = openReadableVault, canCall, !isCompactPhone || hasActiveCall {
                 Button {
                     Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
                 } label: {
@@ -1236,7 +1245,11 @@ struct JournalView: View {
                     .keyboardShortcut("/", modifiers: [])
             }
             if let vaultId = filter.vaultId, !filter.across {
-                SpaceMenuButton(vaultId: vaultId, here: filter.archived ? .archive : nil)
+                SpaceMenuButton(
+                    vaultId: vaultId,
+                    here: filter.archived ? .archive : nil,
+                    includeCalls: isCompactPhone && canCall && !hasActiveCall
+                )
             }
         }
         }

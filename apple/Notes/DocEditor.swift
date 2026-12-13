@@ -76,13 +76,13 @@ struct DocEditor: View {
         return nil
     }
 
-    private var activeSlash: (partId: UUID, query: String, range: Range<AttributedString.Index>)? {
+    private var activeSlash: (partId: UUID, query: String)? {
         guard editable else { return nil }
         let activeId = focus ?? current
         guard let part = parts.first(where: { $0.id == activeId && $0.isText })
             ?? (parts.count == 1 && parts[0].isText ? parts[0] : nil) else { return nil }
         guard let hit = Self.slashTrigger(in: part.doc.text, selection: part.selection) else { return nil }
-        return (part.id, hit.query, hit.range)
+        return (part.id, hit.query)
     }
 
     var body: some View {
@@ -156,7 +156,7 @@ struct DocEditor: View {
                 let items = DocSlashItem.matching(slash.query, canAddPhoto: card != nil)
                 if !items.isEmpty {
                     DocSlashMenu(items: items) { item in
-                        applySlash(item, in: slash.partId, range: slash.range)
+                        applySlash(item, in: slash.partId)
                     }
                 }
             }
@@ -465,40 +465,36 @@ struct DocEditor: View {
     private func continueList(_ id: UUID, new: AttributedString, newlineOffset: Int) {
         guard parts.first(where: { $0.id == id })?.doc.text == new else { return }
         let (startOffset, line) = Self.lineBefore(offset: newlineOffset, in: new)
-        if let task = DocText.taskMarker(line) {
-            // A checklist goes on with a new box, or ends on an empty one.
-            if line.dropFirst(task.length).trimmingCharacters(in: .whitespaces).isEmpty {
-                edit(id) { t, sel in
-                    let s = t.characters.index(t.startIndex, offsetBy: startOffset)
-                    let e = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
-                    t.transform(updating: &sel) { text in text.removeSubrange(s..<e) }
-                }
-            } else {
-                let next = String(repeating: "  ", count: task.indent) + "☐ "
-                edit(id) { t, sel in
-                    let c = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
-                    t.transform(updating: &sel) { text in text.insert(Self.marker(next), at: c) }
-                }
-            }
-            return
-        }
-        guard let marker = DocText.listMarker(line) else { return }
-        let rest = line.dropFirst(marker.length)
-        if rest.trimmingCharacters(in: .whitespaces).isEmpty {
-            // An empty item: end the list.
+        // Ends the list: drops the empty item's line along with the Return just typed.
+        func removeLine() {
             edit(id) { t, sel in
                 let s = t.characters.index(t.startIndex, offsetBy: startOffset)
                 let e = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
                 t.transform(updating: &sel) { text in text.removeSubrange(s..<e) }
             }
+        }
+        func startItem(_ next: String) {
+            edit(id) { t, sel in
+                let c = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
+                t.transform(updating: &sel) { text in text.insert(Self.marker(next), at: c) }
+            }
+        }
+        if let task = DocText.taskMarker(line) {
+            // A checklist goes on with a new box, or ends on an empty one.
+            if line.dropFirst(task.length).trimmingCharacters(in: .whitespaces).isEmpty {
+                removeLine()
+            } else {
+                startItem(String(repeating: "  ", count: task.indent) + "☐ ")
+            }
+            return
+        }
+        guard let marker = DocText.listMarker(line) else { return }
+        if line.dropFirst(marker.length).trimmingCharacters(in: .whitespaces).isEmpty {
+            removeLine()
             return
         }
         let indent = String(repeating: "  ", count: marker.indent)
-        let next = indent + (marker.ordered ? "\(marker.number + 1). " : "• ")
-        edit(id) { t, sel in
-            let c = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
-            t.transform(updating: &sel) { text in text.insert(Self.marker(next), at: c) }
-        }
+        startItem(indent + (marker.ordered ? "\(marker.number + 1). " : "• "))
     }
 
     /// Returns the character offset of the line start and the text before `offset` on that line.
@@ -571,35 +567,61 @@ struct DocEditor: View {
         insertCodeBlock(from: partId, language: nil)
     }
 
-    /// Splits a text part at the cursor's line(s), turning them into an editable `CodeBlockEditor` part.
+    /// Splits a text part around a new code block: with `initialCode`, an empty block at the cursor that keeps all the
+    /// text around it; otherwise the cursor's line(s) become the block. One newline each side joins it to its
+    /// neighbors and is dropped; `before` / `after` are nil when there's no text on that side.
+    static func codeBlockSplit(
+        _ text: AttributedString,
+        selection: AttributedTextSelection,
+        initialCode: String?
+    ) -> (before: AttributedString?, code: String, after: AttributedString?) {
+        let cut: (start: AttributedString.Index, end: AttributedString.Index, code: String)
+        if let initialCode {
+            let cursor: AttributedString.Index = switch selection.indices(in: text) {
+            case .insertionPoint(let p): p
+            case .ranges(let ranges): ranges.ranges.first?.lowerBound ?? text.endIndex
+            }
+            cut = (cursor, cursor, initialCode)
+        } else {
+            let lineStart = Self.lineStart(text, selection) ?? text.endIndex
+            let selEnd: AttributedString.Index = switch selection.indices(in: text) {
+            case .insertionPoint(let p): p
+            case .ranges(let ranges): ranges.ranges.last?.upperBound ?? lineStart
+            }
+            let lineEnd = Self.lineEnd(text, from: max(lineStart, selEnd))
+            cut = (lineStart, lineEnd, String(text.characters[lineStart..<lineEnd]))
+        }
+        var beforeEnd = cut.start
+        if beforeEnd > text.startIndex, text.characters[text.characters.index(before: beforeEnd)] == "\n" {
+            beforeEnd = text.characters.index(before: beforeEnd)
+        }
+        var afterStart = cut.end
+        if afterStart < text.endIndex, text.characters[afterStart] == "\n" {
+            afterStart = text.characters.index(after: afterStart)
+        }
+        let before = cut.start > text.startIndex ? AttributedString(text[text.startIndex..<beforeEnd]) : nil
+        let after = cut.end < text.endIndex ? AttributedString(text[afterStart..<text.endIndex]) : nil
+        return (before, cut.code, after)
+    }
+
+    /// Replaces a text part with the text before, a new editable `CodeBlockEditor` part, and the text after.
     private func insertCodeBlock(from partId: UUID, language: String?, initialCode: String? = nil) {
         guard let idx = parts.firstIndex(where: { $0.id == partId && $0.isText }) else { return }
         ignoringChangeForPart = nil
         let part = parts[idx]
-        let text = part.doc.text
-        let lineStart = Self.lineStart(text, part.selection) ?? text.endIndex
-        let selEnd: AttributedString.Index = switch part.selection.indices(in: text) {
-        case .insertionPoint(let p): p
-        case .ranges(let ranges): ranges.ranges.last?.upperBound ?? lineStart
+        let split = Self.codeBlockSplit(part.doc.text, selection: part.selection, initialCode: initialCode)
+        func textPart(_ text: AttributedString) -> DocPart {
+            var doc = DocText(text: text, stash: part.doc.stash)
+            Self.dress(&doc.text, showHidden: showHidden)
+            return DocPart(doc: doc)
         }
-        let lineEnd = Self.lineEnd(text, from: max(lineStart, selEnd))
-        let extracted = initialCode ?? String(text.characters[lineStart..<lineEnd])
-
-        let beforeEnd = lineStart > text.startIndex ? text.characters.index(before: lineStart) : lineStart
-        let afterStart = lineEnd < text.endIndex ? text.characters.index(after: lineEnd) : lineEnd
 
         var replacement: [DocPart] = []
-        if lineStart > text.startIndex {
-            var before = DocText(text: AttributedString(text[text.startIndex..<beforeEnd]), stash: part.doc.stash)
-            Self.dress(&before.text, showHidden: showHidden)
-            replacement.append(DocPart(doc: before))
-        }
-        let codePart = DocPart(codeBlock: CodeBlockState(language: language, code: extracted))
+        if let before = split.before { replacement.append(textPart(before)) }
+        let codePart = DocPart(codeBlock: CodeBlockState(language: language, code: split.code))
         replacement.append(codePart)
-        if lineEnd < text.endIndex {
-            var after = DocText(text: AttributedString(text[afterStart..<text.endIndex]), stash: part.doc.stash)
-            Self.dress(&after.text, showHidden: showHidden)
-            replacement.append(DocPart(doc: after))
+        if let after = split.after {
+            replacement.append(textPart(after))
         } else if idx == parts.count - 1 {
             replacement.append(DocPart())
         }
@@ -712,12 +734,15 @@ struct DocEditor: View {
         return (String(prefix.dropFirst()), start..<cursor)
     }
 
-    private func applySlash(_ item: DocSlashItem, in partId: UUID, range: Range<AttributedString.Index>) {
-        ignoringChangeForPart = partId
+    /// Runs a `/` menu pick: takes the typed `/query` out of its line, then applies the item there.
+    private func applySlash(_ item: DocSlashItem, in partId: UUID) {
+        // Found again in the text as it is now, rather than from indices kept since the menu was drawn.
         edit(partId) { text, sel in
-            let startOffset = text.characters.distance(from: text.startIndex, to: range.lowerBound)
-            text.removeSubrange(range)
-            let cursor = text.characters.index(text.startIndex, offsetBy: min(startOffset, text.characters.count))
+            guard let hit = Self.slashTrigger(in: text, selection: sel) else { return }
+            ignoringChangeForPart = partId
+            let startOffset = text.characters.distance(from: text.startIndex, to: hit.range.lowerBound)
+            text.removeSubrange(hit.range)
+            let cursor = text.characters.index(text.startIndex, offsetBy: startOffset)
             sel = AttributedTextSelection(range: cursor..<cursor)
         }
         switch item {
@@ -728,13 +753,12 @@ struct DocEditor: View {
         case .quote: toggleMarker("> ", in: partId)
         case .codeBlock: insertCodeBlock(from: partId, language: nil, initialCode: "")
         case .divider:
-            ignoringChangeForPart = partId
             edit(partId) { text, sel in
                 guard case .insertionPoint(let at) = sel.indices(in: text) else { return }
                 let atOffset = text.characters.distance(from: text.startIndex, to: at)
                 let rule = Self.marker("---\n")
                 text.insert(rule, at: at)
-                let end = text.characters.index(text.startIndex, offsetBy: min(atOffset + rule.characters.count, text.characters.count))
+                let end = text.characters.index(text.startIndex, offsetBy: atOffset + rule.characters.count)
                 sel = AttributedTextSelection(range: end..<end)
             }
         case .photo:

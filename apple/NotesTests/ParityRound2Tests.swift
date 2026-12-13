@@ -126,6 +126,30 @@ final class ParityRound2Tests: XCTestCase {
         XCTAssertNil(DocEditor.parseCodeFence("``swift"))
     }
 
+    // MARK: - Code block insertion split
+
+    func testCodeBlockSplitKeepsSurroundingText() {
+        // A fresh block (fence or `/code`) at the start of a line keeps that line's text after it.
+        let fenced = AttributedString("prev\nfoo\nbar")
+        let atFoo = fenced.characters.index(fenced.startIndex, offsetBy: 5)
+        let fresh = DocEditor.codeBlockSplit(fenced, selection: AttributedTextSelection(range: atFoo..<atFoo), initialCode: "")
+        XCTAssertEqual(fresh.before.map { String($0.characters) }, "prev")
+        XCTAssertEqual(fresh.code, "")
+        XCTAssertEqual(fresh.after.map { String($0.characters) }, "foo\nbar")
+
+        // Without initial code, the cursor's line becomes the block.
+        let wrapped = DocEditor.codeBlockSplit(fenced, selection: AttributedTextSelection(range: atFoo..<atFoo), initialCode: nil)
+        XCTAssertEqual(wrapped.before.map { String($0.characters) }, "prev")
+        XCTAssertEqual(wrapped.code, "foo")
+        XCTAssertEqual(wrapped.after.map { String($0.characters) }, "bar")
+
+        // At the very end there's no text after.
+        let atEnd = AttributedString("prev\n")
+        let tail = DocEditor.codeBlockSplit(atEnd, selection: AttributedTextSelection(range: atEnd.endIndex..<atEnd.endIndex), initialCode: "")
+        XCTAssertEqual(tail.before.map { String($0.characters) }, "prev")
+        XCTAssertNil(tail.after)
+    }
+
     // MARK: - Slash-insert trigger & item matching
 
     func testSlashTriggerAndItemMatching() {

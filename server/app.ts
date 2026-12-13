@@ -26,6 +26,7 @@ import { memberRoutes } from './members';
 import { inviteLinkPublicRoutes, inviteLinkSessionRoutes } from './inviteLinks';
 import { notionPublicRoutes, notionSessionRoutes } from './notion';
 import { googlePhotosPublicRoutes, googlePhotosSessionRoutes } from './googlePhotos';
+import { telegramSyncSessionRoutes } from './telegramSync';
 import { presenceRoutes } from './presence';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
 import { publicRoutes, shareRoutes } from './shares';
@@ -232,6 +233,7 @@ export function createApp({
   inviteLinkSessionRoutes(app, now);
   notionSessionRoutes(app, googleFetch, now);
   googlePhotosSessionRoutes(app, googleFetch, now);
+  telegramSyncSessionRoutes(app, now);
   presenceRoutes(app, now);
   shareRoutes(app, now);
   commentRoutes(app, now, sendPush);

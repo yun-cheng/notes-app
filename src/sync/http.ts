@@ -710,3 +710,69 @@ export async function downloadGooglePickedBlob(baseUrl: string, type: 'PHOTO' | 
   }).catch(() => null);
   return res?.ok ? res.blob() : null;
 }
+
+export type TelegramDevicePlatform = 'mac_desktop' | 'web_desktop' | 'mobile_app' | 'web_mobile';
+
+export interface TelegramLeaseStatus {
+  isLeader: boolean;
+  leaderDeviceId: string;
+  leaderPlatform: TelegramDevicePlatform;
+  leaderPriority: number;
+  expiresAt: number;
+  ttlMs: number;
+}
+
+export interface SyncedTelegramLink {
+  chatId: string;
+  peerId: number;
+  vaultId: string;
+  name: string;
+  mode: 'all' | 'scroll';
+  since: number;
+  deleted: boolean;
+  updatedAt: number;
+}
+
+export async function claimTelegramUploadLease(
+  deviceId: string,
+  platform: TelegramDevicePlatform,
+): Promise<TelegramLeaseStatus | null> {
+  const res = await rawRequest('/telegram/lease', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ deviceId, platform }),
+  }).catch(() => null);
+  return res?.ok ? ((await res.json()) as TelegramLeaseStatus) : null;
+}
+
+export async function releaseTelegramUploadLease(deviceId: string): Promise<void> {
+  await rawRequest(`/telegram/lease?deviceId=${encodeURIComponent(deviceId)}`, {
+    method: 'DELETE',
+    keepalive: true,
+  }).catch(() => undefined);
+}
+
+export async function fetchTelegramSyncedLinks(): Promise<SyncedTelegramLink[] | null> {
+  const res = await rawRequest('/telegram/links').catch(() => null);
+  if (!res?.ok) return null;
+  const data = (await res.json().catch(() => null)) as { links?: SyncedTelegramLink[] } | null;
+  return Array.isArray(data?.links) ? data.links : null;
+}
+
+export async function upsertTelegramSyncedLink(
+  chatId: string,
+  link: { peerId: number; vaultId: string; name: string; mode: 'all' | 'scroll'; since: number },
+): Promise<void> {
+  await rawRequest(`/telegram/links/${encodeURIComponent(chatId)}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(link),
+  }).catch(() => undefined);
+}
+
+export async function deleteTelegramSyncedLink(chatId: string): Promise<void> {
+  await rawRequest(`/telegram/links/${encodeURIComponent(chatId)}`, {
+    method: 'DELETE',
+  }).catch(() => undefined);
+}
+

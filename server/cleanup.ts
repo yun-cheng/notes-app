@@ -27,6 +27,7 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
       .bind(now - 86_400_000),
     db.prepare(`DELETE FROM drive_states WHERE expires_at < ?`).bind(now),
     db.prepare(`DELETE FROM integration_states WHERE expires_at < ?`).bind(now),
+    db.prepare(`DELETE FROM telegram_upload_leases WHERE expires_at < ?`).bind(now),
     db.prepare(`DELETE FROM device_pairings WHERE expires_at < ?`).bind(now),
     // A reminder sent more than a week ago won't be due again.
     db.prepare(`DELETE FROM reminders_sent WHERE sent_at < ?`).bind(now - 7 * 86_400_000),

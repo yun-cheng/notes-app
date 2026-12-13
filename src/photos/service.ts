@@ -298,15 +298,20 @@ export class PhotoService {
    * entry, for whoever added it, and the others where the space shares it: `at`, else what its file says, and
    * `placed` tells whether the file did.
    */
-  async addBlock(kind: 'photo' | 'video', file: File | Blob, vaultId: string, { motionVideo, at }: { motionVideo?: File; at?: { lat: number; lng: number } } = {}): Promise<{ node: JSONNode; placed: boolean }> {
+  async addBlock(
+    kind: 'photo' | 'video',
+    file: File | Blob,
+    vaultId: string,
+    { motionVideo, at, id }: { motionVideo?: File; at?: { lat: number; lng: number }; id?: string } = {},
+  ): Promise<{ node: JSONNode; placed: boolean }> {
     const sharePlaces = !!this.places?.sharesPlaces(vaultId);
     const added = async () => {
       if (kind === 'video') {
-        const { place, ...attrs } = await this.addVideo(file as File, vaultId, { sharePlaces });
+        const { place, ...attrs } = await this.addVideo(file as File, vaultId, { sharePlaces, id });
         return { place, attrs };
       }
-      const { id, width, height, facts, place } = await this.addPhoto(file, vaultId, { sharePlaces, motionVideo });
-      return { place, attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
+      const { id: photoId, width, height, facts, place } = await this.addPhoto(file, vaultId, { sharePlaces, motionVideo, id });
+      return { place, attrs: { id: photoId, ...(width && height ? { width, height } : {}), ...facts } };
     };
     const { place, attrs } = await added();
     if (place || at) await this.places?.put(attrs.id, vaultId, { ...place, ...at });
@@ -333,7 +338,7 @@ export class PhotoService {
   async addPhoto(
     file: Blob,
     vaultId: string,
-    { sharePlaces = false, motionVideo }: { sharePlaces?: boolean; motionVideo?: File } = {},
+    { sharePlaces = false, motionVideo, id: fixedId }: { sharePlaces?: boolean; motionVideo?: File; id?: string } = {},
   ): Promise<{ id: string; width: number | null; height: number | null; facts: PhotoFacts; place?: PhotoPlace }> {
     await mustRead(file);
     const [prepared, read, embeddedMotion] = await Promise.all([
@@ -342,7 +347,7 @@ export class PhotoService {
       motionVideo ? Promise.resolve(null) : extractMotionVideo(file).catch(() => null),
     ]);
     const { place: at, ...facts }: PhotoFacts = read;
-    const id = this.newId();
+    const id = fixedId ?? this.newId();
     const added = this.now();
     const patches: Record<string, PlacePatch> = {};
     let shown = prepared.blob;
@@ -426,10 +431,10 @@ export class PhotoService {
    * Saves a file of any kind for a card in `vaultId`, as it is, and returns what its block keeps: with a sound's
    * length in seconds, when known. Throws, saying why, for one too big to upload.
    */
-  async addFile(file: File, vaultId: string, duration: number | null = null): Promise<{ id: string; name: string; mime: string; size: number; duration?: number }> {
+  async addFile(file: File, vaultId: string, duration: number | null = null, fixedId?: string): Promise<{ id: string; name: string; mime: string; size: number; duration?: number }> {
     const problem = fileProblem(file);
     if (problem) throw new Error(problem);
-    const id = this.newId();
+    const id = fixedId ?? this.newId();
     const name = file.name || 'Untitled';
     // Without what a recorder adds to its type ("audio/webm;codecs=opus").
     const mime = file.type.split(';')[0].trim() || 'application/octet-stream';
@@ -443,7 +448,7 @@ export class PhotoService {
    * Saves a video for a card in `vaultId`, as it is, with a still from it (a photo of its own, `posterId`) when this
    * browser can read it, and returns what its block keeps. Throws, saying why, for one too big to upload.
    */
-  async addVideo(file: File, vaultId: string, { sharePlaces = false }: { sharePlaces?: boolean } = {}): Promise<VideoAttrs & { place?: PhotoPlace }> {
+  async addVideo(file: File, vaultId: string, { sharePlaces = false, id: fixedId }: { sharePlaces?: boolean; id?: string } = {}): Promise<VideoAttrs & { place?: PhotoPlace }> {
     const name = file.name || 'Video';
     if (file.size > MAX_VIDEO_BYTES) throw new Error(`${name} is ${fileSize(file.size)}. Videos can be up to ${fileSize(MAX_VIDEO_BYTES)}.`);
     if (!file.size) throw new Error(`${name} is empty.`);
@@ -452,7 +457,7 @@ export class PhotoService {
     // that doesn't share it, blanked before it's sealed, kept to put back; elsewhere the server blanks it for others.
     const sealed = !!this.keys?.isEncrypted(vaultId);
     const blank = sealed && !sharePlaces && said.placeBytes.length ? await blankVideoPlace(file, said.placeBytes) : null;
-    const id = this.newId();
+    const id = fixedId ?? this.newId();
     const mime = videoType(file);
     const at = this.now();
     let poster: string | null = null;

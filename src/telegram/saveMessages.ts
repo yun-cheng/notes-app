@@ -1,7 +1,7 @@
 import { withTelegramFolder, type ChatFolder } from '../domain/chatFolders';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
 import { readSticker } from '../domain/stickerFile';
-import { telegramCardId, type TelegramMedia, type TelegramMessage } from '../domain/telegramImport';
+import { telegramAttachmentId, telegramCardId, type TelegramMedia, type TelegramMessage } from '../domain/telegramImport';
 import type { CardReply, JSONNode, MediaKind, TelegramComing, Vault } from '../domain/types';
 import { voiceName } from '../domain/voice';
 import { COMING_NOTE } from '../domain/mediaEntry';
@@ -91,21 +91,22 @@ type Saved = { node: JSONNode; media: MediaKind };
  * An animated sticker: its still drawn from its animation (or Telegram's own small one), the animation kept beside
  * it as a Live Photo's clip is, so it goes where the still goes. Null if neither can be read, to come in as its emoji.
  */
-async function saveAnimatedSticker(s: Saving, media: TelegramMedia): Promise<Saved | null> {
+async function saveAnimatedSticker(s: Saving, media: TelegramMedia, attId: string): Promise<Saved | null> {
   const raw = await fileAt(s.files, media.animation!)?.();
   const json = raw ? await readSticker(raw) : null;
   const drawn = json ? await import('../ui/stickerAnimation').then(({ stickerStill }) => stickerStill(json)).catch(() => null) : null;
   const still = drawn ?? (media.path ? await fileAt(s.files, media.path)?.() : null);
   if (!still) return null;
   const animation = json && raw ? new File([raw], media.name, { type: STICKER_ANIMATION_MIME }) : undefined;
-  const { node } = await s.photos.addBlock('photo', new File([still], 'Sticker.webp', { type: still.type || 'image/webp' }), s.vaultId, { motionVideo: animation });
+  const { node } = await s.photos.addBlock('photo', new File([still], 'Sticker.webp', { type: still.type || 'image/webp' }), s.vaultId, { motionVideo: animation, id: attId });
   return { node: { ...node, attrs: { ...node.attrs, look: 'sticker' } }, media: 'photo' };
 }
 
 /** Saves one message's photo or file, returning its block and the kind of entry it makes. */
 async function saveMedia(s: Saving, m: TelegramMessage): Promise<Saved | null> {
   if (!m.media) return null;
-  if (m.media.animation) return saveAnimatedSticker(s, m.media);
+  const attId = await telegramAttachmentId(s.vaultId, s.chatId, m.id);
+  if (m.media.animation) return saveAnimatedSticker(s, m.media, attId);
   const open = fileAt(s.files, m.media.path);
   if (!open) return null;
   const raw = await open();
@@ -113,15 +114,15 @@ async function saveMedia(s: Saving, m: TelegramMessage): Promise<Saved | null> {
   const name = m.media.kind === 'voice' ? voiceName(new Date(m.at), m.media.name.split('.').pop() || 'ogg') : m.media.name;
   const file = new File([raw], name, { type: m.media.mime ?? raw.type });
   if (m.media.kind === 'photo' || m.media.kind === 'video') {
-    const { node } = await s.photos.addBlock(m.media.kind, file, s.vaultId);
+    const { node } = await s.photos.addBlock(m.media.kind, file, s.vaultId, { id: attId });
     return { node: m.media.look ? { ...node, attrs: { ...node.attrs, look: m.media.look } } : node, media: m.media.kind };
   }
   if (m.media.kind === 'voice' || m.media.kind === 'audio') {
     const facts = await probeAudio(file).catch(() => ({ duration: null, peaks: [] as number[] }));
-    const attrs = await s.photos.addFile(file, s.vaultId, facts.duration ?? m.media.duration ?? null);
+    const attrs = await s.photos.addFile(file, s.vaultId, facts.duration ?? m.media.duration ?? null, attId);
     return { node: { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } }, media: 'audio' };
   }
-  return { node: { type: 'file', attrs: await s.photos.addFile(file, s.vaultId) }, media: 'file' };
+  return { node: { type: 'file', attrs: await s.photos.addFile(file, s.vaultId, null, attId) }, media: 'file' };
 }
 
 /**

@@ -590,3 +590,13 @@ export async function telegramCardId(vaultId: string, chatId: string, messageId:
   const hex = [...hash.slice(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
+
+/**
+ * Deterministic attachment ID for a Telegram message's media inside `vaultId`, so even if two devices download
+ * the same photo/video/file during a lease handoff, `PUT /api/attachments/:id` deduplicates with zero duplicate Drive uploads.
+ */
+export async function telegramAttachmentId(vaultId: string, chatId: string, messageId: number): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${vaultId}|telegram-att|${chatId}|${messageId}`)));
+  const hex = [...hash.slice(0, 10)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `tgatt-${hex}`;
+}

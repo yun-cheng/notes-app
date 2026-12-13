@@ -8,10 +8,12 @@ import {
   type UserStatusUpdate,
   type UserTypingUpdate,
 } from '@mtcute/web';
-import { canBringIn, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
+import { canBringIn, telegramCardId, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
 import type { Card, CardAuthor, JSONNode, Vault } from '../domain/types';
 import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
+import { deleteTelegramSyncedLink, fetchTelegramSyncedLinks, upsertTelegramSyncedLink } from '../sync/http';
+import { reconcileSyncedLinks, startTelegramCoordinator } from './coordinator';
 import { LINKED_KEY } from './deleting';
 import { exportChat, exportChatId, exportMessage, exportPeerId, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
@@ -264,6 +266,7 @@ export async function linkChat(
   const firstPage = mode === 'scroll' && !prev;
   const rest = mode === 'all' && prev?.mode === 'scroll' && !prev.complete;
   await setLinked(deps.repo, (l) => (l[chat.id] = { ...prev, peer, name: chat.name, vault: vault.id, last: after, since, mode }));
+  void upsertTelegramSyncedLink(chat.id, { peerId: peer, vaultId: vault.id, name: chat.name, mode, since });
 
   const messages: Message[] = [];
   if (firstPage) messages.push(...(await client.getHistory(peer, { limit: SCROLL_PAGE })));
@@ -355,6 +358,7 @@ export async function setLinkMode(client: TelegramClient, me: User, chatId: stri
   if (!link || (link.mode ?? 'all') === mode) return 0;
   if (mode === 'scroll') {
     await setLinked(deps.repo, (l) => l[chatId] && Object.assign(l[chatId], { mode, complete: l[chatId].complete ?? true }));
+    void upsertTelegramSyncedLink(chatId, { peerId: link.peer, vaultId: link.vault, name: link.name, mode, since: link.since ?? Date.now() });
     return 0;
   }
   const chat: TelegramChat = { id: chatId, name: link.name, type: 'personal_chat', messages: [], folder: '' };
@@ -365,6 +369,7 @@ export async function setLinkMode(client: TelegramClient, me: User, chatId: stri
 /** Stops keeping a chat up to date. Its space stays, with everything that came in. */
 export async function unlinkChat(repo: CardRepository, chatId: string): Promise<void> {
   await setLinked(repo, (l) => delete l[chatId]);
+  void deleteTelegramSyncedLink(chatId);
 }
 
 /** The messages on screen and near it, nearest the middle first, whose files come before the rest (`wantFiles`). */
@@ -376,27 +381,41 @@ let wanted: { chat: string; ids: number[]; at: number } | null = null;
  * screen is followed at once; otherwise the newest first. Waits for more when none are left. Stops with `signal`;
  * what's left goes on next time.
  */
-async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signal: AbortSignal, onError?: (err: unknown) => void): Promise<void> {
+async function fillFiles(
+  client: TelegramClient,
+  me: User,
+  deps: LiveDeps,
+  signal: AbortSignal,
+  canUploadMedia: () => boolean,
+  onError?: (err: unknown) => void,
+): Promise<void> {
   const busy = new Set<string>();
   // Messages asked of Telegram along with one wanted then, for when theirs come next; null for one it no longer has.
   const asked = new Map<string, Message | null>();
+  const wait = (ms: number) =>
+    new Promise<void>((wake) => {
+      if (signal.aborted) return wake();
+      const done = () => {
+        wakers.delete(done);
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        wake();
+      };
+      const timer = setTimeout(done, ms);
+      wakers.add(done);
+      signal.addEventListener('abort', done);
+    });
   const download = async () => {
     while (!signal.aborted) {
+      // While a higher-priority desktop holds the upload lease, defer Telegram media downloads on this device.
+      if (!canUploadMedia()) {
+        await wait(15_000);
+        continue;
+      }
       const coming = await comingFiles(deps.repo);
       const next = nextFiles(coming, wanted, Date.now(), busy);
       if (!next) {
-        await new Promise<void>((wake) => {
-          if (signal.aborted) return wake();
-          const done = () => {
-            wakers.delete(done);
-            clearTimeout(timer);
-            signal.removeEventListener('abort', done);
-            wake();
-          };
-          const timer = setTimeout(done, 60_000);
-          wakers.add(done);
-          signal.addEventListener('abort', done);
-        });
+        await wait(60_000);
         continue;
       }
       const { chat: chatId, ids } = next;
@@ -406,21 +425,27 @@ async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signa
         const { peer, name, vault: vaultId } = coming[chatId];
         const vault = deps.vaults().find((v) => v.id === vaultId && !v.withheld);
         if (vault) {
-          if (!asked.has(key)) {
-            if (asked.size > 200) asked.clear();
-            const ask = ids.filter((id) => id === ids[0] || !asked.has(fileKey(chatId, id)));
-            const got = await client.getMessages(peer, ask);
-            ask.forEach((id, i) => asked.set(fileKey(chatId, id), got[i] ?? null));
-          }
-          const message = asked.get(key);
-          asked.delete(key);
-          // One Telegram no longer has is done with; one that can't be had keeps saying it's in Telegram.
-          if (message) {
-            const chat: TelegramChat = { id: chatId, name, type: 'personal_chat', messages: [], folder: '' };
-            const { read, files, batchOf } = readLive(client, chat, [message], me, deps.account);
-            const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId, files, known: new Map(), action: { current: '' }, auto: true };
-            // Sent up to Drive as each comes (one upload runs at a time, taking whatever's waiting).
-            for (const m of read) if (await fillFile(saving, m, batchOf).catch(() => false)) void deps.photos.upload();
+          // Skip downloading if another device (e.g. desktop) already uploaded and synced this card's media.
+          const cardId = await telegramCardId(vault.id, chatId, ids[0]);
+          const existingCard = deps.cards().get(cardId);
+          const alreadyFilled = existingCard && !existingCard.deleted && existingCard.type === 'note' && !existingCard.telegram?.coming && !!existingCard.media;
+          if (!alreadyFilled) {
+            if (!asked.has(key)) {
+              if (asked.size > 200) asked.clear();
+              const ask = ids.filter((id) => id === ids[0] || !asked.has(fileKey(chatId, id)));
+              const got = await client.getMessages(peer, ask);
+              ask.forEach((id, i) => asked.set(fileKey(chatId, id), got[i] ?? null));
+            }
+            const message = asked.get(key);
+            asked.delete(key);
+            // One Telegram no longer has is done with; one that can't be had keeps saying it's in Telegram.
+            if (message) {
+              const chat: TelegramChat = { id: chatId, name, type: 'personal_chat', messages: [], folder: '' };
+              const { read, files, batchOf } = readLive(client, chat, [message], me, deps.account);
+              const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId, files, known: new Map(), action: { current: '' }, auto: true };
+              // Sent up to Drive as each comes (one upload runs at a time, taking whatever's waiting).
+              for (const m of read) if (await fillFile(saving, m, batchOf).catch(() => false)) void deps.photos.upload();
+            }
           }
         }
         if (signal.aborted) return;
@@ -453,10 +478,43 @@ async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signa
  */
 export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError?: (err: unknown) => void): () => void {
   let stopped = false;
+  const coordinator = startTelegramCoordinator((isLeader) => {
+    if (isLeader) wakeFiles();
+  });
   // One at a time, in the order Telegram sent them, so a reply never comes in before what it answers.
   let queue = Promise.resolve();
   const later = (work: () => Promise<void>) => {
     queue = queue.then(() => (stopped ? undefined : work())).catch((err) => onError?.(err));
+  };
+  const syncRemoteLinks = async () => {
+    const remote = await fetchTelegramSyncedLinks();
+    if (!remote || stopped) return;
+    const local = await linkedChats(deps.repo);
+    const { next, changed, adopted, pushToServer } = reconcileSyncedLinks(local, remote, deps.vaults(), deps.cards());
+    if (changed) {
+      await deps.repo.setMeta(LINKED_KEY, next);
+      linksChanged();
+    }
+    if (adopted.length) {
+      // Warm mtcute's local peer/accessHash cache on a newly signed-in device before calling `iterHistory`.
+      try {
+        for await (const _ of client.iterDialogs({ archived: 'keep' })) {
+          void _;
+          if (stopped) return;
+        }
+      } catch {
+        // Ignore transient RPC errors; next open will retry.
+      }
+    }
+    for (const { chatId, link } of pushToServer) {
+      void upsertTelegramSyncedLink(chatId, {
+        peerId: link.peer,
+        vaultId: link.vault,
+        name: link.name,
+        mode: link.mode ?? 'all',
+        since: link.since ?? Date.now(),
+      });
+    }
   };
   const linkedFor = async (markedId: number) => {
     const id = exportChatId(markedId);
@@ -472,7 +530,12 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       if (m.isOutgoing) await writing?.settled();
       const found = await linkedFor(m.chat.id);
       if (found) {
-        await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, { action: { current: '' }, auto: true });
+        // When desktop holds the upload lease, save words + thumbnail immediately and let desktop upload full media.
+        await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, {
+          action: { current: '' },
+          auto: true,
+          later: coordinator.canUploadMedia() ? undefined : { peer: found.link.peer },
+        });
         if (m.sender?.type === 'user' && !m.sender.isSelf && m.sender.photo?.small) {
           void ensureAvatar(`sender:${exportPeerId(m.sender)}`, m.sender.photo.small, (url) => {
             setTelegramSenderAvatar(deps.accountId, exportPeerId(m.sender), url);
@@ -708,8 +771,9 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
   client.onRawUpdate.add(onRaw as never);
   void syncDialogsPresence();
 
-  // What came while the app was closed, then live.
+  // Reconcile cross-device linked chats first, then catch up what came while closed, then live.
   later(async () => {
+    await syncRemoteLinks();
     const linked = await linkedChats(deps.repo);
     for (const [id, link] of Object.entries(linked)) {
       if (stopped) return;
@@ -792,12 +856,23 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     void publish();
     void syncDialogsPresence();
   });
+  let lastLinkSyncAt = Date.now();
+  const onVisibleLinks = () => {
+    if (stopped || typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    if (Date.now() - lastLinkSyncAt < 60_000) return;
+    lastLinkSyncAt = Date.now();
+    later(() => syncRemoteLinks());
+  };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibleLinks);
+
   void publish();
   const filling = new AbortController();
-  void fillFiles(client, me, deps, filling.signal, onError);
+  void fillFiles(client, me, deps, filling.signal, coordinator.canUploadMedia, onError);
 
   return () => {
     stopped = true;
+    coordinator.stop();
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibleLinks);
     filling.abort();
     writing?.stop();
     writing = null;

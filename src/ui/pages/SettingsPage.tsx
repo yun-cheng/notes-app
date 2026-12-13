@@ -20,7 +20,7 @@ import { Icon, type IconName } from '../Icon';
 import { NotHere } from '../NotHere';
 import { RemindersSection } from '../RemindersSection';
 import { useReportsSummary } from '../../state/reports';
-import { setTelemetryEnabled, useTelemetryEnabled } from '../../state/telemetry';
+import { setTelemetryEnabled, trackEvent, useTelemetryEnabled } from '../../state/telemetry';
 import { useToast } from '../Toast';
 const AiAppsSection = lazy(() => import('./ai').then((m) => ({ default: m.AiAppsSection })));
 import { DriveStorageSection, PhotosSection } from './photosSettings';
@@ -603,6 +603,7 @@ function DataSettings() {
   const exportBackup = async () => {
     const { vaults, cards } = await repo.exportAll(locked);
     download(JSON.stringify(makeBackup(vaults, cards), null, 1), `notes-backup-${today}.json`, 'application/json');
+    trackEvent('backup_exported');
     toast(`Backed up ${count(cards.length, 'card')}${locked.size ? '. Locked spaces were left out' : ''}`);
   };
 

@@ -23,6 +23,7 @@ import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/
 import { isGroupName } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
 import { displayTitle, formatLocation } from '../domain/content';
+import { trackEvent } from '../state/telemetry';
 import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { getCurrentLocation, warmPlace } from './location';
 import { ANDROID_LOCATION_NOTE, isAndroidBrowser } from '../photos/raw';
@@ -433,6 +434,7 @@ export function JournalBox({
       const result = await saveEntries([entry], { ...journalDefaults(f, day), replyTo: target ? replyOf(target) : undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
+        trackEvent('sticker_sent');
         setStickersOpen(false);
         clearReply?.();
         latest.current.onSent?.();

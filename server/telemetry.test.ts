@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AdminHealthResponse } from '../src/sync/protocol';
 import { removeExpired } from './cleanup';
-import { extractMcpOperation, inspectMcpReply, loadAdminHealth, recordServerError, TELEMETRY_RETENTION_DAYS } from './telemetry';
+import { extractMcpOperation, inspectMcpReply, loadAdminHealth, recordCronRun, recordServerError, recordSlowRequest, TELEMETRY_RETENTION_DAYS } from './telemetry';
 import { connectAi, DAY, notePayload, rec, setup } from './testHarness';
 
 describe('monitoring telemetry & owner /api/admin/health', () => {
@@ -159,13 +159,14 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
       expect(evRes.status).toBe(200);
       expect(await evRes.json()).toEqual({ ok: true, accepted: 2 });
 
-      // Report a frontend error containing quoted note text, an email, and a UUID.
+      // Report a frontend error containing appVersion, quoted note text, an email, and a UUID.
       const errRes = await t.call(
         '/api/telemetry/errors',
         {
           method: 'POST',
           body: JSON.stringify({
             platform: 'web',
+            appVersion: 'v2026.12.13',
             route: '/card/550e8400-e29b-41d4-a716-446655440000',
             errorName: 'TypeError',
             message: 'Cannot read "My Private Diary" for alice@secret.com (550e8400-e29b-41d4-a716-446655440000)',
@@ -175,6 +176,21 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
       );
       expect(errRes.status).toBe(200);
 
+      // Ping presence (records unlinkable DAU hash), record a slow endpoint, and run a cron task (ok + error).
+      await t.call('/api/presence/ping', { method: 'POST' }, ann.cookie);
+      await recordSlowRequest(t.db, { method: 'POST', route: '/api/sync/push', status: 200, durationMs: 1450, at: startAt });
+      await recordCronRun(t.db, 'reminders', async () => undefined, startAt);
+      await expect(
+        recordCronRun(
+          t.db,
+          'drive_deletions',
+          async () => {
+            throw new RangeError('boom');
+          },
+          startAt,
+        ),
+      ).rejects.toThrow('boom');
+
       const health = (await (await t.call('/api/admin/health?days=7', {}, ann.cookie)).json()) as AdminHealthResponse;
       expect(health.analytics.pageViews).toBe(2);
       expect(health.analytics.featureActions).toBe(3);
@@ -183,12 +199,33 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
       expect(health.analytics.byPlatform).toEqual([{ platform: 'pwa', count: 5 }]);
 
       expect(health.clientErrors.total24h).toBe(1);
+      expect(health.clientErrors.byPlatform).toEqual([{ platform: 'web', count: 1 }]);
       expect(health.clientErrors.recent[0]).toMatchObject({
         platform: 'web',
+        appVersion: 'v2026.12.13',
         route: '/card/:id',
         errorName: 'TypeError',
         count: 1,
       });
+
+      expect(health.users.dailyActive).toHaveLength(7);
+      expect(health.users.dailyActive.at(-1)?.dau).toBe(1);
+
+      expect(health.slowRequests.totalWindow).toBe(1);
+      expect(health.slowRequests.routes[0]).toMatchObject({
+        method: 'POST',
+        route: '/api/sync/push',
+        count: 1,
+        avgMs: 1450,
+        maxMs: 1450,
+      });
+
+      expect(health.crons.jobs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ job: 'reminders', lastStatus: 'ok', runCount: 1, failCount: 0 }),
+          expect.objectContaining({ job: 'drive_deletions', lastStatus: 'error', lastError: 'RangeError', runCount: 1, failCount: 1 }),
+        ]),
+      );
 
       const serialized = JSON.stringify(health) + errSpy.mock.calls.flat().join('\n');
       expect(serialized).not.toContain('My Private Diary');
@@ -196,11 +233,13 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
       expect(serialized).not.toContain('550e8400-e29b-41d4-a716-446655440000');
       expect(serialized).not.toContain('not_allowed_event');
 
-      // 90-day cleanup prunes product_events_daily & client_errors_daily too.
+      // 90-day cleanup prunes product_events_daily, client_errors_daily, active_users_daily, and slow_requests_daily.
       await removeExpired(t.db, startAt + (TELEMETRY_RETENTION_DAYS + 2) * DAY);
       const afterPrune = await loadAdminHealth(t.db, 90, startAt);
       expect(afterPrune.analytics.pageViews).toBe(0);
       expect(afterPrune.clientErrors.totalWindow).toBe(0);
+      expect(afterPrune.slowRequests.totalWindow).toBe(0);
+      expect(afterPrune.users.dailyActive.every((d) => d.dau === 0)).toBe(true);
     } finally {
       errSpy.mockRestore();
     }

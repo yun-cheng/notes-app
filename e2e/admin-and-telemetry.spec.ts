@@ -25,10 +25,13 @@ test('monitoring & analytics: owner /admin dashboard, non-owner 403 gating, and 
     await expect(demoPage).toHaveURL(/\/admin$/);
 
     await expect(demoPage.locator('.admin-stat', { hasText: 'Active users (DAU / WAU / MAU)' })).toBeVisible({ timeout: 10_000 });
+    await expect(demoPage.getByRole('heading', { name: /Daily active users/i })).toBeVisible();
     await expect(demoPage.getByRole('heading', { name: /Product analytics/i })).toBeVisible();
     await expect(demoPage.getByRole('heading', { name: /MCP activity/i })).toBeVisible();
     await expect(demoPage.getByRole('heading', { name: /Server errors/i })).toBeVisible();
     await expect(demoPage.getByRole('heading', { name: /Frontend crashes & errors/i })).toBeVisible();
+    await expect(demoPage.getByRole('heading', { name: /Slow API endpoints/i })).toBeVisible();
+    await expect(demoPage.getByRole('heading', { name: /Background jobs & queues/i })).toBeVisible();
 
     // Switch time window 7d -> 30d and verify heading updates.
     const btn30 = demoPage.getByRole('button', { name: '30d' });

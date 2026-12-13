@@ -2,6 +2,8 @@ import type { Hono } from 'hono';
 import type { VaultRole } from '../src/domain/chatSettings';
 import type { ChatPrivacy, SpaceMemberPresence, SpacePresenceResponse } from '../src/sync/protocol';
 import type { AppEnv, Database } from './db';
+import { dailyUserHash } from './telemetry';
+import { utcDay } from './translate';
 
 /** A user whose last activity was within this window counts as Online. */
 export const ONLINE_WINDOW_MS = 90_000;
@@ -28,13 +30,17 @@ export function parseAvatar(raw: unknown): string | null | undefined {
   return trimmed;
 }
 
-/** Updates `users.last_seen_at` at most once per `PRESENCE_WRITE_GAP_MS`. */
+/** Updates `users.last_seen_at` at most once per `PRESENCE_WRITE_GAP_MS` and records an unlinkable daily active bucket. */
 export async function touchLastSeen(db: Database, userId: string, at: number): Promise<void> {
-  await db
+  const day = utcDay(at);
+  const hash = await dailyUserHash(day, userId).catch(() => null);
+  const update = db
     .prepare(`UPDATE users SET last_seen_at = ? WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)`)
-    .bind(at, userId, at - PRESENCE_WRITE_GAP_MS)
-    .run()
-    .catch(() => undefined);
+    .bind(at, userId, at - PRESENCE_WRITE_GAP_MS);
+  const work = hash
+    ? db.batch([update, db.prepare(`INSERT OR IGNORE INTO active_users_daily (day, user_hash) VALUES (?, ?)`).bind(day, hash)])
+    : update.run();
+  await work.catch(() => undefined);
 }
 
 async function readPrivacy(db: Database, userId: string): Promise<ChatPrivacy> {

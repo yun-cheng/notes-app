@@ -7,6 +7,7 @@ import { canBringIn } from '../domain/telegramImport';
 import { count as plural } from '../domain/plural';
 import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
+import { trackEvent } from '../state/telemetry';
 import { LOG_LIMIT } from '../storage/repository';
 import { telegramKeys } from '../telegram/keys';
 import type { Linked, LinkProgress, LiveChat } from '../telegram/telegramLive';
@@ -316,6 +317,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
       setProgress({ chat: c.chat.name, at: i + 1, of: chosen.length });
       try {
         const { saved } = await live.current!.linkChat(client.current!, me, c, deps, { signal: abort.signal, action, mode, onProgress: (p) => setProgress({ chat: c.chat.name, at: i + 1, of: chosen.length, p }) });
+        trackEvent('telegram_linked');
         got[c.chat.id] = saved;
         total += saved;
       } catch (err) {

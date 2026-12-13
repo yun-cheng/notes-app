@@ -45,7 +45,7 @@ import { callPublicRoutes, callRoutes } from './calls';
 import { imageRoutes, unfurlRoutes, type WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import { settingsLogRoutes } from './settingsLog';
-import { logSlowRequest, monitoringRoutes, recordServerError, runTelemetryTask, safeRoutePattern, SLOW_REQUEST_MS } from './telemetry';
+import { logSlowRequest, monitoringRoutes, recordServerError, recordSlowRequest, runTelemetryTask, safeRoutePattern, SLOW_REQUEST_MS } from './telemetry';
 
 type Env = AppEnv;
 
@@ -141,7 +141,22 @@ export function createApp({
       );
     } else if (!c.res.headers.get('content-type')?.includes('text/event-stream')) {
       const elapsed = Date.now() - started;
-      if (elapsed >= SLOW_REQUEST_MS) logSlowRequest(c.req.method, safeRoutePattern(c), status, elapsed);
+      if (elapsed >= SLOW_REQUEST_MS) {
+        if (typeof c.env?.DB?.prepare === 'function') {
+          runTelemetryTask(
+            c,
+            recordSlowRequest(c.env.DB, {
+              method: c.req.method,
+              route: safeRoutePattern(c),
+              status,
+              durationMs: elapsed,
+              at: now(),
+            }),
+          );
+        } else {
+          logSlowRequest(c.req.method, safeRoutePattern(c), status, elapsed);
+        }
+      }
     }
   });
 

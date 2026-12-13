@@ -18,6 +18,7 @@ import {
 } from '../../domain/search';
 import type { Vault } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
+import { trackEvent } from '../../state/telemetry';
 import { CardRow, Empty, Page } from '../components';
 import { BUILTIN_ALL } from '../../domain/chatFolders';
 import { pickFolder, useFolderScope } from '../folderScope';
@@ -87,6 +88,7 @@ export function SearchPage() {
   useEffect(() => {
     if (trimmed.length < 2) return;
     const t = setTimeout(() => {
+      trackEvent('search_used');
       setRecent((prev) => {
         const next = [trimmed, ...prev.filter((x) => x.toLowerCase() !== trimmed.toLowerCase())].slice(0, MAX_RECENT);
         saveRecent(accountId, next);

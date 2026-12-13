@@ -6,6 +6,7 @@ import type { AiAccess, Vault } from '../../domain/types';
 import { Link, useLocation } from 'react-router';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards } from '../../state/CardsContext';
+import { trackEvent } from '../../state/telemetry';
 import { SyncAuthExpired, SyncOffline } from '../../sync/engine';
 import { answerOAuth, disconnectAiApp, fetchAiActivity, fetchAiApps, fetchOAuthClient, updateAiSettingsAllowed } from '../../sync/http';
 import { AI_DEFAULT_ACCESS_KEY } from '../../storage/vaultOps';
@@ -52,7 +53,9 @@ export function ConnectPage() {
   const answer = async (approve: boolean) => {
     setBusy(true);
     try {
-      location.href = await answerOAuth(params, approve);
+      const nextUrl = await answerOAuth(params, approve);
+      if (approve) trackEvent('ai_app_connected');
+      location.href = nextUrl;
     } catch (err) {
       setBusy(false);
       setProblem(err instanceof SyncAuthExpired ? 'Your session ended. Sign in again, then start again from the AI app.' : "That didn't go through. Try again.");

@@ -5,6 +5,8 @@ import { normalizePlatform, normalizeTelemetryRoute, PRODUCT_EVENT_SET, scrubCli
 import type {
   AdminAnalyticsDailyPoint,
   AdminClientErrorRow,
+  AdminCronJobRow,
+  AdminDauPoint,
   AdminEventCount,
   AdminHealthResponse,
   AdminMcpClientStat,
@@ -12,6 +14,7 @@ import type {
   AdminMcpToolStat,
   AdminPageCount,
   AdminServerErrorRow,
+  AdminSlowRouteRow,
 } from '../src/sync/protocol';
 import type { AppEnv, Database } from './db';
 import { isOwner } from './reports';
@@ -103,6 +106,95 @@ export function logSlowRequest(method: string, route: string, status: number, du
       ms: Math.max(0, Math.round(durationMs)),
     }),
   );
+}
+
+/** Logs and records a slow non-SSE request (>= 1s) into daily D1 rollups by parameterized route. */
+export async function recordSlowRequest(
+  db: Database,
+  entry: { method: string; route: string; status: number; durationMs: number; at: number },
+): Promise<void> {
+  const day = utcDay(entry.at);
+  const method = cleanToken(entry.method.toUpperCase(), 'GET', 16);
+  const route = cleanToken(entry.route, '/api/*', 96);
+  const ms = Math.max(0, Math.round(entry.durationMs));
+  logSlowRequest(method, route, entry.status, ms);
+
+  await db
+    .prepare(
+      `INSERT INTO slow_requests_daily (day, method, route, count, total_ms, max_ms, last_at)
+       VALUES (?, ?, ?, 1, ?, ?, ?)
+       ON CONFLICT(day, method, route) DO UPDATE SET
+         count = count + 1,
+         total_ms = total_ms + excluded.total_ms,
+         max_ms = MAX(max_ms, excluded.max_ms),
+         last_at = MAX(last_at, excluded.last_at)`,
+    )
+    .bind(day, method, route, ms, ms, entry.at)
+    .run();
+}
+
+const enc = new TextEncoder();
+
+/** Computes a per-day salted, unlinkable 16-hex hash for DAU trend counting without storing raw user IDs. */
+export async function dailyUserHash(day: string, userId: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`${day}:${userId}`)));
+  let hex = '';
+  for (let i = 0; i < 8; i++) hex += digest[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+/** Records a daily active user bucket (unlinkable across days, zero raw user IDs stored). */
+export async function recordDailyActiveUser(db: Database, userId: string, at: number): Promise<void> {
+  if (!userId || userId === BOT_USER_ID) return;
+  const day = utcDay(at);
+  const hash = await dailyUserHash(day, userId);
+  await db.prepare(`INSERT OR IGNORE INTO active_users_daily (day, user_hash) VALUES (?, ?)`).bind(day, hash).run();
+}
+
+/** Wraps a Cloudflare Workers scheduled cron task, recording its latest status, duration, and failure count. */
+export async function recordCronRun(db: Database, job: string, work: () => Promise<unknown>, startedAt: number): Promise<void> {
+  const name = cleanToken(job, 'cron', 40);
+  const t0 = Date.now();
+  try {
+    await work();
+    const ms = Math.max(0, Date.now() - t0);
+    console.log(JSON.stringify({ telemetry: 'cron', job: name, ok: true, ms }));
+    await db
+      .prepare(
+        `INSERT INTO cron_runs (job, last_run_at, last_ok_at, last_status, last_ms, last_error, run_count, fail_count)
+         VALUES (?, ?, ?, 'ok', ?, NULL, 1, 0)
+         ON CONFLICT(job) DO UPDATE SET
+           last_run_at = excluded.last_run_at,
+           last_ok_at = excluded.last_ok_at,
+           last_status = 'ok',
+           last_ms = excluded.last_ms,
+           last_error = NULL,
+           run_count = run_count + 1`,
+      )
+      .bind(name, startedAt, startedAt, ms)
+      .run()
+      .catch(() => undefined);
+  } catch (err) {
+    const ms = Math.max(0, Date.now() - t0);
+    const errorName = err instanceof Error && err.name ? cleanToken(err.name, 'Error', 64) : 'Error';
+    console.error(JSON.stringify({ telemetry: 'cron', job: name, ok: false, error: errorName, ms }));
+    await db
+      .prepare(
+        `INSERT INTO cron_runs (job, last_run_at, last_ok_at, last_status, last_ms, last_error, run_count, fail_count)
+         VALUES (?, ?, NULL, 'error', ?, ?, 1, 1)
+         ON CONFLICT(job) DO UPDATE SET
+           last_run_at = excluded.last_run_at,
+           last_status = 'error',
+           last_ms = excluded.last_ms,
+           last_error = excluded.last_error,
+           run_count = run_count + 1,
+           fail_count = fail_count + 1`,
+      )
+      .bind(name, startedAt, ms, errorName)
+      .run()
+      .catch(() => undefined);
+    throw err;
+  }
 }
 
 /** Records a metadata-only MCP call to Workers structured logs and daily D1 rollups. */
@@ -234,6 +326,7 @@ export async function recordClientError(
   db: Database,
   entry: {
     platform: unknown;
+    appVersion?: unknown;
     route: unknown;
     errorName: unknown;
     message: unknown;
@@ -242,6 +335,7 @@ export async function recordClientError(
 ): Promise<void> {
   const day = utcDay(entry.at);
   const platform = normalizePlatform(entry.platform);
+  const appVersion = typeof entry.appVersion === 'string' ? entry.appVersion.trim().replace(/[^A-Za-z0-9._+-]/g, '').slice(0, 32) : '';
   const route = normalizeTelemetryRoute(entry.route);
   const errorName = cleanToken(entry.errorName, 'Error', 64);
   const messageKey = scrubClientErrorMessage(entry.message);
@@ -250,6 +344,7 @@ export async function recordClientError(
     JSON.stringify({
       telemetry: 'client_error',
       platform,
+      ...(appVersion ? { version: appVersion } : {}),
       route,
       error: errorName,
       msg: messageKey,
@@ -258,13 +353,13 @@ export async function recordClientError(
 
   await db
     .prepare(
-      `INSERT INTO client_errors_daily (day, platform, route, error_name, message_key, count, last_at)
-       VALUES (?, ?, ?, ?, ?, 1, ?)
-       ON CONFLICT(day, platform, route, error_name, message_key) DO UPDATE SET
+      `INSERT INTO client_errors_daily (day, platform, app_version, route, error_name, message_key, count, last_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+       ON CONFLICT(day, platform, app_version, route, error_name, message_key) DO UPDATE SET
          count = count + 1,
          last_at = MAX(last_at, excluded.last_at)`,
     )
-    .bind(day, platform, route, errorName, messageKey, entry.at)
+    .bind(day, platform, appVersion, route, errorName, messageKey, entry.at)
     .run();
 }
 
@@ -299,6 +394,12 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
     analyticsDailyRows,
     clientErrorRecentRows,
     clientErrorTotalsRow,
+    clientErrorPlatformRows,
+    dauRows,
+    slowRouteRows,
+    slowTotalRow,
+    cronRows,
+    queueCountsRow,
   ] = await Promise.all([
     db
       .prepare(
@@ -448,14 +549,14 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
       .all<{ day: string; pageViews: number; actions: number }>(),
     db
       .prepare(
-        `SELECT day, platform, route, error_name, message_key, count, last_at
+        `SELECT day, platform, app_version, route, error_name, message_key, count, last_at
          FROM client_errors_daily
          WHERE day >= ?
          ORDER BY last_at DESC
          LIMIT 25`,
       )
       .bind(sinceDay)
-      .all<{ day: string; platform: string; route: string; error_name: string; message_key: string; count: number; last_at: number }>(),
+      .all<{ day: string; platform: string; app_version: string; route: string; error_name: string; message_key: string; count: number; last_at: number }>(),
     db
       .prepare(
         `SELECT
@@ -466,6 +567,52 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
       )
       .bind(since24h, sinceDay)
       .first<{ total24h: number; totalWindow: number }>(),
+    db
+      .prepare(
+        `SELECT platform, SUM(count) AS count
+         FROM client_errors_daily
+         WHERE day >= ?
+         GROUP BY platform
+         ORDER BY count DESC, platform ASC`,
+      )
+      .bind(sinceDay)
+      .all<{ platform: string; count: number }>(),
+    db
+      .prepare(
+        `SELECT day, COUNT(*) AS dau
+         FROM active_users_daily
+         WHERE day >= ?
+         GROUP BY day
+         ORDER BY day ASC`,
+      )
+      .bind(sinceDay)
+      .all<{ day: string; dau: number }>(),
+    db
+      .prepare(
+        `SELECT method, route, SUM(count) AS count, SUM(total_ms) AS total_ms, MAX(max_ms) AS max_ms, MAX(last_at) AS last_at
+         FROM slow_requests_daily
+         WHERE day >= ?
+         GROUP BY method, route
+         ORDER BY count DESC, max_ms DESC
+         LIMIT 20`,
+      )
+      .bind(sinceDay)
+      .all<{ method: string; route: string; count: number; total_ms: number; max_ms: number; last_at: number }>(),
+    db
+      .prepare(`SELECT COALESCE(SUM(count), 0) AS total FROM slow_requests_daily WHERE day >= ?`)
+      .bind(sinceDay)
+      .first<{ total: number }>(),
+    db
+      .prepare(`SELECT job, last_run_at, last_ok_at, last_status, last_ms, last_error, run_count, fail_count FROM cron_runs ORDER BY job ASC`)
+      .all<{ job: string; last_run_at: number; last_ok_at: number | null; last_status: string; last_ms: number; last_error: string | null; run_count: number; fail_count: number }>(),
+    db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM drive_deletions) AS driveDeletions,
+           (SELECT COUNT(*) FROM reports WHERE card_id IS NULL) AS pendingReports,
+           (SELECT COUNT(*) FROM attachment_uploads) AS activeUploads`,
+      )
+      .first<{ driveDeletions: number; pendingReports: number; activeUploads: number }>(),
   ]);
 
   const byProvider = new Map(integrationRows.results.map((r) => [r.provider, r.n]));
@@ -535,11 +682,39 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
   const recentClientErrors: AdminClientErrorRow[] = clientErrorRecentRows.results.map((r) => ({
     day: r.day,
     platform: r.platform,
+    appVersion: r.app_version,
     route: r.route,
     errorName: r.error_name,
     messageKey: r.message_key,
     count: r.count,
     lastAt: r.last_at,
+  }));
+
+  const dauMap = new Map(dauRows.results.map((r) => [r.day, r.dau]));
+  const dailyActive: AdminDauPoint[] = [];
+  for (let i = windowDays - 1; i >= 0; i--) {
+    const day = utcDay(now - i * DAY);
+    dailyActive.push({ day, dau: dauMap.get(day) ?? 0 });
+  }
+
+  const slowRoutes: AdminSlowRouteRow[] = slowRouteRows.results.map((r) => ({
+    method: r.method,
+    route: r.route,
+    count: r.count,
+    avgMs: r.count > 0 ? Math.round(r.total_ms / r.count) : 0,
+    maxMs: r.max_ms,
+    lastAt: r.last_at,
+  }));
+
+  const cronJobs: AdminCronJobRow[] = cronRows.results.map((r) => ({
+    job: r.job,
+    lastRunAt: r.last_run_at,
+    lastOkAt: r.last_ok_at,
+    lastStatus: r.last_status,
+    lastMs: r.last_ms,
+    lastError: r.last_error,
+    runCount: r.run_count,
+    failCount: r.fail_count,
   }));
 
   return {
@@ -553,6 +728,7 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
       activeSessions: sessionStats?.n ?? 0,
       new7d: userStats?.new7d ?? 0,
       new30d: userStats?.new30d ?? 0,
+      dailyActive,
     },
     content: {
       vaults: vaultStats?.total ?? 0,
@@ -592,7 +768,20 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
     clientErrors: {
       total24h: clientErrorTotalsRow?.total24h ?? 0,
       totalWindow: clientErrorTotalsRow?.totalWindow ?? 0,
+      byPlatform: clientErrorPlatformRows.results,
       recent: recentClientErrors,
+    },
+    slowRequests: {
+      totalWindow: slowTotalRow?.total ?? 0,
+      routes: slowRoutes,
+    },
+    crons: {
+      jobs: cronJobs,
+      queues: {
+        driveDeletions: queueCountsRow?.driveDeletions ?? 0,
+        pendingReports: queueCountsRow?.pendingReports ?? 0,
+        activeUploads: queueCountsRow?.activeUploads ?? 0,
+      },
     },
     errors: {
       total24h: errorTotalsRow?.total24h ?? 0,
@@ -617,10 +806,11 @@ export function monitoringRoutes(app: Hono<AppEnv>, now: () => number) {
   });
 
   app.post('/telemetry/errors', async (c) => {
-    const body = await c.req.json<{ platform?: unknown; route?: unknown; errorName?: unknown; message?: unknown }>().catch(() => null);
+    const body = await c.req.json<{ platform?: unknown; appVersion?: unknown; route?: unknown; errorName?: unknown; message?: unknown }>().catch(() => null);
     if (!body) return c.json({ error: 'Invalid error report' }, 400);
     await recordClientError(c.env.DB, {
       platform: body.platform,
+      appVersion: body.appVersion,
       route: body.route,
       errorName: body.errorName,
       message: body.message,

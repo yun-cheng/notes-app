@@ -4,6 +4,7 @@ import type { Bindings } from './db';
 import { runReminders } from './reminders';
 import { fillReportsSpace } from './reportsSpace';
 import { driveConfigFor, runDriveDeletions } from './driveDeletions';
+import { recordCronRun } from './telemetry';
 
 const app = createApp();
 
@@ -17,11 +18,13 @@ const app = createApp();
 export default {
   fetch: app.fetch,
   scheduled(event: { cron: string }, env: Bindings, ctx: { waitUntil(work: Promise<unknown>): void }) {
-    if (event.cron === DAILY) ctx.waitUntil(removeExpired(env.DB, Date.now()));
-    else {
-      ctx.waitUntil(runReminders(env, Date.now()));
-      ctx.waitUntil(fillReportsSpace(env.DB, env, Date.now()));
-      ctx.waitUntil(runDriveDeletions(env.DB, driveConfigFor(env), Date.now()));
+    const at = Date.now();
+    if (event.cron === DAILY) {
+      ctx.waitUntil(recordCronRun(env.DB, 'cleanup', () => removeExpired(env.DB, at), at));
+    } else {
+      ctx.waitUntil(recordCronRun(env.DB, 'reminders', () => runReminders(env, at), at));
+      ctx.waitUntil(recordCronRun(env.DB, 'reports_space', () => fillReportsSpace(env.DB, env, at), at));
+      ctx.waitUntil(recordCronRun(env.DB, 'drive_deletions', () => runDriveDeletions(env.DB, driveConfigFor(env), at), at));
     }
   },
 };

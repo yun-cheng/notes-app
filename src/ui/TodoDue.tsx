@@ -6,6 +6,7 @@ import { completeTodo, isOverdue } from '../domain/todos';
 import type { Repeat, TodoCard } from '../domain/types';
 import type { CardPatch } from '../storage/journal';
 import { useServices, useToday } from '../state/CardsContext';
+import { trackEvent } from '../state/telemetry';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
@@ -31,6 +32,7 @@ export function useTickTodo() {
     const { patch, next } = completeTodo(todo, today);
     const action = repo.action();
     void repo.update(todo.id, { ...patch, ...(patch.status === 'done' ? retag(todo, 'done') : {}) });
+    trackEvent('todo_completed');
     const back = undoButton(action);
     if (next) toast(`Done for now. “${displayTitle(todo)}” is due again ${relativeDayInSentence(next, today)}`, { action: back });
     else if (announce) toast(`Done: ${displayTitle(todo)}`, { action: back });

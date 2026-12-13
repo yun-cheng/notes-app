@@ -196,7 +196,7 @@ export function reportClientError(error: unknown, pathname?: string): void {
   errorWindow.push(now);
 
   const platform = detectWebPlatform();
-  void sendTelemetryError({ platform, route, errorName, message });
+  void sendTelemetryError({ platform, appVersion: APP_VERSION, route, errorName, message });
 
   if (external.sentry && typeof fetch === 'function') {
     const eventId = (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : ephemeralId()).replace(/-/g, '').slice(0, 32);

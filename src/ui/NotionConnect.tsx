@@ -12,6 +12,7 @@ import {
   type LinkedNotionSource,
 } from '../integrations/notionSync';
 import { useCards } from '../state/CardsContext';
+import { trackEvent } from '../state/telemetry';
 import { LOG_LIMIT } from '../storage/repository';
 import {
   connectNotionToken,
@@ -132,6 +133,7 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
     setConnecting(true);
     try {
       const res = await connectNotionToken(token.trim());
+      trackEvent('notion_connected');
       if (!mountedRef.current) return;
       setToken('');
       setStatus((prev) => ({ connected: true, workspaceName: res.workspaceName, oauthEnabled: prev?.oauthEnabled ?? false }));
@@ -148,6 +150,7 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
     setConnecting(true);
     try {
       const { url } = await startNotionOAuth();
+      trackEvent('notion_connected');
       window.location.href = url;
     } catch (err) {
       if (mountedRef.current) {

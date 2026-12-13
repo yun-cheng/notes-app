@@ -157,6 +157,29 @@ export function AdminHealthPage() {
             </div>
           </div>
 
+          <Section title={`Daily active users (last ${data.days} days)`}>
+            {data.users.dailyActive.every((d) => d.dau === 0) ? (
+              <p className="muted">No daily active user history recorded yet for the last {data.days} days.</p>
+            ) : (
+              <div className="admin-bars" role="img" aria-label={`Daily active users over the last ${data.days} days`}>
+                {(() => {
+                  const max = Math.max(1, ...data.users.dailyActive.map((d) => d.dau));
+                  return data.users.dailyActive.map((d) => {
+                    const pct = Math.max(d.dau > 0 ? 8 : 0, Math.round((d.dau / max) * 100));
+                    return (
+                      <div key={d.day} className="admin-bars__col" title={`${d.day}: ${d.dau} active users`}>
+                        <div className="admin-bars__track">
+                          <div className="admin-bars__fill" style={{ height: `${pct}%` }} />
+                        </div>
+                        {data.days <= 14 && <span className="admin-bars__day">{d.day.slice(5)}</span>}
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            )}
+          </Section>
+
           <Section title={`Product analytics (last ${data.days} days)`}>
             {data.analytics.pageViews === 0 && data.analytics.featureActions === 0 ? (
               <p className="muted">No anonymous page views or feature actions recorded in the last {data.days} days.</p>
@@ -364,6 +387,11 @@ export function AdminHealthPage() {
           </Section>
 
           <Section title={`Frontend crashes & errors (last ${data.days} days)`}>
+            {data.clientErrors.byPlatform.length > 0 && (
+              <p className="muted admin-note" style={{ marginBottom: 10 }}>
+                By platform: {data.clientErrors.byPlatform.map((p) => `${p.platform}: ${p.count}`).join(' · ')}
+              </p>
+            )}
             {data.clientErrors.recent.length === 0 ? (
               <p className="admin-ok">No frontend crashes or uncaught exceptions recorded in the last {data.days} days.</p>
             ) : (
@@ -371,6 +399,7 @@ export function AdminHealthPage() {
                 <table className="admin-table">
                   <thead>
                     <tr>
+                      <th>Platform &amp; version</th>
                       <th>Route</th>
                       <th>Error</th>
                       <th>Message</th>
@@ -380,9 +409,13 @@ export function AdminHealthPage() {
                   </thead>
                   <tbody>
                     {data.clientErrors.recent.map((row) => (
-                      <tr key={`${row.day}:${row.platform}:${row.route}:${row.errorName}:${row.messageKey}`}>
+                      <tr key={`${row.day}:${row.platform}:${row.appVersion}:${row.route}:${row.errorName}:${row.messageKey}`}>
                         <td>
-                          <span className="admin-badge">{row.platform}</span> <code>{row.route}</code>
+                          <span className="admin-badge">{row.platform}</span>
+                          {row.appVersion && <span className="admin-badge">{row.appVersion}</span>}
+                        </td>
+                        <td>
+                          <code>{row.route}</code>
                         </td>
                         <td className="admin-num--alert">
                           <code>{row.errorName}</code>
@@ -390,6 +423,91 @@ export function AdminHealthPage() {
                         <td>{row.messageKey}</td>
                         <td>{row.count}</td>
                         <td className="muted">{formatAgo(row.lastAt, data.generatedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Section>
+
+          <Section title={`Slow API endpoints (>= 1s, last ${data.days} days)`}>
+            {data.slowRequests.routes.length === 0 ? (
+              <p className="admin-ok">No slow non-SSE API requests recorded in the last {data.days} days.</p>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Route</th>
+                      <th>Count</th>
+                      <th>Avg</th>
+                      <th>Max</th>
+                      <th>Last seen</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.slowRequests.routes.map((row) => (
+                      <tr key={`${row.method}:${row.route}`}>
+                        <td>
+                          <span className="admin-method">{row.method}</span> <code>{row.route}</code>
+                        </td>
+                        <td>{row.count}</td>
+                        <td>{row.avgMs} ms</td>
+                        <td className="admin-num--alert">{row.maxMs} ms</td>
+                        <td className="muted">{formatAgo(row.lastAt, data.generatedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Section>
+
+          <Section title="Background jobs & queues">
+            <div className="admin-kv" style={{ marginBottom: 12 }}>
+              <div className="admin-kv__item">
+                <span className="muted">Pending Drive deletions</span>
+                <strong>{data.crons.queues.driveDeletions}</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">Reports awaiting sync</span>
+                <strong>{data.crons.queues.pendingReports}</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">In-flight large uploads</span>
+                <strong>{data.crons.queues.activeUploads}</strong>
+              </div>
+            </div>
+            {data.crons.jobs.length === 0 ? (
+              <p className="muted">No scheduled cron runs recorded yet.</p>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Job</th>
+                      <th>Status</th>
+                      <th>Duration</th>
+                      <th>Runs / Fails</th>
+                      <th>Last run</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.crons.jobs.map((job) => (
+                      <tr key={job.job}>
+                        <td>
+                          <code>{job.job}</code>
+                        </td>
+                        <td className={job.lastStatus === 'ok' ? 'admin-ok' : 'admin-num--alert'}>
+                          {job.lastStatus}
+                          {job.lastError ? ` (${job.lastError})` : ''}
+                        </td>
+                        <td>{job.lastMs} ms</td>
+                        <td>
+                          {job.runCount} / <span className={job.failCount > 0 ? 'admin-num--alert' : ''}>{job.failCount}</span>
+                        </td>
+                        <td className="muted">{formatAgo(job.lastRunAt, data.generatedAt)}</td>
                       </tr>
                     ))}
                   </tbody>

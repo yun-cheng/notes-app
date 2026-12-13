@@ -6,6 +6,7 @@ import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
 import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
+import { trackEvent } from '../state/telemetry';
 import { LOG_LIMIT } from '../storage/repository';
 import {
   closeGooglePhotosSession,
@@ -160,6 +161,7 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
   const connect = async () => {
     try {
       const { url } = await startGooglePhotosConnect();
+      trackEvent('google_photos_connected');
       window.location.href = url;
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not connect Google Photos.');

@@ -391,11 +391,37 @@ export interface AdminServerErrorRow {
 export interface AdminClientErrorRow {
   day: string;
   platform: string;
+  appVersion: string;
   route: string;
   errorName: string;
   messageKey: string;
   count: number;
   lastAt: number;
+}
+
+export interface AdminSlowRouteRow {
+  method: string;
+  route: string;
+  count: number;
+  avgMs: number;
+  maxMs: number;
+  lastAt: number;
+}
+
+export interface AdminCronJobRow {
+  job: string;
+  lastRunAt: number;
+  lastOkAt: number | null;
+  lastStatus: string;
+  lastMs: number;
+  lastError: string | null;
+  runCount: number;
+  failCount: number;
+}
+
+export interface AdminDauPoint {
+  day: string;
+  dau: number;
 }
 
 export interface AdminEventCount {
@@ -426,6 +452,7 @@ export interface AdminHealthResponse {
     activeSessions: number;
     new7d: number;
     new30d: number;
+    dailyActive: AdminDauPoint[];
   };
   content: {
     vaults: number;
@@ -465,7 +492,20 @@ export interface AdminHealthResponse {
   clientErrors: {
     total24h: number;
     totalWindow: number;
+    byPlatform: { platform: string; count: number }[];
     recent: AdminClientErrorRow[];
+  };
+  slowRequests: {
+    totalWindow: number;
+    routes: AdminSlowRouteRow[];
+  };
+  crons: {
+    jobs: AdminCronJobRow[];
+    queues: {
+      driveDeletions: number;
+      pendingReports: number;
+      activeUploads: number;
+    };
   };
   errors: {
     total24h: number;

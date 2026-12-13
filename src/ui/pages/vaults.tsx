@@ -15,6 +15,7 @@ import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
 import type { Vault } from '../../domain/types';
 import { useCards, useServices } from '../../state/CardsContext';
+import { trackEvent } from '../../state/telemetry';
 import { SyncOffline } from '../../sync/engine';
 import { deleteVault, type VaultChanges } from '../../sync/http';
 import { fileAttachments, photoIds } from '../../domain/content';
@@ -72,6 +73,8 @@ function CreateVaultForm() {
       const hashed = pin ? await hashPin(pin) : null;
       const sealed = pin && encrypt ? await createVaultKey(pin) : null;
       const created = await repo.createVaultLocal(accountId, { name: name.trim(), pin: hashed, encryption: sealed?.encryption ?? null });
+      trackEvent('space_created');
+      if (sealed) trackEvent('space_encrypted');
       if (sealed) {
         keyring.setVaults([...vaults, created]);
         keyring.set(created.id, sealed.key);
@@ -312,6 +315,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
     } else if (!isPrivate && owner && encryptNew) {
       ok = await step('Encrypting…', async () => {
         setRecoveryKey(await crypt.encrypt(vault, next));
+        trackEvent('space_encrypted');
       });
     } else {
       const doneMessage = isPrivate ? 'PIN changed' : owner ? 'Space is private' : 'Locked with your PIN';
@@ -329,7 +333,10 @@ function VaultSettings({ vault }: { vault: Vault }) {
       return;
     }
     setEncryptError(null);
-    const ok = await step('Encrypting…', async () => setRecoveryKey(await crypt.encrypt(vault, entered)));
+    const ok = await step('Encrypting…', async () => {
+      setRecoveryKey(await crypt.encrypt(vault, entered));
+      trackEvent('space_encrypted');
+    });
     if (ok) setEncryptingNow(false);
   };
 

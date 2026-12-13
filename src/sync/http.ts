@@ -862,6 +862,7 @@ export async function sendTelemetryEvents(payload: {
 /** Sends a scrubbed client crash/error summary when signed in (best-effort, never throws). */
 export async function sendTelemetryError(payload: {
   platform: string;
+  appVersion?: string;
   route: string;
   errorName: string;
   message: string;

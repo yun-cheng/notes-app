@@ -4,7 +4,6 @@ import { useCards } from '../state/CardsContext';
 import {
   claimIntegrationSyncLease,
   fetchGoogleCalendarStatus,
-  fetchIntegrationSyncedLinks,
   releaseIntegrationSyncLease,
 } from '../sync/http';
 import { useAuthor } from './useSaveEntry';
@@ -36,19 +35,17 @@ export function useCalendarAutoSync() {
     let running = false;
 
     const release = () => {
-      if (deviceId) void releaseIntegrationSyncLease('google_calendar', deviceId);
+      if (deviceId && isLeader) {
+        isLeader = false;
+        void releaseIntegrationSyncLease('google_calendar', deviceId);
+      }
     };
 
     const boot = window.setTimeout(async () => {
       if (stopped) return;
-      const [gcalStatus, gcalLinks, icsLinks] = await Promise.all([
-        fetchGoogleCalendarStatus().catch(() => null),
-        fetchIntegrationSyncedLinks('google_calendar').catch(() => null),
-        fetchIntegrationSyncedLinks('ics').catch(() => null),
-      ]);
-      const hasLinks =
-        (gcalLinks ?? []).some((l) => !l.deleted) || (icsLinks ?? []).some((l) => !l.deleted);
-      if (stopped || (!gcalStatus?.connected && !hasLinks)) return;
+      // Single lightweight status check on startup so users who never connected a calendar incur 1 request, not 3.
+      const gcalStatus = await fetchGoogleCalendarStatus().catch(() => null);
+      if (stopped || (!gcalStatus?.connected && !gcalStatus?.hasLinks)) return;
 
       const [calMod, coordMod] = await Promise.all([
         import('../integrations/calendarSync'),
@@ -61,6 +58,15 @@ export function useCalendarAutoSync() {
 
       const heartbeat = async () => {
         if (stopped || !deviceId) return;
+        const cur = latestRef.current;
+        const eligible =
+          !cur.viewOnly &&
+          calMod.isCalendarAutoSyncEnabled() &&
+          (typeof document === 'undefined' || document.visibilityState === 'visible');
+        if (!eligible) {
+          release();
+          return;
+        }
         const res = await claimIntegrationSyncLease('google_calendar', deviceId, platform);
         if (stopped) return;
         isLeader = res ? res.isLeader : false;
@@ -117,7 +123,7 @@ export function useCalendarAutoSync() {
       if (stopped) return;
       leaseTimer = window.setInterval(() => void heartbeat(), LEASE_HEARTBEAT_MS);
       syncTimer = window.setInterval(() => void runCycle(), AUTO_SYNC_INTERVAL_MS);
-      window.addEventListener('beforeunload', release);
+      window.addEventListener('pagehide', release);
     }, INITIAL_DELAY_MS);
 
     return () => {
@@ -125,7 +131,7 @@ export function useCalendarAutoSync() {
       window.clearTimeout(boot);
       if (leaseTimer !== undefined) window.clearInterval(leaseTimer);
       if (syncTimer !== undefined) window.clearInterval(syncTimer);
-      window.removeEventListener('beforeunload', release);
+      window.removeEventListener('pagehide', release);
       release();
     };
   }, [accountId]);

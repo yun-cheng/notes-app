@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.notesapp.core.CalendarImport
-import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.CardType
 import dev.notesapp.core.GoogleCalendarInfo
 import dev.notesapp.core.GoogleCalendarStatus
@@ -58,8 +57,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import java.util.TimeZone
 
 private const val CALENDAR_LINKS_KEY = "calendar:links"
 private val calendarLinksSer = ListSerializer(CalendarImport.LinkedCalendarSource.serializer())
@@ -80,47 +79,67 @@ private suspend fun applyCalendarEventsAndroid(
     calendarName: String,
     events: List<CalendarImport.Event>,
 ): Triple<Int, Int, Int> {
+    if (model.viewOnly) throw IllegalStateException("This device is in view-only mode.")
     val vault = model.vault(vaultId)
     if (vault == null || vault.isWithheld || vault.id in model.lockedVaults || !vault.canPost) {
         throw IllegalStateException("Unlock “${vault?.name ?: "the destination space"}” first.")
     }
-    val tagCache = mutableMapOf<String, String>()
-    val tagIds = resolveImportTagIds(model, vaultId, listOf(calendarName), tagCache, group = null)
-    val meAuthor = model.account?.let { CardAuthor(it.id, it.name, it.picture) }
+    var resolvedTagIds: List<String>? = null
+    suspend fun ensureTagIds(): List<String> {
+        resolvedTagIds?.let { return it }
+        val clean = calendarName.trim()
+        if (clean.isEmpty()) return emptyList<String>().also { resolvedTagIds = it }
+        val existing = model.index.tags.firstOrNull {
+            it.title.trim().equals(clean, ignoreCase = true) &&
+                (it.vaultId == vaultId || it.payload["scope"]?.toString()?.contains("vault") != true)
+        }
+        val id = existing?.id ?: model.repo.createTag(title = clean, vaultId = vaultId, auto = true, undoable = false, notify = false).id
+        return listOf(id).also { resolvedTagIds = it }
+    }
+
+    val vaultAuthor = model.authorFor(vaultId)
     var added = 0
     var updated = 0
     var removed = 0
 
     for (ev in events) {
         val cid = CalendarImport.eventCardId(vaultId, sourceId, ev.uid)
-        val kept = model.repo.isKept(cid)
+        val existing = model.repo.card(cid)
+        if (existing?.sealed == true) continue
         if (ev.cancelled) {
-            if (kept) {
-                model.repo.update(cid, auto = true) { it.copy(deleted = true) }
+            if (existing != null && !existing.deleted) {
+                model.repo.update(cid, auto = true, undoable = false, notify = false) { it.copy(deleted = true) }
                 removed++
             }
             continue
         }
         if (ev.startDate.isEmpty()) continue
+        // Never resurrect a card the user already trashed in Notes.
+        if (existing?.deleted == true) continue
+
         val due = if (ev.endDate.isNotEmpty() && ev.endDate >= ev.startDate) ev.endDate else ev.startDate
         val start = if (ev.endDate.isNotEmpty() && ev.endDate > ev.startDate) ev.startDate else null
         val dueTime = if (ev.allDay) null else ev.startTime
         val doc = CalendarImport.eventToDoc(ev)
+        val tagIds = ensureTagIds()
 
-        if (kept) {
-            model.repo.update(cid, auto = true) { card ->
+        if (existing != null) {
+            if (existing.type != CardType.todo) continue
+            var didChange = false
+            model.repo.update(cid, auto = true, undoable = false, notify = false) { card ->
                 if (card.type != CardType.todo) return@update card
                 var next = card.withTitle(ev.summary).withContent(doc)
                     .with("due", j(due))
-                    .with("dueTime", dueTime?.let(::j) ?: JsonNull)
-                    .with("start", start?.let(::j) ?: JsonNull)
+                    .with("dueTime", dueTime?.let(::j))
+                    .with("start", start?.let(::j))
                 if (tagIds.isNotEmpty()) next = next.withTags((card.tags + tagIds).distinct())
+                if (next != card) didChange = true
                 next
             }
-            updated++
+            if (didChange) updated++
         } else {
             val extra = mutableMapOf<String, JsonElement>()
-            meAuthor?.let { extra["author"] = it.json }
+            vaultAuthor?.let { extra["author"] = it.json }
             model.repo.createTodo(
                 id = cid,
                 title = ev.summary,
@@ -131,8 +150,10 @@ private suspend fun applyCalendarEventsAndroid(
                 tags = tagIds,
                 vaultId = vaultId,
                 done = false,
-                createdAt = ev.createdAt,
                 extra = JsonObject(extra),
+                auto = true,
+                undoable = false,
+                notify = false,
             )
             added++
         }
@@ -158,26 +179,35 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
     var calendars by remember { mutableStateOf<List<GoogleCalendarInfo>>(emptyList()) }
     var links by remember { mutableStateOf<List<CalendarImport.LinkedCalendarSource>>(emptyList()) }
     var destVaultId by remember { mutableStateOf(writableVaults.firstOrNull()?.id) }
+    LaunchedEffect(writableVaults) {
+        if (destVaultId == null || writableVaults.none { it.id == destVaultId }) {
+            destVaultId = writableVaults.firstOrNull()?.id
+        }
+    }
     var icsUrl by remember { mutableStateOf("") }
     var icsName by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var reload by remember { mutableIntStateOf(0) }
     var busyId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    val closeSafe: () -> Unit = { if (busyId == null) onClose() }
 
     LaunchedEffect(reload) {
         loading = true
         error = null
+        val local = readLocalCalendarLinks(model)
+        links = local
         try {
-            val st = model.api.googleCalendarStatus()
-            status = st
-            val local = readLocalCalendarLinks(model)
             val gcalRemote = model.api.fetchIntegrationSyncedLinks("google_calendar")
             val icsRemote = model.api.fetchIntegrationSyncedLinks("ics")
-            val merged = if (gcalRemote != null || icsRemote != null) {
-                val res = CalendarImport.reconcileLinks(local, gcalRemote.orEmpty() + icsRemote.orEmpty())
-                if (res.changed) writeLocalCalendarLinks(model, res.next)
-                for (l in res.pushToServer) {
+            if (gcalRemote != null || icsRemote != null) {
+                val localGcal = local.filter { it.provider == "google_calendar" }
+                val localIcs = local.filter { it.provider == "ics" }
+                val gRes = if (gcalRemote != null) CalendarImport.reconcileLinks(localGcal, gcalRemote) else CalendarImport.CalendarReconcileResult(localGcal, false, emptyList())
+                val iRes = if (icsRemote != null) CalendarImport.reconcileLinks(localIcs, icsRemote) else CalendarImport.CalendarReconcileResult(localIcs, false, emptyList())
+                val merged = (gRes.next + iRes.next).sortedByDescending { maxOf(it.updatedAt, it.lastSyncedAt) }
+                if (gRes.changed || iRes.changed) writeLocalCalendarLinks(model, merged)
+                for (l in gRes.pushToServer + iRes.pushToServer) {
                     model.api.upsertIntegrationSyncedLink(
                         provider = l.provider,
                         sourceId = l.id,
@@ -188,9 +218,10 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                         meta = jobj("sourceKey" to j(l.sourceKey)),
                     )
                 }
-                res.next
-            } else local
-            links = merged
+                links = merged
+            }
+            val st = model.api.googleCalendarStatus()
+            status = st
             calendars = if (st.connected) runCatching { model.api.listGoogleCalendars() }.getOrDefault(emptyList()) else emptyList()
         } catch (e: Exception) {
             error = e.message ?: "Couldn’t load calendar settings."
@@ -199,20 +230,23 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
         }
     }
 
-    fun syncSource(source: CalendarImport.LinkedCalendarSource) {
+    fun syncSource(source: CalendarImport.LinkedCalendarSource, onSuccess: (() -> Unit)? = null) {
+        if (busyId != null) return
         busyId = source.id
         error = null
         model.scope.launch {
             try {
                 val events = if (source.provider == "google_calendar") {
-                    model.api.pullGoogleCalendarEvents(source.sourceKey)
+                    model.api.pullGoogleCalendarEvents(source.sourceKey, timeZone = TimeZone.getDefault().id)
                 } else {
-                    CalendarImport.parseIcs(model.api.fetchIcsFeed(source.sourceKey), source.title).events
+                    val rawIcs = model.api.fetchIcsFeed(source.sourceKey)
+                    withContext(Dispatchers.Default) { CalendarImport.parseIcs(rawIcs, source.title).events }
                 }
                 val (added, updated, removed) = applyCalendarEventsAndroid(model, source.vaultId, source.id, source.title, events)
                 val now = System.currentTimeMillis()
                 val nextLink = source.copy(lastSyncedAt = now, updatedAt = now)
-                val nextLinks = listOf(nextLink) + links.filterNot { it.id == source.id }
+                val fresh = readLocalCalendarLinks(model)
+                val nextLinks = listOf(nextLink) + fresh.filterNot { it.id == source.id }
                 links = nextLinks
                 writeLocalCalendarLinks(model, nextLinks)
                 model.api.upsertIntegrationSyncedLink(
@@ -224,7 +258,13 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                     lastSyncedAt = now,
                     meta = jobj("sourceKey" to j(nextLink.sourceKey)),
                 )
-                model.say("${source.title}: $added added, $updated updated" + if (removed > 0) ", $removed cancelled" else "")
+                onSuccess?.invoke()
+                val parts = buildList {
+                    if (added > 0) add("$added added")
+                    if (updated > 0) add("$updated updated")
+                    if (removed > 0) add("$removed cancelled")
+                }
+                model.say(if (parts.isEmpty()) "${source.title} is up to date" else "${source.title}: ${parts.joinToString(", ")}")
             } catch (e: Exception) {
                 error = e.message ?: "Calendar sync failed."
             } finally {
@@ -244,7 +284,7 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                 val bytes = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { it.readBounded(10 * 1024 * 1024) }
                 } ?: throw IllegalArgumentException("Couldn’t read that .ics file.")
-                val parsed = CalendarImport.parseIcs(bytes.decodeToString(), name)
+                val parsed = withContext(Dispatchers.Default) { CalendarImport.parseIcs(bytes.decodeToString(), name) }
                 if (parsed.events.isEmpty()) throw IllegalArgumentException("No events found in that .ics file.")
                 val sid = CalendarImport.sourceId("ics", "file:$name")
                 val (added, updated, _) = applyCalendarEventsAndroid(model, vid, sid, parsed.name, parsed.events)
@@ -257,7 +297,7 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
         }
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = closeSafe, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier
                 .widthIn(max = 540.dp)
@@ -271,7 +311,7 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Google Calendar & .ics", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Theme.text, modifier = Modifier.weight(1f))
-                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Theme.muted) }
+                IconButton(enabled = busyId == null, onClick = closeSafe) { Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Theme.muted) }
             }
 
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -320,12 +360,13 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                                 Text(link.title, fontSize = 14.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${if (link.provider == "ics") ".ics feed" else "Google Calendar"} · $spaceName", fontSize = 12.sp, color = Theme.muted)
                             }
-                            TextButton(enabled = busyId == null, onClick = { syncSource(link) }) {
+                            TextButton(enabled = !loading && busyId == null, onClick = { syncSource(link) }) {
                                 Text(if (busyId == link.id) "Syncing…" else "Sync")
                             }
-                            TextButton(enabled = busyId == null, onClick = {
+                            TextButton(enabled = !loading && busyId == null, onClick = {
                                 model.scope.launch {
-                                    val next = links.filterNot { it.id == link.id }
+                                    val fresh = readLocalCalendarLinks(model)
+                                    val next = fresh.filterNot { it.id == link.id }
                                     links = next
                                     writeLocalCalendarLinks(model, next)
                                     model.api.deleteIntegrationSyncedLink(link.provider, link.id)
@@ -364,11 +405,20 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                                     color = Theme.text,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = {
+                                TextButton(enabled = !loading && busyId == null, onClick = {
+                                    busyId = "disconnect"
+                                    error = null
                                     model.scope.launch {
-                                        runCatching { model.api.disconnectGoogleCalendar() }.onSuccess { reload++ }
+                                        try {
+                                            model.api.disconnectGoogleCalendar()
+                                            reload++
+                                        } catch (e: Exception) {
+                                            error = e.message ?: "Couldn’t disconnect Google Calendar."
+                                        } finally {
+                                            busyId = null
+                                        }
                                     }
-                                }) { Text("Disconnect", color = Theme.alert) }
+                                }) { Text(if (busyId == "disconnect") "Disconnecting…" else "Disconnect", color = Theme.alert) }
                             }
                             for (cal in calendars) {
                                 Row(
@@ -381,7 +431,7 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                                         Text(cal.timeZone ?: cal.id, fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     OutlinedButton(
-                                        enabled = busyId == null && destVaultId != null,
+                                        enabled = !loading && busyId == null && destVaultId != null,
                                         onClick = {
                                             val vid = destVaultId ?: return@OutlinedButton
                                             val sid = CalendarImport.sourceId("gcal", cal.id)
@@ -409,19 +459,22 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            enabled = icsUrl.trim().isNotEmpty() && destVaultId != null && busyId == null,
+                            enabled = !loading && icsUrl.trim().isNotEmpty() && destVaultId != null && busyId == null,
                             onClick = {
                                 val vid = destVaultId ?: return@Button
-                                val cleanUrl = icsUrl.trim().replace(Regex("^webcal://", RegexOption.IGNORE_CASE), "https://")
+                                val cleanUrl = icsUrl.trim().replace(Regex("^webcals?://", RegexOption.IGNORE_CASE), "https://")
                                 val title = icsName.trim().ifEmpty { runCatching { Uri.parse(cleanUrl).host }.getOrNull().orEmpty().ifEmpty { "Calendar feed" } }
                                 val sid = CalendarImport.sourceId("ics", cleanUrl)
-                                icsUrl = ""
-                                icsName = ""
-                                syncSource(CalendarImport.LinkedCalendarSource(sid, "ics", cleanUrl, title, vid, 0L, System.currentTimeMillis()))
+                                syncSource(
+                                    CalendarImport.LinkedCalendarSource(sid, "ics", cleanUrl, title, vid, 0L, System.currentTimeMillis()),
+                                ) {
+                                    icsUrl = ""
+                                    icsName = ""
+                                }
                             },
                         ) { Text("Subscribe & sync") }
                         OutlinedButton(
-                            enabled = destVaultId != null && busyId == null,
+                            enabled = !loading && destVaultId != null && busyId == null,
                             onClick = { pickIcs.launch(arrayOf("text/calendar", "text/*", "*/*")) },
                         ) { Text("Import .ics file") }
                     }
@@ -429,7 +482,7 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onClose) { Text("Close") }
+                TextButton(enabled = busyId == null, onClick = closeSafe) { Text("Close") }
             }
         }
     }

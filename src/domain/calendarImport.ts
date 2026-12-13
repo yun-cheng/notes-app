@@ -70,12 +70,29 @@ export async function calendarEventCardId(vaultId: string, sourceId: string, eve
 }
 
 function unescapeIcsText(raw: string): string {
-  return raw
-    .replace(/\\n/gi, '\n')
-    .replace(/\\,/g, ',')
-    .replace(/\\;/g, ';')
-    .replace(/\\\\/g, '\\')
-    .trim();
+  return raw.replace(/\\([nN,;\\])/g, (_, ch: string) => (ch === 'n' || ch === 'N' ? '\n' : ch)).trim();
+}
+
+function indexOfColonOutsideQuotes(line: string): number {
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (ch === ':' && !inQuotes) return i;
+  }
+  return -1;
+}
+
+function hasDateValueParam(params: string): boolean {
+  return params
+    .split(';')
+    .some((part) => part.trim().toUpperCase() === 'VALUE=DATE');
+}
+
+function isValidYmd(y: number, m: number, d: number): boolean {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
 }
 
 function shiftDateKey(dateKey: string, deltaDays: number): string {
@@ -90,16 +107,21 @@ function parseIcsDateValue(
   params: string,
 ): { date: string; time: string | null; allDay: boolean } | null {
   const v = rawValue.trim();
-  const isDateOnly = /VALUE=DATE(?:;|$)/i.test(params) || /^\d{8}$/.test(v);
+  const isDateOnly = hasDateValueParam(params) || /^\d{8}$/.test(v);
   if (isDateOnly) {
     const m = /^(\d{4})(\d{2})(\d{2})/.exec(v);
     if (!m) return null;
+    const y = Number(m[1]), mo = Number(m[2]), da = Number(m[3]);
+    if (!isValidYmd(y, mo, da)) return null;
     return { date: `${m[1]}-${m[2]}-${m[3]}`, time: null, allDay: true };
   }
   const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$/i.exec(v);
   if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), da = Number(m[3]);
+  const hh = Number(m[4]), mm = Number(m[5]), ss = Number(m[6] ?? 0);
+  if (!isValidYmd(y, mo, da) || hh > 23 || mm > 59 || ss > 60) return null;
   if (m[7]?.toUpperCase() === 'Z') {
-    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0)));
+    const d = new Date(Date.UTC(y, mo - 1, da, hh, mm, Math.min(ss, 59)));
     if (!Number.isFinite(d.getTime())) return null;
     const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -121,6 +143,7 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar'): Pa
   let calName = fallbackName.replace(/\.ics$/i, '').trim() || 'Calendar';
   const events: CalendarEvent[] = [];
   let inEvent = false;
+  let subDepth = 0;
   let props: Record<string, { params: string; value: string }> = {};
 
   const flushEvent = () => {
@@ -145,8 +168,12 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar'): Pa
     const endParsed = endProp ? parseIcsDateValue(endProp.value, endProp.params) : null;
 
     let endDate = endParsed?.date ?? startDate;
-    if (allDay && endDate > startDate) endDate = shiftDateKey(endDate, -1);
     const endTime = allDay ? null : (endParsed?.time ?? null);
+    if (allDay && endDate > startDate) {
+      endDate = shiftDateKey(endDate, -1);
+    } else if (!allDay && endTime === '00:00' && endDate > startDate) {
+      endDate = shiftDateKey(endDate, -1);
+    }
 
     const uid = uidBase ? (recId ? `${uidBase}#${recId}` : uidBase) : `${startDate}-${startTime ?? 'allday'}-${summary}-${events.length}`;
     events.push({
@@ -170,18 +197,32 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar'): Pa
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    if (trimmed.toUpperCase() === 'BEGIN:VEVENT') {
+    const upper = trimmed.toUpperCase();
+    if (upper === 'BEGIN:VEVENT') {
       inEvent = true;
+      subDepth = 0;
       props = {};
       continue;
     }
-    if (trimmed.toUpperCase() === 'END:VEVENT') {
-      if (inEvent) flushEvent();
+    if (upper === 'END:VEVENT' && inEvent && subDepth === 0) {
+      flushEvent();
       inEvent = false;
       props = {};
       continue;
     }
-    const colon = line.indexOf(':');
+    if (inEvent) {
+      if (upper.startsWith('BEGIN:')) {
+        subDepth++;
+        continue;
+      }
+      if (upper.startsWith('END:')) {
+        if (subDepth > 0) subDepth--;
+        continue;
+      }
+      // Ignore properties inside nested sub-components (e.g., BEGIN:VALARM ... END:VALARM).
+      if (subDepth > 0) continue;
+    }
+    const colon = indexOfColonOutsideQuotes(line);
     if (colon <= 0) continue;
     const lhs = line.slice(0, colon);
     const value = line.slice(colon + 1);
@@ -202,6 +243,22 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar'): Pa
   return { name: calName, events };
 }
 
+function cleanEventDescription(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /** Converts a calendar event's location, description, and link into a TipTap document body. */
 export function calendarEventToDoc(ev: CalendarEvent): JSONNode {
   const blocks: JSONNode[] = [];
@@ -209,7 +266,7 @@ export function calendarEventToDoc(ev: CalendarEvent): JSONNode {
     blocks.push({ type: 'paragraph', content: [{ type: 'text', text: `📍 ${ev.location}` }] });
   }
   if (ev.description) {
-    const cleanDesc = ev.description.replace(/<[^>]+>/g, ' ').replace(/\s+\n/g, '\n').trim();
+    const cleanDesc = cleanEventDescription(ev.description);
     if (cleanDesc) {
       const doc = textToDoc(cleanDesc);
       if (Array.isArray(doc.content)) blocks.push(...doc.content);
@@ -231,7 +288,7 @@ export function reconcileCalendarLinks(
 ): { next: LinkedCalendarSource[]; changed: boolean; pushToServer: LinkedCalendarSource[] } {
   const byId = new Map<string, LinkedCalendarSource>();
   for (const l of local) byId.set(l.id, l);
-  const remoteIds = new Set(remote.map((r) => r.sourceId));
+  const liveRemoteIds = new Set(remote.filter((r) => !r.deleted).map((r) => r.sourceId));
   let changed = false;
 
   for (const r of remote) {
@@ -284,6 +341,6 @@ export function reconcileCalendarLinks(
   }
 
   const next = [...byId.values()].sort((a, b) => Math.max(b.updatedAt, b.lastSyncedAt) - Math.max(a.updatedAt, a.lastSyncedAt));
-  const pushToServer = next.filter((l) => !remoteIds.has(l.id));
+  const pushToServer = next.filter((l) => !liveRemoteIds.has(l.id));
   return { next, changed, pushToServer };
 }

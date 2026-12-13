@@ -32,12 +32,12 @@ export async function accountSummary(db: Database, userId: string): Promise<Acco
  */
 export async function deleteAccount(db: Database, drive: DriveConfig | null, userId: string): Promise<void> {
   const owned = `(SELECT id FROM vaults WHERE owner_id = ?1)`;
-  const [token, gphotosToken, peers] = await Promise.all([
+  const [token, integrationTokens, peers] = await Promise.all([
     db.prepare(`SELECT refresh_token FROM drive_accounts WHERE user_id = ?`).bind(userId).first<{ refresh_token: string }>(),
     db
-      .prepare(`SELECT refresh_token FROM user_integrations WHERE user_id = ? AND provider = 'google_photos'`)
+      .prepare(`SELECT refresh_token FROM user_integrations WHERE user_id = ? AND provider IN ('google_photos', 'google_calendar')`)
       .bind(userId)
-      .first<{ refresh_token: string | null }>(),
+      .all<{ refresh_token: string | null }>(),
     db.prepare(`SELECT DISTINCT user_id FROM vault_members WHERE vault_id IN ${owned} AND user_id != ?1`).bind(userId).all<{ user_id: string }>(),
   ]);
   await db.batch(
@@ -71,7 +71,9 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
     // Best effort: the app keeps nothing that could use these tokens either way.
     const toRevoke = new Set<string>();
     if (token?.refresh_token) toRevoke.add(token.refresh_token);
-    if (gphotosToken?.refresh_token) toRevoke.add(gphotosToken.refresh_token);
+    for (const row of integrationTokens.results) {
+      if (row.refresh_token) toRevoke.add(row.refresh_token);
+    }
     for (const refreshToken of toRevoke) {
       await drive.fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(refreshToken)}`, { method: 'POST' }).catch(() => undefined);
     }

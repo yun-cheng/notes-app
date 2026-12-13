@@ -3,8 +3,8 @@ import type { AppEnv } from './db';
 import { TELEGRAM_LEASE_TTL_MS, type TelegramDevicePlatform, type TelegramLeaseResponse } from './telegramSync';
 
 /**
- * Generalized multi-device sync coordinator routes for connected integrations (Notion today; extensible to any
- * future live provider):
+ * Generalized multi-device sync coordinator routes for connected integrations (Notion, Telegram, Google Photos,
+ * Google Calendar, and `.ics` feeds; extensible to any future live provider):
  * 1. Priority sync/upload lease (`POST/DELETE /api/integrations/:provider/lease`):
  *    mac_desktop (30) > web_desktop (20) > mobile_app (10) > web_mobile (5), 60s TTL, automatic failover.
  * 2. Synced linked sources (`GET/PUT/DELETE /api/integrations/:provider/links`):
@@ -191,7 +191,10 @@ export function integrationSyncSessionRoutes(app: Hono<AppEnv>, now: () => numbe
         : 0;
     const metaObj =
       body?.meta && typeof body.meta === 'object' && !Array.isArray(body.meta) ? (body.meta as Record<string, unknown>) : null;
-    const metaJson = metaObj ? JSON.stringify(metaObj).slice(0, 2000) : null;
+    const metaJson = metaObj ? JSON.stringify(metaObj) : null;
+    if (metaJson && metaJson.length > 2000) {
+      return c.json({ error: 'Integration link metadata exceeds 2000 bytes' }, 400);
+    }
     if (!SOURCE_TYPE_RE.test(sourceType) || !title || !VAULT_ID_RE.test(vaultId)) {
       return c.json({ error: 'Invalid integration link payload' }, 400);
     }

@@ -90,14 +90,61 @@ describe('calendarImport (RFC 5545 .ics + deterministic IDs + link reconciliatio
       [
         { id: 'gcal:local', provider: 'google_calendar', sourceKey: 'local@g', title: 'Local', vaultId: 'v1', lastSyncedAt: 100, updatedAt: 100 },
         { id: 'gcal:del', provider: 'google_calendar', sourceKey: 'del@g', title: 'Old', vaultId: 'v1', lastSyncedAt: 100, updatedAt: 100 },
+        { id: 'gcal:relink', provider: 'google_calendar', sourceKey: 'relink@g', title: 'Relinked', vaultId: 'v1', lastSyncedAt: 350, updatedAt: 350 },
       ],
       [
         { provider: 'google_calendar', sourceId: 'gcal:del', sourceType: 'calendar', title: 'Old', vaultId: 'v1', lastSyncedAt: 100, meta: { sourceKey: 'del@g' }, deleted: true, updatedAt: 200 },
+        { provider: 'google_calendar', sourceId: 'gcal:relink', sourceType: 'calendar', title: 'Relinked', vaultId: 'v1', lastSyncedAt: 100, meta: { sourceKey: 'relink@g' }, deleted: true, updatedAt: 200 },
         { provider: 'ics', sourceId: 'ics:remote', sourceType: 'feed', title: 'Holidays', vaultId: 'v2', lastSyncedAt: 300, meta: { sourceKey: 'https://cal.example/h.ics' }, deleted: false, updatedAt: 300 },
       ],
     );
     expect(res.changed).toBe(true);
-    expect(res.next.map((l) => l.id)).toEqual(['ics:remote', 'gcal:local']);
-    expect(res.pushToServer.map((l) => l.id)).toEqual(['gcal:local']);
+    expect(res.next.map((l) => l.id)).toEqual(['gcal:relink', 'ics:remote', 'gcal:local']);
+    expect(res.pushToServer.map((l) => l.id)).toEqual(['gcal:relink', 'gcal:local']);
+  });
+
+  it('ignores nested VALARM properties, respects VALUE=DATE-TIME, quoted colons, \\\\n, midnight ends, invalid dates, and HTML descriptions', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:alarm-1@example.com',
+      'DTSTART;VALUE=DATE-TIME;TZID="UTC+08:00":20260801T220000',
+      'DTEND;VALUE=DATE-TIME;TZID="UTC+08:00":20260802T000000',
+      'SUMMARY:Real Event',
+      'DESCRIPTION:Path C:\\\\new\\\\dir<br/>Second &amp; third</p>Fourth',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'SUMMARY:Reminder Alarm Title',
+      'DESCRIPTION:This is an event reminder',
+      'TRIGGER:-PT15M',
+      'END:VALARM',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:bad-date@example.com',
+      'DTSTART;VALUE=DATE:20261345',
+      'SUMMARY:Broken Date',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const parsed = parseIcsCalendar(ics);
+    expect(parsed.events).toHaveLength(1);
+    const ev = parsed.events[0];
+    expect(ev).toMatchObject({
+      uid: 'alarm-1@example.com',
+      summary: 'Real Event',
+      startDate: '2026-08-01',
+      startTime: '22:00',
+      endDate: '2026-08-01',
+      endTime: '00:00',
+      allDay: false,
+    });
+    expect(ev.description).toBe('Path C:\\new\\dir<br/>Second &amp; third</p>Fourth');
+
+    const text = plainText(calendarEventToDoc(ev));
+    expect(text).toContain('Path C:\\new\\dir');
+    expect(text).toContain('Second & third');
+    expect(text).toContain('Fourth');
   });
 });

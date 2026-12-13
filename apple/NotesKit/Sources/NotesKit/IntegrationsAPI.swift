@@ -135,6 +135,7 @@ public struct GoogleCalendarStatus: Codable, Sendable, Equatable {
     public let connected: Bool
     public let email: String?
     public let configured: Bool
+    public let hasLinks: Bool?
 }
 
 public struct GoogleCalendarInfo: Codable, Sendable, Equatable, Identifiable {
@@ -366,10 +367,10 @@ public extension ServerAPI {
         return try JSONDecoder().decode(Resp.self, from: data).calendars
     }
 
-    func pullGoogleCalendarEvents(calendarId: String, daysBack: Int = 30, daysAhead: Int = 180) async throws -> [CalendarImport.Event] {
-        struct Body: Encodable { let calendarId: String; let daysBack: Int; let daysAhead: Int }
+    func pullGoogleCalendarEvents(calendarId: String, daysBack: Int = 30, daysAhead: Int = 180, timeZone: String? = nil) async throws -> [CalendarImport.Event] {
+        struct Body: Encodable { let calendarId: String; let daysBack: Int; let daysAhead: Int; let timeZone: String? }
         struct Resp: Decodable { let events: [CalendarImport.Event] }
-        let (data, status) = try await send("/integrations/google-calendar/pull", method: "POST", body: Body(calendarId: calendarId, daysBack: daysBack, daysAhead: daysAhead))
+        let (data, status) = try await send("/integrations/google-calendar/pull", method: "POST", body: Body(calendarId: calendarId, daysBack: daysBack, daysAhead: daysAhead, timeZone: timeZone))
         guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not pull Google Calendar events.") }
         return try JSONDecoder().decode(Resp.self, from: data).events
     }

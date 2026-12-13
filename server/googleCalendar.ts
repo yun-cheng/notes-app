@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
-import { randomToken } from './auth';
+import { getCookie } from 'hono/cookie';
+import type { CalendarEvent } from '../src/domain/calendarImport';
+import { randomToken, resolveSessions } from './auth';
 import type { AppEnv, Database } from './db';
 import type { GoogleFetch } from './drive';
 import {
@@ -14,17 +16,23 @@ import {
  * Google Calendar (`calendar.readonly`) + SSRF-hardened `.ics` / `webcal://` feed sync routes.
  * Reuses the existing Google OAuth client (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) and
  * `user_integrations` / `integration_states` tables with zero additional migrations.
+ *
+ * Security note: In Cloudflare Workers, platform egress blocks internal/private IP connections even on DNS
+ * rebinding; `isPublicHostname` additionally blocks localhost, reserved private suffixes, and raw IP literals.
  */
 
 export const CALENDAR_READONLY_SCOPE = 'https://www.googleapis.com/auth/calendar.readonly';
 const PROVIDER = 'google_calendar';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 const CALENDAR_API = 'https://www.googleapis.com/calendar/v3';
 const STATE_TTL = 15 * 60_000;
 const EARLY_REFRESH_MS = 60_000;
 const MAX_ICS_BYTES = 5 * 1024 * 1024;
+const MAX_FEED_URL_LEN = 2048;
 const MAX_EVENTS_PER_PULL = 500;
 const MAX_PULL_PAGES = 5;
+const IANA_TZ_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+){0,2}$/;
 
 export interface GoogleCalendarItem {
   id: string;
@@ -35,26 +43,7 @@ export interface GoogleCalendarItem {
   accessRole: string;
 }
 
-export interface PulledCalendarEvent {
-  id: string;
-  uid: string;
-  summary: string;
-  description: string;
-  location: string | null;
-  htmlLink: string | null;
-  /** Local YYYY-MM-DD start date. */
-  startDate: string;
-  /** Optional HH:MM start time (null for all-day events). */
-  startTime: string | null;
-  /** Inclusive YYYY-MM-DD end date. */
-  endDate: string;
-  /** Optional HH:MM end time (null for all-day events). */
-  endTime: string | null;
-  allDay: boolean;
-  cancelled: boolean;
-  createdAt: number | null;
-  updatedAt: number | null;
-}
+export type PulledCalendarEvent = CalendarEvent;
 
 function redirectUriFor(reqUrl: string): string {
   return `${new URL(reqUrl).origin}/api/integrations/google-calendar/callback`;
@@ -82,7 +71,6 @@ function mapGoogleStatus(status: number): 404 | 409 | 429 | 502 {
   return 502;
 }
 
-/** Shifts a `YYYY-MM-DD` date key by `deltaDays` (UTC calendar arithmetic). */
 function shiftDateKey(dateKey: string, deltaDays: number): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
   if (!m) return dateKey;
@@ -93,18 +81,21 @@ function shiftDateKey(dateKey: string, deltaDays: number): string {
   return `${y}-${mo}-${da}`;
 }
 
-/** Extracts `YYYY-MM-DD` and optional `HH:MM` directly from a Google Calendar RFC 3339 timestamp string. */
 function parseGoogleDateTime(raw: string): { date: string; time: string | null } | null {
   const m = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}))?/.exec(raw.trim());
   if (!m) return null;
   return { date: m[1], time: m[2] ?? null };
 }
 
-/** Normalizes a Google Calendar API event into our cross-platform `PulledCalendarEvent` shape. */
-export function normalizeGoogleCalendarEvent(raw: Record<string, unknown>): PulledCalendarEvent | null {
+/**
+ * Normalizes a Google Calendar API event into our cross-platform `CalendarEvent` shape.
+ * Uses `raw.id` as `uid` because with `singleEvents=true` all expanded recurring instances share one `iCalUID`
+ * while `raw.id` is unique per occurrence and always present on `status: 'cancelled'` stubs.
+ */
+export function normalizeGoogleCalendarEvent(raw: Record<string, unknown>): CalendarEvent | null {
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
   if (!id) return null;
-  const uid = (typeof raw.iCalUID === 'string' && raw.iCalUID.trim()) || id;
+  const uid = id;
   const cancelled = raw.status === 'cancelled';
   const summary = (typeof raw.summary === 'string' ? raw.summary.trim() : '') || '(No title)';
   const description = typeof raw.description === 'string' ? raw.description.trim() : '';
@@ -125,7 +116,6 @@ export function normalizeGoogleCalendarEvent(raw: Record<string, unknown>): Pull
     allDay = true;
     startDate = startObj.date.slice(0, 10);
     const rawEnd = typeof endObj?.date === 'string' ? endObj.date.slice(0, 10) : startDate;
-    // Google Calendar all-day end.date is exclusive; convert to inclusive endDate.
     endDate = rawEnd > startDate ? shiftDateKey(rawEnd, -1) : startDate;
   } else if (typeof startObj?.dateTime === 'string') {
     const parsedStart = parseGoogleDateTime(startObj.dateTime);
@@ -135,6 +125,9 @@ export function normalizeGoogleCalendarEvent(raw: Record<string, unknown>): Pull
     const parsedEnd = typeof endObj?.dateTime === 'string' ? parseGoogleDateTime(endObj.dateTime) : null;
     endDate = parsedEnd?.date ?? startDate;
     endTime = parsedEnd?.time ?? null;
+    if (endTime === '00:00' && endDate > startDate) {
+      endDate = shiftDateKey(endDate, -1);
+    }
   } else if (!cancelled) {
     return null;
   }
@@ -160,51 +153,72 @@ export function normalizeGoogleCalendarEvent(raw: Record<string, unknown>): Pull
   };
 }
 
-/** Rejects localhost, `.local`/`.internal`, and raw IPv4/IPv6 literals to prevent SSRF to internal networks. */
+/** Rejects localhost, private/reserved DNS suffixes, double dots, and raw IPv4/IPv6/numeric IP literals. */
 function isPublicHostname(host: string): boolean {
-  const h = host.toLowerCase().replace(/\.$/, '');
-  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return false;
-  // Block bracketed IPv6 literals and bare IPv4 / numeric IP literals (including hex/octal/decimal forms).
+  const h = host.toLowerCase().replace(/\.+$/, '');
+  if (!h || h.includes('..')) return false;
+  if (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h.endsWith('.local') ||
+    h.endsWith('.localdomain') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.lan') ||
+    h.endsWith('.home') ||
+    h.endsWith('.arpa')
+  ) {
+    return false;
+  }
   if (h.startsWith('[') || h.includes(':')) return false;
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(h)) return false;
   if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) return false;
   return h.includes('.');
 }
 
-/** Normalizes `webcal://` -> `https://` and validates that the feed URL is a safe public HTTPS host (no SSRF). */
+/** Normalizes `webcal://`/`webcals://` -> `https://` and validates that the feed URL is a safe public HTTPS host. */
 export function normalizeIcsFeedUrl(raw: string, base?: string): string | null {
-  const trimmed = raw.trim().replace(/^webcal:\/\//i, 'https://');
+  if (!raw || raw.length > MAX_FEED_URL_LEN) return null;
+  const trimmed = raw.trim().replace(/^webcals?:\/\//i, 'https://');
   const u = parseSafeHttpsUrl(trimmed, base);
   if (!u || !isPublicHostname(u.hostname)) return null;
   return u.toString();
 }
 
-async function readBoundedText(res: Response, maxBytes: number): Promise<string | null> {
+async function readBoundedText(res: Response, maxBytes: number): Promise<{ ok: true; text: string } | { ok: false; tooLarge: boolean }> {
   const lenHeader = res.headers.get('content-length');
   if (lenHeader !== null) {
     const declared = Number(lenHeader);
     if (Number.isFinite(declared) && declared > maxBytes) {
-      void res.body?.cancel();
-      return null;
+      await res.body?.cancel().catch(() => undefined);
+      return { ok: false, tooLarge: true };
     }
   }
   if (!res.body) {
-    const text = await res.text();
-    return new TextEncoder().encode(text).byteLength <= maxBytes ? text : null;
+    try {
+      const text = await res.text();
+      return new TextEncoder().encode(text).byteLength <= maxBytes ? { ok: true, text } : { ok: false, tooLarge: true };
+    } catch {
+      return { ok: false, tooLarge: false };
+    }
   }
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return null;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, tooLarge: true };
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return { ok: false, tooLarge: false };
   }
   const out = new Uint8Array(total);
   let offset = 0;
@@ -212,7 +226,7 @@ async function readBoundedText(res: Response, maxBytes: number): Promise<string 
     out.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder('utf-8').decode(out);
+  return { ok: true, text: new TextDecoder('utf-8').decode(out) };
 }
 
 async function getValidAccessToken(
@@ -275,20 +289,34 @@ export function googleCalendarPublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFet
     const cookieNonce = takeOAuthBindingCookie(c, PROVIDER);
 
     if (state) {
-      // Browser OAuth uses its CSRF cookie nonce; native bearer-authenticated apps open the system browser
-      // (separate cookie jar) and bind with the constant `'native'` nonce.
-      const candidateNonces = cookieNonce ? [cookieNonce] : ['native'];
       let row: { user_id: string; expires_at: number } | null = null;
-      for (const nonce of candidateNonces) {
-        const stateHash = await boundStateHash(state, nonce);
-        const found = await c.env.DB.prepare(
+      if (cookieNonce) {
+        // Browser OAuth: strict CSRF cookie-bound state verification.
+        const stateHash = await boundStateHash(state, cookieNonce);
+        row = await c.env.DB.prepare(
           `DELETE FROM integration_states WHERE state_hash = ? AND provider = ? RETURNING user_id, expires_at`,
         )
           .bind(stateHash, PROVIDER)
           .first<{ user_id: string; expires_at: number }>();
-        if (found) {
-          row = found;
-          break;
+      } else {
+        // Native Bearer-initiated OAuth: require the callback browser to ALSO hold a valid Notes session for the
+        // exact same user_id, preventing cross-account OAuth consent phishing.
+        const rawTokens = (getCookie(c, 'session') ?? '').split('.').filter(Boolean);
+        const sessions = rawTokens.length ? await resolveSessions(c.env.DB, rawTokens, now()) : [];
+        if (sessions.length > 0) {
+          const sessionHash = await boundStateHash(state, 'session');
+          const candidate = await c.env.DB.prepare(
+            `SELECT user_id, expires_at FROM integration_states WHERE state_hash = ? AND provider = ?`,
+          )
+            .bind(sessionHash, PROVIDER)
+            .first<{ user_id: string; expires_at: number }>();
+          if (candidate && sessions.some((s) => s.user.id === candidate.user_id)) {
+            row = await c.env.DB.prepare(
+              `DELETE FROM integration_states WHERE state_hash = ? AND provider = ? RETURNING user_id, expires_at`,
+            )
+              .bind(sessionHash, PROVIDER)
+              .first<{ user_id: string; expires_at: number }>();
+          }
         }
       }
 
@@ -359,15 +387,22 @@ export function googleCalendarPublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFet
 /** Authenticated Google Calendar & `.ics` feed routes. */
 export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => number) {
   app.get('/integrations/google-calendar/status', async (c) => {
-    const row = await c.env.DB.prepare(
-      `SELECT account_label FROM user_integrations WHERE user_id = ? AND provider = ?`,
-    )
-      .bind(c.get('user').id, PROVIDER)
-      .first<{ account_label: string | null }>();
+    const userId = c.get('user').id;
+    const [row, linkRow] = await Promise.all([
+      c.env.DB.prepare(`SELECT account_label FROM user_integrations WHERE user_id = ? AND provider = ?`)
+        .bind(userId, PROVIDER)
+        .first<{ account_label: string | null }>(),
+      c.env.DB.prepare(
+        `SELECT 1 AS has_one FROM integration_synced_links WHERE user_id = ? AND provider IN ('google_calendar', 'ics') AND deleted = 0 LIMIT 1`,
+      )
+        .bind(userId)
+        .first<{ has_one: number }>(),
+    ]);
     return c.json({
       connected: !!row,
       email: row?.account_label ?? null,
       configured: !!(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
+      hasLinks: !!linkRow,
     });
   });
 
@@ -378,7 +413,7 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
     const userId = c.get('user').id;
     const isNative = /^Bearer\s+/i.test(c.req.header('Authorization') ?? '');
     const state = randomToken();
-    const nonce = isNative ? 'native' : randomToken();
+    const nonce = isNative ? 'session' : randomToken();
     await c.env.DB.batch([
       c.env.DB.prepare(`DELETE FROM integration_states WHERE user_id = ? AND provider = ?`).bind(userId, PROVIDER),
       c.env.DB.prepare(`INSERT INTO integration_states (state_hash, user_id, provider, expires_at) VALUES (?, ?, ?, ?)`).bind(
@@ -402,9 +437,17 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
   });
 
   app.delete('/integrations/google-calendar', async (c) => {
-    await c.env.DB.prepare(`DELETE FROM user_integrations WHERE user_id = ? AND provider = ?`)
-      .bind(c.get('user').id, PROVIDER)
-      .run();
+    const userId = c.get('user').id;
+    const row = await c.env.DB.prepare(
+      `DELETE FROM user_integrations WHERE user_id = ? AND provider = ? RETURNING refresh_token`,
+    )
+      .bind(userId, PROVIDER)
+      .first<{ refresh_token: string | null }>();
+    if (row?.refresh_token) {
+      await fetchWithTimeout(fetcher, `${REVOKE_URL}?token=${encodeURIComponent(row.refresh_token)}`, {
+        method: 'POST',
+      }).catch(() => undefined);
+    }
     return c.json({ ok: true });
   });
 
@@ -419,7 +462,10 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
       headers: { Authorization: `Bearer ${token}` },
     }).catch(() => null);
     if (!res) return c.json({ error: 'Could not reach Google Calendar' }, 502);
-    if (!res.ok) return c.json({ error: 'Google Calendar rejected the request' }, mapGoogleStatus(res.status));
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return c.json({ error: 'Google Calendar rejected the request' }, mapGoogleStatus(res.status));
+    }
 
     const data = (await res.json().catch(() => ({}))) as { items?: Record<string, unknown>[] };
     const calendars: GoogleCalendarItem[] = [];
@@ -428,7 +474,8 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
       if (!id) continue;
       calendars.push({
         id,
-        summary: (typeof item.summaryOverride === 'string' && item.summaryOverride.trim()) ||
+        summary:
+          (typeof item.summaryOverride === 'string' && item.summaryOverride.trim()) ||
           (typeof item.summary === 'string' && item.summary.trim()) ||
           id,
         primary: item.primary === true,
@@ -449,23 +496,27 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
     if (!token) return c.json({ error: 'Google Calendar is not connected' }, 409);
 
     const body = await c.req
-      .json<{ calendarId?: unknown; daysBack?: unknown; daysAhead?: unknown }>()
+      .json<{ calendarId?: unknown; daysBack?: unknown; daysAhead?: unknown; timeZone?: unknown }>()
       .catch(() => null);
     const calendarId = typeof body?.calendarId === 'string' ? body.calendarId.trim() : '';
     if (!calendarId || calendarId.length > 256) return c.json({ error: 'Invalid calendarId' }, 400);
 
-    const daysBack = typeof body?.daysBack === 'number' && Number.isFinite(body.daysBack)
-      ? Math.max(0, Math.min(365, Math.round(body.daysBack)))
-      : 30;
-    const daysAhead = typeof body?.daysAhead === 'number' && Number.isFinite(body.daysAhead)
-      ? Math.max(1, Math.min(365, Math.round(body.daysAhead)))
-      : 180;
+    const daysBack =
+      typeof body?.daysBack === 'number' && Number.isFinite(body.daysBack)
+        ? Math.max(0, Math.min(365, Math.round(body.daysBack)))
+        : 30;
+    const daysAhead =
+      typeof body?.daysAhead === 'number' && Number.isFinite(body.daysAhead)
+        ? Math.max(1, Math.min(365, Math.round(body.daysAhead)))
+        : 180;
+    const timeZone =
+      typeof body?.timeZone === 'string' && IANA_TZ_RE.test(body.timeZone.trim()) ? body.timeZone.trim() : null;
 
     const at = now();
     const timeMin = new Date(at - daysBack * 86_400_000).toISOString();
     const timeMax = new Date(at + daysAhead * 86_400_000).toISOString();
 
-    const events: PulledCalendarEvent[] = [];
+    const events: CalendarEvent[] = [];
     let pageToken: string | undefined;
     for (let page = 0; page < MAX_PULL_PAGES && events.length < MAX_EVENTS_PER_PULL; page++) {
       const qs = new URLSearchParams({
@@ -476,6 +527,7 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
         timeMin,
         timeMax,
       });
+      if (timeZone) qs.set('timeZone', timeZone);
       if (pageToken) qs.set('pageToken', pageToken);
 
       const url = `${CALENDAR_API}/calendars/${encodeURIComponent(calendarId)}/events?${qs.toString()}`;
@@ -483,7 +535,10 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => null);
       if (!res) return c.json({ error: 'Could not reach Google Calendar' }, 502);
-      if (!res.ok) return c.json({ error: 'Could not pull events from Google Calendar' }, mapGoogleStatus(res.status));
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return c.json({ error: 'Could not pull events from Google Calendar' }, mapGoogleStatus(res.status));
+      }
 
       const data = (await res.json().catch(() => ({}))) as {
         items?: Record<string, unknown>[];
@@ -505,7 +560,10 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
     const body = await c.req.json<{ url?: unknown }>().catch(() => null);
     const rawUrl = typeof body?.url === 'string' ? body.url : '';
     const safeUrl = normalizeIcsFeedUrl(rawUrl);
-    if (!safeUrl) return c.json({ error: 'Enter a valid public https:// or webcal:// calendar URL.' }, 400);
+    const selfOrigin = new URL(c.req.url).origin;
+    if (!safeUrl || new URL(safeUrl).origin === selfOrigin) {
+      return c.json({ error: 'Enter a valid public https:// or webcal:// calendar URL.' }, 400);
+    }
 
     let currentUrl = safeUrl;
     let finalRes: Response | null = null;
@@ -518,9 +576,12 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
       if (!res) return c.json({ error: 'Could not reach that calendar feed.' }, 502);
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
+        await res.body?.cancel().catch(() => undefined);
         if (!loc) return c.json({ error: 'Calendar feed returned an invalid redirect.' }, 502);
         const resolved = normalizeIcsFeedUrl(loc, currentUrl);
-        if (!resolved) return c.json({ error: 'Calendar feed redirected to an unsafe address.' }, 400);
+        if (!resolved || new URL(resolved).origin === selfOrigin) {
+          return c.json({ error: 'Calendar feed redirected to an unsafe address.' }, 400);
+        }
         currentUrl = resolved;
         continue;
       }
@@ -528,13 +589,20 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
       break;
     }
     if (!finalRes) return c.json({ error: 'Too many redirects from calendar feed.' }, 502);
-    if (!finalRes.ok) return c.json({ error: `Calendar feed returned HTTP ${finalRes.status}.` }, 502);
+    if (!finalRes.ok) {
+      await finalRes.body?.cancel().catch(() => undefined);
+      return c.json({ error: `Calendar feed returned HTTP ${finalRes.status}.` }, 502);
+    }
 
-    const text = await readBoundedText(finalRes, MAX_ICS_BYTES);
-    if (text === null) return c.json({ error: 'Calendar feed is too large (limit 5 MB).' }, 413);
-    if (!text.includes('BEGIN:VCALENDAR')) {
+    const read = await readBoundedText(finalRes, MAX_ICS_BYTES);
+    if (!read.ok) {
+      return read.tooLarge
+        ? c.json({ error: 'Calendar feed is too large (limit 5 MB).' }, 413)
+        : c.json({ error: 'Could not reach that calendar feed.' }, 502);
+    }
+    if (!read.text.includes('BEGIN:VCALENDAR')) {
       return c.json({ error: 'That URL did not return a valid iCalendar (.ics) file.' }, 400);
     }
-    return c.json({ ics: text });
+    return c.json({ ics: read.text });
   });
 }

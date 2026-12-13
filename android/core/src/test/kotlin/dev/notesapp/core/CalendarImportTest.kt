@@ -78,14 +78,75 @@ class CalendarImportTest {
         val local = listOf(
             CalendarImport.LinkedCalendarSource("gcal:local", "google_calendar", "local@g", "Local", "v1", 100L, 100L),
             CalendarImport.LinkedCalendarSource("gcal:del", "google_calendar", "del@g", "Old", "v1", 100L, 100L),
+            CalendarImport.LinkedCalendarSource("gcal:relink", "google_calendar", "relink@g", "Relinked", "v1", 350L, 350L),
         )
         val remote = listOf(
             SyncedIntegrationLink("google_calendar", "gcal:del", "calendar", "Old", "v1", 100L, jobj("sourceKey" to j("del@g")), deleted = true, updatedAt = 200L),
+            SyncedIntegrationLink("google_calendar", "gcal:relink", "calendar", "Relinked", "v1", 100L, jobj("sourceKey" to j("relink@g")), deleted = true, updatedAt = 200L),
             SyncedIntegrationLink("ics", "ics:remote", "feed", "Holidays", "v2", 300L, jobj("sourceKey" to j("https://cal.example/h.ics")), deleted = false, updatedAt = 300L),
         )
         val res = CalendarImport.reconcileLinks(local, remote)
         assertTrue(res.changed)
-        assertEquals(listOf("ics:remote", "gcal:local"), res.next.map { it.id })
-        assertEquals(listOf("gcal:local"), res.pushToServer.map { it.id })
+        assertEquals(listOf("gcal:relink", "ics:remote", "gcal:local"), res.next.map { it.id })
+        assertEquals(listOf("gcal:relink", "gcal:local"), res.pushToServer.map { it.id })
+    }
+
+    @Test fun handlesValarmValueDateTimeQuotedColonsEscapesUtcAndArabicLocale() {
+        val prevLocale = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale("ar", "EG"))
+        try {
+            val ics = listOf(
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:alarm-1@example.com",
+                "DTSTART;VALUE=DATE-TIME;TZID=\"UTC+08:00\":20260801T220000",
+                "DTEND;VALUE=DATE-TIME;TZID=\"UTC+08:00\":20260802T000000",
+                "SUMMARY:Real Event",
+                "DESCRIPTION:Path C:\\\\new\\\\dir<br/>Second &amp; third</p>Fourth",
+                "BEGIN:VALARM",
+                "ACTION:DISPLAY",
+                "SUMMARY:Alarm Summary",
+                "DESCRIPTION:Alarm Description",
+                "END:VALARM",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:utc-1@example.com",
+                "DTSTART:20260802T013000Z",
+                "DTEND:20260802T023000Z",
+                "SUMMARY:UTC Event",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:bad-date@example.com",
+                "DTSTART;VALUE=DATE:20261345",
+                "SUMMARY:Invalid Date",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ).joinToString("\r\n")
+
+            val parsed = CalendarImport.parseIcs(ics, zone = java.time.ZoneId.of("America/Los_Angeles"))
+            assertEquals(2, parsed.events.size)
+
+            val e0 = parsed.events[0]
+            assertEquals("Real Event", e0.summary)
+            assertEquals("2026-08-01", e0.startDate)
+            assertEquals("22:00", e0.startTime)
+            assertEquals("2026-08-01", e0.endDate)
+            assertEquals("00:00", e0.endTime)
+            assertFalse(e0.allDay)
+            assertEquals("Path C:\\new\\dir<br/>Second &amp; third</p>Fourth", e0.description)
+            val plain = Doc.plainText(CalendarImport.eventToDoc(e0))
+            assertTrue(plain.contains("Path C:\\new\\dir"))
+            assertTrue(plain.contains("Second & third"))
+            assertTrue(plain.contains("Fourth"))
+
+            val e1 = parsed.events[1]
+            // 2026-08-02T01:30Z in PDT (-07:00) is 2026-08-01 18:30 with ASCII digits even under Arabic locale
+            assertEquals("2026-08-01", e1.startDate)
+            assertEquals("18:30", e1.startTime)
+            assertEquals("19:30", e1.endTime)
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
     }
 }

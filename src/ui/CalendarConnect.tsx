@@ -53,12 +53,12 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   const [icsName, setIcsName] = useState('');
   const [autoSync, setAutoSync] = useState(() => isCalendarAutoSyncEnabled());
   const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeSafe = useCallback(() => {
-    if (!busyId) onClose();
-  }, [busyId, onClose]);
+    if (!busyKey) onClose();
+  }, [busyKey, onClose]);
   useBackToClose(closeSafe);
   useDialogFocus(dialogRef);
   const backdrop = useBackdropClose(closeSafe);
@@ -71,12 +71,10 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     setLoading(true);
     setError(null);
     try {
-      const [st, syncedLinks] = await Promise.all([
-        fetchGoogleCalendarStatus(),
-        loadSyncedCalendarLinks(repo),
-      ]);
-      setStatus(st);
+      const syncedLinks = await loadSyncedCalendarLinks(repo).catch(() => []);
       setLinks(syncedLinks);
+      const st = await fetchGoogleCalendarStatus();
+      setStatus(st);
       if (st.connected) {
         const cals = await listGoogleCalendars().catch(() => []);
         setCalendars(cals);
@@ -106,17 +104,17 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     [index, repo, engine, accountId, author, sharedInto],
   );
 
-  const runSync = async (source: LinkedCalendarSource) => {
+  const runSync = async (source: LinkedCalendarSource, key: string): Promise<boolean> => {
     if (viewOnly) {
       setError(VIEW_ONLY_NOTE);
-      return;
+      return false;
     }
     const vault = writableVaults.find((v) => v.id === source.vaultId);
     if (!vault) {
       setError('Unlock the destination space first.');
-      return;
+      return false;
     }
-    setBusyId(source.id);
+    setBusyKey(key);
     setError(null);
     try {
       const res = await syncCalendarSource(deps, vault, source, { tagWithCalendarName: true, auto: false });
@@ -129,10 +127,12 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       if (res.updatedCount) parts.push(`${res.updatedCount} updated`);
       if (res.removedCount) parts.push(`${res.removedCount} cancelled`);
       toast(parts.length ? `${source.title}: ${parts.join(', ')}` : `${source.title} is up to date`);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Calendar sync failed.');
+      return false;
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
@@ -147,6 +147,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   };
 
   const handleDisconnectGoogle = async () => {
+    setBusyKey('disconnect');
     setError(null);
     try {
       await disconnectGoogleCalendar();
@@ -154,24 +155,31 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not disconnect Google Calendar.');
+    } finally {
+      setBusyKey(null);
     }
   };
 
   const handleSubscribeIcs = async () => {
     const raw = icsUrl.trim();
     if (!raw || !destVaultId) return;
-    const normalizedUrl = raw.replace(/^webcal:\/\//i, 'https://');
-    const title = icsName.trim() || (() => {
-      try {
-        return new URL(normalizedUrl).hostname;
-      } catch {
-        return 'Calendar feed';
-      }
-    })();
+    const rawHttps = raw.replace(/^webcals?:\/\//i, 'https://');
+    let normalizedUrl = rawHttps;
+    let fallbackHost = 'Calendar feed';
+    try {
+      const parsed = new URL(rawHttps);
+      normalizedUrl = parsed.toString();
+      fallbackHost = parsed.hostname || 'Calendar feed';
+    } catch {
+      // Let server validation return a clean error message.
+    }
+    const title = icsName.trim() || fallbackHost;
     const src = await makeLinkedCalendarSource('ics', normalizedUrl, title, destVaultId);
-    await runSync(src);
-    setIcsUrl('');
-    setIcsName('');
+    const ok = await runSync(src, 'ics:subscribe');
+    if (ok) {
+      setIcsUrl('');
+      setIcsName('');
+    }
   };
 
   const handleImportIcsFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -183,7 +191,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       setError('Unlock the destination space first.');
       return;
     }
-    setBusyId('ics-file');
+    setBusyKey('ics-file');
     setError(null);
     try {
       const parsed = parseIcsCalendar(await file.text(), file.name);
@@ -200,7 +208,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read that .ics file.');
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
@@ -215,7 +223,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
         </div>
         <div className="vault-gap">
         <p className="prose-note">
-          Bring events from Google Calendar or any `.ics` / `webcal://` calendar straight into your Calendar, Timeline, and Today views. Linked calendars stay in sync across devices automatically on desktop.
+          Bring events from Google Calendar or any .ics / webcal:// calendar straight into your Calendar, Timeline, and Today views. Linked calendars stay in sync across devices automatically on desktop.
         </p>
 
         {error && <p className="form-error">{error}</p>}
@@ -267,13 +275,13 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
                     </div>
                   </div>
                   <div className="button-row">
-                    <button type="button" className="btn" disabled={busyId !== null} onClick={() => void runSync(link)}>
-                      {busyId === link.id ? 'Syncing…' : 'Sync'}
+                    <button type="button" className="btn" disabled={busyKey !== null} onClick={() => void runSync(link, `link:${link.id}`)}>
+                      {busyKey === `link:${link.id}` ? 'Syncing…' : 'Sync'}
                     </button>
                     <button
                       type="button"
                       className="btn"
-                      disabled={busyId !== null}
+                      disabled={busyKey !== null}
                       onClick={() => void unlinkSyncedCalendarLink(repo, links, link).then(setLinks)}
                     >
                       Unlink
@@ -302,8 +310,8 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
                 <span>
                   Connected{status.email ? ` as ${status.email}` : ''}
                 </span>
-                <button type="button" className="btn" onClick={() => void handleDisconnectGoogle()}>
-                  Disconnect
+                <button type="button" className="btn" disabled={busyKey !== null} onClick={() => void handleDisconnectGoogle()}>
+                  {busyKey === 'disconnect' ? 'Disconnecting…' : 'Disconnect'}
                 </button>
               </div>
               {calendars.length === 0 ? (
@@ -323,13 +331,13 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
                       <button
                         type="button"
                         className="btn"
-                        disabled={busyId !== null || !destVaultId}
+                        disabled={busyKey !== null || !destVaultId}
                         onClick={async () => {
                           const src = await makeLinkedCalendarSource('google_calendar', cal.id, cal.summary, destVaultId);
-                          await runSync(src);
+                          await runSync(src, `cal:${cal.id}`);
                         }}
                       >
-                        {busyId?.startsWith('gcal:') ? 'Syncing…' : 'Sync calendar'}
+                        {busyKey === `cal:${cal.id}` ? 'Syncing…' : 'Sync calendar'}
                       </button>
                     </div>
                   ))}
@@ -356,18 +364,18 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
               <button
                 type="button"
                 className="btn btn--primary"
-                disabled={!icsUrl.trim() || !destVaultId || busyId !== null}
+                disabled={!icsUrl.trim() || !destVaultId || busyKey !== null}
                 onClick={() => void handleSubscribeIcs()}
               >
-                {busyId?.startsWith('ics:') ? 'Syncing…' : 'Subscribe & sync'}
+                {busyKey === 'ics:subscribe' ? 'Syncing…' : 'Subscribe & sync'}
               </button>
               <button
                 type="button"
                 className="btn"
-                disabled={!destVaultId || busyId !== null}
+                disabled={!destVaultId || busyKey !== null}
                 onClick={() => fileRef.current?.click()}
               >
-                {busyId === 'ics-file' ? 'Importing…' : 'Import local .ics file'}
+                {busyKey === 'ics-file' ? 'Importing…' : 'Import local .ics file'}
               </button>
               <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden onChange={(e) => void handleImportIcsFile(e)} />
             </div>

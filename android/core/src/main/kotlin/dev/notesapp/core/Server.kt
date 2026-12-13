@@ -1078,12 +1078,15 @@ class ServerApi(
         return json.decodeFromString(GoogleCalendarsResponse.serializer(), r.body.decodeToString()).calendars
     }
 
-    suspend fun pullGoogleCalendarEvents(calendarId: String, daysBack: Int = 30, daysAhead: Int = 180): List<CalendarImport.Event> {
-        val r = send(
-            "/integrations/google-calendar/pull",
-            "POST",
-            jobj("calendarId" to j(calendarId), "daysBack" to j(daysBack), "daysAhead" to j(daysAhead)),
-        )
+    suspend fun pullGoogleCalendarEvents(
+        calendarId: String,
+        daysBack: Int = 30,
+        daysAhead: Int = 180,
+        timeZone: String? = null,
+    ): List<CalendarImport.Event> {
+        var body = jobj("calendarId" to j(calendarId), "daysBack" to j(daysBack), "daysAhead" to j(daysAhead))
+        if (!timeZone.isNullOrBlank()) body = body.with("timeZone", j(timeZone))
+        val r = send("/integrations/google-calendar/pull", "POST", body)
         if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not pull Google Calendar events.")
         return json.decodeFromString(GoogleCalendarPullResponse.serializer(), r.body.decodeToString()).events
     }
@@ -1199,7 +1202,12 @@ data class GooglePhotosPollResponse(
 )
 
 @Serializable
-data class GoogleCalendarStatus(val connected: Boolean, val email: String? = null, val configured: Boolean = false)
+data class GoogleCalendarStatus(
+    val connected: Boolean,
+    val email: String? = null,
+    val configured: Boolean = false,
+    val hasLinks: Boolean = false,
+)
 
 @Serializable
 data class GoogleCalendarInfo(

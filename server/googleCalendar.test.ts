@@ -9,8 +9,9 @@ function extractCookiePair(res: Response, name: string): string {
 }
 
 describe('server Google Calendar & ICS integration', () => {
-  it('normalizes webcal/https feed URLs and blocks private/SSRF targets', () => {
+  it('normalizes webcal/webcals/https feed URLs and blocks private/SSRF targets', () => {
     expect(normalizeIcsFeedUrl('webcal://calendar.example.com/team.ics')).toBe('https://calendar.example.com/team.ics');
+    expect(normalizeIcsFeedUrl('webcals://calendar.example.com/team.ics')).toBe('https://calendar.example.com/team.ics');
     expect(normalizeIcsFeedUrl('https://calendar.google.com/calendar/ical/abc/basic.ics')).toBe(
       'https://calendar.google.com/calendar/ical/abc/basic.ics',
     );
@@ -18,10 +19,14 @@ describe('server Google Calendar & ICS integration', () => {
     expect(normalizeIcsFeedUrl('https://127.0.0.1/secret.ics')).toBeNull();
     expect(normalizeIcsFeedUrl('https://169.254.169.254/latest/meta-data')).toBeNull();
     expect(normalizeIcsFeedUrl('https://localhost/feed.ics')).toBeNull();
+    expect(normalizeIcsFeedUrl('https://localhost./feed.ics')).toBeNull();
+    expect(normalizeIcsFeedUrl('https://router.lan/feed.ics')).toBeNull();
+    expect(normalizeIcsFeedUrl('https://nas.home/feed.ics')).toBeNull();
     expect(normalizeIcsFeedUrl('https://10.0.0.5/internal.ics')).toBeNull();
+    expect(normalizeIcsFeedUrl(`https://calendar.example.com/${'a'.repeat(2100)}.ics`)).toBeNull();
   });
 
-  it('normalizes Google Calendar all-day, timed, and cancelled events', () => {
+  it('normalizes Google Calendar all-day, timed, recurring instances, midnight-end, and cancelled events', () => {
     const allDay = normalizeGoogleCalendarEvent({
       id: 'ev-1',
       iCalUID: 'uid-1@google.com',
@@ -33,7 +38,7 @@ describe('server Google Calendar & ICS integration', () => {
     });
     expect(allDay).toMatchObject({
       id: 'ev-1',
-      uid: 'uid-1@google.com',
+      uid: 'ev-1',
       summary: 'Offsite',
       startDate: '2026-06-10',
       endDate: '2026-06-12',
@@ -41,6 +46,39 @@ describe('server Google Calendar & ICS integration', () => {
       startTime: null,
       location: 'Tokyo',
       cancelled: false,
+    });
+
+    // Expanded recurring instances share iCalUID but must produce distinct uids from raw.id
+    const occ1 = normalizeGoogleCalendarEvent({
+      id: 'series_20260610T090000Z',
+      iCalUID: 'series@google.com',
+      summary: 'Weekly Sync',
+      start: { dateTime: '2026-06-10T09:00:00Z' },
+      end: { dateTime: '2026-06-10T09:30:00Z' },
+    });
+    const occ2 = normalizeGoogleCalendarEvent({
+      id: 'series_20260617T090000Z',
+      iCalUID: 'series@google.com',
+      summary: 'Weekly Sync',
+      start: { dateTime: '2026-06-17T09:00:00Z' },
+      end: { dateTime: '2026-06-17T09:30:00Z' },
+    });
+    expect(occ1?.uid).toBe('series_20260610T090000Z');
+    expect(occ2?.uid).toBe('series_20260617T090000Z');
+
+    // Timed event ending at midnight on the next day stays on startDate
+    const midnightEnd = normalizeGoogleCalendarEvent({
+      id: 'ev-mid',
+      summary: 'Late Shift',
+      start: { dateTime: '2026-06-10T22:00:00-07:00' },
+      end: { dateTime: '2026-06-11T00:00:00-07:00' },
+    });
+    expect(midnightEnd).toMatchObject({
+      startDate: '2026-06-10',
+      startTime: '22:00',
+      endDate: '2026-06-10',
+      endTime: '00:00',
+      allDay: false,
     });
 
     const timed = normalizeGoogleCalendarEvent({
@@ -60,7 +98,7 @@ describe('server Google Calendar & ICS integration', () => {
     });
 
     const cancelled = normalizeGoogleCalendarEvent({ id: 'ev-3', status: 'cancelled' });
-    expect(cancelled?.cancelled).toBe(true);
+    expect(cancelled).toMatchObject({ id: 'ev-3', uid: 'ev-3', cancelled: true });
   });
 
   it('runs OAuth flow, lists calendars, pulls events, proxies safe .ics feeds, and supports coordinator routes', async () => {
@@ -76,6 +114,8 @@ describe('server Google Calendar & ICS integration', () => {
       'END:VCALENDAR',
     ].join('\r\n');
 
+    let revokedToken: string | null = null;
+    let lastPullUrl = '';
     const t = setup({
       clientSecret: 'test-google-secret',
       googleFetch: async (input) => {
@@ -93,6 +133,10 @@ describe('server Google Calendar & ICS integration', () => {
             { status: 200, headers: { 'content-type': 'application/json' } },
           );
         }
+        if (url.startsWith('https://oauth2.googleapis.com/revoke')) {
+          revokedToken = new URL(url).searchParams.get('token');
+          return new Response('', { status: 200 });
+        }
         if (url.includes('/calendar/v3/users/me/calendarList')) {
           return new Response(
             JSON.stringify({
@@ -105,6 +149,7 @@ describe('server Google Calendar & ICS integration', () => {
           );
         }
         if (url.includes('/calendar/v3/calendars/')) {
+          lastPullUrl = url;
           return new Response(
             JSON.stringify({
               items: [
@@ -123,16 +168,30 @@ describe('server Google Calendar & ICS integration', () => {
         if (url === 'https://calendar.example.com/public.ics') {
           return new Response(sampleIcs, { status: 200, headers: { 'content-type': 'text/calendar' } });
         }
+        if (url === 'https://calendar.example.com/redirect-private.ics') {
+          return new Response('', { status: 302, headers: { location: 'https://127.0.0.1/secret.ics' } });
+        }
+        if (url === 'https://calendar.example.com/not-a-cal.ics') {
+          return new Response('<html>not a calendar</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+        }
+        if (url === 'https://calendar.example.com/too-large.ics') {
+          return new Response('x', { status: 200, headers: { 'content-length': String(6 * 1024 * 1024) } });
+        }
+        if (url === 'https://calendar.example.com/timeout.ics') {
+          throw new Error('aborted');
+        }
         return new Response('not found', { status: 404 });
       },
     });
 
     const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
     const st0 = (await (await t.call('/api/integrations/google-calendar/status', {}, ann.cookie)).json()) as {
       connected: boolean;
       configured: boolean;
+      hasLinks: boolean;
     };
-    expect(st0).toMatchObject({ connected: false, configured: true });
+    expect(st0).toMatchObject({ connected: false, configured: true, hasLinks: false });
 
     // Browser OAuth flow with CSRF binding cookie
     const startRes = await t.call('/api/integrations/google-calendar/connect', { method: 'POST' }, ann.cookie);
@@ -146,7 +205,34 @@ describe('server Google Calendar & ICS integration', () => {
     const badCb = await t.call(`/api/integrations/google-calendar/callback?code=ok&state=${state}`);
     expect(badCb.headers.get('location')).toBe('/settings/data?gcal=error');
 
-    // Re-initiate and finish with matching cookie
+    // Native Bearer OAuth flow must reject anonymous callback & other-user session cookie, and accept same-user session
+    const annBearer = ann.cookie.replace(/^session=/, '');
+    const nativeStart = await t.call('/api/integrations/google-calendar/connect', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${annBearer}` },
+    });
+    expect(nativeStart.status).toBe(200);
+    const { url: nativeUrl } = (await nativeStart.json()) as { url: string };
+    const nativeState = new URL(nativeUrl).searchParams.get('state')!;
+    // No cookie -> rejected
+    const nativeNoCookie = await t.call(`/api/integrations/google-calendar/callback?code=ok&state=${nativeState}`);
+    expect(nativeNoCookie.headers.get('location')).toBe('/settings/data?gcal=error');
+    // Different user's session cookie (CSRF phishing) -> rejected and state still intact for Ann
+    const nativeWrongUser = await t.call(
+      `/api/integrations/google-calendar/callback?code=ok&state=${nativeState}`,
+      {},
+      ben.cookie,
+    );
+    expect(nativeWrongUser.headers.get('location')).toBe('/settings/data?gcal=error');
+    // Same user's session cookie -> accepted
+    const nativeSameUser = await t.call(
+      `/api/integrations/google-calendar/callback?code=ok&state=${nativeState}`,
+      {},
+      ann.cookie,
+    );
+    expect(nativeSameUser.headers.get('location')).toBe('/settings/data?gcal=connected');
+
+    // Re-initiate browser flow and finish with matching cookie
     const startRes2 = await t.call('/api/integrations/google-calendar/connect', { method: 'POST' }, ann.cookie);
     const { url: url2 } = (await startRes2.json()) as { url: string };
     const state2 = new URL(url2).searchParams.get('state')!;
@@ -157,8 +243,9 @@ describe('server Google Calendar & ICS integration', () => {
     const st1 = (await (await t.call('/api/integrations/google-calendar/status', {}, ann.cookie)).json()) as {
       connected: boolean;
       email: string | null;
+      hasLinks: boolean;
     };
-    expect(st1).toMatchObject({ connected: true, email: 'ann@example.com' });
+    expect(st1).toMatchObject({ connected: true, email: 'ann@example.com', hasLinks: false });
 
     // List calendars (primary sorted first)
     const calRes = (await (await t.call('/api/integrations/google-calendar/calendars', {}, ann.cookie)).json()) as {
@@ -166,24 +253,34 @@ describe('server Google Calendar & ICS integration', () => {
     };
     expect(calRes.calendars.map((c) => c.summary)).toEqual(['Ann Personal', 'Work']);
 
-    // Pull events
+    // Pull events with valid IANA timeZone forwarded to Google Calendar API
     const pullRes = (await (
       await t.call(
         '/api/integrations/google-calendar/pull',
-        { method: 'POST', body: JSON.stringify({ calendarId: 'ann@example.com' }) },
+        { method: 'POST', body: JSON.stringify({ calendarId: 'ann@example.com', timeZone: 'America/Los_Angeles' }) },
         ann.cookie,
       )
-    ).json()) as { events: { summary: string; startDate: string; startTime: string }[] };
+    ).json()) as { events: { uid: string; summary: string; startDate: string; startTime: string }[] };
+    expect(lastPullUrl).toContain('timeZone=America%2FLos_Angeles');
     expect(pullRes.events).toHaveLength(1);
-    expect(pullRes.events[0]).toMatchObject({ summary: 'Product Review', startDate: '2026-12-15', startTime: '14:00' });
+    expect(pullRes.events[0]).toMatchObject({ uid: 'ev-100', summary: 'Product Review', startDate: '2026-12-15', startTime: '14:00' });
 
-    // ICS proxy: valid feed succeeds, private IP rejected
-    const icsBad = await t.call(
-      '/api/integrations/ics/fetch',
-      { method: 'POST', body: JSON.stringify({ url: 'https://127.0.0.1/a.ics' }) },
-      ann.cookie,
-    );
-    expect(icsBad.status).toBe(400);
+    // ICS proxy: private IP, redirect to private IP, non-VCALENDAR, >5MB, timeout, and valid webcal feed
+    expect(
+      (await t.call('/api/integrations/ics/fetch', { method: 'POST', body: JSON.stringify({ url: 'https://127.0.0.1/a.ics' }) }, ann.cookie)).status,
+    ).toBe(400);
+    expect(
+      (await t.call('/api/integrations/ics/fetch', { method: 'POST', body: JSON.stringify({ url: 'https://calendar.example.com/redirect-private.ics' }) }, ann.cookie)).status,
+    ).toBe(400);
+    expect(
+      (await t.call('/api/integrations/ics/fetch', { method: 'POST', body: JSON.stringify({ url: 'https://calendar.example.com/not-a-cal.ics' }) }, ann.cookie)).status,
+    ).toBe(400);
+    expect(
+      (await t.call('/api/integrations/ics/fetch', { method: 'POST', body: JSON.stringify({ url: 'https://calendar.example.com/too-large.ics' }) }, ann.cookie)).status,
+    ).toBe(413);
+    expect(
+      (await t.call('/api/integrations/ics/fetch', { method: 'POST', body: JSON.stringify({ url: 'https://calendar.example.com/timeout.ics' }) }, ann.cookie)).status,
+    ).toBe(502);
 
     const icsOk = await t.call(
       '/api/integrations/ics/fetch',
@@ -194,7 +291,7 @@ describe('server Google Calendar & ICS integration', () => {
     const icsData = (await icsOk.json()) as { ics: string };
     expect(icsData.ics).toContain('Christmas Day');
 
-    // Coordinator lease & links accept both google_calendar and ics
+    // Coordinator lease & links accept both google_calendar and ics, reject oversized meta, and flip status.hasLinks
     const lease = await t.call(
       '/api/integrations/google_calendar/lease',
       { method: 'POST', body: JSON.stringify({ deviceId: 'mac-dev-1', platform: 'mac_desktop' }) },
@@ -208,8 +305,31 @@ describe('server Google Calendar & ICS integration', () => {
     );
     expect(icsLease.status).toBe(200);
 
-    // Disconnect
+    const bigMeta = await t.call(
+      '/api/integrations/ics/links/ics:abc',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ sourceType: 'feed', title: 'Big', vaultId: ann.vault, lastSyncedAt: 1, meta: { blob: 'x'.repeat(2500) } }),
+      },
+      ann.cookie,
+    );
+    expect(bigMeta.status).toBe(400);
+
+    const linkPut = await t.call(
+      '/api/integrations/ics/links/ics:abc',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ sourceType: 'feed', title: 'Holidays', vaultId: ann.vault, lastSyncedAt: 1, meta: { sourceKey: 'https://calendar.example.com/public.ics' } }),
+      },
+      ann.cookie,
+    );
+    expect(linkPut.status).toBe(200);
+    const st2 = (await (await t.call('/api/integrations/google-calendar/status', {}, ann.cookie)).json()) as { hasLinks: boolean };
+    expect(st2.hasLinks).toBe(true);
+
+    // Disconnect revokes refresh token at Google
     const delRes = await t.call('/api/integrations/google-calendar', { method: 'DELETE' }, ann.cookie);
     expect(delRes.status).toBe(200);
+    expect(revokedToken).toBe('gcal-refresh-1');
   });
 });

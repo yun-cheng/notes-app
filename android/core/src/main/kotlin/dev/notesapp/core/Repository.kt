@@ -140,14 +140,14 @@ class Repository(
 
     // The change log
 
-    private fun write(card: Card, group: String? = null, typed: Boolean = false, auto: Boolean = false, before: Card? = null): Card {
+    private fun write(card: Card, group: String? = null, typed: Boolean = false, auto: Boolean = false, before: Card? = null, notify: Boolean = true): Card {
         val record = encode(card)
         val prior = if (group == null) null else (recordMirror?.get(card.id) ?: store.getCard(card.id))
         store.putCards(listOf(record))
         mirrorPut(listOf(record))
         if (!card.sealed && !VaultCrypto.isEncrypted(record.payload)) parsed[card.id] = record.payload to card.payload
         if (group != null) runCatching { log(group, typed, auto, prior, before ?: prior?.let(::decode), card, record) }
-        onChange?.invoke()
+        if (notify) onChange?.invoke()
         return card
     }
 
@@ -220,6 +220,7 @@ class Repository(
         id: String? = null, title: String, due: String? = null, dueTime: String? = null, start: String? = null, repeat: Repeat? = null,
         content: JsonElement = Doc.empty, pages: List<JsonElement> = emptyList(), tags: List<String> = emptyList(), vaultId: String? = null,
         done: Boolean = false, waiting: Boolean = false, createdAt: Long? = null, extra: JsonObject = JsonObject(emptyMap()), group: String? = null,
+        auto: Boolean = false, undoable: Boolean = true, notify: Boolean = true,
     ): Card = locked {
         var f = jobj(
             "type" to j("todo"), "title" to j(title), "content" to content, "tags" to jstrings(tags),
@@ -232,25 +233,28 @@ class Repository(
         if (waiting && !done) f = f.with("waiting", j(true))
         var c = newCard(id, vaultId, createdAt, JsonObject(f + extra))
         if (done) c = c.with("completedAt", j(c.updatedAt))
-        write(c, group ?: action())
+        write(c, if (undoable) (group ?: action()) else null, auto = auto, notify = notify)
     }
 
     suspend fun createTag(
         id: String? = null, title: String, vaultId: String? = null, members: List<String>? = null, choosesOne: Boolean = false,
-        ordered: Boolean = false, group: String? = null,
+        ordered: Boolean = false, group: String? = null, auto: Boolean = false, undoable: Boolean = true, notify: Boolean = true,
     ): Card = locked {
         var f = jobj("type" to j("tag"), "title" to j(title), "pinned" to j(false))
         if (members != null) f = f.with("members", jstrings(members)).with("choice", j(if (choosesOne) "one" else "many")).with("ordered", j(ordered))
         else if (vaultId != null) f = f.with("scope", j("vault"))
-        write(newCard(id, vaultId, null, f), group ?: action())
+        write(newCard(id, vaultId, null, f), if (undoable) (group ?: action()) else null, auto = auto, notify = notify)
     }
 
     /** Applies `change` to the card and saves it, unless nothing changed. `typed` joins typing into one change. */
-    suspend fun update(id: String, group: String? = null, typed: Boolean = false, auto: Boolean = false, change: (Card) -> Card): Card? = locked {
+    suspend fun update(
+        id: String, group: String? = null, typed: Boolean = false, auto: Boolean = false,
+        undoable: Boolean = true, notify: Boolean = true, change: (Card) -> Card,
+    ): Card? = locked {
         val card = read(id)?.takeIf { !it.sealed } ?: return@locked null
         val next = change(card)
         if (next == card) return@locked card
-        write(next.copy(updatedAt = now()), group ?: action(), typed && group == null, auto, card)
+        write(next.copy(updatedAt = now()), if (undoable) (group ?: action()) else null, typed && group == null, auto, card, notify)
     }
 
     suspend fun setDone(id: String, done: Boolean, today: String = DateKey.today(), group: String? = null): String? {

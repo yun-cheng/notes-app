@@ -227,7 +227,7 @@ public actor Repository {
     public func createTodo(
         id: String? = nil, title: String, due: String? = nil, dueTime: String? = nil, start: String? = nil, repeat rule: Repeat? = nil,
         content: JSONValue = Doc.empty, pages: [JSONValue] = [], tags: [String] = [], vaultId: String? = nil, done: Bool = false, waiting: Bool = false,
-        createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil
+        createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil, auto: Bool = false, undoable: Bool = true, notify: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = [
             "type": "todo", "title": .string(title), "content": content, "tags": .array(tags.map(JSONValue.string)),
@@ -242,7 +242,7 @@ public actor Repository {
         fields.merge(extra) { _, new in new }
         var card = try newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields)
         if done { card.payload["completedAt"] = .int(card.updatedAt) }
-        return try write(card, group: group ?? action())
+        return try write(card, group: undoable ? (group ?? action()) : nil, auto: auto, notify: notify)
     }
 
     /// A new note or todo: a todo takes its dates, its repeat and whether it's done; a note leaves them.

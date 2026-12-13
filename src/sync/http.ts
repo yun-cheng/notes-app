@@ -1,5 +1,6 @@
 import type { ReminderBrowser } from '../reminders/sealed';
 import { deviceName } from '../domain/device';
+import type { CalendarEvent } from '../domain/calendarImport';
 import type { ChatFolder } from '../domain/chatFolders';
 import type { StoredAttachment } from '../domain/attachments';
 import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
@@ -841,6 +842,7 @@ export interface GoogleCalendarStatus {
   connected: boolean;
   email: string | null;
   configured: boolean;
+  hasLinks?: boolean;
 }
 
 export interface GoogleCalendarInfo {
@@ -881,14 +883,15 @@ export async function pullGoogleCalendarEvents(
   calendarId: string,
   daysBack = 30,
   daysAhead = 180,
-): Promise<import('../domain/calendarImport').CalendarEvent[]> {
+  timeZone?: string,
+): Promise<CalendarEvent[]> {
   const res = await rawRequest('/integrations/google-calendar/pull', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ calendarId, daysBack, daysAhead }),
+    body: JSON.stringify({ calendarId, daysBack, daysAhead, ...(timeZone ? { timeZone } : {}) }),
   });
   const body = (await res.json().catch(() => ({}))) as {
-    events?: import('../domain/calendarImport').CalendarEvent[];
+    events?: CalendarEvent[];
     error?: string;
   };
   if (!res.ok) throw new SyncHttpError(res.status, body.error ?? `HTTP ${res.status}`);

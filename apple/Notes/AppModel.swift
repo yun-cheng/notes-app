@@ -815,6 +815,8 @@ final class AppModel {
 
     /// Opens an account's database and starts syncing it.
     private func open(account: Account, token: String) async {
+        notionAutoSync.stop()
+        calendarAutoSync.stop()
         if let old = live { await old.stop(); live = nil }
         sync = nil
         Drafts.shared.detach()
@@ -942,6 +944,8 @@ final class AppModel {
 
     private func leave(keepingUnsent: Bool) {
         guard let leaving = account else { return }
+        notionAutoSync.stop()
+        calendarAutoSync.stop()
         let token = Keychain.token(for: leaving.id)
         Keychain.clear(for: leaving.id)
         accounts.removeAll { $0.id == leaving.id }

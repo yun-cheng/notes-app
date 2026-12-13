@@ -71,6 +71,11 @@ public enum CalendarImport {
     public struct ParsedIcs: Sendable, Equatable {
         public let name: String
         public let events: [Event]
+
+        public init(name: String, events: [Event]) {
+            self.name = name
+            self.events = events
+        }
     }
 
     public struct LinkedCalendarSource: Codable, Sendable, Hashable, Identifiable {
@@ -105,18 +110,76 @@ public enum CalendarImport {
         public let next: [LinkedCalendarSource]
         public let changed: Bool
         public let pushToServer: [LinkedCalendarSource]
+
+        public init(next: [LinkedCalendarSource], changed: Bool, pushToServer: [LinkedCalendarSource]) {
+            self.next = next
+            self.changed = changed
+            self.pushToServer = pushToServer
+        }
     }
 
     nonisolated(unsafe) private static let foldRe = try! NSRegularExpression(pattern: #"\n[ \t]"#)
+    nonisolated(unsafe) private static let htmlBrRe = try! NSRegularExpression(pattern: #"<br\s*/?>"#, options: [.caseInsensitive])
+    nonisolated(unsafe) private static let htmlBlockEndRe = try! NSRegularExpression(pattern: #"</(?:p|div|li)>"#, options: [.caseInsensitive])
     nonisolated(unsafe) private static let htmlTagRe = try! NSRegularExpression(pattern: #"<[^>]+>"#)
+    nonisolated(unsafe) private static let trailingSpacesNlRe = try! NSRegularExpression(pattern: #"[ \t]+\n"#)
+    nonisolated(unsafe) private static let multiNlRe = try! NSRegularExpression(pattern: #"\n{3,}"#)
 
     private static func unescape(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "\\n", with: "\n")
-            .replacingOccurrences(of: "\\N", with: "\n")
-            .replacingOccurrences(of: "\\,", with: ",")
-            .replacingOccurrences(of: "\\;", with: ";")
-            .replacingOccurrences(of: "\\\\", with: "\\")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = ""
+        out.reserveCapacity(raw.count)
+        var i = raw.startIndex
+        while i < raw.endIndex {
+            let ch = raw[i]
+            if ch == "\\" {
+                let next = raw.index(after: i)
+                if next < raw.endIndex {
+                    let esc = raw[next]
+                    switch esc {
+                    case "n", "N":
+                        out.append("\n")
+                        i = raw.index(after: next)
+                        continue
+                    case ",", ";", "\\":
+                        out.append(esc)
+                        i = raw.index(after: next)
+                        continue
+                    default:
+                        break
+                    }
+                }
+            }
+            out.append(ch)
+            i = raw.index(after: i)
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func indexOfColonOutsideQuotes(_ line: String) -> String.Index? {
+        var inQuotes = false
+        for idx in line.indices {
+            let ch = line[idx]
+            if ch == "\"" { inQuotes.toggle() }
+            else if ch == ":" && !inQuotes { return idx }
+        }
+        return nil
+    }
+
+    private static func hasDateValueParam(_ params: String) -> Bool {
+        params.split(separator: ";").contains {
+            $0.trimmingCharacters(in: .whitespaces).uppercased() == "VALUE=DATE"
+        }
+    }
+
+    private static func isAsciiDigit(_ ch: Character) -> Bool {
+        ch >= "0" && ch <= "9"
+    }
+
+    private static func isValidDate(year: Int, month: Int, day: Int) -> Bool {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let comps = DateComponents(calendar: cal, timeZone: cal.timeZone, year: year, month: month, day: day)
+        return comps.isValidDate(in: cal)
     }
 
     private static func shiftDateKey(_ dateKey: String, deltaDays: Int) -> String {
@@ -132,32 +195,35 @@ public enum CalendarImport {
 
     private static func parseIcsDateValue(_ rawValue: String, params: String, timeZone: TimeZone) -> (date: String, time: String?, allDay: Bool)? {
         let v = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let upperParams = params.uppercased()
-        let isDateOnly = upperParams.contains("VALUE=DATE") || (v.count == 8 && v.allSatisfy(\.isNumber))
+        let isDateOnly = hasDateValueParam(params) || (v.count == 8 && v.allSatisfy(isAsciiDigit))
         if isDateOnly {
             let chars = Array(v)
-            guard chars.count >= 8 else { return nil }
-            let y = String(chars[0..<4]), m = String(chars[4..<6]), d = String(chars[6..<8])
-            guard Int(y) != nil, Int(m) != nil, Int(d) != nil else { return nil }
-            return ("\(y)-\(m)-\(d)", nil, true)
+            guard chars.count >= 8, chars[0..<8].allSatisfy(isAsciiDigit) else { return nil }
+            let yStr = String(chars[0..<4]), mStr = String(chars[4..<6]), dStr = String(chars[6..<8])
+            guard let yr = Int(yStr), let mo = Int(mStr), let da = Int(dStr),
+                  isValidDate(year: yr, month: mo, day: da) else { return nil }
+            return ("\(yStr)-\(mStr)-\(dStr)", nil, true)
         }
         let upper = v.uppercased()
         let isUtc = upper.hasSuffix("Z")
         let clean = isUtc ? String(upper.dropLast()) : upper
-        let parts = clean.split(separator: "T")
-        guard parts.count == 2, parts[0].count == 8, parts[1].count >= 4 else { return nil }
+        let parts = clean.split(separator: "T", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].count == 8, parts[1].count == 4 || parts[1].count == 6 else { return nil }
         let dChars = Array(parts[0])
         let tChars = Array(parts[1])
+        guard dChars.allSatisfy(isAsciiDigit), tChars.allSatisfy(isAsciiDigit) else { return nil }
         guard let yr = Int(String(dChars[0..<4])),
               let mo = Int(String(dChars[4..<6])),
               let da = Int(String(dChars[6..<8])),
               let hr = Int(String(tChars[0..<2])),
               let mi = Int(String(tChars[2..<4])) else { return nil }
-        let sec = tChars.count >= 6 ? (Int(String(tChars[4..<6])) ?? 0) : 0
+        let sec = tChars.count == 6 ? (Int(String(tChars[4..<6])) ?? 0) : 0
+        guard isValidDate(year: yr, month: mo, day: da),
+              (0...23).contains(hr), (0...59).contains(mi), (0...60).contains(sec) else { return nil }
         if isUtc {
             var utcCal = Calendar(identifier: .gregorian)
             utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
-            guard let utcDate = utcCal.date(from: DateComponents(year: yr, month: mo, day: da, hour: hr, minute: mi, second: sec)) else { return nil }
+            guard let utcDate = utcCal.date(from: DateComponents(year: yr, month: mo, day: da, hour: hr, minute: mi, second: min(sec, 59))) else { return nil }
             var localCal = Calendar(identifier: .gregorian)
             localCal.timeZone = timeZone
             let c = localCal.dateComponents([.year, .month, .day, .hour, .minute], from: utcDate)
@@ -185,6 +251,7 @@ public enum CalendarImport {
 
         var events: [Event] = []
         var inEvent = false
+        var subDepth = 0
         var props: [String: (params: String, value: String)] = [:]
 
         func flush() {
@@ -208,8 +275,12 @@ public enum CalendarImport {
             let allDay = startParsed?.allDay ?? false
             let endParsed = endProp.flatMap { parseIcsDateValue($0.value, params: $0.params, timeZone: timeZone) }
             var endDate = endParsed?.date ?? startDate
-            if allDay && endDate > startDate { endDate = shiftDateKey(endDate, deltaDays: -1) }
             let endTime: String? = allDay ? nil : endParsed?.time
+            if allDay && endDate > startDate {
+                endDate = shiftDateKey(endDate, deltaDays: -1)
+            } else if !allDay && endTime == "00:00" && endDate > startDate {
+                endDate = shiftDateKey(endDate, deltaDays: -1)
+            }
 
             let uid: String
             if !uidBase.isEmpty && !recId.isEmpty { uid = "\(uidBase)#\(recId)" }
@@ -238,16 +309,29 @@ public enum CalendarImport {
             let upper = trimmed.uppercased()
             if upper == "BEGIN:VEVENT" {
                 inEvent = true
+                subDepth = 0
                 props = [:]
                 continue
             }
-            if upper == "END:VEVENT" {
-                if inEvent { flush() }
+            if upper == "END:VEVENT" && inEvent && subDepth == 0 {
+                flush()
                 inEvent = false
                 props = [:]
                 continue
             }
-            guard let colon = line.firstIndex(of: ":"), colon > line.startIndex else { continue }
+            if inEvent {
+                if upper.hasPrefix("BEGIN:") {
+                    subDepth += 1
+                    continue
+                }
+                if upper.hasPrefix("END:") {
+                    if subDepth > 0 { subDepth -= 1 }
+                    continue
+                }
+                // Ignore properties inside nested sub-components (e.g., BEGIN:VALARM ... END:VALARM).
+                if subDepth > 0 { continue }
+            }
+            guard let colon = indexOfColonOutsideQuotes(line), colon > line.startIndex else { continue }
             let lhs = String(line[..<colon])
             let value = String(line[line.index(after: colon)...])
             let name: String
@@ -271,15 +355,31 @@ public enum CalendarImport {
         return ParsedIcs(name: calName, events: events)
     }
 
+    private static func cleanDescription(_ raw: String) -> String {
+        func replace(_ re: NSRegularExpression, in text: String, with template: String) -> String {
+            re.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
+        }
+        var s = replace(htmlBrRe, in: raw, with: "\n")
+        s = replace(htmlBlockEndRe, in: s, with: "\n")
+        s = replace(htmlTagRe, in: s, with: " ")
+        s = s.replacingOccurrences(of: "&nbsp;", with: " ", options: [.caseInsensitive])
+            .replacingOccurrences(of: "&amp;", with: "&", options: [.caseInsensitive])
+            .replacingOccurrences(of: "&lt;", with: "<", options: [.caseInsensitive])
+            .replacingOccurrences(of: "&gt;", with: ">", options: [.caseInsensitive])
+            .replacingOccurrences(of: "&quot;", with: "\"", options: [.caseInsensitive])
+            .replacingOccurrences(of: "&#39;", with: "'")
+        s = replace(trailingSpacesNlRe, in: s, with: "\n")
+        s = replace(multiNlRe, in: s, with: "\n\n")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public static func eventToDoc(_ ev: Event) -> JSONValue {
         var blocks: [JSONValue] = []
         if let loc = ev.location, !loc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             blocks.append(["type": "paragraph", "content": [["type": "text", "text": .string("📍 \(loc)")]]])
         }
         if !ev.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let stripped = htmlTagRe.stringByReplacingMatches(
-                in: ev.description, range: NSRange(location: 0, length: (ev.description as NSString).length), withTemplate: " "
-            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            let stripped = cleanDescription(ev.description)
             if !stripped.isEmpty, let arr = Doc.fromText(stripped)["content"]?.arrayValue {
                 blocks.append(contentsOf: arr)
             }
@@ -301,7 +401,7 @@ public enum CalendarImport {
     public static func reconcileLinks(local: [LinkedCalendarSource], remote: [SyncedIntegrationLink]) -> CalendarReconcileResult {
         var byId: [String: LinkedCalendarSource] = [:]
         for l in local { byId[l.id] = l }
-        let remoteIds = Set(remote.map(\.sourceId))
+        let liveRemoteIds = Set(remote.filter { !$0.deleted }.map(\.sourceId))
         var changed = false
 
         for r in remote {
@@ -331,7 +431,7 @@ public enum CalendarImport {
             }
         }
         let next = byId.values.sorted { max($0.updatedAt, $0.lastSyncedAt) > max($1.updatedAt, $1.lastSyncedAt) }
-        let push = next.filter { !remoteIds.contains($0.id) }
+        let push = next.filter { !liveRemoteIds.contains($0.id) }
         return CalendarReconcileResult(next: next, changed: changed, pushToServer: push)
     }
 }

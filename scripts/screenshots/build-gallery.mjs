@@ -577,14 +577,34 @@ const html = `<!doctype html>
 
       const visibleScreens = manifest.screens.filter((scr) => {
         if (state.group !== 'all' && scr.group !== state.group) return false;
-        if (state.query && !(scr.title.toLowerCase().includes(state.query) || scr.id.includes(state.query) || scr.group.toLowerCase().includes(state.query))) return false;
+        if (
+          state.query &&
+          !(
+            scr.title.toLowerCase().includes(state.query) ||
+            scr.id.includes(state.query) ||
+            scr.group.toLowerCase().includes(state.query) ||
+            (scr.description || '').toLowerCase().includes(state.query)
+          )
+        ) {
+          return false;
+        }
         return true;
       });
 
       const visibleVideos = (manifest.videos || []).filter((flow) => {
         const g = flow.group || 'Flows';
         if (state.group !== 'all' && g !== state.group) return false;
-        if (state.query && !(flow.title.toLowerCase().includes(state.query) || flow.id.includes(state.query) || g.toLowerCase().includes(state.query))) return false;
+        if (
+          state.query &&
+          !(
+            flow.title.toLowerCase().includes(state.query) ||
+            flow.id.includes(state.query) ||
+            g.toLowerCase().includes(state.query) ||
+            (flow.description || '').toLowerCase().includes(state.query)
+          )
+        ) {
+          return false;
+        }
         return variants.some((v) => ((snapA.videoFiles && snapA.videoFiles[v.id]) || []).some((f) => f.id === flow.id));
       });
 

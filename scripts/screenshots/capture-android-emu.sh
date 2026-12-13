@@ -36,6 +36,13 @@ rm -rf "$OUT_DIR"
 adb pull /data/local/tmp/notes-screenshots "$OUT_DIR"
 
 if command -v ffmpeg >/dev/null 2>&1; then
+  # Stitch any fallback frame sequences (`<flow>_frames/f_%04d.png`) into compact H.264 MP4s.
+  for fdir in "$OUT_DIR"/*/*_frames; do
+    [ -d "$fdir" ] || continue
+    mp4="${fdir%_frames}.mp4"
+    ffmpeg -y -framerate 6 -i "$fdir/f_%04d.png" -vf "scale='min(720,iw)':-2" -c:v libx264 -preset veryfast -crf 28 -pix_fmt yuv420p -movflags +faststart -an "$mp4" >/dev/null 2>&1 || rm -f "$mp4"
+    rm -rf "$fdir"
+  done
   for mp4 in "$OUT_DIR"/*/*.mp4; do
     [ -f "$mp4" ] || continue
     ffmpeg -y -i "$mp4" -vf "fps=20,scale='min(720,iw)':-2" -c:v libx264 -preset veryfast -crf 28 -pix_fmt yuv420p -movflags +faststart -an "${mp4}.tmp.mp4" >/dev/null 2>&1 \

@@ -371,27 +371,84 @@ class EmulatorScreenshotTest {
             pumpFrames(650L)
         }
 
+        // Probe native `screenrecord` once: on Linux CI emulators with software rendering (-gpu swiftshader_indirect),
+        // Hardware/software AVC encoding sometimes exits immediately with a 0-byte file. When that happens, fall back
+        // to capturing frames via UiAutomation.takeScreenshot() and letting capture-android-emu.sh stitch them with ffmpeg.
+        val probePath = "/data/local/tmp/notes-screenrecord-probe.mp4"
+        execShell(uiAutomation, "rm -f $probePath")
+        val probePfd = uiAutomation.executeShellCommand("screenrecord --bit-rate 1500000 --time-limit 1 $probePath")
+        val probeLog = runCatching {
+            ParcelFileDescriptor.AutoCloseInputStream(probePfd).bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        val probeSize = execShell(uiAutomation, "wc -c $probePath").trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L
+        execShell(uiAutomation, "rm -f $probePath")
+        val useScreenrecord = probeSize > 2048L
+        Log.i("EmuShots", "Video backend probe: useScreenrecord=$useScreenrecord (probeSize=$probeSize, log=${probeLog.take(120)})")
+
         fun recordFlow(flowId: String, body: () -> Unit) {
             val outPath = "$destDir/$flowId.mp4"
-            execShell(uiAutomation, "rm -f $outPath")
-            Log.i("EmuShots", "Recording video $outPath")
-            // Launch screenrecord detached and capture its PID so we can send SIGINT right when the flow ends.
-            val pid = execShell(
-                uiAutomation,
-                "sh -c 'screenrecord --bit-rate 2000000 --time-limit 14 $outPath >/dev/null 2>&1 & echo $!'",
-            ).trim().lines().lastOrNull()?.trim().orEmpty()
-            Thread.sleep(350L)
+            val framesDir = "$destDir/${flowId}_frames"
+            execShell(uiAutomation, "rm -rf $outPath $framesDir")
+            if (useScreenrecord) {
+                Log.i("EmuShots", "Recording video via screenrecord: $outPath")
+                // Invoke screenrecord directly (no `sh -c '...'` quoting, which UiAutomation.executeShellCommand splits on spaces).
+                val recPfd = uiAutomation.executeShellCommand("screenrecord --bit-rate 2000000 --time-limit 14 $outPath")
+                val drainThread = Thread {
+                    runCatching {
+                        ParcelFileDescriptor.AutoCloseInputStream(recPfd).bufferedReader().use { it.readText() }
+                    }
+                }.apply { isDaemon = true; start() }
+                Thread.sleep(350L)
+                try {
+                    body()
+                    pumpFrames(500L)
+                } finally {
+                    execShell(uiAutomation, "pkill -INT screenrecord")
+                    drainThread.join(3_000L)
+                    Thread.sleep(600L)
+                }
+                val size = execShell(uiAutomation, "wc -c $outPath").trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L
+                Log.i("EmuShots", "Recorded $outPath ($size bytes)")
+                return
+            }
+
+            // Software-emulator fallback: capture ~6 fps PNG frames into `${flowId}_frames/` for ffmpeg stitching.
+            Log.i("EmuShots", "Recording video via screenshot frames: $framesDir")
+            val localFrames = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "frames-$flowId")
+            localFrames.deleteRecursively()
+            localFrames.mkdirs()
+            val recording = java.util.concurrent.atomic.AtomicBoolean(true)
+            var frameIndex = 0
+            val captureThread = Thread {
+                while (recording.get() && frameIndex < 90) {
+                    val t0 = System.currentTimeMillis()
+                    runCatching {
+                        val bmp = uiAutomation.takeScreenshot()
+                        if (bmp != null) {
+                            val name = String.format(java.util.Locale.US, "f_%04d.png", frameIndex++)
+                            FileOutputStream(File(localFrames, name)).use { out ->
+                                bmp.compress(Bitmap.CompressFormat.PNG, 85, out)
+                            }
+                            bmp.recycle()
+                        }
+                    }
+                    val elapsed = System.currentTimeMillis() - t0
+                    if (elapsed < 160L) Thread.sleep(160L - elapsed)
+                }
+            }.apply { isDaemon = true; start() }
             try {
                 body()
                 pumpFrames(500L)
             } finally {
-                if (pid.isNotEmpty() && pid.all { it.isDigit() }) {
-                    execShell(uiAutomation, "kill -INT $pid")
-                } else {
-                    execShell(uiAutomation, "pkill -INT screenrecord")
-                }
-                Thread.sleep(900L)
+                recording.set(false)
+                captureThread.join(3_000L)
             }
+            if (frameIndex > 0) {
+                execShell(uiAutomation, "mkdir -p $framesDir")
+                execShell(uiAutomation, "cp -r ${localFrames.absolutePath}/. $framesDir/")
+                Log.i("EmuShots", "Exported $frameIndex frames to $framesDir")
+            }
+            localFrames.deleteRecursively()
         }
 
         for (flowId in flows) {

@@ -280,21 +280,34 @@ async function main() {
           await settle(page, 600);
 
           const pickPlainBubble = async (offsetFromEnd = 1) => {
-            const plainBubbles = page.locator('.bubble:not(:has(.voice)):not(:has(img))');
+            const plainBubbles = page.locator('.bubble:not(:has(.voice)):not(:has(img)):not(:has(.file-chip))');
             const plainCount = await plainBubbles.count();
             const list = plainCount >= offsetFromEnd ? plainBubbles : page.locator('.bubble');
-            const count = await list.count();
-            const target = list.nth(Math.max(0, count - offsetFromEnd));
-            await target.scrollIntoViewIfNeeded();
+            const target = offsetFromEnd === 1 ? list.last() : list.nth(-offsetFromEnd);
+            await target.scrollIntoViewIfNeeded().catch(() => {});
             await page.waitForTimeout(200);
             return target;
+          };
+
+          const openContextMenu = async (targetBubble) => {
+            for (let attempt = 0; attempt < 3; attempt++) {
+              await targetBubble.scrollIntoViewIfNeeded();
+              await page.waitForTimeout(200);
+              await targetBubble.click({ button: 'right', position: { x: 24, y: 18 } });
+              try {
+                await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 4_000 });
+                return;
+              } catch {
+                await page.waitForTimeout(500);
+              }
+            }
+            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 6_000 });
           };
 
           // 1. Entry context menu (right-click a regular note/todo bubble, avoiding voice/photo sub-menus).
           if (want('feature-context-menu')) {
             const targetBubble = await pickPlainBubble(1);
-            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
-            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await openContextMenu(targetBubble);
             await page.waitForTimeout(250);
             await page.screenshot({ path: join(variantDir, 'feature-context-menu.png'), animations: 'disabled' });
             await page.keyboard.press('Escape');
@@ -304,8 +317,7 @@ async function main() {
           // 1b. Entry context menu → More… submenu.
           if (want('feature-context-menu-more')) {
             const targetBubble = await pickPlainBubble(1);
-            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
-            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await openContextMenu(targetBubble);
             await page.getByRole('menuitem', { name: 'More…' }).click();
             await page.waitForTimeout(250);
             await page.screenshot({ path: join(variantDir, 'feature-context-menu-more.png'), animations: 'disabled' });
@@ -326,8 +338,7 @@ async function main() {
           // 2b. Multi-select batch bar (select 2 notes via context menu → Select).
           if (want('feature-multi-select')) {
             const b1 = await pickPlainBubble(1);
-            await b1.click({ button: 'right', position: { x: 16, y: 16 } });
-            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await openContextMenu(b1);
             await page.getByRole('menuitem', { name: 'Select' }).click();
             await page.waitForTimeout(200);
             const b2 = await pickPlainBubble(2);
@@ -341,8 +352,7 @@ async function main() {
           // 2c. Reply composer strip (context menu → Reply).
           if (want('feature-reply-composer')) {
             const b1 = await pickPlainBubble(1);
-            await b1.click({ button: 'right', position: { x: 16, y: 16 } });
-            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await openContextMenu(b1);
             await page.getByRole('menuitem', { name: 'Reply' }).click();
             await page.waitForTimeout(300);
             await page.screenshot({ path: join(variantDir, 'feature-reply-composer.png'), animations: 'disabled' });
@@ -352,7 +362,7 @@ async function main() {
 
           // 2d. Date filter picker.
           if (want('feature-date-picker')) {
-            await page.locator('.filters button', { hasText: 'Date' }).first().click();
+            await page.locator('button.filter-chip__open[aria-label^="Date"]').first().click();
             await page.waitForTimeout(300);
             await page.screenshot({ path: join(variantDir, 'feature-date-picker.png'), animations: 'disabled' });
             await page.keyboard.press('Escape');
@@ -361,9 +371,18 @@ async function main() {
 
           // 2e. Emoji Reactions Picker on a bubble.
           if (want('feature-reactions')) {
-            const reactBtn = page.locator('button[aria-label="Add a reaction"]').last();
-            await reactBtn.scrollIntoViewIfNeeded().catch(() => {});
-            await reactBtn.click().catch(() => {});
+            const targetBubble = await pickPlainBubble(1);
+            await targetBubble.hover().catch(() => {});
+            await page.waitForTimeout(150);
+            const reactBtn = targetBubble.locator('button[aria-label="Add a reaction"]').first();
+            const fallbackBtn = page.locator('button[aria-label="Add a reaction"]').last();
+            if (await reactBtn.count()) {
+              await reactBtn.click({ force: true });
+            } else {
+              await fallbackBtn.scrollIntoViewIfNeeded().catch(() => {});
+              await fallbackBtn.click({ force: true }).catch(() => {});
+            }
+            await page.waitForSelector('.reaction-menu', { state: 'visible', timeout: 5_000 }).catch(() => {});
             await page.waitForTimeout(300);
             await page.screenshot({ path: join(variantDir, 'feature-reactions.png'), animations: 'disabled' });
             await page.keyboard.press('Escape');
@@ -373,8 +392,7 @@ async function main() {
           // 2f. Tag Picker on an entry.
           if (want('feature-tag-picker')) {
             const targetBubble = await pickPlainBubble(1);
-            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
-            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await openContextMenu(targetBubble);
             await page.getByRole('menuitem', { name: 'Tags…' }).click();
             await page.waitForTimeout(300);
             await page.screenshot({ path: join(variantDir, 'feature-tag-picker.png'), animations: 'disabled' });
@@ -385,8 +403,7 @@ async function main() {
           // 2g. Forward-to-Space Picker.
           if (want('feature-forward-picker')) {
             const targetBubble = await pickPlainBubble(1);
-            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
-            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await openContextMenu(targetBubble);
             await page.getByRole('menuitem', { name: 'Forward to…' }).click();
             await page.waitForTimeout(300);
             await page.screenshot({ path: join(variantDir, 'feature-forward-picker.png'), animations: 'disabled' });
@@ -397,8 +414,7 @@ async function main() {
           // 2h. Share & Public Link Dialog.
           if (want('feature-share-dialog')) {
             const targetBubble = await pickPlainBubble(1);
-            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
-            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await openContextMenu(targetBubble);
             await page.getByRole('menuitem', { name: 'More…' }).click();
             await page.waitForTimeout(200);
             await page.getByRole('menuitem', { name: 'Share…' }).click();
@@ -411,8 +427,7 @@ async function main() {
           // 2i. Place Picker (Map Pin).
           if (want('feature-place-picker')) {
             const targetBubble = await pickPlainBubble(1);
-            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
-            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await openContextMenu(targetBubble);
             await page.getByRole('menuitem', { name: 'More…' }).click();
             await page.waitForTimeout(200);
             await page.getByRole('menuitem', { name: /location…/i }).click();
@@ -443,19 +458,40 @@ async function main() {
           }
         }
 
-        // 4b. Todo Due Date picker (on /today where todos are guaranteed).
+        // 4b. Todo Due Date picker (filtered to todos in Personal space).
         if (want('feature-due-date-picker')) {
-          await page.goto(`${baseURL}/today`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+          await page.goto(`${baseURL}/journal?vault=${vaultParam}&type=todo`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
           await page.waitForSelector('.bubble', { state: 'visible', timeout: 15_000 });
-          await settle(page, 450);
-          const todoBubble = page.locator('.bubble').first();
-          await todoBubble.click({ button: 'right', position: { x: 24, y: 16 } });
-          await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
-          await page.getByRole('menuitem', { name: 'Due date…' }).click();
-          await page.waitForTimeout(300);
+          await settle(page, 900);
+          const todos = page.locator('.bubble');
+          const todoCount = await todos.count();
+          const todoBubble = todos.nth(Math.max(0, todoCount - 2));
+          for (let attempt = 0; attempt < 3; attempt++) {
+            await todoBubble.scrollIntoViewIfNeeded();
+            await page.waitForTimeout(350);
+            const box = await todoBubble.boundingBox();
+            const pos = box
+              ? {
+                  x: Math.min(Math.max(60, Math.floor(box.width / 2)), Math.max(24, Math.floor(box.width - 12))),
+                  y: Math.min(20, Math.max(8, Math.floor(box.height / 2))),
+                }
+              : { x: 80, y: 18 };
+            await todoBubble.click({ button: 'right', position: pos });
+            try {
+              await page.waitForSelector('.context-menu[aria-label="Entry"]', { state: 'visible', timeout: 4_000 });
+              await page.getByRole('menuitem', { name: 'Due date…' }).click();
+              await page.waitForSelector('.context-menu[aria-label="Due date"]', { state: 'visible', timeout: 4_000 });
+              break;
+            } catch {
+              await page.keyboard.press('Escape').catch(() => {});
+              await page.waitForTimeout(450);
+            }
+          }
+          await page.waitForSelector('.context-menu[aria-label="Due date"]', { state: 'visible', timeout: 6_000 });
+          await page.waitForTimeout(250);
           await page.screenshot({ path: join(variantDir, 'feature-due-date-picker.png'), animations: 'disabled' });
           await page.keyboard.press('Escape');
-          await page.waitForTimeout(200);
+          await page.waitForTimeout(300);
         }
 
         // 4c. Fullscreen Media Viewer, Photo Info/EXIF Drawer, and Non-Destructive Photo Editor.
@@ -515,11 +551,12 @@ async function main() {
           await page.waitForTimeout(350);
           await page.screenshot({ path: join(variantDir, 'feature-sticker-maker.png'), animations: 'disabled' });
           await page.keyboard.press('Escape');
+          await page.waitForTimeout(350);
         }
 
         // 4h. Settings & AI Activity History.
         if (want('feature-settings-history')) {
-          await capturePage(page, vp, variantDir, 'feature-settings-history', '/history?settings=1', 550, null, false);
+          await capturePage(page, vp, variantDir, 'feature-settings-history', '/history?settings=1&across=1', 650, null, false);
         }
 
         // 5. Search results with category filter chips & Archived toggle.

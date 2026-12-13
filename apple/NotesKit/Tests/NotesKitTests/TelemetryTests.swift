@@ -5,14 +5,10 @@ import Testing
 
 @Suite struct TelemetryTests {
     private actor Recorder {
-        var enabled = true
-        var now = Date(timeIntervalSince1970: 1_700_000_000)
         var eventBatches: [(platform: String, events: [TelemetryEvent])] = []
         var errors: [(platform: String, appVersion: String, route: String, errorName: String, message: String)] = []
         var externalCalls: [(url: URL, contentType: String, body: Data)] = []
 
-        func setEnabled(_ value: Bool) { enabled = value }
-        func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
         func recordEvents(_ platform: String, _ events: [TelemetryEvent]) { eventBatches.append((platform, events)) }
         func recordError(_ platform: String, _ version: String, _ route: String, _ name: String, _ msg: String) {
             errors.append((platform, version, route, name, msg))
@@ -30,13 +26,24 @@ import Testing
         func set(_ next: T) { lock.lock(); defer { lock.unlock() }; value = next }
     }
 
-    @Test func normalizesRoutesWithoutIdsOrQueries() {
-        #expect(TelemetryScrubber.normalizeRoute("") == "/")
-        #expect(TelemetryScrubber.normalizeRoute("/space/vault-abc123?q=secret#top") == "/space/:id")
+    @Test func normalizesCanonicalRoutesAndTrailLabels() {
+        #expect(TelemetryScrubber.normalizeRoute("") == "/other")
+        #expect(TelemetryScrubber.normalizeRoute("/") == "/journal")
+        #expect(TelemetryScrubber.normalizeRoute("/vault/vault-abc123?q=secret#top") == "/vault/:id")
         #expect(TelemetryScrubber.normalizeRoute("/card/0f8fad5b-d9cb-469f-a165-70867728950e") == "/card/:id")
-        #expect(TelemetryScrubber.normalizeRoute("/invite/supersecrettoken123456") == "/invite/:token")
-        #expect(TelemetryScrubber.normalizeRoute("/items/12345/details") == "/items/:id/details")
-        #expect(TelemetryScrubber.normalizeRoute("calendar") == "/calendar")
+        #expect(TelemetryScrubber.normalizeRoute("/card/abc/history") == "/card/:id/history")
+        #expect(TelemetryScrubber.normalizeRoute("/settings/privacy") == "/settings/privacy")
+        #expect(TelemetryScrubber.normalizeRoute("/settings/unknown-tab") == "/settings/:group")
+        #expect(TelemetryScrubber.normalizeRoute("/join/supersecrettoken123456") == "/join/:token")
+        #expect(TelemetryScrubber.normalizeRoute("/calendar") == "/calendar")
+        #expect(TelemetryScrubber.normalizeRoute("/unknown/foo") == "/other")
+
+        #expect(TelemetryScrubber.routeFromTrailLabel("Settings") == "/settings")
+        #expect(TelemetryScrubber.routeFromTrailLabel("space abc12345…") == "/vault/:id")
+        #expect(TelemetryScrubber.routeFromTrailLabel("Spaces") == "/vaults")
+        #expect(TelemetryScrubber.routeFromTrailLabel("Journal") == "/journal")
+        #expect(TelemetryScrubber.routeFromTrailLabel("/photos") == "/photos")
+        #expect(TelemetryScrubber.routeFromTrailLabel(nil) == "/other")
     }
 
     @Test func scrubsPiiQuotedTextUrlsAndTokens() {
@@ -47,14 +54,12 @@ import Testing
         #expect(!scrubbed.contains("https://notes.test"))
         #expect(!scrubbed.contains("0f8fad5b-d9cb"))
         #expect(!scrubbed.contains("abcdefghijklmnopqrstuvwxyz"))
-        #expect(scrubbed.contains("[redacted]"))
-        #expect(scrubbed.contains("[email]"))
-        #expect(scrubbed.contains("[url]"))
-        #expect(scrubbed.contains("[id]"))
-        #expect(scrubbed.contains("[token]"))
+        #expect(scrubbed.contains("…"))
+        #expect(scrubbed.contains(":id"))
+        #expect(scrubbed.contains(":token"))
     }
 
-    @Test func parsesSentryDsn() {
+    @Test func parsesHttpsSentryDsnAndNormalizesPostHogHost() {
         let target = TelemetryScrubber.parseSentryDsn("https://abc123public@o456.ingest.us.sentry.io/789012")
         #expect(target?.publicKey == "abc123public")
         #expect(target?.endpoint.absoluteString == "https://o456.ingest.us.sentry.io/api/789012/envelope/")
@@ -62,9 +67,14 @@ import Testing
         let prefixed = TelemetryScrubber.parseSentryDsn("https://key@sentry.example.com/sub/42")
         #expect(prefixed?.endpoint.absoluteString == "https://sentry.example.com/sub/api/42/envelope/")
 
+        #expect(TelemetryScrubber.parseSentryDsn("http://key@insecure.sentry.io/123") == nil)
         #expect(TelemetryScrubber.parseSentryDsn("not-a-dsn") == nil)
         #expect(TelemetryScrubber.parseSentryDsn("https://missingkey.sentry.io/123") == nil)
         #expect(TelemetryScrubber.parseSentryDsn("https://key@sentry.io/notnumeric") == nil)
+
+        #expect(TelemetryScrubber.normalizePostHogHost("https://eu.i.posthog.com/") == "https://eu.i.posthog.com")
+        #expect(TelemetryScrubber.normalizePostHogHost("http://insecure.example.com") == "https://us.i.posthog.com")
+        #expect(TelemetryScrubber.normalizePostHogHost(nil) == "https://us.i.posthog.com")
     }
 
     @Test func splitsCrashHeaderAndScrubsStack() {
@@ -98,11 +108,12 @@ import Testing
             now: { clock.get() }
         )
 
-        await client.configure(TelemetryConfig(posthogKey: "phc_test_key", posthogHost: "https://us.i.posthog.com", sentryDsn: nil))
-        await client.track("page_viewed", route: "/space/vault-1234567890123456")
-        await client.track("page_viewed", route: "/space/vault-9999999999999999")
+        await client.configure(TelemetryConfig(posthogKey: "phc_test_key", posthogHost: "http://insecure.example.com", sentryDsn: nil))
+        await client.track("page_viewed", route: "/vault/vault-1234567890123456")
+        await client.track("page_viewed", route: "/vault/vault-9999999999999999")
+        await client.track("entry_created", route: "/vault/vault-1234567890123456")
         await client.track("not_in_allowlist", route: "/secret")
-        #expect(await client.pendingCount() == 1)
+        #expect(await client.pendingCount() == 2)
 
         await client.flush()
         #expect(await client.pendingCount() == 0)
@@ -110,14 +121,20 @@ import Testing
         let batches = await recorder.eventBatches
         #expect(batches.count == 1)
         #expect(batches[0].platform == "macos")
-        #expect(batches[0].events == [TelemetryEvent(event: "page_viewed", route: "/space/:id", count: 2)])
+        let sorted = batches[0].events.sorted { $0.event < $1.event }
+        #expect(sorted == [
+            TelemetryEvent(event: "entry_created", route: nil, count: 1),
+            TelemetryEvent(event: "page_viewed", route: "/vault/:id", count: 2),
+        ])
 
         let ext = await recorder.externalCalls
         #expect(ext.count == 1)
+        // Non-HTTPS PostHog host safely falls back to the US HTTPS ingest endpoint.
         #expect(ext[0].url.absoluteString == "https://us.i.posthog.com/batch/")
         let bodyStr = String(decoding: ext[0].body, as: UTF8.self)
         #expect(bodyStr.contains("\"$process_person_profile\":false"))
         #expect(bodyStr.contains("\"platform\":\"macos\""))
+        #expect(bodyStr.contains("\"route\":\"\\/vault\\/:id\"") || bodyStr.contains("\"route\":\"/vault/:id\""))
         #expect(!bodyStr.contains("vault-1234567890123456"))
     }
 
@@ -140,14 +157,14 @@ import Testing
 
         // Duplicate within 60s is only sent once.
         let crash = "SIGABRT: Failed on \"Private Note\" for user@example.com\n0 Notes 0x1"
-        await client.reportSavedCrash(rawError: crash, crashVersion: "1.2.2", lastRoute: "/space/vault-123")
-        await client.reportSavedCrash(rawError: crash, crashVersion: "1.2.2", lastRoute: "/space/vault-123")
+        await client.reportSavedCrash(rawError: crash, crashVersion: "1.2.2", lastRoute: "/vault/vault-123")
+        await client.reportSavedCrash(rawError: crash, crashVersion: "1.2.2", lastRoute: "/vault/vault-123")
 
         let errs = await recorder.errors
         #expect(errs.count == 1)
         #expect(errs[0].platform == "ios")
         #expect(errs[0].appVersion == "1.2.2")
-        #expect(errs[0].route == "/space/:id")
+        #expect(errs[0].route == "/vault/:id")
         #expect(errs[0].errorName == "SIGABRT")
         #expect(!errs[0].message.contains("Private Note"))
         #expect(!errs[0].message.contains("user@example.com"))
@@ -157,15 +174,18 @@ import Testing
         #expect(ext[0].contentType == "application/x-sentry-envelope")
         let envBody = String(decoding: ext[0].body, as: UTF8.self)
         #expect(envBody.contains("\"platform\":\"cocoa\""))
-        #expect(envBody.contains("\"release\":\"notes-app@1.2.2\""))
+        #expect(envBody.contains("\"release\":\"1.2.2\""))
+        #expect(envBody.contains("\"app_platform\":\"ios\""))
+        #expect(envBody.contains("\"scrubbed_stack\""))
+        #expect(envBody.hasSuffix("\n"))
         #expect(!envBody.contains("Private Note"))
 
         // Turning off telemetry suppresses further tracking and crash reports.
         enabled.set(false)
-        await client.track("entry_created", route: "/")
+        await client.track("entry_created", route: "/journal")
         await client.flush()
         clock.set(Date(timeIntervalSince1970: 1_700_000_200))
-        await client.reportError(errorName: "TestError", rawMessage: "after opt out", route: "/")
+        await client.reportError(errorName: "TestError", rawMessage: "after opt out", route: "/journal")
         #expect(await recorder.eventBatches.isEmpty)
         #expect(await recorder.errors.count == 1)
     }

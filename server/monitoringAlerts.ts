@@ -40,11 +40,16 @@ interface SentState {
   last_count: number;
 }
 
-function shouldSendAlert(state: SentState | undefined, count: number, now: number): { send: boolean; escalated: boolean } {
+function shouldSendAlert(
+  state: SentState | undefined,
+  count: number,
+  now: number,
+  allowEscalation = true,
+): { send: boolean; escalated: boolean } {
   if (!state) return { send: true, escalated: false };
   const age = now - state.last_sent_at;
   if (age >= ALERT_COOLDOWN_MS) return { send: true, escalated: false };
-  if (age >= ALERT_ESCALATION_MIN_GAP_MS && state.last_count > 0 && count >= state.last_count * 2) {
+  if (allowEscalation && age >= ALERT_ESCALATION_MIN_GAP_MS && state.last_count > 0 && count >= state.last_count * 2) {
     return { send: true, escalated: true };
   }
   return { send: false, escalated: false };
@@ -195,22 +200,23 @@ export async function checkMonitoringAlerts(
     await db.prepare(`DELETE FROM monitoring_alerts_sent WHERE alert_key = ?`).bind('client_errors_24h').run();
   }
 
-  // 3. Background cron failures
+  // 3. Background cron failures (strict 6h cooldown — never escalate on repeated scheduled retries)
   for (const job of cronRows.results) {
     const key = `cron_error:${job.job}`;
     if (job.last_status === 'error' && job.last_run_at >= since24h) {
       const count = Math.max(1, job.fail_count);
-      const decision = shouldSendAlert(sentMap.get(key), count, now);
+      const decision = shouldSendAlert(sentMap.get(key), count, now, false);
       if (decision.send) {
         const lines = [
           `Scheduled Worker job "${job.job}" failed on its latest run (total failures: ${count}).`,
           ...(job.last_error ? [`Error: ${job.last_error}`] : []),
           'Open /admin to inspect cron health and queues.',
         ];
+        const safeJob = job.job.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32) || 'cron';
         const ok = await postOwnerSystemCard(
           db,
           env,
-          { id: `alert-cron-${job.job}-${now}`, title: `Alert: Background job "${job.job}" failing`, lines, kind: 'bug' },
+          { id: `alert-cron-${safeJob}-${now}`, title: `Alert: Background job "${job.job}" failing`, lines, kind: 'bug' },
           now,
           options?.send,
         );

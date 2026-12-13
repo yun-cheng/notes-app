@@ -23,10 +23,13 @@ export default {
     if (event.cron === DAILY) {
       ctx.waitUntil(recordCronRun(env.DB, 'cleanup', () => removeExpired(env.DB, at), at));
     } else {
-      ctx.waitUntil(recordCronRun(env.DB, 'reminders', () => runReminders(env, at), at));
-      ctx.waitUntil(recordCronRun(env.DB, 'reports_space', () => fillReportsSpace(env.DB, env, at), at));
-      ctx.waitUntil(recordCronRun(env.DB, 'drive_deletions', () => runDriveDeletions(env.DB, driveConfigFor(env), at), at));
-      ctx.waitUntil(recordCronRun(env.DB, 'monitoring_alerts', () => checkMonitoringAlerts(env.DB, env, at), at));
+      ctx.waitUntil(
+        Promise.allSettled([
+          recordCronRun(env.DB, 'reminders', () => runReminders(env, at), at),
+          recordCronRun(env.DB, 'reports_space', () => fillReportsSpace(env.DB, env, at), at),
+          recordCronRun(env.DB, 'drive_deletions', () => runDriveDeletions(env.DB, driveConfigFor(env), at), at),
+        ]).then(() => recordCronRun(env.DB, 'monitoring_alerts', () => checkMonitoringAlerts(env.DB, env, at), at)),
+      );
     }
   },
 };

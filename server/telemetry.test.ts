@@ -317,8 +317,21 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
       expect(await checkMonitoringAlerts(t.db, env, startAt + 10 * 60_000)).toEqual({ sent: [] });
 
       // Escalation: if server errors double (>= 20) after >= 30 min gap, re-alerts once with escalated title.
+      // Meanwhile, repeated cron failures on the 5-minute schedule must NOT re-alert before the 6h cooldown.
       for (let i = 0; i < 10; i++) {
         await recordServerError(t.db, { method: 'POST', route: '/api/sync/push', status: 500, errorName: 'Error', at: startAt + ALERT_ESCALATION_MIN_GAP_MS });
+      }
+      for (let i = 0; i < 5; i++) {
+        await expect(
+          recordCronRun(
+            t.db,
+            'drive_deletions',
+            async () => {
+              throw new RangeError('still broken');
+            },
+            startAt + ALERT_ESCALATION_MIN_GAP_MS,
+          ),
+        ).rejects.toThrow('still broken');
       }
       const escalated = await checkMonitoringAlerts(t.db, env, startAt + ALERT_ESCALATION_MIN_GAP_MS);
       expect(escalated.sent).toEqual(['server_errors_24h']);

@@ -1161,7 +1161,9 @@ class AppModel(private val context: Context, val site: String) {
                 }
             }
             Feedback.consumeCrashForTelemetry()?.let { crashed ->
-                val lastRoute = crashed.trail.lastOrNull { it.kind == "page" }?.what ?: "/other"
+                val lastRoute = dev.notesapp.core.TelemetryScrubber.routeFromTrailLabel(
+                    crashed.trail.lastOrNull { it.kind == "page" }?.what,
+                )
                 telemetry.reportSavedCrash(crashed.error, crashed.version, lastRoute)
             }
         }

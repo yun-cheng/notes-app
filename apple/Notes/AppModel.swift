@@ -769,7 +769,8 @@ final class AppModel {
     @ObservationIgnored private var telemetryClient: TelemetryClient?
     @ObservationIgnored private var telemetryConfig: TelemetryConfig?
     @ObservationIgnored private var telemetryFlushTask: Task<Void, Never>?
-    @ObservationIgnored private var currentTelemetryRoute = "/"
+    @ObservationIgnored private var currentTelemetryRoute = "/journal"
+    @ObservationIgnored private var initialPageTrackedForSession = false
 
     init(site: URL = ServerAPI.production) {
         self.site = site
@@ -949,6 +950,7 @@ final class AppModel {
             }
         )
         telemetryClient = client
+        initialPageTrackedForSession = false
         let existingConfig = telemetryConfig
         let pendingCrash = Crashes.consumeForTelemetry()
         let initialRoute = activeWindow.map { Self.telemetryRoute(for: $0.page) } ?? currentTelemetryRoute
@@ -962,20 +964,28 @@ final class AppModel {
                 self?.telemetryConfig = fetched
             }
             if let pendingCrash {
+                let lastRoute = TelemetryScrubber.routeFromTrailLabel(
+                    pendingCrash.trail.last(where: { $0.kind == "page" })?.what
+                )
                 await client.reportSavedCrash(
                     rawError: pendingCrash.error,
                     crashVersion: pendingCrash.version,
-                    lastRoute: Self.routeFromCrashTrail(pendingCrash.trail)
+                    lastRoute: lastRoute
                 )
             }
-            await client.track("page_viewed", route: initialRoute)
-            self?.scheduleTelemetryFlush()
+            if self?.initialPageTrackedForSession == false {
+                self?.initialPageTrackedForSession = true
+                await client.track("page_viewed", route: initialRoute)
+                self?.scheduleTelemetryFlush()
+            }
         }
     }
 
     func trackPage(_ page: Page) {
         let route = Self.telemetryRoute(for: page)
         currentTelemetryRoute = route
+        guard telemetryClient != nil else { return }
+        initialPageTrackedForSession = true
         trackEvent("page_viewed", route: route)
     }
 
@@ -1017,49 +1027,33 @@ final class AppModel {
     private static func telemetryRoute(for page: Page) -> String {
         switch page {
         case .journal(let f):
-            if f.vaultId != nil && !f.across { return f.archived ? "/space/:id/archive" : "/space/:id" }
-            return f.archived ? "/archive" : "/"
-        case .trash(let f):
-            return f.vaultId != nil && !f.across ? "/space/:id/trash" : "/trash"
-        case .history(let f):
-            return f.vaultId != nil && !f.across ? "/space/:id/history" : "/history"
-        case .calendar(let f):
-            return f.vaultId != nil && !f.across ? "/space/:id/calendar" : "/calendar"
-        case .timeline(let f):
-            return f.vaultId != nil && !f.across ? "/space/:id/timeline" : "/timeline"
-        case .map(let f):
-            return f.vaultId != nil && !f.across ? "/space/:id/map" : "/map"
-        case .photos(let f):
-            return f.vaultId != nil && !f.across ? "/space/:id/photos" : "/photos"
-        case .links(let f):
-            return f.vaultId != nil && !f.across ? "/space/:id/links" : "/links"
-        case .files(let f):
-            return f.vaultId != nil && !f.across ? "/space/:id/files" : "/files"
+            if f.vaultId != nil && !f.across { return "/vault/:id" }
+            return f.archived ? "/archive" : "/journal"
+        case .trash:
+            return "/trash"
+        case .history:
+            return "/history"
+        case .calendar:
+            return "/calendar"
+        case .timeline:
+            return "/timeline"
+        case .map:
+            return "/map"
+        case .photos:
+            return "/photos"
+        case .links:
+            return "/links"
+        case .files:
+            return "/files"
         case .spaceSettings:
-            return "/space/:id/settings"
+            return "/vault/:id"
         case .tags:
             return "/tags"
         case .vaults:
-            return "/spaces"
+            return "/vaults"
         case .settings:
             return "/settings"
         }
-    }
-
-    nonisolated private static func routeFromCrashTrail(_ trail: [TrailStep]) -> String {
-        guard let lastPage = trail.last(where: { $0.kind == "page" })?.what.lowercased() else { return "/" }
-        if lastPage.contains("settings") { return "/settings" }
-        if lastPage.contains("calendar") { return "/calendar" }
-        if lastPage.contains("timeline") { return "/timeline" }
-        if lastPage.contains("photo") { return "/photos" }
-        if lastPage.contains("map") { return "/map" }
-        if lastPage.contains("link") { return "/links" }
-        if lastPage.contains("file") { return "/files" }
-        if lastPage.contains("tag") { return "/tags" }
-        if lastPage.contains("space") { return "/space/:id" }
-        if lastPage.contains("trash") { return "/trash" }
-        if lastPage.contains("history") { return "/history" }
-        return "/"
     }
 
     /// Signed in, on its own or as another account: it goes first in the list, and is opened.
@@ -1787,7 +1781,7 @@ final class AppModel {
             say("Couldn't save: \(error.localizedDescription)")
         }
         if !ids.isEmpty {
-            trackEvent("attachment_uploaded")
+            trackEvent("entry_created")
             let label: String
             if photos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 photo" : "\(ids.count) photos")" }
             else if videos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 video" : "\(ids.count) videos")" }

@@ -121,14 +121,40 @@ object TelemetryScrubber {
             val key = uri.userInfo?.substringBefore(':')?.takeIf { it.isNotBlank() } ?: return null
             val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
             val portPart = if (uri.port > 0) ":${uri.port}" else ""
-            val projectId = uri.path.orEmpty().trimStart('/').substringBefore('/')
-            if (projectId.isEmpty() || !projectId.all { it.isDigit() }) return null
+        val segments = uri.path.orEmpty().trim('/').split('/').filter { it.isNotEmpty() }
+            val projectId = segments.lastOrNull() ?: return null
+            if (!projectId.all { it.isDigit() }) return null
+            val prefix = if (segments.size > 1) "/" + segments.dropLast(1).joinToString("/") else ""
             SentryTarget(
-                endpoint = "https://$host$portPart/api/$projectId/envelope/",
+                endpoint = "https://$host$portPart$prefix/api/$projectId/envelope/",
                 key = key,
                 dsn = dsn.trim(),
             )
         }.getOrNull()
+    }
+
+    fun routeFromTrailLabel(label: String?): String {
+        val lower = label?.trim()?.lowercase().orEmpty()
+        if (lower.isEmpty()) return "/other"
+        if (lower.startsWith("/")) return normalizeRoute(lower)
+        return when {
+            "settings" in lower -> "/settings"
+            "calendar" in lower -> "/calendar"
+            "timeline" in lower -> "/timeline"
+            "photo" in lower -> "/photos"
+            "map" in lower -> "/map"
+            "link" in lower -> "/links"
+            "file" in lower -> "/files"
+            "tag" in lower -> "/tags"
+            "search" in lower -> "/search"
+            "trash" in lower -> "/trash"
+            "history" in lower -> "/history"
+            "archive" in lower -> "/archive"
+            "spaces" in lower || "vaults" in lower -> "/vaults"
+            "space" in lower || "vault" in lower -> "/vault/:id"
+            "journal" in lower -> "/journal"
+            else -> "/other"
+        }
     }
 
     fun scrubStack(raw: String?): String {
@@ -251,6 +277,12 @@ class TelemetryClient(
                 } else {
                     recentErrors[dedupKey] = now
                     errorWindow.addLast(now)
+                    if (recentErrors.size > 64) {
+                        val iter = recentErrors.entries.iterator()
+                        while (iter.hasNext()) {
+                            if (now - iter.next().value >= 60_000L) iter.remove()
+                        }
+                    }
                     true
                 }
             }

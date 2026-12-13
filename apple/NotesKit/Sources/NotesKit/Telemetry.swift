@@ -16,10 +16,10 @@ public struct TelemetryConfig: Codable, Sendable, Equatable {
 /// One aggregated, metadata-only product analytics event.
 public struct TelemetryEvent: Codable, Sendable, Equatable {
     public let event: String
-    public let route: String
+    public let route: String?
     public let count: Int
 
-    public init(event: String, route: String = "/", count: Int = 1) {
+    public init(event: String, route: String? = nil, count: Int = 1) {
         self.event = event
         self.route = route
         self.count = count
@@ -41,106 +41,123 @@ public struct SentryTarget: Sendable, Equatable {
 
 /// Privacy-first allowlists and scrubbers shared across Apple telemetry & crash reporting.
 ///
-/// Never allows note text, titles, search terms, space names, emails, URLs, queries,
+/// Mirrors `src/domain/telemetry.ts` and Android's `TelemetryScrubber`:
+/// never allows note text, titles, search terms, space names, emails, URLs, queries,
 /// raw entity IDs, or long tokens to leave the device.
 public enum TelemetryScrubber {
     /// Strict allowlist of product events accepted by `/api/telemetry/events`.
     public static let productEvents: Set<String> = [
         "page_viewed",
         "entry_created",
-        "entry_updated",
-        "search_used",
+        "todo_completed",
         "space_created",
-        "space_shared",
-        "attachment_uploaded",
-        "call_started",
+        "space_encrypted",
         "sticker_sent",
-        "report_submitted",
-        "sync_completed",
-        "integration_connected",
+        "call_started",
+        "search_used",
         "backup_exported",
-        "ai_client_connected",
+        "report_submitted",
+        "telegram_linked",
+        "notion_connected",
+        "google_photos_connected",
+        "ai_app_connected",
     ]
 
-    /// Normalizes a screen or path string into a coarse, ID-free route pattern.
+    private static let staticRoutes: Set<String> = [
+        "/journal", "/calendar", "/timeline", "/photos", "/map", "/links", "/files",
+        "/archive", "/trash", "/history", "/tags", "/vaults", "/folders", "/search",
+        "/settings", "/feedback", "/admin", "/oauth/authorize", "/pair", "/today", "/upcoming",
+    ]
+
+    private static let settingsGroups: Set<String> = [
+        "account", "notifications", "appearance", "writing", "stickers", "privacy", "data", "delete",
+    ]
+
+    /// Maps a pathname to a canonical parameterized route template accepted by `/api/telemetry/*`.
     public static func normalizeRoute(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "/" }
+        guard !trimmed.isEmpty else { return "/other" }
         let noQuery = String(trimmed.prefix { $0 != "?" && $0 != "#" })
-        let collapsed = noQuery.replacing(/\/+/, with: "/")
-        let prefixed = collapsed.hasPrefix("/") ? collapsed : "/" + collapsed
-        let segments = prefixed.split(separator: "/").map(String.init)
-        guard !segments.isEmpty else { return "/" }
-
-        var out: [String] = []
-        var i = 0
-        while i < segments.count {
-            let seg = segments[i]
-            let lower = seg.lowercased()
-            if (lower == "space" || lower == "s" || lower == "card" || lower == "report") && i + 1 < segments.count {
-                out.append(lower)
-                out.append(":id")
-                i += 2
-                continue
-            }
-            if lower == "invite" && i + 1 < segments.count {
-                out.append("invite")
-                out.append(":token")
-                i += 2
-                continue
-            }
-            if isSensitiveSegment(seg) {
-                out.append(":id")
-            } else {
-                let clean = seg.replacing(/[^A-Za-z0-9_.:-]/, with: "_")
-                out.append(clean.isEmpty ? ":id" : String(clean.prefix(24)))
-            }
-            i += 1
+        let stripped = noQuery.replacing(/\/+$/, with: "")
+        let path = stripped.isEmpty ? "/" : stripped
+        if path == "/" { return "/journal" }
+        if staticRoutes.contains(path) { return path }
+        if path.hasPrefix("/settings/") {
+            let rest = path.dropFirst("/settings/".count)
+            let group = String(rest.prefix { $0 != "/" })
+            return settingsGroups.contains(group) ? "/settings/\(group)" : "/settings/:group"
         }
-        return String(("/" + out.joined(separator: "/")).prefix(64))
+        if path.hasPrefix("/journal/") { return "/journal/:id" }
+        if path.hasPrefix("/vault/") { return "/vault/:id" }
+        if path == "/vaults/new" || path == "/vaults/hidden" || path == "/vaults/spaces" { return path }
+        if path.hasPrefix("/vaults/") { return "/vaults" }
+        if path.hasPrefix("/folders/") { return "/folders/:id" }
+        if path.hasPrefix("/feedback/") { return "/feedback/:id" }
+        if path.hasPrefix("/card/") {
+            return path.hasSuffix("/history") ? "/card/:id/history" : "/card/:id"
+        }
+        if path.hasPrefix("/day/") { return "/day/:date" }
+        if path.hasPrefix("/s/") { return "/s/:token" }
+        if path.hasPrefix("/call/") { return "/call/:token" }
+        if path.hasPrefix("/join/") { return "/join/:token" }
+        return "/other"
     }
 
-    private static func isSensitiveSegment(_ seg: String) -> Bool {
-        if seg.wholeMatch(of: /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) != nil {
-            return true
+    /// Maps a human-readable `Trail` page step (from a saved crash trail) to a canonical route.
+    public static func routeFromTrailLabel(_ label: String?) -> String {
+        guard let lower = label?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !lower.isEmpty else {
+            return "/other"
         }
-        if seg.wholeMatch(of: /^[0-9]+$/) != nil {
-            return true
-        }
-        if seg.count >= 16 && seg.wholeMatch(of: /^[A-Za-z0-9_-]+$/) != nil {
-            return true
-        }
-        return false
+        if lower.hasPrefix("/") { return normalizeRoute(lower) }
+        if lower.contains("settings") { return "/settings" }
+        if lower.contains("calendar") { return "/calendar" }
+        if lower.contains("timeline") { return "/timeline" }
+        if lower.contains("photo") { return "/photos" }
+        if lower.contains("map") { return "/map" }
+        if lower.contains("link") { return "/links" }
+        if lower.contains("file") { return "/files" }
+        if lower.contains("tag") { return "/tags" }
+        if lower.contains("search") { return "/search" }
+        if lower.contains("trash") { return "/trash" }
+        if lower.contains("history") { return "/history" }
+        if lower.contains("archive") { return "/archive" }
+        if lower.contains("spaces") || lower.contains("vaults") { return "/vaults" }
+        if lower.contains("space") || lower.contains("vault") { return "/vault/:id" }
+        if lower.contains("journal") { return "/journal" }
+        return "/other"
     }
 
     /// Cleans an error/exception class name into a safe short identifier.
     public static func scrubErrorName(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "Error" }
-        let cleaned = trimmed.replacing(/[^A-Za-z0-9_.:-]/, with: "_")
+        let cleaned = trimmed.replacing(/[^A-Za-z0-9_.-]/, with: "")
         let limited = String(cleaned.prefix(64))
         return limited.isEmpty ? "Error" : limited
     }
 
     /// Strips quoted text, URLs, query strings, emails, UUIDs, and long tokens from an error message.
     public static func scrubMessage(_ raw: String?) -> String {
-        guard let raw else { return "" }
-        let stripped = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: raw))
-            .replacing(/"[^"\n]*"|'[^'\n]*'|“[^”\n]*”|`[^`\n]*`/, with: "\"[redacted]\"")
-            .replacing(/https?:\/\/[^\s)]+/, with: "[url]")
-            .replacing(/\?[^\s#]+/, with: "?[redacted]")
-            .replacing(/[^\s@]+@[^\s@]+\.[^\s@]+/, with: "[email]")
-            .replacing(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/, with: "[id]")
-            .replacing(/[A-Za-z0-9_-]{24,}/, with: "[token]")
+        guard let raw else { return "Unknown error" }
+        let firstLine = String(raw.prefix { $0 != "\n" && $0 != "\r" })
+        let stripped = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: firstLine))
+            .replacing(/"[^"\n]*"|'[^'\n]*'|“[^”\n]*”|`[^`\n]*`/, with: "\"…\"")
+            .replacing(/https?:\/\/[^\s)]+/, with: "https://…")
+            .replacing(/\?[^\s#]+/, with: "?…")
+            .replacing(/[^\s@]+@[^\s@]+\.[^\s@]+/, with: "…@…")
+            .replacing(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/, with: ":id")
+            .replacing(/[A-Za-z0-9_-]{24,}/, with: ":token")
             .replacing(/\s+/, with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return String(stripped.prefix(240))
+        let limited = String(stripped.prefix(120))
+        return limited.isEmpty ? "Unknown error" : limited
     }
 
     /// Scrubs each line of a stack trace or crash log so no PII or quoted text escapes.
     public static func scrubStack(_ raw: String, maxLength: Int = 1200) -> String {
         let lines = raw
             .split(whereSeparator: \.isNewline)
+            .prefix(12)
             .map { scrubMessage(String($0)) }
             .filter { !$0.isEmpty }
         return String(lines.joined(separator: "\n").prefix(maxLength))
@@ -159,20 +176,19 @@ public enum TelemetryScrubber {
             let name = scrubErrorName(String(first[..<colon]))
             let rest = String(first[first.index(after: colon)...])
             let msg = scrubMessage(rest)
-            return (name, msg.isEmpty ? name : msg)
+            return (name, msg)
         }
         let token = first.split(whereSeparator: \.isWhitespace).first.map(String.init)
         return (scrubErrorName(token), scrubMessage(first))
     }
 
-    /// Parses a standard Sentry DSN (`https://<key>@<host>[/<prefix>]/<projectId>`).
+    /// Parses an HTTPS Sentry DSN (`https://<key>@<host>[/<prefix>]/<projectId>`).
     public static func parseSentryDsn(_ raw: String?) -> SentryTarget? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let comps = URLComponents(string: trimmed),
-              let scheme = comps.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
+              comps.scheme?.lowercased() == "https",
               let publicKey = comps.user, !publicKey.isEmpty,
               let host = comps.host, !host.isEmpty
         else { return nil }
@@ -185,10 +201,20 @@ public enum TelemetryScrubber {
 
         let prefix = parts.count > 1 ? "/" + parts.dropLast().joined(separator: "/") : ""
         let portPart = comps.port.map { ":\($0)" } ?? ""
-        guard let endpoint = URL(string: "\(scheme)://\(host)\(portPart)\(prefix)/api/\(projectId)/envelope/") else {
+        guard let endpoint = URL(string: "https://\(host)\(portPart)\(prefix)/api/\(projectId)/envelope/") else {
             return nil
         }
         return SentryTarget(endpoint: endpoint, publicKey: publicKey, dsn: trimmed)
+    }
+
+    /// Validates an optional PostHog host, enforcing HTTPS and falling back to the US cloud ingest host.
+    public static func normalizePostHogHost(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.replacing(/\/+$/, with: "")
+        if stripped.lowercased().hasPrefix("https://"), stripped.count > "https://".count {
+            return stripped
+        }
+        return "https://us.i.posthog.com"
     }
 }
 
@@ -228,11 +254,12 @@ public actor TelemetryClient {
 
     private struct PendingEntry {
         let event: String
-        let route: String
+        let route: String?
         var count: Int
     }
 
-    private var config = TelemetryConfig()
+    private var posthogKey: String?
+    private var posthogHost = "https://us.i.posthog.com"
     private var sentryTarget: SentryTarget?
     private var pending: [String: PendingEntry] = [:]
     private var recentErrors: [String: TimeInterval] = [:]
@@ -243,6 +270,7 @@ public actor TelemetryClient {
     private static let dedupWindowSeconds: TimeInterval = 60
     private static let maxErrorsPerMinute = 8
     private static let autoFlushBatchSize = 12
+    private static let maxBucketCount = 50
 
     public init(
         platform: String = TelemetryClient.currentPlatform,
@@ -264,20 +292,23 @@ public actor TelemetryClient {
 
     /// Applies optional PostHog / Sentry settings loaded from `/api/config`.
     public func configure(_ next: TelemetryConfig) {
-        config = next
+        let trimmedKey = next.posthogKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        posthogKey = (trimmedKey?.isEmpty == false) ? trimmedKey : nil
+        posthogHost = TelemetryScrubber.normalizePostHogHost(next.posthogHost)
         sentryTarget = TelemetryScrubber.parseSentryDsn(next.sentryDsn)
     }
 
     /// Queues an allowlisted product event for batched delivery.
+    /// Route is attached only on `page_viewed` (matching Web, Android, and server rollups).
     public func track(_ event: String, route: String? = nil) async {
         guard isEnabled(), TelemetryScrubber.productEvents.contains(event) else { return }
-        let normalized = TelemetryScrubber.normalizeRoute(route)
-        let key = "\(event)|\(normalized)"
+        let normalizedRoute = event == "page_viewed" ? TelemetryScrubber.normalizeRoute(route) : nil
+        let key = "\(event)\u{0000}\(normalizedRoute ?? "")"
         if var existing = pending[key] {
-            existing.count += 1
+            existing.count = min(Self.maxBucketCount, existing.count + 1)
             pending[key] = existing
         } else {
-            pending[key] = PendingEntry(event: event, route: normalized, count: 1)
+            pending[key] = PendingEntry(event: event, route: normalizedRoute, count: 1)
         }
         if pending.count >= Self.autoFlushBatchSize {
             await flush()
@@ -335,7 +366,7 @@ public actor TelemetryClient {
         }
         guard errorWindowCount < Self.maxErrorsPerMinute else { return }
 
-        let dedupKey = "\(normalizedRoute)|\(cleanName)|\(cleanMessage)"
+        let dedupKey = "\(normalizedRoute)\u{0000}\(cleanName)\u{0000}\(cleanMessage)"
         if let lastAt = recentErrors[dedupKey], ts - lastAt < Self.dedupWindowSeconds {
             return
         }
@@ -356,7 +387,8 @@ public actor TelemetryClient {
             message: cleanMessage,
             route: normalizedRoute,
             version: cleanVersion,
-            scrubbedStack: scrubbedStack
+            scrubbedStack: scrubbedStack,
+            timestampSeconds: Int64(ts)
         )
     }
 
@@ -367,7 +399,7 @@ public actor TelemetryClient {
         await reportError(
             errorName: name,
             rawMessage: msg,
-            route: lastRoute ?? "/",
+            route: lastRoute ?? "/other",
             versionOverride: crashVersion,
             scrubbedStack: stack.isEmpty ? nil : stack
         )
@@ -382,46 +414,44 @@ public actor TelemetryClient {
 
     private struct PostHogItem: Encodable {
         let event: String
-        let distinct_id: String
-        let timestamp: String
         let properties: PostHogProps
+        let timestamp: String
     }
 
     private struct PostHogProps: Encodable {
+        let distinctId: String
         let processPersonProfile: Bool
-        let currentUrl: String
         let platform: String
         let appVersion: String
-        let count: Int
+        let route: String?
+        let count: Int?
 
         enum CodingKeys: String, CodingKey {
+            case distinctId = "distinct_id"
             case processPersonProfile = "$process_person_profile"
-            case currentUrl = "$current_url"
             case platform
             case appVersion = "app_version"
+            case route
             case count
         }
     }
 
     private func forwardToPostHog(_ events: [TelemetryEvent]) async {
-        guard let key = config.posthogKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return }
-        let rawHost = (config.posthogHost ?? "https://us.i.posthog.com").trimmingCharacters(in: .whitespacesAndNewlines)
-        let host = rawHost.hasSuffix("/") ? String(rawHost.dropLast()) : rawHost
-        guard let url = URL(string: "\(host)/batch/") else { return }
+        guard let key = posthogKey, let url = URL(string: "\(posthogHost)/batch/") else { return }
 
         let iso = now().formatted(.iso8601)
         let items = events.map { ev in
             PostHogItem(
                 event: ev.event,
-                distinct_id: sessionId,
-                timestamp: iso,
                 properties: PostHogProps(
+                    distinctId: sessionId,
                     processPersonProfile: false,
-                    currentUrl: ev.route,
                     platform: platform,
                     appVersion: appVersion,
-                    count: ev.count
-                )
+                    route: ev.route,
+                    count: ev.count > 1 ? ev.count : nil
+                ),
+                timestamp: iso
             )
         }
         guard let body = try? JSONEncoder().encode(PostHogBatch(api_key: key, batch: items)) else { return }
@@ -430,8 +460,8 @@ public actor TelemetryClient {
 
     private struct SentryEnvelopeHeader: Encodable {
         let event_id: String
-        let dsn: String
         let sent_at: String
+        let dsn: String
     }
 
     private struct SentryItemHeader: Encodable {
@@ -449,6 +479,7 @@ public actor TelemetryClient {
 
     private struct SentryPayload: Encodable {
         let event_id: String
+        let timestamp: Int64
         let level: String
         let platform: String
         let release: String
@@ -462,7 +493,8 @@ public actor TelemetryClient {
         message: String,
         route: String,
         version: String,
-        scrubbedStack: String?
+        scrubbedStack: String?,
+        timestampSeconds: Int64
     ) async {
         guard let target = sentryTarget else { return }
         var comps = URLComponents(url: target.endpoint, resolvingAgainstBaseURL: false)
@@ -476,18 +508,19 @@ public actor TelemetryClient {
         let iso = now().formatted(.iso8601)
         let encoder = JSONEncoder()
 
-        let envHeader = SentryEnvelopeHeader(event_id: eventId, dsn: target.dsn, sent_at: iso)
+        let envHeader = SentryEnvelopeHeader(event_id: eventId, sent_at: iso, dsn: target.dsn)
         let itemHeader = SentryItemHeader(type: "event")
         let payload = SentryPayload(
             event_id: eventId,
+            timestamp: timestampSeconds,
             level: "error",
             platform: "cocoa",
-            release: "notes-app@\(version)",
-            tags: ["platform": platform, "route": route],
+            release: version,
+            tags: ["app_platform": platform, "route": route],
             exception: SentryExceptionWrapper(values: [
-                SentryExceptionValue(type: errorName, value: message.isEmpty ? errorName : message),
+                SentryExceptionValue(type: errorName, value: message),
             ]),
-            extra: scrubbedStack.map { ["stack": $0] }
+            extra: scrubbedStack.map { ["scrubbed_stack": $0] }
         )
 
         guard let h1 = try? encoder.encode(envHeader),
@@ -502,6 +535,7 @@ public actor TelemetryClient {
         envelope.append(h2)
         envelope.append(nl)
         envelope.append(h3)
+        envelope.append(nl)
 
         try? await postExternal(url, "application/x-sentry-envelope", envelope)
     }

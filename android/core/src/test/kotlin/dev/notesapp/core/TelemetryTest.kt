@@ -28,8 +28,18 @@ class TelemetryTest {
         assertNotNull(dsn)
         assertEquals("https://o456.ingest.us.sentry.io/api/789/envelope/", dsn.endpoint)
         assertEquals("pub123", dsn.key)
+        val prefixedDsn = TelemetryScrubber.parseSentryDsn("https://pub123@sentry.example.com/sub/42")
+        assertNotNull(prefixedDsn)
+        assertEquals("https://sentry.example.com/sub/api/42/envelope/", prefixedDsn.endpoint)
         assertNull(TelemetryScrubber.parseSentryDsn("http://insecure@example.com/123"))
         assertNull(TelemetryScrubber.parseSentryDsn("not-a-dsn"))
+
+        assertEquals("/settings", TelemetryScrubber.routeFromTrailLabel("Settings"))
+        assertEquals("/vault/:id", TelemetryScrubber.routeFromTrailLabel("space abc12345…"))
+        assertEquals("/vaults", TelemetryScrubber.routeFromTrailLabel("Spaces"))
+        assertEquals("/journal", TelemetryScrubber.routeFromTrailLabel("Journal"))
+        assertEquals("/photos", TelemetryScrubber.routeFromTrailLabel("/photos"))
+        assertEquals("/other", TelemetryScrubber.routeFromTrailLabel(null))
     }
 
     @Test

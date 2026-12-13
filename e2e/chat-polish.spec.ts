@@ -65,6 +65,9 @@ test('chat-room polish: Mark as unread, Unread divider, Reply to selection, and 
     await destRow.click({ button: 'right' });
     await demoPage.getByRole('menuitem', { name: 'Mark as unread' }).click();
     await expect(destRow.locator('.nav-item__badge')).toHaveText('1');
+    await expect
+      .poll(() => demoPage.evaluate(() => !(window.history.state as { usr?: { overlay?: boolean } } | null)?.usr?.overlay))
+      .toBe(true);
 
     await destRow.click({ button: 'right' });
     await demoPage.getByRole('menuitem', { name: 'Mark as read' }).click();

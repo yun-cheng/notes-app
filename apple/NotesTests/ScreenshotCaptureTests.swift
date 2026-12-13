@@ -577,8 +577,8 @@ final class ScreenshotCaptureTests: XCTestCase {
                 hostState.mode = .spaceMenuOverlay(prepared.personalVaultId, isPhoneVariant)
             },
             CaptureStep("feature-shared-space", settleMs: 700) {
-                let sharedVaultId = m.vaults.first(where: { $0.name == "Family" && $0.lock != "pin" })?.id
-                    ?? m.vaults.first(where: { ($0.members ?? 1) > 1 && $0.lock != "pin" })?.id
+                let sharedVaultId = m.vaults.first(where: { $0.name == "Family" && $0.lock != .pin })?.id
+                    ?? m.vaults.first(where: { ($0.members ?? 1) > 1 && $0.lock != .pin })?.id
                     ?? prepared.personalVaultId
                 go(.journal(StreamFilter(vaultId: sharedVaultId)), nil)
             },
@@ -888,7 +888,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             }
 
         case "flow-space-switcher":
-            if let shared = m.vaults.first(where: { $0.name == "Family" && $0.lock != "pin" }) {
+            if let shared = m.vaults.first(where: { $0.name == "Family" && $0.lock != .pin }) {
                 windowState.page = .journal(StreamFilter(vaultId: shared.id))
                 await pumpRunLoop(milliseconds: 1_200)
             }

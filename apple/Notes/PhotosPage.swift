@@ -542,7 +542,7 @@ struct PhotosPage: View {
         }
         .pageBackground()
         .navigationTitle(pageTitle)
-        .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(pageTitle)")
+        .pageSearchBar(isPresented: $searching, when: picked.isEmpty, query: $query, placeholder: "Search \(pageTitle)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !picked.isEmpty {

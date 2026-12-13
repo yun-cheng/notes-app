@@ -52,7 +52,8 @@ struct TrashPage: View {
         .pageBackground()
         .navigationTitle(picked.isEmpty ? baseTitle : "\(picked.count) selected")
         .pageSearchBar(
-            isPresented: Binding(get: { searching && picked.isEmpty }, set: { searching = $0; if !$0 { query = "" } }),
+            isPresented: $searching,
+            when: picked.isEmpty,
             query: $query,
             placeholder: "Search \(baseTitle)"
         )
@@ -203,6 +204,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
         let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
         let shown = days.map { d in HeldDay(day: d.day, items: d.items.filter { hits == nil || hits!.contains($0.card.id) || text($0.item).localizedCaseInsensitiveContains(q) }) }.filter { !$0.items.isEmpty }
         let all = shown.flatMap(\.items)
+        let pageTitle = (!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title
         VStack(spacing: 0) {
             LibraryFilterRow(filter: $filter, mode: mode, space: filter.vaultId == nil || filter.across, leadOn: leadOn, onClear: onClear) { lead }
             if all.isEmpty {
@@ -272,11 +274,11 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
             }
         }
         .pageBackground()
-        .navigationTitle((!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title)
+        .navigationTitle(pageTitle)
         .pageSearchBar(
             isPresented: $searching,
             query: $query,
-            placeholder: "Search \((!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title)"
+            placeholder: "Search \(pageTitle)"
         )
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

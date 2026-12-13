@@ -92,6 +92,38 @@ final class ParityRound2Tests: XCTestCase {
         blank.font = DocText.bodyFont
         var blankSel = AttributedTextSelection(range: blank.endIndex..<blank.endIndex)
         XCTAssertFalse(DocEditor.convertInlineBackticks(in: &blank, selection: &blankSel, fontContext: fontContext))
+
+        // Double backticks and cross-line backticks must NOT convert.
+        var doubled = AttributedString("``foo``")
+        doubled.font = DocText.bodyFont
+        var doubledSel = AttributedTextSelection(range: doubled.endIndex..<doubled.endIndex)
+        XCTAssertFalse(DocEditor.convertInlineBackticks(in: &doubled, selection: &doubledSel, fontContext: fontContext))
+
+        var crossLine = AttributedString("`foo\nbar`")
+        crossLine.font = DocText.bodyFont
+        var crossLineSel = AttributedTextSelection(range: crossLine.endIndex..<crossLine.endIndex)
+        XCTAssertFalse(DocEditor.convertInlineBackticks(in: &crossLine, selection: &crossLineSel, fontContext: fontContext))
+    }
+
+    func testSingleInsertedCharAndCodeFenceParsing() {
+        let appended = DocEditor.singleInsertedChar(old: AttributedString("abc"), new: AttributedString("abc`"))
+        XCTAssertEqual(appended?.offset, 3)
+        XCTAssertEqual(appended?.char, "`")
+
+        let middle = DocEditor.singleInsertedChar(old: AttributedString("ac"), new: AttributedString("abc"))
+        XCTAssertEqual(middle?.offset, 1)
+        XCTAssertEqual(middle?.char, "b")
+
+        // Replacements, multi-char inserts, and deletions must return nil.
+        XCTAssertNil(DocEditor.singleInsertedChar(old: AttributedString("ab"), new: AttributedString("axy")))
+        XCTAssertNil(DocEditor.singleInsertedChar(old: AttributedString("a"), new: AttributedString("abc")))
+        XCTAssertNil(DocEditor.singleInsertedChar(old: AttributedString("ab"), new: AttributedString("a")))
+
+        XCTAssertEqual(DocEditor.parseCodeFence("```"), CodeBlockState(language: nil, code: ""))
+        XCTAssertEqual(DocEditor.parseCodeFence("```swift"), CodeBlockState(language: "swift", code: ""))
+        XCTAssertEqual(DocEditor.parseCodeFence("```  python  "), CodeBlockState(language: "python", code: ""))
+        XCTAssertNil(DocEditor.parseCodeFence("```not a lang"))
+        XCTAssertNil(DocEditor.parseCodeFence("``swift"))
     }
 
     // MARK: - Slash-insert trigger & item matching
@@ -111,11 +143,14 @@ final class ParityRound2Tests: XCTestCase {
         let linkItems = DocSlashItem.matching("link", canAddPhoto: true)
         XCTAssertEqual(linkItems, [.noteLink])
 
-        // Mid-line or spaced slashes must not trigger the menu.
+        // Mid-line, spaced, or non-empty range selections must not trigger the menu.
         let midLine = AttributedString("hello /code")
         XCTAssertNil(DocEditor.slashTrigger(in: midLine, selection: AttributedTextSelection(range: midLine.endIndex..<midLine.endIndex)))
 
         let spaced = AttributedString("/code block")
         XCTAssertNil(DocEditor.slashTrigger(in: spaced, selection: AttributedTextSelection(range: spaced.endIndex..<spaced.endIndex)))
+
+        let ranged = AttributedString("/code")
+        XCTAssertNil(DocEditor.slashTrigger(in: ranged, selection: AttributedTextSelection(range: ranged.startIndex..<ranged.endIndex)))
     }
 }

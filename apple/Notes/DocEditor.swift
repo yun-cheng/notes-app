@@ -31,8 +31,8 @@ struct DocEditor: View {
     @State private var showHidden = false
     /// The last paste while the text is still as it left it, offered in the other distinct styles (`PasteStyle`).
     @State private var pasted: PasteOffer?
-    /// Set while the editor applies a programmatic text edit (paste, backticks, slash) so `.onChange` doesn't re-enter.
-    @State private var repasting = false
+    /// Part currently receiving a programmatic text edit (paste, backticks, slash) so `.onChange` doesn't re-enter.
+    @State private var ignoringChangeForPart: UUID?
     /// Inline note-link picker opened from `/link` in the slash menu, targeting this text part.
     @State private var linkingPartId: UUID?
     @State private var linkQuery = ""
@@ -90,8 +90,7 @@ struct DocEditor: View {
             ForEach($parts) { $part in
                 if let node = part.node, let card {
                     InlineAttachment(node: node, card: card, media: Doc.media(content), remove: editable ? { remove(part.id) } : nil)
-                } else if part.codeBlock != nil {
-                    let cb = part.codeBlock ?? CodeBlockState(language: nil, code: "")
+                } else if let cb = part.codeBlock {
                     if editable {
                         CodeBlockEditor(
                             language: Binding(
@@ -129,15 +128,18 @@ struct DocEditor: View {
                         .onChange(of: part.doc.text) { old, new in
                             current = part.id
                             defer { scheduleSave() }
-                            if repasting {
-                                repasting = false
+                            if ignoringChangeForPart == part.id {
+                                ignoringChangeForPart = nil
                                 return
                             }
                             if pasteArrived(part.id, old: old, new: new) { return }
                             pasted = nil
-                            if handleInlineBacktick(part.id, old: old, new: new) { return }
-                            if convertCodeFenceOnReturn(part.id, old: old, new: new) { return }
-                            continueList(part.id, old: old, new: new)
+                            guard let insertion = Self.singleInsertedChar(old: old, new: new) else { return }
+                            if insertion.char == "`", handleInlineBacktick(part.id, at: insertion.offset) { return }
+                            if insertion.char == "\n" {
+                                if convertCodeFenceOnReturn(part.id, new: new, newlineOffset: insertion.offset) { return }
+                                continueList(part.id, new: new, newlineOffset: insertion.offset)
+                            }
                         }
                 } else if !(parts.count > 1 && part.doc.text.characters.isEmpty) {
                     #if os(macOS)
@@ -216,6 +218,15 @@ struct DocEditor: View {
         .onChange(of: content) { _, new in refresh(from: new) }
         .onAppear { if saved == nil { saved = output() } }
         .onDisappear { saveNow() }
+        .background {
+            if editable && !tools {
+                Button("Code") { toggleCode() }
+                    .keyboardShortcut("e", modifiers: [.command])
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        }
         .photosPicker(isPresented: $pickingPhoto, selection: $pickedMedia, maxSelectionCount: 5, matching: .any(of: [.images, .videos]))
         .onChange(of: pickedMedia) { _, items in
             guard !items.isEmpty, let card else { return }
@@ -251,19 +262,23 @@ struct DocEditor: View {
     /// Takes an attachment or code block out of the page, joining the text around it.
     private func remove(_ id: UUID) {
         guard let i = parts.firstIndex(where: { $0.id == id }) else { return }
+        ignoringChangeForPart = nil
         parts.remove(at: i)
         let joined = output()
         parts = DocPart.split(joined, inline: card != nil, titleOf: titleOf, showHidden: showHidden)
+        if !parts.contains(where: { $0.id == current }) { current = parts.first(where: \.isText)?.id }
         saveNow()
     }
 
     /// Converts a code block back into plain text lines in place.
     private func unwrapCodeBlock(_ id: UUID) {
         guard let i = parts.firstIndex(where: { $0.id == id }), let cb = parts[i].codeBlock else { return }
+        ignoringChangeForPart = nil
         let plain = DocText(doc: Doc.fromText(cb.code), titleOf: titleOf)
         parts[i] = DocPart(doc: plain)
         let joined = output()
         parts = DocPart.split(joined, inline: card != nil, titleOf: titleOf, showHidden: showHidden)
+        if !parts.contains(where: { $0.id == current }) { current = parts.first(where: \.isText)?.id }
         saveNow()
     }
 
@@ -324,7 +339,7 @@ struct DocEditor: View {
 
     /// Replaces `length` characters at `start` in `partId` with `styled`, placing the cursor after it.
     private func put(_ styled: AttributedString, in partId: UUID, at start: Int, replacing length: Int) -> Int {
-        repasting = true
+        ignoringChangeForPart = partId
         edit(partId) { text, selection in
             let safeStart = min(start, text.characters.count)
             let safeLen = min(length, text.characters.count - safeStart)
@@ -423,30 +438,47 @@ struct DocEditor: View {
         return i
     }
 
-    /// After Return on a list item, starts the next item, or ends the list if the item was empty.
-    private func continueList(_ id: UUID, old: AttributedString, new: AttributedString) {
-        // Found by comparing the texts rather than from the cursor, which can lag behind fast typing.
-        let before = Array(old.characters)
-        let after = Array(new.characters)
-        guard after.count == before.count + 1, parts.first(where: { $0.id == id })?.doc.text == new else { return }
+    /// If `new` differs from `old` by a single inserted character, returns its character offset and value.
+    static func singleInsertedChar(old: AttributedString, new: AttributedString) -> (offset: Int, char: Character)? {
+        var oi = old.startIndex
+        var ni = new.startIndex
         var offset = 0
-        while offset < before.count && before[offset] == after[offset] { offset += 1 }
-        guard after[offset] == "\n" else { return }
-        let newline = new.characters.index(new.startIndex, offsetBy: offset)
-        let cursor = new.characters.index(after: newline)
-        // The line that Return was pressed on.
-        var start = newline
-        while start > new.startIndex, new.characters[new.characters.index(before: start)] != "\n" {
-            start = new.characters.index(before: start)
+        while oi < old.endIndex, ni < new.endIndex, old.characters[oi] == new.characters[ni] {
+            oi = old.characters.index(after: oi)
+            ni = new.characters.index(after: ni)
+            offset += 1
         }
-        let line = String(new.characters[start..<newline])
+        guard ni < new.endIndex else { return nil }
+        let inserted = new.characters[ni]
+        var tailN = new.characters.index(after: ni)
+        var tailO = oi
+        while tailO < old.endIndex, tailN < new.endIndex {
+            guard old.characters[tailO] == new.characters[tailN] else { return nil }
+            tailO = old.characters.index(after: tailO)
+            tailN = new.characters.index(after: tailN)
+        }
+        guard tailO == old.endIndex, tailN == new.endIndex else { return nil }
+        return (offset, inserted)
+    }
+
+    /// After Return on a list item, starts the next item, or ends the list if the item was empty.
+    private func continueList(_ id: UUID, new: AttributedString, newlineOffset: Int) {
+        guard parts.first(where: { $0.id == id })?.doc.text == new else { return }
+        let (startOffset, line) = Self.lineBefore(offset: newlineOffset, in: new)
         if let task = DocText.taskMarker(line) {
             // A checklist goes on with a new box, or ends on an empty one.
             if line.dropFirst(task.length).trimmingCharacters(in: .whitespaces).isEmpty {
-                edit(id) { t, sel in t.transform(updating: &sel) { text in text.removeSubrange(start..<text.characters.index(after: newline)) } }
+                edit(id) { t, sel in
+                    let s = t.characters.index(t.startIndex, offsetBy: startOffset)
+                    let e = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
+                    t.transform(updating: &sel) { text in text.removeSubrange(s..<e) }
+                }
             } else {
                 let next = String(repeating: "  ", count: task.indent) + "☐ "
-                edit(id) { t, sel in t.transform(updating: &sel) { text in text.insert(Self.marker(next), at: cursor) } }
+                edit(id) { t, sel in
+                    let c = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
+                    t.transform(updating: &sel) { text in text.insert(Self.marker(next), at: c) }
+                }
             }
             return
         }
@@ -454,17 +486,35 @@ struct DocEditor: View {
         let rest = line.dropFirst(marker.length)
         if rest.trimmingCharacters(in: .whitespaces).isEmpty {
             // An empty item: end the list.
-            edit(id) { t, sel in t.transform(updating: &sel) { text in text.removeSubrange(start..<text.characters.index(after: newline)) } }
+            edit(id) { t, sel in
+                let s = t.characters.index(t.startIndex, offsetBy: startOffset)
+                let e = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
+                t.transform(updating: &sel) { text in text.removeSubrange(s..<e) }
+            }
             return
         }
         let indent = String(repeating: "  ", count: marker.indent)
         let next = indent + (marker.ordered ? "\(marker.number + 1). " : "• ")
-        edit(id) { t, sel in t.transform(updating: &sel) { text in text.insert(Self.marker(next), at: cursor) } }
+        edit(id) { t, sel in
+            let c = t.characters.index(t.startIndex, offsetBy: newlineOffset + 1)
+            t.transform(updating: &sel) { text in text.insert(Self.marker(next), at: c) }
+        }
+    }
+
+    /// Returns the character offset of the line start and the text before `offset` on that line.
+    private static func lineBefore(offset: Int, in text: AttributedString) -> (startOffset: Int, line: String) {
+        let end = text.characters.index(text.startIndex, offsetBy: offset)
+        var start = end
+        while start > text.startIndex, text.characters[text.characters.index(before: start)] != "\n" {
+            start = text.characters.index(before: start)
+        }
+        let startOffset = text.characters.distance(from: text.startIndex, to: start)
+        return (startOffset, String(text.characters[start..<end]))
     }
 
     /// Ticks the checklist item on the cursor's line, or unticks it.
     private func tick() {
-        edit(current) { t, sel in
+        edit(focus ?? current) { t, sel in
             guard let start = Self.lineStart(t, sel) else { return }
             let rest = String(t.characters[start...].prefix { $0 != "\n" })
             guard let task = DocText.taskMarker(rest) else { return }
@@ -479,7 +529,7 @@ struct DocEditor: View {
     /// Hides the selected words under dots in the bubble, as the web's Hide, or shows them again.
     private func hide() {
         let shown = showHidden
-        edit(current) { t, sel in
+        edit(focus ?? current) { t, sel in
             guard case .ranges(let ranges) = sel.indices(in: t) else { return }
             t.transform(updating: &sel) { text in
                 for range in ranges.ranges {
@@ -508,20 +558,15 @@ struct DocEditor: View {
            ranges.ranges.count == 1,
            !first.isEmpty,
            !String(text[first].characters).contains("\n") {
-            let lineStart = Self.lineStart(text, sel) ?? text.startIndex
-            let lineEnd = Self.lineEnd(text, from: lineStart)
-            // Selecting the entire line makes a code block; selecting words within a line toggles inline code.
-            if first != lineStart..<lineEnd || first.lowerBound > lineStart || first.upperBound < lineEnd {
-                let allMono = text[first].runs.allSatisfy { $0.font?.resolve(in: fontContext).isMonospaced == true }
-                repasting = true
-                edit(partId) { t, selection in
-                    t.transform(updating: &selection) { attributed in
-                        attributed[first].font = allMono ? DocText.bodyFont : Font.body.monospaced()
-                    }
+            let allMono = text[first].runs.allSatisfy { $0.font?.resolve(in: fontContext).isMonospaced == true }
+            ignoringChangeForPart = partId
+            edit(partId) { t, selection in
+                t.transform(updating: &selection) { attributed in
+                    attributed[first].font = allMono ? DocText.bodyFont : Font.body.monospaced()
                 }
-                scheduleSave()
-                return
             }
+            scheduleSave()
+            return
         }
         insertCodeBlock(from: partId, language: nil)
     }
@@ -529,6 +574,7 @@ struct DocEditor: View {
     /// Splits a text part at the cursor's line(s), turning them into an editable `CodeBlockEditor` part.
     private func insertCodeBlock(from partId: UUID, language: String?, initialCode: String? = nil) {
         guard let idx = parts.firstIndex(where: { $0.id == partId && $0.isText }) else { return }
+        ignoringChangeForPart = nil
         let part = parts[idx]
         let text = part.doc.text
         let lineStart = Self.lineStart(text, part.selection) ?? text.endIndex
@@ -608,56 +654,51 @@ struct DocEditor: View {
             return false
         }
 
+        let openOffset = text.characters.distance(from: text.startIndex, to: openIdx)
         var code = AttributedString(inner)
         code.font = Font.body.monospaced()
         text.replaceSubrange(openIdx..<cursor, with: code)
-        let after = text.characters.index(openIdx, offsetBy: inner.count)
+        let afterOffset = min(openOffset + code.characters.count, text.characters.count)
+        let after = text.characters.index(text.startIndex, offsetBy: afterOffset)
         selection = AttributedTextSelection(range: after..<after)
         return true
     }
 
-    private func handleInlineBacktick(_ id: UUID, old: AttributedString, new: AttributedString) -> Bool {
-        let before = Array(old.characters), after = Array(new.characters)
-        guard after.count == before.count + 1 else { return false }
-        var diff = 0
-        while diff < before.count && before[diff] == after[diff] { diff += 1 }
-        guard after[diff] == "`" else { return false }
+    private func handleInlineBacktick(_ id: UUID, at offset: Int) -> Bool {
         guard let idx = parts.firstIndex(where: { $0.id == id && $0.isText }) else { return false }
         var text = parts[idx].doc.text
-        let cursor = text.characters.index(text.startIndex, offsetBy: diff + 1)
+        guard offset < text.characters.count else { return false }
+        let cursor = text.characters.index(text.startIndex, offsetBy: offset + 1)
         var sel = AttributedTextSelection(range: cursor..<cursor)
         guard Self.convertInlineBackticks(in: &text, selection: &sel, fontContext: fontContext) else { return false }
-        repasting = true
+        ignoringChangeForPart = id
         parts[idx].doc.text = text
         parts[idx].selection = sel
         return true
     }
 
-    /// Pressing Return after ```` ```lang ```` turns that line into an editable code block with that language.
-    private func convertCodeFenceOnReturn(_ id: UUID, old: AttributedString, new: AttributedString) -> Bool {
-        let before = Array(old.characters), after = Array(new.characters)
-        guard after.count == before.count + 1, parts.first(where: { $0.id == id })?.doc.text == new else { return false }
-        var offset = 0
-        while offset < before.count && before[offset] == after[offset] { offset += 1 }
-        guard after[offset] == "\n" else { return false }
-        let newline = new.characters.index(new.startIndex, offsetBy: offset)
-        var start = newline
-        while start > new.startIndex, new.characters[new.characters.index(before: start)] != "\n" {
-            start = new.characters.index(before: start)
-        }
-        let line = String(new.characters[start..<newline])
-        guard line.hasPrefix("```") else { return false }
+    /// Parses a fenced opening line (```` ``` ```` or ```` ```swift ````) into an empty `CodeBlockState`.
+    static func parseCodeFence(_ line: String) -> CodeBlockState? {
+        guard line.hasPrefix("```") else { return nil }
         let lang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-        guard !lang.contains(" ") else { return false }
-        guard let idx = parts.firstIndex(where: { $0.id == id && $0.isText }) else { return false }
-        // Remove the typed newline + fence line and replace with a code block part.
+        guard !lang.contains(" ") else { return nil }
+        return CodeBlockState(language: lang.isEmpty ? nil : lang, code: "")
+    }
+
+    /// Pressing Return after ```` ```lang ```` turns that line into an editable code block with that language.
+    private func convertCodeFenceOnReturn(_ id: UUID, new: AttributedString, newlineOffset: Int) -> Bool {
+        guard parts.first(where: { $0.id == id })?.doc.text == new else { return false }
+        let (startOffset, line) = Self.lineBefore(offset: newlineOffset, in: new)
+        guard let fence = Self.parseCodeFence(line),
+              let idx = parts.firstIndex(where: { $0.id == id && $0.isText }) else { return false }
         var text = parts[idx].doc.text
-        let afterNewline = text.characters.index(after: newline)
-        text.removeSubrange(start..<afterNewline)
-        repasting = true
+        let removeStart = text.characters.index(text.startIndex, offsetBy: startOffset)
+        let removeEnd = text.characters.index(text.startIndex, offsetBy: newlineOffset + 1)
+        text.removeSubrange(removeStart..<removeEnd)
+        let cursor = text.characters.index(text.startIndex, offsetBy: min(startOffset, text.characters.count))
         parts[idx].doc.text = text
-        parts[idx].selection = AttributedTextSelection(range: start..<start)
-        insertCodeBlock(from: id, language: lang.isEmpty ? nil : lang, initialCode: "")
+        parts[idx].selection = AttributedTextSelection(range: cursor..<cursor)
+        insertCodeBlock(from: id, language: fence.language, initialCode: "")
         return true
     }
 
@@ -672,25 +713,28 @@ struct DocEditor: View {
     }
 
     private func applySlash(_ item: DocSlashItem, in partId: UUID, range: Range<AttributedString.Index>) {
-        repasting = true
+        ignoringChangeForPart = partId
         edit(partId) { text, sel in
+            let startOffset = text.characters.distance(from: text.startIndex, to: range.lowerBound)
             text.removeSubrange(range)
-            sel = AttributedTextSelection(range: range.lowerBound..<range.lowerBound)
+            let cursor = text.characters.index(text.startIndex, offsetBy: min(startOffset, text.characters.count))
+            sel = AttributedTextSelection(range: cursor..<cursor)
         }
         switch item {
-        case .heading: toggleMarker("## ")
-        case .bulletList: toggleMarker("• ")
-        case .orderedList: toggleMarker("1. ")
-        case .checklist: toggleMarker("☐ ")
-        case .quote: toggleMarker("> ")
+        case .heading: toggleMarker("## ", in: partId)
+        case .bulletList: toggleMarker("• ", in: partId)
+        case .orderedList: toggleMarker("1. ", in: partId)
+        case .checklist: toggleMarker("☐ ", in: partId)
+        case .quote: toggleMarker("> ", in: partId)
         case .codeBlock: insertCodeBlock(from: partId, language: nil, initialCode: "")
         case .divider:
-            repasting = true
+            ignoringChangeForPart = partId
             edit(partId) { text, sel in
                 guard case .insertionPoint(let at) = sel.indices(in: text) else { return }
+                let atOffset = text.characters.distance(from: text.startIndex, to: at)
                 let rule = Self.marker("---\n")
                 text.insert(rule, at: at)
-                let end = text.characters.index(at, offsetBy: 4)
+                let end = text.characters.index(text.startIndex, offsetBy: min(atOffset + rule.characters.count, text.characters.count))
                 sel = AttributedTextSelection(range: end..<end)
             }
         case .photo:
@@ -711,14 +755,16 @@ struct DocEditor: View {
         linkText.foregroundColor = Theme.accent
         var trailingSpace = AttributedString(" ")
         trailingSpace.font = DocText.bodyFont
-        repasting = true
+        let inserted = linkText + trailingSpace
+        ignoringChangeForPart = partId
         edit(partId) { text, sel in
             let at: AttributedString.Index = switch sel.indices(in: text) {
             case .insertionPoint(let i): i
             case .ranges(let ranges): ranges.ranges.first?.lowerBound ?? text.endIndex
             }
-            text.insert(linkText + trailingSpace, at: at)
-            let end = text.characters.index(at, offsetBy: label.count + 1)
+            let atOffset = text.characters.distance(from: text.startIndex, to: at)
+            text.insert(inserted, at: at)
+            let end = text.characters.index(text.startIndex, offsetBy: min(atOffset + inserted.characters.count, text.characters.count))
             sel = AttributedTextSelection(range: end..<end)
         }
         focus = partId
@@ -754,9 +800,9 @@ struct DocEditor: View {
     }
 
     /// Adds a block marker to the cursor's line, or removes it if the line already has it.
-    private func toggleMarker(_ marker: String) {
+    private func toggleMarker(_ marker: String, in partId: UUID? = nil) {
         let shown = showHidden
-        edit(current) { t, sel in
+        edit(partId ?? focus ?? current) { t, sel in
             guard let start = Self.lineStart(t, sel) else { return }
             let rest = String(t.characters[start...].prefix { $0 != "\n" })
             let existing = DocText.taskMarker(rest).map { rest.prefix($0.length) } ?? DocText.listMarker(rest).map { rest.prefix($0.length) }
@@ -775,7 +821,7 @@ struct DocEditor: View {
 }
 
 /// Editable state for a single code block inside `DocEditor`.
-struct CodeBlockState: Equatable {
+struct CodeBlockState: Equatable, Sendable {
     var language: String?
     var code: String
 }
@@ -830,7 +876,7 @@ struct DocPart: Identifiable {
 }
 
 /// Items offered by the `/` slash-insert menu inside an open entry, matching the web editor.
-enum DocSlashItem: String, CaseIterable, Identifiable {
+enum DocSlashItem: String, CaseIterable, Identifiable, Sendable {
     case heading, bulletList, orderedList, checklist, quote, codeBlock, divider, photo, noteLink
 
     var id: String { rawValue }
@@ -920,30 +966,42 @@ private struct DocNoteLinkPicker: View {
     let onCancel: () -> Void
     @FocusState private var focused: Bool
 
-    var body: some View {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        let candidates: [Card] = {
-            if q.isEmpty {
-                return model.index.live
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
+
+    private var candidates: [Card] {
+        let q = trimmedQuery
+        if q.isEmpty {
+            return Array(
+                model.index.live
                     .filter { $0.isEntry && !$0.archived && $0.id != excludingId }
                     .sorted { $0.updatedAt > $1.updatedAt }
                     .prefix(6)
-                    .map { $0 }
-            }
-            return model.textSearchHits(q)
+            )
+        }
+        return Array(
+            model.textSearchHits(q)
                 .map(\.card)
                 .filter { $0.isEntry && $0.id != excludingId }
                 .prefix(6)
-                .map { $0 }
-        }()
+        )
+    }
+
+    var body: some View {
+        let hits = candidates
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: "link").foregroundStyle(Theme.muted)
+                Image(systemName: "link")
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityHidden(true)
                 TextField("Link to a note…", text: $query)
                     .textFieldStyle(.plain)
                     .font(.callout)
                     .focused($focused)
-                    .onSubmit { if let first = candidates.first { onPick(first) } }
+                    .onSubmit { if let first = hits.first { onPick(first) } }
+                    .onKeyPress(.escape) {
+                        onCancel()
+                        return .handled
+                    }
                 Button(action: onCancel) {
                     Image(systemName: "xmark").font(.caption).foregroundStyle(Theme.muted)
                 }
@@ -953,14 +1011,15 @@ private struct DocNoteLinkPicker: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface).stroke(Theme.line))
-            if !candidates.isEmpty {
+            if !hits.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(candidates) { target in
+                    ForEach(hits) { target in
                         Button { onPick(target) } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: target.type == .todo ? "checkmark.circle" : "doc.text")
                                     .font(.caption)
                                     .foregroundStyle(Theme.muted)
+                                    .accessibilityHidden(true)
                                 Text(target.displayTitle)
                                     .font(.callout)
                                     .foregroundStyle(Theme.text)
@@ -974,6 +1033,12 @@ private struct DocNoteLinkPicker: View {
                         .buttonStyle(.plain)
                     }
                 }
+            } else if !trimmedQuery.isEmpty {
+                Text("No matching notes")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
             }
         }
         .padding(8)
@@ -1030,25 +1095,21 @@ private struct CodeBlockEditor: View {
                 } label: {
                     Image(systemName: "doc.on.doc").font(.caption)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.muted)
                 .help("Copy code")
                 .accessibilityLabel("Copy code")
                 Button(action: onUnwrap) {
                     Image(systemName: "text.alignleft").font(.caption)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.muted)
                 .help("Convert to plain text")
                 .accessibilityLabel("Convert to plain text")
                 Button(role: .destructive, action: onRemove) {
                     Image(systemName: "trash").font(.caption)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.muted)
                 .help("Remove code block")
                 .accessibilityLabel("Remove code block")
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.muted)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             Divider()

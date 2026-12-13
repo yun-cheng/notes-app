@@ -104,7 +104,8 @@ struct HistoryPage: View {
         .pageBackground()
         .navigationTitle(pageTitle)
         .pageSearchBar(
-            isPresented: Binding(get: { searching && !showSettings }, set: { searching = $0; if !$0 { query = "" } }),
+            isPresented: $searching,
+            when: !showSettings,
             query: $query,
             placeholder: "Search \(pageTitle)"
         )

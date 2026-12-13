@@ -388,7 +388,6 @@ struct JournalView: View {
                 SpaceCallBanner(call: activeCall)
             }
             VoiceBar()
-            // `FilterRow` stays right under the title bar; search opens in the title bar via `.pageSearchBar`.
             if let locked {
                 UnlockView(vault: locked)
             } else if let board = filter.board {
@@ -645,7 +644,8 @@ struct JournalView: View {
         .pageBackground()
         .navigationTitle(title)
         .pageSearchBar(
-            isPresented: Binding(get: { searching && locked == nil }, set: { searching = $0; if !$0 { query = "" } }),
+            isPresented: $searching,
+            when: locked == nil && picked.isEmpty,
             query: $query,
             placeholder: "Search \(title)"
         )
@@ -1205,11 +1205,7 @@ struct JournalView: View {
         }
         #endif
         ToolbarItemGroup(placement: .primaryAction) {
-            SyncBadge()
-            Button { model.viewOnly.toggle() } label: {
-                Label(model.viewOnly ? "Turn off view only" : "View only", systemImage: model.viewOnly ? "eye.fill" : "eye")
-            }
-            .help("View only: read without changing anything by mistake")
+            PageStatus()
             let isCompactPhone: Bool = {
                 #if os(iOS)
                 sizeClass == .compact
@@ -1355,6 +1351,7 @@ struct PageSearchField: View {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
                 .foregroundStyle(Theme.muted)
+                .accessibilityHidden(true)
             TextField(placeholder, text: $query)
                 .textFieldStyle(.plain)
                 .font(.subheadline)
@@ -1390,12 +1387,13 @@ struct PageSearchField: View {
 
 private struct PageSearchBarModifier: ViewModifier {
     @Binding var isPresented: Bool
+    let allowed: Bool
     @Binding var query: String
     let placeholder: String
 
     func body(content: Content) -> some View {
         content.toolbar {
-            if isPresented {
+            if isPresented && allowed {
                 ToolbarItem(placement: .principal) {
                     PageSearchField(query: $query, placeholder: placeholder) {
                         isPresented = false
@@ -1408,9 +1406,9 @@ private struct PageSearchBarModifier: ViewModifier {
 }
 
 extension View {
-    /// Replaces the navigation bar's principal title area with an inline search field while `isPresented` is true.
-    func pageSearchBar(isPresented: Binding<Bool>, query: Binding<String>, placeholder: String) -> some View {
-        modifier(PageSearchBarModifier(isPresented: isPresented, query: query, placeholder: placeholder))
+    /// Replaces the navigation bar's principal title area with an inline search field while `isPresented && when`.
+    func pageSearchBar(isPresented: Binding<Bool>, when allowed: Bool = true, query: Binding<String>, placeholder: String) -> some View {
+        modifier(PageSearchBarModifier(isPresented: isPresented, allowed: allowed, query: query, placeholder: placeholder))
     }
 }
 

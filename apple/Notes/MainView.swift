@@ -197,7 +197,7 @@ struct PageStatus: View {
 
     var body: some View {
         #if os(macOS)
-        if model.account?.email.lowercased().hasSuffix(".test") == true {
+        if model.account?.isDemo == true {
             DemoTag()
         }
         #endif
@@ -212,10 +212,9 @@ struct PageStatus: View {
 }
 
 #if os(iOS)
-/// The phone, as the web app's there: it opens on the list of spaces, whose switch between Spaces, Views, Tags and
-/// Account is its tabs, at the foot, with search pulled down from under the title and New note (into Quick notes) in the
-/// title bar (New note but for on Account). A page picked from it, a space or a view, slides over it, without the tabs, with the
-/// back arrow to it.
+/// The phone, as the web app's there: it opens on the list of spaces, whose switch between Spaces, More and Account is
+/// its tabs, at the foot, with New note (into Quick notes) and inline title-bar Search in the title bar (hidden on
+/// Account). A page picked from it, a space or a view, slides over it, without the tabs, with the back arrow to it.
 struct PhoneFrame: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
@@ -247,7 +246,8 @@ struct PhoneFrame: View {
             }
             .phoneSidebarButton(filters: false, eye: false)
             .pageSearchBar(
-                isPresented: Binding(get: { searching && savedTab != "account" }, set: { searching = $0; if !$0 { query = "" } }),
+                isPresented: $searching,
+                when: savedTab != "account",
                 query: $query,
                 placeholder: "Search notes, todos and tags"
             )
@@ -966,7 +966,7 @@ struct AccountBadge: View {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 6) {
                             Text(account.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            if account.email.lowercased().hasSuffix(".test") { DemoTag() }
+                            if account.isDemo { DemoTag() }
                         }
                         Text(account.email).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                     }
@@ -981,6 +981,10 @@ struct AccountBadge: View {
             .background(.bar)
         }
     }
+}
+
+extension Account {
+    var isDemo: Bool { email.lowercased().hasSuffix(".test") }
 }
 
 /// Marks the demo account, as the web's DEMO tag.

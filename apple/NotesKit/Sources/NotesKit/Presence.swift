@@ -189,7 +189,7 @@ public enum Presence {
     /// Human-friendly "Last seen …" string for a 1-on-1 chat header.
     public static func formatLastSeen(
         _ ts: Int64?,
-        now: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        now: Int64 = Repository.milliseconds(),
         calendar: Calendar = .current
     ) -> String {
         guard let ts, ts > 0 else { return "" }
@@ -247,7 +247,7 @@ public enum Presence {
     public static func sharedHeaderSubtitle(
         vault: Vault,
         presence: SpacePresenceResponse?,
-        now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+        now: Int64 = Repository.milliseconds()
     ) -> (label: String, online: Bool)? {
         let total = vault.members ?? 1
         guard total > 1 else { return nil }
@@ -266,7 +266,7 @@ public enum Presence {
     /// Whether a Telegram 1-on-1 peer is currently online.
     public static func isTelegramOnline(
         _ p: TelegramChatPresence?,
-        now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+        now: Int64 = Repository.milliseconds()
     ) -> Bool {
         guard let p, p.status == .online else { return false }
         if let exp = p.nextOfflineAt { return exp > now }
@@ -276,7 +276,7 @@ public enum Presence {
     /// Human-friendly header subtitle for a linked Telegram 1-on-1 chat.
     public static func formatTelegramStatus(
         _ p: TelegramChatPresence?,
-        now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+        now: Int64 = Repository.milliseconds()
     ) -> (label: String, online: Bool) {
         guard let p, let status = p.status else { return ("", false) }
         switch status {
@@ -311,11 +311,8 @@ public enum Presence {
             case .uploading: return "\(t.name) is sending media…"
             case .typing: return "\(t.name) is typing…"
             }
-        case 2:
-            return "\(typing[0].name) and \(typing[1].name) are typing…"
         default:
-            let rest = typing.count - 2
-            return "\(typing[0].name), \(typing[1].name) and \(rest) \(rest == 1 ? "other" : "others") are typing…"
+            return formatTyping(typing.map { SpaceTypingUser(id: $0.id, name: $0.name) })
         }
     }
 }

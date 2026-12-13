@@ -66,18 +66,27 @@ struct AiActivityFeedView: View {
         }
     }
 
+    private func isUndoable(_ change: Change?, on card: Card?) -> Bool {
+        guard let change, let card else { return false }
+        return Changes.canUndo(change, card)
+    }
+
+    /// "Space · date and time" under an activity row.
+    private func metaText(spaceName: String?, at: Int64) -> String {
+        let timeText = Date(ms: at).formatted(date: .abbreviated, time: .shortened)
+        return [spaceName, timeText].compactMap { $0 }.joined(separator: " · ")
+    }
+
     @ViewBuilder
     private func cardRow(_ item: AiCardActivityItem) -> some View {
         let isLocked = item.locked || model.lockedVaults.contains(item.vault_id)
         let undone = undoneIds.contains(item.id)
         let liveCard = model.card(item.card_id)
         let change = decoded[item.id]
-        let canUndo = !isLocked && !undone && change.flatMap { ch in liveCard.map { Changes.canUndo(ch, $0) } } == true
+        let canUndo = !isLocked && !undone && isUndoable(change, on: liveCard)
         let nonEmptyTitle = item.title.flatMap { $0.isEmpty ? nil : $0 }
         let titleText = isLocked ? "Private space" : (nonEmptyTitle ?? "Untitled")
-        let spaceName = item.vault_name ?? model.vault(item.vault_id)?.name
-        let timeText = Date(ms: item.at).formatted(date: .abbreviated, time: .shortened)
-        let meta = [spaceName, timeText].compactMap { $0 }.joined(separator: " · ")
+        let meta = metaText(spaceName: item.vault_name ?? model.vault(item.vault_id)?.name, at: item.at)
 
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
@@ -123,9 +132,7 @@ struct AiActivityFeedView: View {
         let isLocked = item.change.vault_id.map { model.lockedVaults.contains($0) } == true
         let undone = undoneIds.contains(item.id)
         let canUndo = !isLocked && !undone && item.is_latest == true && SettingsChanges.revertible.contains(item.change.field)
-        let spaceName = item.change.vault_name ?? item.change.vault_id.flatMap { model.vault($0)?.name }
-        let timeText = Date(ms: item.at).formatted(date: .abbreviated, time: .shortened)
-        let meta = [spaceName, timeText].compactMap { $0 }.joined(separator: " · ")
+        let meta = metaText(spaceName: item.change.vault_name ?? item.change.vault_id.flatMap { model.vault($0)?.name }, at: item.at)
 
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {

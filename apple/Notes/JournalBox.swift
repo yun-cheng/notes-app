@@ -117,7 +117,8 @@ struct JournalBox: View {
             } else if let sc = Stickers.emojiShortcodeQuery(in: text), !emojiShortcodeItems(sc.query).isEmpty {
                 TypeaheadMenu(title: "Emoji", items: emojiShortcodeItems(sc.query)) { pickEmojiShortcode($0, tokenLength: sc.tokenLength) }
             } else if let (mark, query) = typedWord, !typeahead(mark, query).isEmpty {
-                let menuTitle = mark == "#" ? "Tags" : (filter.vaultId.flatMap { model.spaceMembersByVault[$0] }?.isEmpty == false ? "People & due dates" : "Due date")
+                let hasMembers = filter.vaultId.flatMap { model.spaceMembersByVault[$0] }?.isEmpty == false
+                let menuTitle = mark == "#" ? "Tags" : (hasMembers ? "People & due dates" : "Due date")
                 TypeaheadMenu(title: menuTitle, items: typeahead(mark, query)) { pickTypeahead($0) }
             }
             if showEmojiTray {
@@ -127,26 +128,10 @@ struct JournalBox: View {
                         insertEmojiAtCursor(ch)
                     },
                     onPickSavedSticker: { sticker in
-                        let target = window.replyingTo
-                        let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
-                        showEmojiTray = false
-                        Task {
-                            if await model.sendSticker(sticker, toVault: filter.vaultId, replyTo: reply) {
-                                if window.replyingTo == target { window.replyingTo = nil }
-                                onSent()
-                            }
-                        }
+                        sendFromTray { await model.sendSticker(sticker, toVault: filter.vaultId, replyTo: $0) }
                     },
                     onPickTelegramSticker: { doc in
-                        let target = window.replyingTo
-                        let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
-                        showEmojiTray = false
-                        Task {
-                            if await model.sendTelegramSticker(doc, toVault: filter.vaultId, replyTo: reply) {
-                                if window.replyingTo == target { window.replyingTo = nil }
-                                onSent()
-                            }
-                        }
+                        sendFromTray { await model.sendTelegramSticker(doc, toVault: filter.vaultId, replyTo: $0) }
                     },
                     onOpenMaker: {
                         showEmojiTray = false
@@ -365,14 +350,8 @@ struct JournalBox: View {
                 }
             }
         }
-        .onChange(of: filter.vaultId) { _, _ in
-            model.presence.stopTyping(model: model)
-            model.telegram.stopTyping()
-        }
-        .onDisappear {
-            model.presence.stopTyping(model: model)
-            model.telegram.stopTyping()
-        }
+        .onChange(of: filter.vaultId) { _, _ in stopTypingIndicators() }
+        .onDisappear { stopTypingIndicators() }
         #if os(macOS)
         .onChange(of: window.pastePictureToBox) { _, _ in pasteFromClipboard() }
         #endif
@@ -556,6 +535,30 @@ struct JournalBox: View {
         focused = true
     }
 
+    private func stopTypingIndicators() {
+        model.presence.stopTyping(model: model)
+        model.telegram.stopTyping()
+    }
+
+    /// After a send: drops the reply bar if it still shows what was replied to, stops typing, and tells the page.
+    private func didSend(replyingTo target: ReplyTarget?) {
+        if window.replyingTo == target { window.replyingTo = nil }
+        stopTypingIndicators()
+        onSent()
+    }
+
+    /// Closes the tray and sends a sticker as a reply to what the reply bar shows, clearing the bar once it's sent.
+    private func sendFromTray(_ send: @escaping @MainActor (CardReply?) async -> Bool) {
+        let target = window.replyingTo
+        let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
+        showEmojiTray = false
+        Task {
+            guard await send(reply) else { return }
+            if window.replyingTo == target { window.replyingTo = nil }
+            onSent()
+        }
+    }
+
     private func insertEmojiAtCursor(_ ch: String) {
         #if os(macOS)
         if let editor {
@@ -671,10 +674,7 @@ struct JournalBox: View {
             pastedBox = nil
             Drafts.shared.set("journal", draftKey, nil)
             if location == loc { location = nil }
-            if window.replyingTo == target { window.replyingTo = nil }
-            model.presence.stopTyping(model: model)
-            model.telegram.stopTyping()
-            onSent()
+            didSend(replyingTo: target)
             stagedMedia = []
             // Not waited for: the box is free again meanwhile.
             Task { await Attachments.shared.tellKept(ready.map(\.node), vaultId: vault, model: model, sent: true) }
@@ -869,10 +869,7 @@ struct JournalBox: View {
                 if !ids.isEmpty {
                     if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
                     if location == loc { location = nil }
-                    if window.replyingTo == target { window.replyingTo = nil }
-                    model.presence.stopTyping(model: model)
-                    model.telegram.stopTyping()
-                    onSent()
+                    didSend(replyingTo: target)
                     let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                     attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 }
@@ -915,10 +912,7 @@ struct JournalBox: View {
             case .saved(let ids, _):
                 if text == typed { text = start; pastedBox = nil }
                 if location == loc { location = nil }
-                if window.replyingTo == target { window.replyingTo = nil }
-                model.presence.stopTyping(model: model)
-                model.telegram.stopTyping()
-                onSent()
+                didSend(replyingTo: target)
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                 attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 // Once the stream has it, so there's somewhere to scroll to.

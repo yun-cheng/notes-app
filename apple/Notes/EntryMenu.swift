@@ -70,7 +70,7 @@ struct EntryMenu: View {
                     window.startReply(to: card)
                 } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
             }
-            if !model.viewOnly && card.call == nil && !Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults).isEmpty {
+            if !model.viewOnly && card.call == nil && model.hasForwardDestinations {
                 Button {
                     window.panel = .forward([card.id])
                 } label: { Label("Forward to…", systemImage: "arrowshape.turn.up.right") }
@@ -178,9 +178,7 @@ struct EntryMenu: View {
             Section {
                 Button { model.archive([card.id], !card.archived) } label: { Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
                 Button(role: .destructive) { model.trash([card.id]) } label: { Label("Move to Trash", systemImage: "trash") }
-                if model.telegram.isConnected,
-                   TelegramMediaOut.canDeleteInTelegram(card: card, vault: model.vault(card.vaultId), accountId: model.accountId),
-                   model.activeTelegramLink(forVault: card.vaultId) != nil {
+                if model.telegram.isConnected, model.canDeleteInTelegram(card) {
                     Button {
                         model.trash([card.id], keepInTelegram: true)
                     } label: {
@@ -318,15 +316,23 @@ extension AppModel {
         say(label, undoable: true)
     }
 
+    /// Whether trashing `card` can also delete it in its linked Telegram chat.
+    func canDeleteInTelegram(_ card: Card) -> Bool {
+        TelegramMediaOut.canDeleteInTelegram(card: card, vault: vault(card.vaultId), accountId: accountId)
+            && activeTelegramLink(forVault: card.vaultId) != nil
+    }
+
+    /// Whether any unlocked space can take forwarded entries.
+    var hasForwardDestinations: Bool {
+        !Forwarding.destinations(vaults: vaults, locked: lockedVaults).isEmpty
+    }
+
     func trash(_ ids: [String], keepInTelegram: Bool = false) {
         guard !ids.isEmpty else { return }
         let cards = ids.compactMap { card($0) }
         let base = ids.count == 1 ? "Moved to Trash" : "Moved \(ids.count) entries to Trash"
         let eligibleForTelegram: [Card] = (!keepInTelegram && telegram.isConnected)
-            ? cards.filter { c in
-                TelegramMediaOut.canDeleteInTelegram(card: c, vault: vault(c.vaultId), accountId: accountId)
-                    && activeTelegramLink(forVault: c.vaultId) != nil
-            }
+            ? cards.filter(canDeleteInTelegram)
             : []
         let group = repo.action()
         perform { [weak self] repo in
@@ -514,7 +520,7 @@ extension AppModel {
                 failed += 1
                 continue
             }
-            let by = UUID().uuidString.lowercased()
+            let newId = UUID().uuidString.lowercased()
             do {
                 if let file {
                     if hides, file.mime?.hasPrefix("video/") == true,
@@ -528,7 +534,7 @@ extension AppModel {
                         vaultId: dest.id,
                         model: self,
                         duration: file.duration,
-                        id: by,
+                        id: newId,
                         seal: seal
                     )
                 } else {
@@ -536,12 +542,12 @@ extension AppModel {
                         raw,
                         vaultId: dest.id,
                         model: self,
-                        id: by,
+                        id: newId,
                         seal: seal,
                         keepOriginal: false
                     )
                 }
-                renamed[id] = by
+                renamed[id] = newId
             } catch {
                 failed += 1
                 continue
@@ -551,10 +557,10 @@ extension AppModel {
                 if let orig = facts.original {
                     if let origData = await Attachments.shared.data(orig.id, model: self) {
                         let clean: Data? = hides ? await Task.detached { PlaceStrip.photo(origData, strict: true)?.data }.value : origData
-                        let origBy = Doc.originalId(by)
+                        let originalNewId = Doc.originalId(newId)
                         if let clean,
-                           (try? await Attachments.shared.keepRawAttachment(clean, id: origBy, name: orig.name, mime: orig.mime, vaultId: dest.id, model: self, seal: seal, dropAfterUpload: true)) != nil {
-                            renamed[orig.id] = origBy
+                           (try? await Attachments.shared.keepRawAttachment(clean, id: originalNewId, name: orig.name, mime: orig.mime, vaultId: dest.id, model: self, seal: seal, dropAfterUpload: true)) != nil {
+                            renamed[orig.id] = originalNewId
                         } else {
                             renamed[orig.id] = .some(nil)
                         }
@@ -565,9 +571,9 @@ extension AppModel {
                 if let motion = facts.motion {
                     if let motData = await Attachments.shared.data(motion.id, model: self) {
                         let clean = hides ? await Task.detached { PlaceStrip.video(motData)?.data ?? motData }.value : motData
-                        let motBy = Doc.motionId(by)
-                        if (try? await Attachments.shared.keepRawAttachment(clean, id: motBy, name: "live.mp4", mime: motion.mime, vaultId: dest.id, model: self, seal: seal)) != nil {
-                            renamed[motion.id] = motBy
+                        let motionNewId = Doc.motionId(newId)
+                        if (try? await Attachments.shared.keepRawAttachment(clean, id: motionNewId, name: "live.mp4", mime: motion.mime, vaultId: dest.id, model: self, seal: seal)) != nil {
+                            renamed[motion.id] = motionNewId
                         } else {
                             renamed[motion.id] = .some(nil)
                         }
@@ -578,9 +584,9 @@ extension AppModel {
             }
             if let poster = file?.poster {
                 if let posterData = await Attachments.shared.data(poster, model: self) {
-                    let postBy = Doc.posterId(by)
-                    if (try? await Attachments.shared.addPhoto(posterData, vaultId: dest.id, model: self, id: postBy, seal: seal, keepOriginal: false)) != nil {
-                        renamed[poster] = postBy
+                    let posterNewId = Doc.posterId(newId)
+                    if (try? await Attachments.shared.addPhoto(posterData, vaultId: dest.id, model: self, id: posterNewId, seal: seal, keepOriginal: false)) != nil {
+                        renamed[poster] = posterNewId
                     } else {
                         renamed[poster] = .some(nil)
                     }

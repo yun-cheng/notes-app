@@ -4,6 +4,8 @@ import Foundation
 /// Mirrors `src/domain/aliases.ts` and `src/ui/spaceMembers.ts`.
 public enum Aliases {
     public static let minLength = 2
+    /// Any fixed day works: due words are only matched for their shape here, never resolved to a date.
+    @usableFromInline static let referenceDay = "2026-01-01"
     public static let maxLength = 32
 
     public static let adjectives: [String] = [
@@ -46,7 +48,7 @@ public enum Aliases {
         let handle = mentionHandle(clean)
         guard handle.count >= minLength else { return nil }
         if reservedHandles.contains(handle.lowercased()) { return nil }
-        if EntryParser.parseDue(handle, today: "2026-01-01") != nil { return nil }
+        if EntryParser.parseDue(handle, today: referenceDay) != nil { return nil }
         if TimeKey.parse(handle) != nil || Repeat.parse(handle) != nil { return nil }
         return clean
     }
@@ -87,7 +89,7 @@ public enum Aliases {
 
     /// Finds all `@Handle` tokens in `text` (preceded by start-of-string or whitespace/punctuation, never inside emails),
     /// excluding todo due words (`@today`, `@3pm`, `@weekly`, etc.).
-    public static func findMentions(in text: String, today: String = "2026-01-01") -> [MentionMatch] {
+    public static func findMentions(in text: String, today: String = referenceDay) -> [MentionMatch] {
         var matches: [MentionMatch] = []
         let boundaries = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "([{\"'“"))
         var idx = text.startIndex
@@ -123,7 +125,7 @@ public enum Aliases {
     }
 
     /// Extracts unique lowercased `@mention` handles from plain text, excluding todo due words.
-    public static func extractMentionHandles(from text: String, today: String = "2026-01-01") -> [String] {
+    public static func extractMentionHandles(from text: String, today: String = referenceDay) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
         for m in findMentions(in: text, today: today) {

@@ -93,7 +93,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
                 description: description, icon: icon, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
                 slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram
             )
-            return (c.description == nil && c.icon == nil && c.defaultLayout == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil && c.sharePlaces == nil && c.telegram == nil) ? nil : c
+            return c == ChatSettings() ? nil : c
         }
 
         /// Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set.

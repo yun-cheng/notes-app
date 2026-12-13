@@ -48,7 +48,7 @@ final class AppModel {
     }
 
     /// Hydrates any synced `seen` drafts already stored locally for this account.
-    func hydrateSeenFromDrafts() {
+    private func hydrateSeenFromDrafts() {
         guard account != nil else { return }
         var changed = false
         for (vaultId, val) in Drafts.shared.list("seen") {
@@ -61,7 +61,7 @@ final class AppModel {
     }
 
     /// Merges a `seen` draft received from another device.
-    func applyRemoteSeen(vaultId: String, raw: JSONValue?) {
+    private func applyRemoteSeen(vaultId: String, raw: JSONValue?) {
         guard account != nil,
               let remote = SeenEntry(raw),
               let merged = VaultSeen.mergeRemote(local: vaultSeen[vaultId], remote: remote) else { return }
@@ -87,7 +87,7 @@ final class AppModel {
         Drafts.shared.set("seen", vaultId, next.json)
     }
 
-    func forgetVaultSeen(accountId: String) {
+    private func forgetVaultSeen(accountId: String) {
         UserDefaults.standard.removeObject(forKey: Self.vaultSeenKey(for: accountId))
         if account?.id == accountId { vaultSeen = [:] }
     }
@@ -1478,17 +1478,12 @@ final class AppModel {
 
     func undo() {
         perform { repo in
-            let n = try await repo.undo()
-            await MainActor.run {
-                if n == 0 {
-                    self.say("Nothing to undo")
-                } else {
-                    Task {
-                        await self.caughtUp()
-                        self.telegram.cancelRestoredDeletions(model: self)
-                    }
-                }
+            guard try await repo.undo() > 0 else {
+                await MainActor.run { self.say("Nothing to undo") }
+                return
             }
+            await self.caughtUp()
+            await MainActor.run { self.telegram.cancelRestoredDeletions(model: self) }
         }
     }
 
@@ -1641,6 +1636,26 @@ final class AppModel {
         return ids
     }
 
+    /// A photo node with its `.tgs` animation attached as the live-photo-style `motion` clip.
+    private static func withStickerMotion(_ node: JSONValue, motionId: String, size: Int) -> JSONValue {
+        var node = node
+        var attrs = node["attrs"]?.objectValue ?? [:]
+        attrs["motion"] = ["id": .string(motionId), "mime": .string(StickerFile.animationMime), "size": .int(Int64(size))]
+        node["attrs"] = .object(attrs)
+        return node
+    }
+
+    /// A media node marked to show as a sticker, with its emoji and the key favorites and recents match it by.
+    private static func stampedSticker(_ node: JSONValue, emoji: String?, key: String) -> JSONValue {
+        var node = node
+        var attrs = node["attrs"]?.objectValue ?? [:]
+        attrs["look"] = .string(MediaLook.sticker.rawValue)
+        if let emoji, !emoji.isEmpty { attrs["emoji"] = .string(emoji) }
+        attrs["stickerKey"] = .string(key)
+        node["attrs"] = .object(attrs)
+        return node
+    }
+
     /// Sends a saved/recent sticker as a pure sticker entry into `vaultId`, copying/sealing its attachment(s).
     @discardableResult
     func sendSticker(_ sticker: Stickers.FavoriteSticker, toVault vaultId: String?, replyTo: CardReply? = nil) async -> Bool {
@@ -1684,22 +1699,12 @@ final class AppModel {
                 if let mid = sticker.motionId, let tgsData = await Attachments.shared.data(mid, model: self) {
                     let tgsNode = try await Attachments.shared.addFile(tgsData, name: "sticker.tgs", mime: StickerFile.animationMime, vaultId: targetVaultId, model: self)
                     if let tgsId = tgsNode["attrs"]?["id"]?.stringValue {
-                        var attrs = node["attrs"]?.objectValue ?? [:]
-                        attrs["motion"] = [
-                            "id": .string(tgsId),
-                            "mime": .string(StickerFile.animationMime),
-                            "size": .int(Int64(tgsData.count)),
-                        ]
-                        node["attrs"] = .object(attrs)
+                        node = Self.withStickerMotion(node, motionId: tgsId, size: tgsData.count)
                     }
                 }
                 kind = "photo"
             }
-            var attrs = node["attrs"]?.objectValue ?? [:]
-            attrs["look"] = .string(MediaLook.sticker.rawValue)
-            if let emoji = sticker.emoji, !emoji.isEmpty { attrs["emoji"] = .string(emoji) }
-            attrs["stickerKey"] = .string(sticker.sourceId ?? sticker.id)
-            node["attrs"] = .object(attrs)
+            node = Self.stampedSticker(node, emoji: sticker.emoji, key: sticker.sourceId ?? sticker.id)
 
             let ids = await savePureMedia(items: [(kind, node, "")], vaultId: targetVaultId, replyTo: replyTo, toastPrefix: "Sent")
             return !ids.isEmpty
@@ -1751,13 +1756,7 @@ final class AppModel {
                     node = try await Attachments.shared.addPhoto(thumb, vaultId: targetVaultId, model: self, fileName: "sticker.webp", keepOriginal: false, skipVision: true)
                     let tgsNode = try await Attachments.shared.addFile(bytes, name: "sticker.tgs", mime: StickerFile.animationMime, vaultId: targetVaultId, model: self)
                     if let tgsId = tgsNode["attrs"]?["id"]?.stringValue {
-                        var attrs = node["attrs"]?.objectValue ?? [:]
-                        attrs["motion"] = [
-                            "id": .string(tgsId),
-                            "mime": .string(StickerFile.animationMime),
-                            "size": .int(Int64(bytes.count)),
-                        ]
-                        node["attrs"] = .object(attrs)
+                        node = Self.withStickerMotion(node, motionId: tgsId, size: bytes.count)
                     }
                 } else {
                     node = try await Attachments.shared.addFile(bytes, name: "sticker.tgs", mime: StickerFile.animationMime, vaultId: targetVaultId, model: self)
@@ -1767,11 +1766,7 @@ final class AppModel {
                 node = try await Attachments.shared.addPhoto(bytes, vaultId: targetVaultId, model: self, fileName: "sticker.webp", keepOriginal: false, skipVision: true)
                 kind = "photo"
             }
-            var attrs = node["attrs"]?.objectValue ?? [:]
-            attrs["look"] = .string(MediaLook.sticker.rawValue)
-            if !doc.emoji.isEmpty { attrs["emoji"] = .string(doc.emoji) }
-            attrs["stickerKey"] = .string("tg:\(doc.id)")
-            node["attrs"] = .object(attrs)
+            node = Self.stampedSticker(node, emoji: doc.emoji, key: "tg:\(doc.id)")
 
             let ids = await savePureMedia(items: [(kind, node, "")], vaultId: targetVaultId, replyTo: replyTo, toastPrefix: "Sent")
             return !ids.isEmpty
@@ -1832,18 +1827,15 @@ final class AppModel {
                 }
             }
 
-            let stickerKey = favAttachId
+            node = Self.stampedSticker(node, emoji: emoji, key: favAttachId)
             var attrs = node["attrs"]?.objectValue ?? [:]
-            attrs["look"] = .string(MediaLook.sticker.rawValue)
             attrs["width"] = .int(Int64(width))
             attrs["height"] = .int(Int64(height))
-            if !emoji.isEmpty { attrs["emoji"] = .string(emoji) }
-            attrs["stickerKey"] = .string(stickerKey)
             node["attrs"] = .object(attrs)
 
             let fav = Stickers.FavoriteSticker(
                 id: favAttachId,
-                sourceId: stickerKey,
+                sourceId: favAttachId,
                 emoji: emoji.isEmpty ? nil : emoji,
                 addedAt: Repository.milliseconds()
             )

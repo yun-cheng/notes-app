@@ -40,6 +40,14 @@ final class Drafts {
     @ObservationIgnored private var cached: (key: String, kept: Kept)?
     @ObservationIgnored private var storing: Task<Void, Never>?
 
+    /// How long a sent draft is kept; read watermarks and sticker metadata are kept for good.
+    private static let retention: TimeInterval = 30 * 86_400
+    private static let keptForeverKinds: Set<String> = ["seen", Stickers.draftsKind]
+
+    private static func isExpired(_ entry: Entry, kind: String, now: Date) -> Bool {
+        entry.dirty != true && !keptForeverKinds.contains(kind) && now.timeIntervalSince(entry.at) >= retention
+    }
+
     private func read() -> Kept {
         if let cached, cached.key == storeKey { return cached.kept }
         var kept = Kept()
@@ -47,8 +55,7 @@ final class Drafts {
             let now = Date()
             kept = stored
             kept.entries = kept.entries.filter { k, e in
-                let keepForever = k.hasPrefix("seen:") || k.hasPrefix("stickers:")
-                return e.dirty == true || (e.value != nil && (keepForever || now.timeIntervalSince(e.at) < 30 * 86400))
+                e.dirty == true || (e.value != nil && !Self.isExpired(e, kind: String(k.prefix { $0 != ":" }), now: now))
             }
         }
         cached = (storeKey, kept)
@@ -95,22 +102,17 @@ final class Drafts {
     func get(_ kind: String, _ key: String) -> JSONValue? {
         let k = "\(kind):\(key)"
         if let m = memory[k] { return m }
-        let entry = read().entries[k]
-        guard let entry else { return nil }
-        let keepForever = kind == "seen" || kind == "stickers"
-        if entry.dirty != true && !keepForever && Date().timeIntervalSince(entry.at) >= 30 * 86400 { return nil }
+        guard let entry = read().entries[k], !Self.isExpired(entry, kind: kind, now: Date()) else { return nil }
         return entry.value?.isNull == true ? nil : entry.value
     }
 
     /// All stored entries of `kind` (`key -> value`), for hydrating synced read watermarks and sticker metadata.
     func list(_ kind: String) -> [String: JSONValue] {
         let prefix = "\(kind):"
-        let keepForever = kind == "seen" || kind == "stickers"
         let now = Date()
         var out: [String: JSONValue] = [:]
         for (k, e) in read().entries {
-            guard k.hasPrefix(prefix), let val = e.value, !val.isNull else { continue }
-            if e.dirty != true && !keepForever && now.timeIntervalSince(e.at) >= 30 * 86400 { continue }
+            guard k.hasPrefix(prefix), let val = e.value, !val.isNull, !Self.isExpired(e, kind: kind, now: now) else { continue }
             out[String(k.dropFirst(prefix.count))] = val
         }
         return out
@@ -157,11 +159,13 @@ final class Drafts {
             guard accountId == expectedAccount else { return }
             let dirty = Array(read().entries.filter { $0.value.dirty == true })
             guard !dirty.isEmpty else { return }
-            for start in stride(from: 0, to: dirty.count, by: 100) {
+            let batchSize = 100
+            for start in stride(from: 0, to: dirty.count, by: batchSize) {
                 guard accountId == expectedAccount else { return }
-                let batch = Array(dirty[start..<min(start + 100, dirty.count)])
-                let changes = batch.map { k, e -> ServerAPI.DraftChange in
-                    let at = k.firstIndex(of: ":")!
+                let batch = Array(dirty[start..<min(start + batchSize, dirty.count)])
+                // Every key is stored as "<kind>:<key>".
+                let changes = batch.compactMap { k, e -> ServerAPI.DraftChange? in
+                    guard let at = k.firstIndex(of: ":") else { return nil }
                     return .init(kind: String(k[..<at]), key: String(k[k.index(after: at)...]), value: e.value ?? .null)
                 }
                 guard (try? await api.sendDrafts(changes)) != nil else { return }

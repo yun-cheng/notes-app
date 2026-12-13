@@ -563,11 +563,22 @@ final class Attachments {
     }
 
     /// Keeps a video with its still beside it, as a photo under the video's ID plus `-poster`.
-    func addVideo(_ data: Data, name: String, mime: String, vaultId: String, model: AppModel, placeOverride: PhotoPlace? = nil, skipVision: Bool = false) async throws -> JSONValue {
+    func addVideo(
+        _ data: Data,
+        name: String,
+        mime: String,
+        vaultId: String,
+        model: AppModel,
+        placeOverride: PhotoPlace? = nil,
+        skipVision: Bool = false
+    ) async throws -> JSONValue {
         let facts = await Self.videoFacts(data, name: name)
         let id = UUID().uuidString.lowercased()
         var extra: [String: JSONValue] = [:]
-        if let poster = facts.poster, let still = try? await addPhoto(poster, vaultId: vaultId, model: model, id: Doc.posterId(id), keepOriginal: false, skipVision: true) {
+        if let poster = facts.poster,
+           let still = try? await addPhoto(
+               poster, vaultId: vaultId, model: model, id: Doc.posterId(id), keepOriginal: false, skipVision: true
+           ) {
             extra["poster"] = still["attrs"]?["id"] ?? .null
         }
         if let w = facts.width { extra["width"] = .double(w) }

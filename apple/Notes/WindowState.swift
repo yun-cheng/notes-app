@@ -6,9 +6,7 @@ import SwiftUI
 /// An entry being replied to in the composer, optionally quoting a highlighted passage from it.
 struct ReplyTarget: Equatable {
     let card: Card
-    var quote: String?
-
-    var id: String { card.id }
+    let quote: String?
 }
 
 /// Launch payload passed to `WindowGroup(for: WindowRequest.self)` when opening a new Mac window

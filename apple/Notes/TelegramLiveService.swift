@@ -123,12 +123,12 @@ final class TelegramLiveService {
 
     @ObservationIgnored private var typingExpiryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var onlineExpiryTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var tgUserNames: [Int64: String] = [:]
+    @ObservationIgnored private var userNamesById: [Int64: String] = [:]
     @ObservationIgnored private var downloadedPhotoKeys: Set<String> = []
-    @ObservationIgnored private var tgReadMaxByVault: [String: Int64] = [:]
-    @ObservationIgnored private var tgTypingVaultId: String?
-    @ObservationIgnored private var tgTypingLastSent: Date = .distantPast
-    @ObservationIgnored private var tgTypingIdleTask: Task<Void, Never>?
+    @ObservationIgnored private var readMaxIdByVault: [String: Int64] = [:]
+    @ObservationIgnored private var typingVaultId: String?
+    @ObservationIgnored private var typingLastSentAt: Date = .distantPast
+    @ObservationIgnored private var typingIdleTask: Task<Void, Never>?
 
     @ObservationIgnored private var client: TelegramMtProtoClient?
     @ObservationIgnored private var clientSetupTask: Task<TelegramMtProtoClient, Error>?
@@ -165,6 +165,13 @@ final class TelegramLiveService {
     @ObservationIgnored private var persistGen: [String: Int] = [:]
 
     private static let mostUnsentPerChat = 50
+    /// How long a failed Telegram send or delete waits before it's tried again.
+    private static let retryDelay: TimeInterval = 30
+    /// Outgoing typing: sent again at most this often while typing, cleared after this long idle.
+    private static let typingResendInterval: TimeInterval = 3.5
+    private static let typingIdleTimeout: Duration = .milliseconds(4500)
+    /// How long an incoming Telegram typing indicator shows without a new update.
+    private static let incomingTypingLifetimeMs: Int64 = 6_000
 
     var isConfigured: Bool { AppBuild.telegramKeys != nil }
 
@@ -209,13 +216,9 @@ final class TelegramLiveService {
         self.session = TelegramSessionState()
         self.savedAuthKey = nil
         self.linked = []
-        self.pendingDeletes = [:]
-        self.flushingDeletes = false
-        self.retryAfterByCard = [:]
-        self.unsentReasons = [:]
-        self.justSentSecondaryIds = [:]
+        resetWriteBackQueues()
         self.reconnectBackoff = 5
-        clearLivePresence(keepAvatars: false)
+        clearLivePresence()
 
         guard !accountId.isEmpty else { return }
         let url = storeURL(for: accountId)
@@ -269,14 +272,10 @@ final class TelegramLiveService {
             self.session = TelegramSessionState()
             self.savedAuthKey = nil
             self.linked = []
-            self.pendingDeletes = [:]
-            self.flushingDeletes = false
-            self.retryAfterByCard = [:]
-            self.unsentReasons = [:]
-            self.justSentSecondaryIds = [:]
+            resetWriteBackQueues()
             self.dialogs = []
             self.state = .disconnected
-            clearLivePresence(keepAvatars: false)
+            clearLivePresence()
         }
         TelegramKeychain.clear(for: accountId)
         // Queued after any pending writes (which now skip themselves), so the file can't come back.
@@ -424,11 +423,7 @@ final class TelegramLiveService {
                         self.stopBackgroundTasks()
                         self.session.authKeyBase64 = nil
                         self.session.userId = nil
-                        self.pendingDeletes = [:]
-                        self.flushingDeletes = false
-                        self.retryAfterByCard = [:]
-                        self.unsentReasons = [:]
-                        self.justSentSecondaryIds = [:]
+                        self.resetWriteBackQueues()
                         self.persist()
                         self.state = .disconnected
                         self.boundModel?.say("Telegram session ended on another device. Connect Telegram again.")
@@ -626,11 +621,7 @@ final class TelegramLiveService {
         clientSetupTask = nil
         if let c { await c.logOut() }
         session = TelegramSessionState()
-        pendingDeletes = [:]
-        flushingDeletes = false
-        retryAfterByCard = [:]
-        unsentReasons = [:]
-        justSentSecondaryIds = [:]
+        resetWriteBackQueues()
         dialogs = []
         state = .disconnected
         persist()
@@ -1442,21 +1433,21 @@ final class TelegramLiveService {
             guard let uid = u.long("user_id"),
                   let item = linkedChat(peerType: .user, peerId: uid), !item.unlinked,
                   !isSavedMessages(item) else { return }
-            let who = tgUserNames[uid] ?? item.name
+            let who = userNamesById[uid] ?? item.name
             applyTypingUpdate(vaultId: item.vaultId, peerId: uid, typerId: "user\(uid)", typerName: who, actionObj: u.obj("action"))
         case "updateChatUserTyping":
             guard let cid = u.long("chat_id"),
                   let item = linkedChat(peerType: .chat, peerId: cid), !item.unlinked,
                   let fromPeer = u.obj("from_id"), let (_, fromId) = Self.peerKey(from: fromPeer) else { return }
             if let me = connectedUserId, fromId == me { return }
-            let who = names.users[fromId] ?? tgUserNames[fromId] ?? "Someone"
+            let who = names.users[fromId] ?? userNamesById[fromId] ?? "Someone"
             applyTypingUpdate(vaultId: item.vaultId, peerId: cid, typerId: "user\(fromId)", typerName: who, actionObj: u.obj("action"))
         case "updateChannelUserTyping":
             guard let cid = u.long("channel_id"),
                   let item = linkedChat(peerType: .channel, peerId: cid), !item.unlinked,
                   let fromPeer = u.obj("from_id"), let (_, fromId) = Self.peerKey(from: fromPeer) else { return }
             if let me = connectedUserId, fromId == me { return }
-            let who = names.users[fromId] ?? tgUserNames[fromId] ?? "Someone"
+            let who = names.users[fromId] ?? userNamesById[fromId] ?? "Someone"
             applyTypingUpdate(vaultId: item.vaultId, peerId: cid, typerId: "user\(fromId)", typerName: who, actionObj: u.obj("action"))
         default:
             break
@@ -1489,7 +1480,7 @@ final class TelegramLiveService {
               accountId == targetAccount else { return }
 
         for (uid, meta) in result.usersById {
-            tgUserNames[uid] = meta.name
+            userNamesById[uid] = meta.name
         }
 
         var photoJobs: [(key: String, vaultId: String?, senderId: String?, peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, photoId: Int64, dcId: Int)] = []
@@ -1556,9 +1547,9 @@ final class TelegramLiveService {
         guard isConnected, maxId > 0,
               let item = linkedChat(forVault: vaultId), !item.unlinked,
               !isSavedMessages(item),
-              maxId > (tgReadMaxByVault[vaultId] ?? 0),
+              maxId > (readMaxIdByVault[vaultId] ?? 0),
               let client else { return }
-        tgReadMaxByVault[vaultId] = maxId
+        readMaxIdByVault[vaultId] = maxId
         let clamped = Int32(min(maxId, Int64(Int32.max)))
         Task {
             try? await client.readHistory(peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, maxId: clamped)
@@ -1577,29 +1568,29 @@ final class TelegramLiveService {
             stopTyping()
             return
         }
-        tgTypingIdleTask?.cancel()
-        tgTypingIdleTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(4500))
+        typingIdleTask?.cancel()
+        typingIdleTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.typingIdleTimeout)
             guard !Task.isCancelled else { return }
             self?.stopTyping()
         }
         let now = Date()
-        if tgTypingVaultId != vaultId || now.timeIntervalSince(tgTypingLastSent) >= 3.5 {
-            if let prev = tgTypingVaultId, prev != vaultId {
+        if typingVaultId != vaultId || now.timeIntervalSince(typingLastSentAt) >= Self.typingResendInterval {
+            if let prev = typingVaultId, prev != vaultId {
                 sendTypingRaw(vaultId: prev, typing: false)
             }
-            tgTypingVaultId = vaultId
-            tgTypingLastSent = now
+            typingVaultId = vaultId
+            typingLastSentAt = now
             sendTypingRaw(vaultId: vaultId, typing: true)
         }
     }
 
     func stopTyping() {
-        tgTypingIdleTask?.cancel()
-        tgTypingIdleTask = nil
-        guard let vaultId = tgTypingVaultId else { return }
-        tgTypingVaultId = nil
-        tgTypingLastSent = .distantPast
+        typingIdleTask?.cancel()
+        typingIdleTask = nil
+        guard let vaultId = typingVaultId else { return }
+        typingVaultId = nil
+        typingLastSentAt = .distantPast
         sendTypingRaw(vaultId: vaultId, typing: false)
     }
 
@@ -1666,13 +1657,13 @@ final class TelegramLiveService {
             }
             return
         }
-        let until = nowMs + 6_000
+        let until = nowMs + Self.incomingTypingLifetimeMs
         updatePresence(vaultId: vaultId, peerId: peerId) { p in
             p.typing.removeAll { $0.id == typerId || $0.until <= nowMs }
             p.typing.append(TelegramTypingEntry(id: typerId, name: typerName, action: action, until: until))
         }
         typingExpiryTasks[timerKey] = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(6100))
+            try? await Task.sleep(for: .milliseconds(Self.incomingTypingLifetimeMs + 100))
             guard !Task.isCancelled, let self else { return }
             let now = Int64(Date().timeIntervalSince1970 * 1000)
             self.updatePresence(vaultId: vaultId, peerId: peerId) { p in
@@ -1681,22 +1672,29 @@ final class TelegramLiveService {
         }
     }
 
-    private func clearLivePresence(keepAvatars: Bool) {
+    /// Drops queued Telegram deletes, send retries, refusals, and echo suppression (sign-out, account switch, revoked session).
+    private func resetWriteBackQueues() {
+        pendingDeletes = [:]
+        flushingDeletes = false
+        retryAfterByCard = [:]
+        unsentReasons = [:]
+        justSentSecondaryIds = [:]
+    }
+
+    private func clearLivePresence() {
         for t in typingExpiryTasks.values { t.cancel() }
         typingExpiryTasks.removeAll()
         for t in onlineExpiryTasks.values { t.cancel() }
         onlineExpiryTasks.removeAll()
-        tgTypingIdleTask?.cancel()
-        tgTypingIdleTask = nil
-        tgTypingVaultId = nil
-        tgTypingLastSent = .distantPast
-        tgReadMaxByVault.removeAll()
-        if !keepAvatars {
-            chatPresence.removeAll()
-            senderAvatars.removeAll()
-            downloadedPhotoKeys.removeAll()
-            tgUserNames.removeAll()
-        }
+        typingIdleTask?.cancel()
+        typingIdleTask = nil
+        typingVaultId = nil
+        typingLastSentAt = .distantPast
+        readMaxIdByVault.removeAll()
+        chatPresence.removeAll()
+        senderAvatars.removeAll()
+        downloadedPhotoKeys.removeAll()
+        userNamesById.removeAll()
     }
 
     private func deleteMessages(_ ids: [Int64], in targets: [TelegramLinkedChat], model: AppModel) async {
@@ -1741,19 +1739,27 @@ final class TelegramLiveService {
 
     // MARK: - Write-Back to Telegram
 
-    func syncLocalSend(cardId: String, model: AppModel) {
-        syncLocalSend(cardIds: [cardId], model: model)
-    }
-
     func syncLocalSend(cardIds: [String], model: AppModel) {
         guard isConnected, !cardIds.isEmpty else { return }
         let cards = cardIds.compactMap { model.index.byId[$0] }.filter { card in
-            card.telegram == nil && !card.isService && !card.deleted && !card.template && card.call == nil
+            isUnsentTelegramCandidate(card)
                 && unsentReasons[card.id] == nil
                 && linkedChat(forVault: card.vaultId)?.unlinked == false
         }
         guard !cards.isEmpty else { return }
         Task { await sendCards(cards, model: model) }
+    }
+
+    /// Whether `card` is a plain entry that can be mirrored to Telegram and hasn't been yet.
+    private func isUnsentTelegramCandidate(_ card: Card) -> Bool {
+        card.telegram == nil && !card.isService && !card.deleted && !card.template && card.call == nil
+    }
+
+    /// Retries sending `cardIds` to Telegram after `retryDelay`.
+    private func retrySendLater(_ cardIds: [String]) {
+        let retryAt = Date().addingTimeInterval(Self.retryDelay)
+        for id in cardIds { retryAfterByCard[id] = retryAt }
+        scheduleSendRetry()
     }
 
     private func recordSecondarySentId(_ msgId: Int64, chatId: String) {
@@ -1799,7 +1805,7 @@ final class TelegramLiveService {
         }
     }
 
-    private func scheduleSendRetry(afterSeconds seconds: TimeInterval = 30) {
+    private func scheduleSendRetry(afterSeconds seconds: TimeInterval = TelegramLiveService.retryDelay) {
         guard sendRetryTask == nil, isConnected else { return }
         let targetAccount = accountId
         sendRetryTask = Task { [weak self] in
@@ -1818,8 +1824,7 @@ final class TelegramLiveService {
         var singles: [(card: Card, item: TelegramLinkedChat)] = []
 
         for card in cards {
-            guard card.telegram == nil, !card.isService, !card.deleted, !card.template, card.call == nil,
-                  let item = linkedChat(forVault: card.vaultId), !item.unlinked else { continue }
+            guard isUnsentTelegramCandidate(card), let item = linkedChat(forVault: card.vaultId), !item.unlinked else { continue }
             if let batch = card.batch, !batch.isEmpty, card.type == .note {
                 let extracted = TelegramMediaOut.extract(from: card)
                 if extracted.count == 1, TelegramMediaOut.isAlbumMedia(extracted[0]) {
@@ -1940,9 +1945,7 @@ final class TelegramLiveService {
                           peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, media: raw
                       ) else {
                     guard accountId == targetAccount else { return }
-                    let retryAt = Date().addingTimeInterval(30)
-                    for e in entries { retryAfterByCard[e.card.id] = retryAt }
-                    scheduleSendRetry()
+                    retrySendLater(entries.map(\.card.id))
                     return
                 }
                 guard accountId == targetAccount else { return }
@@ -1995,9 +1998,7 @@ final class TelegramLiveService {
         } catch {
             guard accountId == targetAccount else { return }
             if TelegramMediaOut.shouldRetry(error) {
-                let retryAt = Date().addingTimeInterval(30)
-                for e in entries { retryAfterByCard[e.card.id] = retryAt }
-                scheduleSendRetry()
+                retrySendLater(entries.map(\.card.id))
             } else {
                 let code = (error as? TelegramRpcError)?.rpcMessage ?? "refused"
                 for e in entries { unsentReasons[e.card.id] = code }
@@ -2007,7 +2008,7 @@ final class TelegramLiveService {
     }
 
     private func sendLocal(_ card: Card, item: TelegramLinkedChat, model: AppModel) async {
-        guard card.telegram == nil, !card.isService, !card.deleted, !card.template, card.call == nil, unsentReasons[card.id] == nil else { return }
+        guard isUnsentTelegramCandidate(card), unsentReasons[card.id] == nil else { return }
         let targetAccount = accountId
         let tgText = TelegramToText.fromCard(card)
         let media = TelegramMediaOut.extract(from: card)
@@ -2051,8 +2052,7 @@ final class TelegramLiveService {
                 let canCaption = !tgText.text.isEmpty && tgText.text.utf16.count <= TelegramMediaOut.maxCaption && TelegramMediaOut.supportsCaption(single)
                 guard let tlMedia = try await buildUploadedMedia(single, client: c, model: model) else {
                     guard accountId == targetAccount else { return }
-                    retryAfterByCard[card.id] = Date().addingTimeInterval(30)
-                    scheduleSendRetry()
+                    retrySendLater([card.id])
                     return
                 }
                 guard accountId == targetAccount else { return }
@@ -2087,8 +2087,7 @@ final class TelegramLiveService {
                 if useCap { captionUsed = true }
                 guard let raw = try await buildUploadedMedia(m, client: c, model: model) else {
                     guard accountId == targetAccount else { return }
-                    retryAfterByCard[card.id] = Date().addingTimeInterval(30)
-                    scheduleSendRetry()
+                    retrySendLater([card.id])
                     return
                 }
                 guard accountId == targetAccount else { return }
@@ -2097,8 +2096,7 @@ final class TelegramLiveService {
                         peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, media: raw
                     ) else {
                         guard accountId == targetAccount else { return }
-                        retryAfterByCard[card.id] = Date().addingTimeInterval(30)
-                        scheduleSendRetry()
+                        retrySendLater([card.id])
                         return
                     }
                     guard accountId == targetAccount else { return }
@@ -2121,9 +2119,7 @@ final class TelegramLiveService {
                         peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
                         items: multi, replyToMsgId: offset == 0 ? replyMsgId : nil
                     )
-                    for item in multi {
-                        if let sid = sentMap[item.randomId] { sentIds.append(sid) }
-                    }
+                    sentIds += multi.compactMap { sentMap[$0.randomId] }
                     offset = end
                 }
             } else {
@@ -2161,8 +2157,7 @@ final class TelegramLiveService {
         } catch {
             guard accountId == targetAccount else { return }
             if TelegramMediaOut.shouldRetry(error) {
-                retryAfterByCard[card.id] = Date().addingTimeInterval(30)
-                scheduleSendRetry()
+                retrySendLater([card.id])
             } else {
                 unsentReasons[card.id] = (error as? TelegramRpcError)?.rpcMessage ?? "refused"
                 model.say("Not sent to Telegram. \(TelegramMediaOut.refusalMessage(for: error))")
@@ -2317,15 +2312,17 @@ final class TelegramLiveService {
         if !restored.isEmpty { _ = cancelDeletions(cardIds: restored) }
     }
 
-    private func scheduleDeleteFlush() {
+    /// Flushes queued Telegram deletes after `delay`, or once the soonest one's Undo window ends.
+    private func scheduleDeleteFlush(after delay: Duration? = nil) {
         deleteFlushTask?.cancel()
         deleteFlushTask = nil
         guard isConnected, !pendingDeletes.isEmpty else { return }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let soonest = pendingDeletes.values.map { max(Int64(50), ($0.queuedAt + TelegramMediaOut.deleteGraceMs) - nowMs) }.min() ?? 50
+        let wait = delay ?? .milliseconds(soonest)
         let targetAccount = accountId
         deleteFlushTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(soonest))
+            try? await Task.sleep(for: wait)
             guard !Task.isCancelled, let self, self.accountId == targetAccount, self.isConnected else { return }
             self.deleteFlushTask = nil
             await self.flushPendingDeletes()
@@ -2421,17 +2418,7 @@ final class TelegramLiveService {
         guard accountId == targetAccount else { return }
         if changed { persist() }
         if !pendingDeletes.isEmpty {
-            if needsRetry {
-                deleteFlushTask?.cancel()
-                deleteFlushTask = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(30))
-                    guard !Task.isCancelled, let self, self.accountId == targetAccount, self.isConnected else { return }
-                    self.deleteFlushTask = nil
-                    await self.flushPendingDeletes()
-                }
-            } else {
-                scheduleDeleteFlush()
-            }
+            scheduleDeleteFlush(after: needsRetry ? .seconds(Self.retryDelay) : nil)
         }
     }
 

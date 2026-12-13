@@ -2117,6 +2117,9 @@ public actor TelegramMtProtoClient {
     }
 
     /// Snapshot of read watermark, online status, and profile photo metadata for one Telegram dialog.
+    /// A dialog participant's display name, profile photo reference, and access hash.
+    public typealias DialogUserMeta = (name: String, photoId: Int64?, photoDcId: Int?, accessHash: Int64)
+
     public struct DialogPresenceInfo: Sendable {
         public var peerType: TelegramPeerType
         public var peerId: Int64
@@ -2170,7 +2173,7 @@ public actor TelegramMtProtoClient {
     }
 
     /// Fetches read watermarks, user online status, and profile photo IDs for recent dialogs in one lightweight RPC.
-    public func getDialogsPresence(limit: Int32 = 100) async throws -> (dialogs: [DialogPresenceInfo], usersById: [Int64: (name: String, photoId: Int64?, photoDcId: Int?, accessHash: Int64)]) {
+    public func getDialogsPresence(limit: Int32 = 100) async throws -> (dialogs: [DialogPresenceInfo], usersById: [Int64: DialogUserMeta]) {
         guard case .object(let res) = try await invoke(TlObject("messages.getDialogs", [
             "offset_date": .int(0),
             "offset_id": .int(0),
@@ -2180,7 +2183,7 @@ public actor TelegramMtProtoClient {
         ])) else { return ([], [:]) }
 
         let index = DialogPageIndex(response: res)
-        var usersMeta: [Int64: (name: String, photoId: Int64?, photoDcId: Int?, accessHash: Int64)] = [:]
+        var usersMeta: [Int64: DialogUserMeta] = [:]
         for (uid, u) in index.usersById {
             let first = u.str("first_name") ?? ""
             let last = u.str("last_name") ?? ""
@@ -2268,7 +2271,7 @@ public actor TelegramMtProtoClient {
             "peer": .object(Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)),
             "photo_id": .long(photoId),
         ])
-        return try await downloadFile(dcId: dcId, location: loc, maxBytes: 512 * 1024)
+        return try await downloadFile(dcId: dcId, location: loc, maxBytes: Self.filePartSize)
     }
 
     public func getHistory(
@@ -2393,12 +2396,16 @@ public actor TelegramMtProtoClient {
         }
     }
 
+    /// Telegram's upload/download part size (512 KB) and the size above which uploads use `inputFileBig` (10 MB).
+    private static let filePartSize = 512 * 1024
+    private static let bigFileThreshold = 10 * 1024 * 1024
+
     /// Uploads raw bytes to Telegram in 512 KB parts, returning `inputFile` (≤ 10 MB) or `inputFileBig` (> 10 MB).
     public func uploadFile(bytes: Data, fileName: String) async throws -> TlObject {
         let fileId = Int64.random(in: Int64.min...Int64.max)
-        let chunkSize = 512 * 1024
+        let chunkSize = Self.filePartSize
         let totalParts = max(1, (bytes.count + chunkSize - 1) / chunkSize)
-        let isBig = bytes.count > 10 * 1024 * 1024
+        let isBig = bytes.count > Self.bigFileThreshold
         for part in 0..<totalParts {
             let start = bytes.index(bytes.startIndex, offsetBy: min(bytes.count, part * chunkSize))
             let end = bytes.index(bytes.startIndex, offsetBy: min(bytes.count, (part + 1) * chunkSize))

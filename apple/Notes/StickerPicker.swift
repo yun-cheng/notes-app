@@ -63,6 +63,12 @@ struct EmojiStickersTray: View {
         Stickers.visibleCollections(model.stickers.collections, allowTelegram: allowTelegramStickers)
     }
 
+    /// What recent stickers depend on: the tab, the Telegram scope, the cards and which spaces are locked.
+    private var recentStickersTaskKey: String {
+        let live = model.index.live
+        return "\(mode == .stickers)|\(allowTelegramStickers)|\(live.count)|\(live.first?.updatedAt ?? 0)|\(model.lockedVaults.count)"
+    }
+
     private func recomputeRecentStickers() {
         recentStickers = Stickers.recentStickers(
             cards: model.index.live,
@@ -92,7 +98,7 @@ struct EmojiStickersTray: View {
                 await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram)
             }
         }
-        .task(id: "\(mode == .stickers)|\(allowTelegramStickers)|\(model.index.live.count)|\(model.index.live.first?.updatedAt ?? 0)|\(model.lockedVaults.count)") {
+        .task(id: recentStickersTaskKey) {
             if mode == .stickers {
                 recomputeRecentStickers()
             }
@@ -130,7 +136,7 @@ struct EmojiStickersTray: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            Picker("", selection: $mode) {
+            Picker("Picker mode", selection: $mode) {
                 ForEach(Mode.allCases, id: \.self) { m in
                     Text(m.rawValue).tag(m)
                 }
@@ -503,6 +509,7 @@ struct EmojiStickersTray: View {
                 .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(model.stickers.labels[item.labelKey] ?? item.emoji ?? "Sticker")
         .contextMenu {
             Button {
                 let added = model.stickers.toggleFavorite(item)
@@ -525,7 +532,7 @@ struct EmojiStickersTray: View {
                 Button("Move left") { model.stickers.moveInCollection(collectionId: cid, stickerId: item.id, delta: -1) }
                 Button("Move right") { model.stickers.moveInCollection(collectionId: cid, stickerId: item.id, delta: 1) }
                 Button("Remove from collection", role: .destructive) {
-                    _ = model.stickers.toggleInCollection(collectionId: cid, item: item)
+                    model.stickers.toggleInCollection(collectionId: cid, item: item)
                 }
             }
         }
@@ -541,6 +548,7 @@ struct EmojiStickersTray: View {
                 .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(doc.emoji.isEmpty ? "Sticker" : doc.emoji)
     }
 
     private func emptyStickersView(_ message: String) -> some View {
@@ -551,6 +559,22 @@ struct EmojiStickersTray: View {
             .padding(20)
             .frame(maxWidth: .infinity, minHeight: 150)
     }
+}
+
+/// A sticker's Lottie animation from the shared cache, or decoded off the main thread from `bytes` and cached, unless
+/// the cache was cleared (vault lock or sign-out) or the task was cancelled meanwhile.
+@MainActor
+private func loadStickerAnimation(cacheKey: String, bytes: @MainActor () async -> Data?) async -> LottieAnimation? {
+    if let cached = StickerCache.shared.animation(for: cacheKey) { return cached }
+    let gen = StickerCache.shared.generation
+    guard let data = await bytes(), !Task.isCancelled else { return nil }
+    let anim: LottieAnimation? = await Task.detached {
+        guard let json = StickerFile.readLottieData(data) else { return nil }
+        return try? LottieAnimation.from(data: json)
+    }.value
+    guard let anim, !Task.isCancelled, StickerCache.shared.generation == gen else { return nil }
+    StickerCache.shared.set(anim, for: cacheKey)
+    return anim
 }
 
 /// Viewport-only animated/still thumbnail for a saved local sticker.
@@ -589,29 +613,11 @@ private struct SavedStickerThumb: View {
                     image = thumb
                 } else if item.isTelegram, let doc = model.stickers.telegramDoc(forSaved: item),
                           let bytes = await model.stickers.telegramStickerThumb(doc, telegram: model.telegram), !Task.isCancelled {
-                    #if os(macOS)
-                    image = NSImage(data: bytes)
-                    #else
-                    image = UIImage(data: bytes)
-                    #endif
+                    image = PlatformImage(data: bytes)
                 }
             }
             if let mid = item.motionId, !reduceMotion, animation == nil {
-                if let cached = StickerCache.shared.animation(for: mid) {
-                    animation = cached
-                } else {
-                    let gen = StickerCache.shared.generation
-                    if let bytes = await Attachments.shared.data(mid, model: model), !Task.isCancelled {
-                        let anim: LottieAnimation? = await Task.detached {
-                            guard let json = StickerFile.readLottieData(bytes) else { return nil }
-                            return try? LottieAnimation.from(data: json)
-                        }.value
-                        if let anim, !Task.isCancelled, StickerCache.shared.generation == gen {
-                            StickerCache.shared.set(anim, for: mid)
-                            animation = anim
-                        }
-                    }
-                }
+                animation = await loadStickerAnimation(cacheKey: mid) { await Attachments.shared.data(mid, model: model) }
             }
         }
     }
@@ -647,28 +653,11 @@ private struct TelegramStickerThumb: View {
         .task(id: "\(doc.id)|\(visible)") {
             guard visible else { return }
             if image == nil, let bytes = await model.stickers.telegramStickerThumb(doc, telegram: model.telegram) {
-                #if os(macOS)
-                image = NSImage(data: bytes)
-                #else
-                image = UIImage(data: bytes)
-                #endif
+                image = PlatformImage(data: bytes)
             }
             if doc.isAnimated, !reduceMotion, animation == nil {
-                let cacheKey = "tg:\(doc.id)"
-                if let cached = StickerCache.shared.animation(for: cacheKey) {
-                    animation = cached
-                } else {
-                    let gen = StickerCache.shared.generation
-                    if let bytes = await model.stickers.telegramStickerFull(doc, telegram: model.telegram), !Task.isCancelled {
-                        let anim: LottieAnimation? = await Task.detached {
-                            guard let json = StickerFile.readLottieData(bytes) else { return nil }
-                            return try? LottieAnimation.from(data: json)
-                        }.value
-                        if let anim, !Task.isCancelled, StickerCache.shared.generation == gen {
-                            StickerCache.shared.set(anim, for: cacheKey)
-                            animation = anim
-                        }
-                    }
+                animation = await loadStickerAnimation(cacheKey: "tg:\(doc.id)") {
+                    await model.stickers.telegramStickerFull(doc, telegram: model.telegram)
                 }
             }
         }
@@ -710,7 +699,7 @@ struct OrganizeStickerSheet: View {
                         let inCol = Stickers.isInCollection(col, stickerId: sticker.id, sourceId: sticker.sourceId)
                         Toggle(col.name, isOn: Binding(
                             get: { inCol },
-                            set: { _ in _ = model.stickers.toggleInCollection(collectionId: col.id, item: sticker) }
+                            set: { _ in model.stickers.toggleInCollection(collectionId: col.id, item: sticker) }
                         ))
                     }
                     HStack {

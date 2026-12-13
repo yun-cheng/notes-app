@@ -57,8 +57,8 @@ public enum Forwarding {
         guard case .object(var o) = node else { return node }
         let type = o["type"]?.stringValue
         if type == "photo" || type == "file", var attrs = o["attrs"]?.objectValue {
-            if let id = attrs["id"]?.stringValue, let by = renamed[id] ?? nil {
-                attrs["id"] = .string(by)
+            if let id = attrs["id"]?.stringValue, let newId = renamed[id] ?? nil {
+                attrs["id"] = .string(newId)
             }
             if type == "photo" {
                 if var orig = attrs["original"]?.objectValue, let oid = orig["id"]?.stringValue, let entry = renamed[oid] {
@@ -78,13 +78,19 @@ public enum Forwarding {
                     }
                 }
                 if let ed = attrs["edited"]?.stringValue, let entry = renamed[ed] {
-                    if let newEd = entry { attrs["edited"] = .string(newEd) }
-                    else { attrs.removeValue(forKey: "edited") }
+                    if let newEd = entry {
+                        attrs["edited"] = .string(newEd)
+                    } else {
+                        attrs.removeValue(forKey: "edited")
+                    }
                 }
             }
             if type == "file", let poster = attrs["poster"]?.stringValue, let entry = renamed[poster] {
-                if let by = entry { attrs["poster"] = .string(by) }
-                else { attrs.removeValue(forKey: "poster") }
+                if let newPoster = entry {
+                    attrs["poster"] = .string(newPoster)
+                } else {
+                    attrs.removeValue(forKey: "poster")
+                }
             }
             o["attrs"] = .object(attrs)
         }

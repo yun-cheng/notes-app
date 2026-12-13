@@ -109,6 +109,12 @@ struct IncomingCallBanner: View {
     @Environment(AppModel.self) private var model
     let call: CallSession
 
+    private var subtitle: String {
+        let mode = call.mode == .group ? "group " : ""
+        let kind = call.kind == .video ? "video" : "voice"
+        return "Incoming \(mode)\(kind) call · \(call.vaultName)"
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             PersonAvatar(id: call.createdBy, name: call.creatorName, picture: call.creatorPicture, size: 40)
@@ -117,7 +123,7 @@ struct IncomingCallBanner: View {
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                Text("Incoming \(call.mode == .group ? "group " : "")\(call.kind == .video ? "video" : "voice") call · \(call.vaultName)")
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
@@ -160,15 +166,10 @@ struct CallPipBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let title: String = {
-            if let call = model.calls.currentCall { return call.vaultName }
-            if let guest = model.calls.currentGuestCall { return "\(guest.session.hostName)’s call" }
-            return "Call"
-        }()
         HStack(spacing: 12) {
             Circle().fill(Color.green).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(model.calls.displayTitle).font(.caption.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
                 Text(Calls.formatTimer(model.calls.elapsedSeconds)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 4)
@@ -224,12 +225,6 @@ struct CallStageView: View {
         let screen: Bool
     }
 
-    private var stageTitle: String {
-        if let call = model.calls.currentCall { return call.vaultName }
-        if let guest = model.calls.currentGuestCall { return "\(guest.session.hostName)’s call" }
-        return "Call"
-    }
-
     private var stageSubtitle: String {
         let state: CallSessionState = model.calls.currentCall?.state ?? model.calls.currentGuestCall?.session.state ?? .ringing
         if state == .ringing {
@@ -282,7 +277,7 @@ struct CallStageView: View {
     private var topBar: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(stageTitle)
+                Text(model.calls.displayTitle)
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -334,7 +329,7 @@ struct CallStageView: View {
                 VStack(spacing: 14) {
                     PersonAvatar(
                         id: model.calls.currentCall?.id ?? model.calls.currentGuestCall?.session.id ?? "call",
-                        name: stageTitle,
+                        name: model.calls.displayTitle,
                         picture: model.calls.currentCall?.creatorPicture ?? model.calls.currentGuestCall?.session.hostPicture,
                         size: 84
                     )
@@ -352,7 +347,7 @@ struct CallStageView: View {
                         ZStack(alignment: .bottomLeading) {
                             RoundedRectangle(cornerRadius: 16)
                                 .fill(.white.opacity(0.08))
-                            if let track = model.calls.engine.remoteVideoTracks[peer.id], (peer.video || peer.screen) {
+                            if let track = model.calls.engine.remoteVideoTracks[peer.id], peer.video || peer.screen {
                                 WebRtcVideoView(track: track)
                                     .clipShape(RoundedRectangle(cornerRadius: 16))
                             } else {
@@ -468,7 +463,7 @@ struct GuestCallSheet: View {
 
     @State private var session: PublicCallSession?
     @State private var loading = true
-    @State private var error: String?
+    @State private var errorMessage: String?
     @State private var displayName = ""
     @State private var wantVideo = false
     @State private var startMuted = false
@@ -480,10 +475,10 @@ struct GuestCallSheet: View {
                 if loading {
                     ProgressView("Loading call…")
                         .frame(maxWidth: .infinity, minHeight: 180)
-                } else if let error {
+                } else if let errorMessage {
                     VStack(spacing: 10) {
                         Image(systemName: "phone.down.circle").font(.system(size: 38)).foregroundStyle(Theme.muted)
-                        Text(error).font(.callout).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+                        Text(errorMessage).font(.callout).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
                     }
                     .padding()
                 } else if let session {
@@ -549,7 +544,7 @@ struct GuestCallSheet: View {
         #endif
         .task(id: token) {
             loading = true
-            error = nil
+            errorMessage = nil
             session = nil
             displayName = model.account?.name ?? "Guest"
             do {
@@ -557,7 +552,7 @@ struct GuestCallSheet: View {
                 session = res.call
                 wantVideo = res.call.kind == .video
             } catch {
-                self.error = "This call link is invalid or has expired."
+                errorMessage = "This call link is invalid or has expired."
             }
             loading = false
         }
@@ -578,7 +573,7 @@ struct GuestCallSheet: View {
             )
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 }

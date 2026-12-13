@@ -126,26 +126,26 @@ private struct WindowHost: View {
                 }
             }
             .onOpenURL { url in
-                if let link = Aliases.parseDeepLink(url) {
-                    switch link {
-                    case .join(let token):
-                        window.joinInviteToken = token
-                        window.showJoinSheet = true
-                    case .callInvite(let token):
-                        window.callInviteToken = token
-                    case .entry(let id):
-                        Task {
-                            await model.sync?.sync()
-                            await model.caughtUp()
-                            if let card = model.card(id) {
-                                window.page = .journal(StreamFilter(vaultId: card.vaultId))
-                            }
-                            window.openEntry = id
-                        }
-                    }
+                guard let link = Aliases.parseDeepLink(url) else {
+                    Task { await model.sync?.sync() }
                     return
                 }
-                Task { await model.sync?.sync() }
+                switch link {
+                case .join(let token):
+                    window.joinInviteToken = token
+                    window.showJoinSheet = true
+                case .callInvite(let token):
+                    window.callInviteToken = token
+                case .entry(let id):
+                    Task {
+                        await model.sync?.sync()
+                        await model.caughtUp()
+                        if let card = model.card(id) {
+                            window.page = .journal(StreamFilter(vaultId: card.vaultId))
+                        }
+                        window.openEntry = id
+                    }
+                }
             }
     }
 }
@@ -311,6 +311,11 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
 
+    /// A joined call shows its full stage unless it's minimized or a guest link's lobby is open over it.
+    private var wantsCallStage: Bool {
+        model.calls.isInCall && !model.calls.minimized && window.callInviteToken == nil
+    }
+
     var body: some View {
         @Bindable var window = window
         Group {
@@ -326,18 +331,13 @@ struct RootView: View {
             GuestCallSheet(token: token)
         }
         #if os(iOS)
-        .fullScreenCover(isPresented: Binding(
-            get: { model.calls.isInCall && !model.calls.minimized && window.callInviteToken == nil },
-            set: { if !$0 { model.calls.minimized = true } }
-        )) {
+        .fullScreenCover(isPresented: Binding(get: { wantsCallStage }, set: { if !$0 { model.calls.minimized = true } })) {
             CallStageView()
         }
         #else
+        // Only the active window shows the stage, so a call never opens one sheet per window.
         .sheet(isPresented: Binding(
-            get: {
-                model.calls.isInCall && !model.calls.minimized && window.callInviteToken == nil
-                    && (model.activeWindow == nil || model.activeWindow === window)
-            },
+            get: { wantsCallStage && (model.activeWindow == nil || model.activeWindow === window) },
             set: { if !$0 { model.calls.minimized = true } }
         )) {
             CallStageView()

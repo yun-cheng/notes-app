@@ -21,7 +21,7 @@ final class StickerStore {
     private(set) var loadingTelegramPacks = false
     private(set) var loadingTelegramPackIds: Set<Int64> = []
 
-    @ObservationIgnored private let tgBlobCache: NSCache<NSString, NSData> = {
+    private let tgBlobCache: NSCache<NSString, NSData> = {
         let c = NSCache<NSString, NSData>()
         c.totalCostLimit = 32 * 1024 * 1024
         return c
@@ -36,6 +36,8 @@ final class StickerStore {
         var recentEmoji: [String] = []
     }
 
+    private static let maxRecentEmoji = 24
+
     private static func storeKey(for accountId: String) -> String {
         AppBuild.kept("stickers-state:\(accountId)")
     }
@@ -43,34 +45,14 @@ final class StickerStore {
     func load(accountId: String) {
         generation &+= 1
         self.accountId = accountId
-        telegramPacks = []
-        telegramFaved = []
-        telegramPackDocs = [:]
-        loadingTelegramPacks = false
-        loadingTelegramPackIds = []
-        tgBlobCache.removeAllObjects()
-        guard !accountId.isEmpty else {
-            favorites = []
-            collections = []
-            labels = [:]
-            telegramStickersEverywhere = false
-            recentEmoji = []
+        resetTelegramCache()
+        guard !accountId.isEmpty,
+              let data = UserDefaults.standard.data(forKey: Self.storeKey(for: accountId)),
+              let decoded = try? JSONDecoder().decode(LocalState.self, from: data) else {
+            apply(LocalState())
             return
         }
-        if let data = UserDefaults.standard.data(forKey: Self.storeKey(for: accountId)),
-           let decoded = try? JSONDecoder().decode(LocalState.self, from: data) {
-            favorites = decoded.favorites
-            collections = decoded.collections
-            labels = decoded.labels
-            telegramStickersEverywhere = decoded.telegramStickersEverywhere
-            recentEmoji = decoded.recentEmoji
-        } else {
-            favorites = []
-            collections = []
-            labels = [:]
-            telegramStickersEverywhere = false
-            recentEmoji = []
-        }
+        apply(decoded)
     }
 
     func forget(accountId: String) {
@@ -82,18 +64,38 @@ final class StickerStore {
         if self.accountId == accountId {
             generation &+= 1
             self.accountId = ""
-            favorites = []
-            collections = []
-            labels = [:]
-            telegramStickersEverywhere = false
-            recentEmoji = []
-            telegramPacks = []
-            telegramFaved = []
-            telegramPackDocs = [:]
-            loadingTelegramPacks = false
-            loadingTelegramPackIds = []
-            tgBlobCache.removeAllObjects()
+            apply(LocalState())
+            resetTelegramCache()
         }
+    }
+
+    private func apply(_ state: LocalState) {
+        favorites = state.favorites
+        collections = state.collections
+        labels = state.labels
+        telegramStickersEverywhere = state.telegramStickersEverywhere
+        recentEmoji = state.recentEmoji
+    }
+
+    private func resetTelegramCache() {
+        telegramPacks = []
+        telegramFaved = []
+        telegramPackDocs = [:]
+        loadingTelegramPacks = false
+        loadingTelegramPackIds = []
+        tgBlobCache.removeAllObjects()
+    }
+
+    /// Keeps favorites here and sends them to the account's other devices.
+    private func saveFavorites() {
+        persistLocal()
+        Drafts.shared.set(Stickers.draftsKind, Stickers.favoritesKey, Stickers.encodeFavorites(favorites))
+    }
+
+    /// Keeps collections here and sends them to the account's other devices.
+    private func saveCollections() {
+        persistLocal()
+        Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
     }
 
     private func persistLocal() {
@@ -182,7 +184,7 @@ final class StickerStore {
         guard !emoji.isEmpty else { return }
         var next = recentEmoji.filter { $0 != emoji }
         next.insert(emoji, at: 0)
-        if next.count > 24 { next = Array(next.prefix(24)) }
+        if next.count > Self.maxRecentEmoji { next = Array(next.prefix(Self.maxRecentEmoji)) }
         recentEmoji = next
         persistLocal()
     }
@@ -191,8 +193,7 @@ final class StickerStore {
     func toggleFavorite(_ item: Stickers.FavoriteSticker) -> Bool {
         let res = Stickers.toggleFavorite(favorites, item: item)
         favorites = res.list
-        persistLocal()
-        Drafts.shared.set(Stickers.draftsKind, Stickers.favoritesKey, Stickers.encodeFavorites(favorites))
+        saveFavorites()
         return res.added
     }
 
@@ -200,8 +201,7 @@ final class StickerStore {
         let next = Stickers.moveFavorite(favorites, stickerId: stickerId, delta: delta)
         guard next != favorites else { return }
         favorites = next
-        persistLocal()
-        Drafts.shared.set(Stickers.draftsKind, Stickers.favoritesKey, Stickers.encodeFavorites(favorites))
+        saveFavorites()
     }
 
     @discardableResult
@@ -209,8 +209,7 @@ final class StickerStore {
         let res = Stickers.createCollection(collections, name: name, initial: initial)
         guard let created = res.collection else { return nil }
         collections = res.list
-        persistLocal()
-        Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
+        saveCollections()
         return created
     }
 
@@ -218,24 +217,21 @@ final class StickerStore {
         let next = Stickers.renameCollection(collections, id: id, name: name)
         guard next != collections else { return }
         collections = next
-        persistLocal()
-        Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
+        saveCollections()
     }
 
     func deleteCollection(id: String) {
         let next = Stickers.deleteCollection(collections, id: id)
         guard next != collections else { return }
         collections = next
-        persistLocal()
-        Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
+        saveCollections()
     }
 
     @discardableResult
     func toggleInCollection(collectionId: String, item: Stickers.FavoriteSticker) -> Bool {
         let res = Stickers.toggleInCollection(collections, collectionId: collectionId, item: item)
         collections = res.list
-        persistLocal()
-        Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
+        saveCollections()
         return res.added
     }
 
@@ -243,16 +239,14 @@ final class StickerStore {
         let next = Stickers.moveCollection(collections, id: id, delta: delta)
         guard next != collections else { return }
         collections = next
-        persistLocal()
-        Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
+        saveCollections()
     }
 
     func moveInCollection(collectionId: String, stickerId: String, delta: Int) {
         let next = Stickers.moveInCollection(collections, collectionId: collectionId, stickerId: stickerId, delta: delta)
         guard next != collections else { return }
         collections = next
-        persistLocal()
-        Drafts.shared.set(Stickers.draftsKind, Stickers.collectionsKey, Stickers.encodeCollections(collections))
+        saveCollections()
     }
 
     func setLabel(forKey key: String, label: String) {
@@ -353,7 +347,7 @@ final class StickerStore {
 
     /// Resolves a synced Telegram favorite (`sourceId == "tg:<docId>"`) against loaded Telegram faves / packs.
     func telegramDoc(forSaved item: Stickers.FavoriteSticker) -> TelegramMtProtoClient.TelegramStickerDoc? {
-        guard let sid = item.sourceId, sid.hasPrefix("tg:"), let docId = Int64(sid.dropFirst(3)) else { return nil }
+        guard let sid = item.sourceId, sid.hasPrefix("tg:"), let docId = Int64(sid.dropFirst("tg:".count)) else { return nil }
         if let hit = telegramFaved.first(where: { $0.id == docId }) { return hit }
         for docs in telegramPackDocs.values {
             if let hit = docs.first(where: { $0.id == docId }) { return hit }
@@ -369,16 +363,18 @@ final class StickerStore {
             .appending(path: safeAccount, directoryHint: .isDirectory)
     }
 
+    private static func diskCacheURL(accountId: String, key: String) -> URL {
+        diskCacheDir(for: accountId).appending(path: key.replacingOccurrences(of: ":", with: "_"))
+    }
+
     private static func readDiskCache(accountId: String, key: String) async -> Data? {
-        let safe = key.replacingOccurrences(of: ":", with: "_")
-        let url = diskCacheDir(for: accountId).appending(path: safe)
+        let url = diskCacheURL(accountId: accountId, key: key)
         return await Task.detached(priority: .utility) { try? Data(contentsOf: url) }.value
     }
 
     private static func writeDiskCache(accountId: String, key: String, data: Data) {
         let dir = diskCacheDir(for: accountId)
-        let safe = key.replacingOccurrences(of: ":", with: "_")
-        let url = dir.appending(path: safe)
+        let url = diskCacheURL(accountId: accountId, key: key)
         Task.detached(priority: .utility) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)

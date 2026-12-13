@@ -62,6 +62,8 @@ struct JournalView: View {
     @State private var seenSpace: (vaultId: String, latestAt: Int64) = ("", 0)
 
     static let pageSize = 150
+    private static let holdUntilCancelled: Duration = .seconds(86_400 * 365)
+    private static let unreadDividerID = "unread-divider"
     private static let bottomPinTolerance: CGFloat = 44
     private static let minAutoPinGrowth: CGFloat = 4
 
@@ -88,6 +90,12 @@ struct JournalView: View {
     }
 
     /// Scrolls to `id` once the rows just changed are laid out. A newer call drops one not yet done.
+    /// Draws enough rows that the entry at `index` in `all` is laid out.
+    private func drawThrough(_ index: Int, of all: [StreamItem]) {
+        let need = chat ? all.count - index : index + 1
+        if need > shown { shown = min(all.count, need + Self.pageSize / 2) }
+    }
+
     private func scrollSoon(_ proxy: ScrollViewProxy, to id: String, anchor: UnitPoint) {
         deferredScrollTask?.cancel()
         deferredScrollTask = Task {
@@ -395,7 +403,7 @@ struct JournalView: View {
                                         let prev = idx > 0 ? trailingItem(of: units[idx - 1]) : nil
                                         if let divider = activeUnreadDivider, unitContains(unit, cardId: divider.beforeId) {
                                             UnreadDividerView(label: divider.label)
-                                                .id("unread-divider")
+                                                .id(Self.unreadDividerID)
                                         }
                                         streamUnitRow(
                                             unit,
@@ -531,18 +539,16 @@ struct JournalView: View {
                         settled = false
                         if let divider = activeUnreadDivider,
                            let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) {
-                            let need = chat ? all.count - at : at + 1
-                            if need > shown { shown = min(all.count, need + Self.pageSize / 2) }
+                            drawThrough(at, of: all)
                             for wait in [60, 150] {
                                 try? await Task.sleep(for: .milliseconds(wait))
                                 guard !Task.isCancelled else { return }
-                                withAnimation(nil) { proxy.scrollTo("unread-divider", anchor: .center) }
+                                withAnimation(nil) { proxy.scrollTo(Self.unreadDividerID, anchor: .center) }
                             }
                         } else if let kept = KeptPlaces.place(placeKey), let at = all.firstIndex(where: { $0.card.id == kept.id }) {
                             // Where it was left: drawn far enough to reach it, put back as far down the screen, and
                             // again once the entries around it are measured.
-                            let need = chat ? all.count - at : at + 1
-                            if need > shown { shown = min(all.count, need + Self.pageSize / 2) }
+                            drawThrough(at, of: all)
                             for wait in [60, 150] {
                                 try? await Task.sleep(for: .milliseconds(wait))
                                 guard !Task.isCancelled else { return }
@@ -561,9 +567,8 @@ struct JournalView: View {
                     .onChange(of: unreadSnapshot?.visit) { _, _ in
                         guard let divider = activeUnreadDivider,
                               let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) else { return }
-                        let need = chat ? all.count - at : at + 1
-                        if need > shown { shown = min(all.count, need + Self.pageSize / 2) }
-                        scrollSoon(proxy, to: "unread-divider", anchor: .center)
+                        drawThrough(at, of: all)
+                        scrollSoon(proxy, to: Self.unreadDividerID, anchor: .center)
                     }
                     // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
                     .onChange(of: all.first?.card.id) { prev, next in
@@ -711,48 +716,57 @@ struct JournalView: View {
             guard let vault = liveSharedVault else { return }
             model.presence.retainSpace(vault.id, model: model)
             defer { model.presence.releaseSpace(vault.id) }
-            try? await Task.sleep(for: .seconds(86_400 * 365))
+            // Holds the presence subscription until SwiftUI cancels this task (space change or view gone).
+            try? await Task.sleep(for: Self.holdUntilCancelled)
         }
-        .task(id: "\(model.loaded)|\(openReadableVault?.id ?? "")|\(unreadScopeKey ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {
-            guard model.loaded else { return }
-            if let scope = unreadScopeKey {
-                if unreadSnapshot?.key != scope, !all.isEmpty, let vault = openReadableVault {
-                    let prevSeen = model.vaultSeenAt(vault.id)
-                    let divider = VaultSeen.unreadDivider(items: all, vault: vault, prevSeen: prevSeen, accountId: model.accountId)
-                    unreadSnapshot = (key: scope, visit: (unreadSnapshot?.visit ?? 0) + 1, divider: divider)
-                }
-            } else if unreadSnapshot != nil {
-                unreadSnapshot = nil
-            }
-            guard let vault = openReadableVault else {
-                seenSpace = ("", 0)
-                return
-            }
-            let latestAt = all.map(\.card.createdAt).max() ?? 0
-            let justOpened = seenSpace.vaultId != vault.id
-            let grew = latestAt > seenSpace.latestAt
-            seenSpace = (vault.id, latestAt)
-
-            let manual = model.isVaultManuallyUnread(vault.id)
-            if justOpened {
-                if (tracksReadState && latestAt > 0) || manual {
-                    let at = latestAt > 0 ? latestAt : Int64(Date().timeIntervalSince1970 * 1000)
-                    model.markVaultSeen(vault.id, at: at)
-                }
-            } else if grew && tracksReadState && !manual {
-                model.markVaultSeen(vault.id, at: latestAt)
-            }
-            let canReportRead = !filter.isNarrowed && (!manual || justOpened)
-            if canReportRead && liveSharedVault?.id == vault.id && latestAt > 0 {
-                model.presence.reportRead(vaultId: vault.id, at: latestAt, model: model)
-            } else if canReportRead && vault.chat?.telegram != nil && !vault.isSavedMessages {
-                let maxTgId = all.compactMap { $0.card.telegram?.id }.max() ?? 0
-                if maxTgId > 0 {
-                    model.telegram.markChatRead(vaultId: vault.id, maxId: maxTgId)
-                }
-            }
-        }
+        .task(id: readStateTaskID(all: all)) { updateReadState(all: all) }
         .navigationSubtitle(subtitleText(count: pickableAllIds.count))
+    }
+
+    /// What the read-state task depends on: the space, the unread scope, and the newest entry shown.
+    private func readStateTaskID(all: [StreamItem]) -> String {
+        "\(model.loaded)|\(openReadableVault?.id ?? "")|\(unreadScopeKey ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)"
+    }
+
+    /// Snapshots the unread divider on entering a space, then marks it seen and reports reads to members or Telegram.
+    private func updateReadState(all: [StreamItem]) {
+        guard model.loaded else { return }
+        if let scope = unreadScopeKey {
+            if unreadSnapshot?.key != scope, !all.isEmpty, let vault = openReadableVault {
+                let prevSeen = model.vaultSeenAt(vault.id)
+                let divider = VaultSeen.unreadDivider(items: all, vault: vault, prevSeen: prevSeen, accountId: model.accountId)
+                unreadSnapshot = (key: scope, visit: (unreadSnapshot?.visit ?? 0) + 1, divider: divider)
+            }
+        } else if unreadSnapshot != nil {
+            unreadSnapshot = nil
+        }
+        guard let vault = openReadableVault else {
+            seenSpace = ("", 0)
+            return
+        }
+        let latestAt = all.map(\.card.createdAt).max() ?? 0
+        let justOpened = seenSpace.vaultId != vault.id
+        let grew = latestAt > seenSpace.latestAt
+        seenSpace = (vault.id, latestAt)
+
+        let manual = model.isVaultManuallyUnread(vault.id)
+        if justOpened {
+            if (tracksReadState && latestAt > 0) || manual {
+                let at = latestAt > 0 ? latestAt : Repository.milliseconds()
+                model.markVaultSeen(vault.id, at: at)
+            }
+        } else if grew && tracksReadState && !manual {
+            model.markVaultSeen(vault.id, at: latestAt)
+        }
+        let canReportRead = !filter.isNarrowed && (!manual || justOpened)
+        if canReportRead && liveSharedVault?.id == vault.id && latestAt > 0 {
+            model.presence.reportRead(vaultId: vault.id, at: latestAt, model: model)
+        } else if canReportRead && vault.chat?.telegram != nil && !vault.isSavedMessages {
+            let maxTgId = all.compactMap { $0.card.telegram?.id }.max() ?? 0
+            if maxTgId > 0 {
+                model.telegram.markChatRead(vaultId: vault.id, maxId: maxTgId)
+            }
+        }
     }
 
     @ViewBuilder

@@ -19,16 +19,13 @@ import UIKit
 @Observable
 final class WebRtcCallEngine {
     struct Callbacks {
-        var onSignal: @MainActor (_ toPeer: String, _ kind: CallSignalKind, _ payload: JSONValue) -> Void
-        var onSafetyEmojis: @MainActor (_ emojis: [String]) -> Void
-        var onPeerStateChanged: @MainActor (_ peerId: String, _ connected: Bool) -> Void
+        let onSignal: @MainActor (_ toPeer: String, _ kind: CallSignalKind, _ payload: JSONValue) -> Void
+        let onSafetyEmojis: @MainActor (_ emojis: [String]) -> Void
     }
 
     private(set) var localVideoTrack: RTCVideoTrack?
     private(set) var remoteVideoTracks: [String: RTCVideoTrack] = [:]
-    private(set) var connectedPeerIds: Set<String> = []
     private(set) var hasLocalAudio = false
-    private(set) var hasLocalVideo = false
     private(set) var localVideoActive = false
 
     @ObservationIgnored private static var sslInitialized = false
@@ -109,7 +106,7 @@ final class WebRtcCallEngine {
         }
 
         if wantVideo {
-            await enableVideoInternal(startCapture: true)
+            await enableLocalVideo()
         }
     }
 
@@ -127,9 +124,7 @@ final class WebRtcCallEngine {
         }
         peers.removeAll()
         remoteVideoTracks.removeAll()
-        connectedPeerIds.removeAll()
         hasLocalAudio = false
-        hasLocalVideo = false
         localVideoActive = false
         factory = nil
         callbacks = nil
@@ -146,7 +141,7 @@ final class WebRtcCallEngine {
         guard isActive else { return }
         if enabled {
             if localVideoTrack == nil {
-                await enableVideoInternal(startCapture: true)
+                await enableLocalVideo()
                 guard isActive, self.factory != nil else { return }
                 attachLocalVideoToExistingPeers()
             } else {
@@ -213,19 +208,19 @@ final class WebRtcCallEngine {
             do {
                 if offerCollision && slot.connection.signalingState == .haveLocalOffer {
                     try await setLocalDescription(slot.connection, RTCSessionDescription(type: .rollback, sdp: ""))
-                    guard isActive, peers[signal.fromPeer] === slot else { return }
+                    guard isCurrent(slot) else { return }
                 }
                 try await setRemoteDescription(slot.connection, desc)
-                guard isActive, peers[signal.fromPeer] === slot else { return }
+                guard isCurrent(slot) else { return }
                 slot.remoteFingerprint = Calls.extractSdpFingerprint(sdpString)
                 maybeEmitSafetyEmojis(for: slot)
                 await flushPendingIce(for: slot)
-                guard isActive, peers[signal.fromPeer] === slot else { return }
+                guard isCurrent(slot) else { return }
                 if type == .offer {
                     let answer = try await createAnswer(slot.connection)
-                    guard isActive, peers[signal.fromPeer] === slot else { return }
+                    guard isCurrent(slot) else { return }
                     try await setLocalDescription(slot.connection, answer)
-                    guard isActive, peers[signal.fromPeer] === slot else { return }
+                    guard isCurrent(slot) else { return }
                     slot.localFingerprint = Calls.extractSdpFingerprint(answer.sdp)
                     maybeEmitSafetyEmojis(for: slot)
                     callbacks?.onSignal(signal.fromPeer, .answer, [
@@ -286,14 +281,17 @@ final class WebRtcCallEngine {
         return slot
     }
 
+    /// Whether `slot` still belongs to the live call, so work resumed after an `await` can drop a replaced or closed peer.
+    private func isCurrent(_ slot: PeerSlot) -> Bool {
+        isActive && peers[slot.remotePeerId] === slot
+    }
+
     private func closePeer(_ peerId: String) {
         if let slot = peers.removeValue(forKey: peerId) {
             slot.connection.delegate = nil
             slot.connection.close()
         }
         remoteVideoTracks.removeValue(forKey: peerId)
-        connectedPeerIds.remove(peerId)
-        callbacks?.onPeerStateChanged(peerId, false)
         if peers.count != 1 {
             callbacks?.onSafetyEmojis([])
         }
@@ -312,7 +310,7 @@ final class WebRtcCallEngine {
     }
 
     private func negotiate(slot: PeerSlot) async {
-        guard isActive, peers[slot.remotePeerId] === slot else { return }
+        guard isCurrent(slot) else { return }
         // Let the impolite peer send the initial offer (matching `src/calls/webrtc.ts`) to avoid opening glare.
         if slot.polite && slot.connection.localDescription == nil && slot.connection.remoteDescription == nil {
             return
@@ -322,9 +320,9 @@ final class WebRtcCallEngine {
         defer { slot.makingOffer = false }
         do {
             let offer = try await createOffer(slot.connection)
-            guard isActive, peers[slot.remotePeerId] === slot, slot.connection.signalingState == .stable else { return }
+            guard isCurrent(slot), slot.connection.signalingState == .stable else { return }
             try await setLocalDescription(slot.connection, offer)
-            guard isActive, peers[slot.remotePeerId] === slot else { return }
+            guard isCurrent(slot) else { return }
             slot.localFingerprint = Calls.extractSdpFingerprint(offer.sdp)
             maybeEmitSafetyEmojis(for: slot)
             callbacks?.onSignal(slot.remotePeerId, .offer, [
@@ -341,7 +339,7 @@ final class WebRtcCallEngine {
         let queued = slot.pendingIce
         slot.pendingIce.removeAll()
         for c in queued {
-            guard isActive, peers[slot.remotePeerId] === slot else { return }
+            guard isCurrent(slot) else { return }
             try? await addIceCandidate(slot.connection, c)
         }
     }
@@ -358,11 +356,10 @@ final class WebRtcCallEngine {
 
     // MARK: - Media Capture & Audio Routing
 
-    private func enableVideoInternal(startCapture: Bool) async {
+    private func enableLocalVideo() async {
         let allowed = await requestMediaPermission(for: .video)
         guard isActive, let factory = self.factory else { return }
         guard allowed else {
-            hasLocalVideo = false
             localVideoActive = false
             return
         }
@@ -371,11 +368,8 @@ final class WebRtcCallEngine {
         track.isEnabled = true
         self.localVideoTrack = track
         self.capturer = RTCCameraVideoCapturer(delegate: videoSource)
-        self.hasLocalVideo = true
-        if startCapture {
-            startCameraCapture()
-            localVideoActive = true
-        }
+        startCameraCapture()
+        localVideoActive = true
     }
 
     private func startCameraCapture() {
@@ -513,7 +507,7 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
         guard let track = stream.videoTracks.first else { return }
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
-            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            guard let owner, let self, owner.isCurrent(self) else { return }
             owner.remoteVideoTracks[pid] = track
         }
     }
@@ -521,7 +515,7 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
-            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            guard let owner, let self, owner.isCurrent(self) else { return }
             owner.remoteVideoTracks.removeValue(forKey: pid)
         }
     }
@@ -530,7 +524,7 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
         guard let track = rtpReceiver.track as? RTCVideoTrack else { return }
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
-            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            guard let owner, let self, owner.isCurrent(self) else { return }
             owner.remoteVideoTracks[pid] = track
         }
     }
@@ -539,31 +533,19 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
         guard rtpReceiver.track is RTCVideoTrack else { return }
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
-            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            guard let owner, let self, owner.isCurrent(self) else { return }
             owner.remoteVideoTracks.removeValue(forKey: pid)
         }
     }
 
     nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
         Task { @MainActor [weak owner, weak self] in
-            guard let owner, let self, owner.isActive, owner.peers[self.remotePeerId] === self else { return }
+            guard let owner, let self, owner.isCurrent(self) else { return }
             await owner.negotiate(slot: self)
         }
     }
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
-        let pid = remotePeerId
-        let connected = (newState == .connected || newState == .completed)
-        Task { @MainActor [weak owner, weak self] in
-            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
-            if connected {
-                owner.connectedPeerIds.insert(pid)
-            } else if newState == .failed || newState == .closed || newState == .disconnected {
-                owner.connectedPeerIds.remove(pid)
-            }
-            owner.callbacks?.onPeerStateChanged(pid, connected)
-        }
-    }
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
 
@@ -575,7 +557,7 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
             "sdpMLineIndex": .int(Int64(candidate.sdpMLineIndex)),
         ]
         Task { @MainActor [weak owner, weak self] in
-            guard let owner, let self, owner.isActive, owner.peers[pid] === self else { return }
+            guard let owner, let self, owner.isCurrent(self) else { return }
             owner.callbacks?.onSignal(pid, .ice, payload)
         }
     }

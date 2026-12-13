@@ -88,12 +88,12 @@ public enum Stickers {
             }()
             self.init(
                 id: rawId,
-                sourceId: obj["sourceId"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
-                motionId: obj["motionId"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
+                sourceId: obj["sourceId"]?.stringValue?.nilIfEmpty,
+                motionId: obj["motionId"]?.stringValue?.nilIfEmpty,
                 isVideo: obj["isVideo"]?.boolValue == true ? true : nil,
-                poster: obj["poster"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
-                emoji: obj["emoji"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
-                tgPackId: obj["tgPackId"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
+                poster: obj["poster"]?.stringValue?.nilIfEmpty,
+                emoji: obj["emoji"]?.stringValue?.nilIfEmpty,
+                tgPackId: obj["tgPackId"]?.stringValue?.nilIfEmpty,
                 addedAt: addedAt
             )
         }
@@ -211,9 +211,9 @@ public enum Stickers {
 
         let type = first["type"]?.stringValue ?? ""
         let look = attrs["look"]?.stringValue.flatMap(MediaLook.init(rawValue:))
-        let emoji = attrs["emoji"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        let tgFileId = attrs["tgFileId"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        let stickerKey = attrs["stickerKey"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        let emoji = attrs["emoji"]?.stringValue?.nilIfEmpty
+        let tgFileId = attrs["tgFileId"]?.stringValue?.nilIfEmpty
+        let stickerKey = attrs["stickerKey"]?.stringValue?.nilIfEmpty
         let sourceId = tgFileId.map { "tg:\($0)" } ?? stickerKey
         let isFromTelegram = tgFileId != nil
             || sourceId?.hasPrefix("tg:") == true

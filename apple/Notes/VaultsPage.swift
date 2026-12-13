@@ -502,11 +502,7 @@ struct VaultDetail: View {
                 Spacer()
                 if let current {
                     Text(current).font(.system(size: 18))
-                    Button("Clear") {
-                        var updated = vault.chat ?? Vault.ChatSettings()
-                        updated.icon = nil
-                        change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Space icon cleared")
-                    }
+                    Button("Clear") { setSpaceIcon(vault, nil, done: "Space icon cleared") }
                     .buttonStyle(.borderless)
                     .foregroundStyle(Theme.muted)
                 } else {
@@ -518,9 +514,7 @@ struct VaultDetail: View {
                     ForEach(Presence.spaceIconPresets, id: \.self) { emoji in
                         let selected = current == emoji
                         Button {
-                            var updated = vault.chat ?? Vault.ChatSettings()
-                            updated.icon = emoji
-                            change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Space icon updated")
+                            setSpaceIcon(vault, emoji, done: "Space icon updated")
                         } label: {
                             Text(emoji)
                                 .font(.system(size: 18))
@@ -533,18 +527,23 @@ struct VaultDetail: View {
                 }
             }
             HStack {
+                let trimmedIcon = customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isValidIcon = !trimmedIcon.isEmpty && trimmedIcon.utf16.count <= 16
                 TextField("Custom emoji…", text: $customSpaceIcon)
                 Button("Set") {
-                    let trimmed = customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, trimmed.utf16.count <= 16 else { return }
-                    var updated = vault.chat ?? Vault.ChatSettings()
-                    updated.icon = trimmed
+                    guard isValidIcon else { return }
                     customSpaceIcon = ""
-                    change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Space icon updated")
+                    setSpaceIcon(vault, trimmedIcon, done: "Space icon updated")
                 }
-                .disabled(customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || customSpaceIcon.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 16)
+                .disabled(!isValidIcon)
             }
         }
+    }
+
+    private func setSpaceIcon(_ vault: Vault, _ icon: String?, done: String) {
+        var chat = vault.chat ?? Vault.ChatSettings()
+        chat.icon = icon
+        change(vault, VaultChanges(chat: .some(chat.normalized)), done: done)
     }
 
     @ViewBuilder
@@ -812,159 +811,160 @@ struct VaultPeopleSection: View {
     var body: some View {
         Group {
             Section {
-            if offline { Text("Connect to the internet to see who can see this space.").foregroundStyle(Theme.muted) }
-            let presenceMembers = Dictionary((model.presence.presence(for: vault.id)?.members ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            ForEach(people?.members ?? []) { m in
-                let isSelf = m.isYou == true || m.user_id == model.accountId
-                let canManage = !isSelf && m.role != .owner && (vault.isOwner || (vault.isAdmin && m.role != .admin))
-                let isOnline = presenceMembers[m.user_id]?.online == true
-                HStack(spacing: 10) {
-                    PersonAvatar(
-                        id: m.user_id,
-                        name: m.name,
-                        picture: m.anonymous == true ? nil : (m.picture ?? presenceMembers[m.user_id]?.picture),
-                        size: 28,
-                        online: isOnline
-                    )
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(m.name + (isSelf ? " (you)" : ""))
-                            if m.anonymous == true {
-                                Text("Anonymous")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().fill(Theme.sunken))
+                if offline { Text("Connect to the internet to see who can see this space.").foregroundStyle(Theme.muted) }
+                let presenceList = model.presence.presence(for: vault.id)?.members ?? []
+                let presenceMembers = Dictionary(presenceList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                ForEach(people?.members ?? []) { m in
+                    let isSelf = m.isYou == true || m.user_id == model.accountId
+                    let canManage = !isSelf && m.role != .owner && (vault.isOwner || (vault.isAdmin && m.role != .admin))
+                    let isOnline = presenceMembers[m.user_id]?.online == true
+                    HStack(spacing: 10) {
+                        PersonAvatar(
+                            id: m.user_id,
+                            name: m.name,
+                            picture: m.anonymous == true ? nil : (m.picture ?? presenceMembers[m.user_id]?.picture),
+                            size: 28,
+                            online: isOnline
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text(m.name + (isSelf ? " (you)" : ""))
+                                if m.anonymous == true {
+                                    Text("Anonymous")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.muted)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Theme.sunken))
+                                }
                             }
+                            Text(detail(m)).font(.caption).foregroundStyle(Theme.muted)
                         }
-                        Text(detail(m)).font(.caption).foregroundStyle(Theme.muted)
-                    }
-                    Spacer()
-                    if vault.isOwner, let key = m.key, !key.given { Button("Let in…") { letting = m } }
-                    if canManage {
-                        Picker("", selection: Binding(
-                            get: { m.role },
-                            set: { nextRole in
-                                run(done: "\(m.name): \(roleLabel(nextRole))") { try await $0.updateMemberRole(vault.id, memberId: m.user_id, role: nextRole) }
+                        Spacer()
+                        if vault.isOwner, let key = m.key, !key.given { Button("Let in…") { letting = m } }
+                        if canManage {
+                            Picker("", selection: Binding(
+                                get: { m.role },
+                                set: { nextRole in
+                                    run(done: "\(m.name): \(roleLabel(nextRole))") { try await $0.updateMemberRole(vault.id, memberId: m.user_id, role: nextRole) }
+                                }
+                            )) {
+                                if vault.isOwner { Text("Admin").tag(Vault.Role.admin) }
+                                Text("Can edit").tag(Vault.Role.editor)
+                                Text("Can view and comment").tag(Vault.Role.viewer)
                             }
-                        )) {
+                            .labelsHidden().fixedSize()
+                            Button("Remove", role: .destructive) { run(done: "Removed \(m.name)") { try await $0.removeMember(vault.id, userId: m.user_id); return try await $0.vaultPeople(vault.id) } }
+                        }
+                    }
+                }
+                ForEach(people?.invites ?? [], id: \.email) { i in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(i.email)
+                            Text("Invited · \(roleLabel(i.role)) · joins when they first sign in").font(.caption).foregroundStyle(Theme.muted)
+                        }
+                        Spacer()
+                        if vault.isOwner || (vault.isAdmin && i.role != .admin) { Button("Cancel") { run { try await $0.cancelInvite(vault.id, email: i.email) } } }
+                    }
+                }
+                if vault.isAdmin && people != nil {
+                    HStack {
+                        TextField("Email address", text: $email)
+                        Picker("", selection: $role) {
                             if vault.isOwner { Text("Admin").tag(Vault.Role.admin) }
                             Text("Can edit").tag(Vault.Role.editor)
                             Text("Can view and comment").tag(Vault.Role.viewer)
                         }
                         .labelsHidden().fixedSize()
-                        Button("Remove", role: .destructive) { run(done: "Removed \(m.name)") { try await $0.removeMember(vault.id, userId: m.user_id); return try await $0.vaultPeople(vault.id) } }
+                        Button("Share") {
+                            if (people?.members.count ?? 1) + (people?.invites.count ?? 0) == 1 { confirmFirst = true } else { add() }
+                        }
+                        .disabled(!email.contains("@"))
                     }
                 }
-            }
-            ForEach(people?.invites ?? [], id: \.email) { i in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(i.email)
-                        Text("Invited · \(roleLabel(i.role)) · joins when they first sign in").font(.caption).foregroundStyle(Theme.muted)
-                    }
-                    Spacer()
-                    if vault.isOwner || (vault.isAdmin && i.role != .admin) { Button("Cancel") { run { try await $0.cancelInvite(vault.id, email: i.email) } } }
+                if vault.isEncrypted, let key = model.repo.keyring.key(vault.id), (people?.members.count ?? 0) > 1 {
+                    Text("Its key's code here is \(VaultKeys.vaultKeyCode(key, vaultId: vault.id)). Everyone let in sees the same code. Compare it once with \(vault.isOwner ? "each of them" : "its owner").")
+                        .font(.caption).foregroundStyle(Theme.muted)
+                }
+                if !vault.isOwner { Button("Leave this space", role: .destructive) { confirmLeave = true } }
+            } header: {
+                Text("People")
+            } footer: {
+                if vault.isOwner {
+                    Text(vault.isEncrypted
+                        ? "Everyone here sees every card in this space once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone."
+                        : "Everyone here sees every card in this space\(vault.needsMemberPins ? ", once they've locked it with a PIN of their own" : ""). To share just one card, use Share on that card.")
                 }
             }
-            if vault.isAdmin && people != nil {
-                HStack {
-                    TextField("Email address", text: $email)
-                    Picker("", selection: $role) {
-                        if vault.isOwner { Text("Admin").tag(Vault.Role.admin) }
+            if vault.isAdmin && !vault.isWithheld && people != nil {
+                Section {
+                    ForEach(inviteLinks) { link in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(roleLabel(link.role)).fontWeight(.medium)
+                                    if link.allowAnonymous {
+                                        Text("Anonymous allowed")
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.accent)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(Theme.accentSoft))
+                                    }
+                                }
+                                Text(inviteLinkDetail(link)).font(.caption).foregroundStyle(Theme.muted)
+                            }
+                            Spacer()
+                            Button("Copy link") {
+                                Clipboard.copy(Aliases.inviteLinkURL(site: model.api.site, token: link.token).absoluteString)
+                                model.say("Invite link copied")
+                            }
+                            .buttonStyle(.bordered)
+                            Button("Revoke", role: .destructive) {
+                                Task {
+                                    do {
+                                        inviteLinks = try await model.api.revokeVaultInviteLink(vault.id, token: link.token)
+                                        model.say("Invite link revoked")
+                                    } catch {
+                                        model.say("Couldn't revoke invite link.")
+                                    }
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    Picker("Role", selection: $newLinkRole) {
                         Text("Can edit").tag(Vault.Role.editor)
                         Text("Can view and comment").tag(Vault.Role.viewer)
                     }
-                    .labelsHidden().fixedSize()
-                    Button("Share") {
-                        if (people?.members.count ?? 1) + (people?.invites.count ?? 0) == 1 { confirmFirst = true } else { add() }
+                    Picker("Expires", selection: $newLinkExpiresDays) {
+                        Text("Never").tag(0)
+                        Text("1 day").tag(1)
+                        Text("7 days").tag(7)
+                        Text("30 days").tag(30)
                     }
-                    .disabled(!email.contains("@"))
-                }
-            }
-            if vault.isEncrypted, let key = model.repo.keyring.key(vault.id), (people?.members.count ?? 0) > 1 {
-                Text("Its key's code here is \(VaultKeys.vaultKeyCode(key, vaultId: vault.id)). Everyone let in sees the same code. Compare it once with \(vault.isOwner ? "each of them" : "its owner").")
-                    .font(.caption).foregroundStyle(Theme.muted)
-            }
-            if !vault.isOwner { Button("Leave this space", role: .destructive) { confirmLeave = true } }
-        } header: {
-            Text("People")
-        } footer: {
-            if vault.isOwner {
-                Text(vault.isEncrypted
-                    ? "Everyone here sees every card in this space once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone."
-                    : "Everyone here sees every card in this space\(vault.needsMemberPins ? ", once they've locked it with a PIN of their own" : ""). To share just one card, use Share on that card.")
-            }
-        }
-        if vault.isAdmin && !vault.isWithheld && people != nil {
-            Section {
-                ForEach(inviteLinks) { link in
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(roleLabel(link.role)).fontWeight(.medium)
-                                if link.allowAnonymous {
-                                    Text("Anonymous allowed")
-                                        .font(.caption2)
-                                        .foregroundStyle(Theme.accent)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Theme.accentSoft))
-                                }
-                            }
-                            Text(inviteLinkDetail(link)).font(.caption).foregroundStyle(Theme.muted)
-                        }
-                        Spacer()
-                        Button("Copy link") {
-                            Clipboard.copy(Aliases.inviteLinkURL(site: model.api.site, token: link.token).absoluteString)
-                            model.say("Invite link copied")
-                        }
-                        .buttonStyle(.bordered)
-                        Button("Revoke", role: .destructive) {
-                            Task {
-                                do {
-                                    inviteLinks = try await model.api.revokeVaultInviteLink(vault.id, token: link.token)
-                                    model.say("Invite link revoked")
-                                } catch {
-                                    model.say("Couldn't revoke invite link.")
-                                }
-                            }
-                        }
-                        .buttonStyle(.borderless)
+                    Picker("Max uses", selection: $newLinkMaxUses) {
+                        Text("Unlimited").tag(0)
+                        Text("1 use").tag(1)
+                        Text("5 uses").tag(5)
+                        Text("25 uses").tag(25)
                     }
+                    if !vault.isEncrypted {
+                        Toggle("Allow joining anonymously", isOn: $newLinkAllowAnonymous)
+                    }
+                    Button(creatingLink ? "Creating link…" : "Create invite link") {
+                        Task { await createLink() }
+                    }
+                    .disabled(creatingLink)
+                } header: {
+                    Text("Invite links")
+                } footer: {
+                    Text(vault.isEncrypted
+                        ? "Anyone with an invite link can join and request the encryption key."
+                        : "Share a revocable link so people can join without emailing them first.")
                 }
-                Picker("Role", selection: $newLinkRole) {
-                    Text("Can edit").tag(Vault.Role.editor)
-                    Text("Can view and comment").tag(Vault.Role.viewer)
-                }
-                Picker("Expires", selection: $newLinkExpiresDays) {
-                    Text("Never").tag(0)
-                    Text("1 day").tag(1)
-                    Text("7 days").tag(7)
-                    Text("30 days").tag(30)
-                }
-                Picker("Max uses", selection: $newLinkMaxUses) {
-                    Text("Unlimited").tag(0)
-                    Text("1 use").tag(1)
-                    Text("5 uses").tag(5)
-                    Text("25 uses").tag(25)
-                }
-                if !vault.isEncrypted {
-                    Toggle("Allow joining anonymously", isOn: $newLinkAllowAnonymous)
-                }
-                Button(creatingLink ? "Creating link…" : "Create invite link") {
-                    Task { await createLink() }
-                }
-                .disabled(creatingLink)
-            } header: {
-                Text("Invite links")
-            } footer: {
-                Text(vault.isEncrypted
-                    ? "Anyone with an invite link can join and request the encryption key."
-                    : "Share a revocable link so people can join without emailing them first.")
             }
-        }
         }
         .task(id: "\(vault.id)|\(vault.isAdmin)|\(vault.isWithheld)|\(vault.lock)") {
             run { try await $0.vaultPeople(vault.id) }

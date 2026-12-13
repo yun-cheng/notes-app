@@ -38,18 +38,26 @@ final class CallController {
 
     var isInCall: Bool { currentCall != nil || currentGuestCall != nil }
 
+    /// The joined call's title: its space's name, or the host's name for a guest link.
+    var displayTitle: String {
+        if let currentCall { return currentCall.vaultName }
+        if let currentGuestCall { return "\(currentGuestCall.session.hostName)’s call" }
+        return "Call"
+    }
+
     /// Incoming ringing call from another member (when not already in a call, not dismissed, and vault is visible/unlocked).
     func incomingCall(for accountId: String, model: AppModel) -> CallSession? {
         guard !isInCall, !accountId.isEmpty else { return nil }
         return activeCalls.first { call in
+            let hasResponded = call.participants.contains { $0.userId == accountId && ($0.state == .joined || $0.state == .declined) }
             guard call.state == .ringing,
                   call.createdBy != accountId,
                   !dismissedIncomingIds.contains(call.id),
-                  !call.participants.contains(where: { $0.userId == accountId && ($0.state == .joined || $0.state == .declined) }) else {
+                  !hasResponded else {
                 return false
             }
-            if let v = model.vault(call.vaultId) {
-                if v.isWithheld || model.lockedVaults.contains(v.id) { return false }
+            if let vault = model.vault(call.vaultId), vault.isWithheld || model.lockedVaults.contains(vault.id) {
+                return false
             }
             return true
         }
@@ -104,7 +112,7 @@ final class CallController {
             while !Task.isCancelled {
                 guard let self, let model, model.phase == .signedIn, model.account?.id == expectedAccount, self.appActive else { break }
                 await self.refreshActiveCalls(model: model)
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: Self.pollInterval)
             }
         }
     }
@@ -131,7 +139,7 @@ final class CallController {
         defer { connecting = false }
         activeModel = model
         let isInviteSpace = (vault.members ?? 1) <= 1 || vault.chat?.telegram != nil
-        let peerId = "apple-\(UUID().uuidString.prefix(12).lowercased())"
+        let peerId = Self.makePeerId()
         do {
             let session = try await model.api.startCallSession(
                 vaultId: vault.id,
@@ -178,7 +186,7 @@ final class CallController {
         connecting = true
         defer { connecting = false }
         activeModel = model
-        let peerId = "apple-\(UUID().uuidString.prefix(12).lowercased())"
+        let peerId = Self.makePeerId()
         do {
             let session = try await model.api.joinCallSession(
                 callId: call.id,
@@ -202,11 +210,9 @@ final class CallController {
 
     func declineCall(_ call: CallSession, model: AppModel) async {
         dismissedIncomingIds.insert(call.id)
-        let peerId = "apple-\(UUID().uuidString.prefix(12).lowercased())"
-        if let updated = try? await model.api.declineCallSession(callId: call.id, peerId: peerId) {
-            if updated.state == .ended {
-                await recordCallHistoryCard(updated, model: model)
-            }
+        let peerId = Self.makePeerId()
+        if let updated = try? await model.api.declineCallSession(callId: call.id, peerId: peerId), updated.state == .ended {
+            await recordCallHistoryCard(updated, model: model)
         }
         await refreshActiveCalls(model: model)
     }
@@ -219,10 +225,10 @@ final class CallController {
             return
         }
         do {
-            let res = try await model.api.createCallInvite(callId: call.id)
+            let invite = try await model.api.createCallInvite(callId: call.id)
             guard currentCall?.id == call.id else { return }
-            currentCall = res.call
-            Clipboard.copy(Calls.inviteURL(site: model.api.site, token: res.inviteToken).absoluteString)
+            currentCall = invite.call
+            Clipboard.copy(Calls.inviteURL(site: model.api.site, token: invite.inviteToken).absoluteString)
             model.say("Call invite link copied")
         } catch {
             model.say("Couldn’t create invite link")
@@ -232,10 +238,10 @@ final class CallController {
     func leaveCall(model: AppModel) async {
         // Snapshot and tear down local media/UI immediately so slow/offline `/leave` never traps the user.
         if let call = currentCall {
-            let pid = localPeerId
+            let peerId = localPeerId
             let api = model.api
             teardownLocalCall()
-            let ended = try? await api.leaveCallSession(callId: call.id, peerId: pid)
+            let ended = try? await api.leaveCallSession(callId: call.id, peerId: peerId)
             let finalSession = ended ?? call
             if finalSession.state == .ended {
                 await recordCallHistoryCard(finalSession, model: model)
@@ -244,10 +250,10 @@ final class CallController {
             return
         }
         if let guest = currentGuestCall {
-            let pid = localPeerId
+            let peerId = localPeerId
             let api = model.api
             teardownLocalCall()
-            _ = try? await api.leavePublicCall(token: guest.token, peerId: pid)
+            _ = try? await api.leavePublicCall(token: guest.token, peerId: peerId)
         }
     }
 
@@ -261,7 +267,7 @@ final class CallController {
         connecting = true
         defer { connecting = false }
         activeModel = model
-        let peerId = "guest-\(UUID().uuidString.prefix(12).lowercased())"
+        let peerId = Self.makePeerId(prefix: "guest")
         let (_, ice) = try await model.api.fetchPublicCall(token: token)
         let session = try await model.api.joinPublicCall(
             token: token,
@@ -309,13 +315,13 @@ final class CallController {
     }
 
     private func pushMediaState(model: AppModel) {
-        let m = muted
-        let v = videoOn
-        let pid = localPeerId
+        let isMuted = muted
+        let isVideoOn = videoOn
+        let peerId = localPeerId
         if let call = currentCall {
-            Task { try? await model.api.updateCallMediaState(callId: call.id, peerId: pid, muted: m, video: v) }
+            Task { try? await model.api.updateCallMediaState(callId: call.id, peerId: peerId, muted: isMuted, video: isVideoOn) }
         } else if let guest = currentGuestCall {
-            Task { try? await model.api.updatePublicCallState(token: guest.token, peerId: pid, muted: m, video: v) }
+            Task { try? await model.api.updatePublicCallState(token: guest.token, peerId: peerId, muted: isMuted, video: isVideoOn) }
         }
     }
 
@@ -325,6 +331,17 @@ final class CallController {
         IceServerEntry(urls: ["stun:stun.cloudflare.com:3478"]),
         IceServerEntry(urls: ["stun:stun.l.google.com:19302"]),
     ]
+    private static let pollInterval: Duration = .seconds(10)
+    private static let heartbeatInterval: Duration = .seconds(15)
+
+    private static func makePeerId(prefix: String = "apple") -> String {
+        "\(prefix)-\(UUID().uuidString.prefix(12).lowercased())"
+    }
+
+    /// The engine while call generation `gen` is still the live one, so late SSE signals from a torn-down call are dropped.
+    private func currentEngine(forGeneration gen: UInt64) -> WebRtcCallEngine? {
+        callGen == gen ? engine : nil
+    }
 
     private func startEngineForCall(
         peerId: String,
@@ -353,8 +370,7 @@ final class CallController {
                 onSafetyEmojis: { [weak self] emojis in
                     guard let self, self.callGen == gen else { return }
                     self.safetyEmojis = emojis
-                },
-                onPeerStateChanged: { _, _ in }
+                }
             )
         )
         guard callGen == gen else { return false }
@@ -414,12 +430,9 @@ final class CallController {
                         self.handleMemberStateUpdate(updated, model: model)
                     }
                 },
-                onSignal: { [weak self] sig in
-                    guard let engine = await MainActor.run(body: { () -> WebRtcCallEngine? in
-                        guard let self, self.callGen == gen else { return nil }
-                        return self.engine
-                    }) else { return }
-                    await engine.handleSignal(sig)
+                onSignal: { [weak self] signal in
+                    guard let engine = await self?.currentEngine(forGeneration: gen) else { return }
+                    await engine.handleSignal(signal)
                 }
             )
             memberStream = stream
@@ -482,12 +495,9 @@ final class CallController {
                     }
                 }
             },
-            onSignal: { [weak self] sig in
-                guard let engine = await MainActor.run(body: { () -> WebRtcCallEngine? in
-                    guard let self, self.callGen == gen else { return nil }
-                    return self.engine
-                }) else { return }
-                await engine.handleSignal(sig)
+            onSignal: { [weak self] signal in
+                guard let engine = await self?.currentEngine(forGeneration: gen) else { return }
+                await engine.handleSignal(signal)
             }
         )
         guestStream = stream
@@ -516,9 +526,7 @@ final class CallController {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, self.callGen == gen, self.isInCall else { break }
-                if let call = self.currentCall, let answeredAt = call.answeredAt {
-                    self.elapsedSeconds = max(0, Int((Repository.milliseconds() - answeredAt) / 1000))
-                } else if let guest = self.currentGuestCall, let answeredAt = guest.session.answeredAt {
+                if let answeredAt = self.currentCall?.answeredAt ?? self.currentGuestCall?.session.answeredAt {
                     self.elapsedSeconds = max(0, Int((Repository.milliseconds() - answeredAt) / 1000))
                 } else {
                     self.elapsedSeconds += 1
@@ -528,7 +536,7 @@ final class CallController {
         heartbeatTask?.cancel()
         heartbeatTask = Task { [weak self, weak model] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: Self.heartbeatInterval)
                 guard !Task.isCancelled, let self, let model, self.callGen == gen, self.isInCall else { break }
                 self.pushMediaState(model: model)
             }
@@ -541,12 +549,10 @@ final class CallController {
         timerTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
-        let ms = memberStream
+        if let stream = memberStream { Task { await stream.stop() } }
         memberStream = nil
-        if let ms { Task { await ms.stop() } }
-        let gs = guestStream
+        if let stream = guestStream { Task { await stream.stop() } }
         guestStream = nil
-        if let gs { Task { await gs.stop() } }
         engine.stop()
         currentCall = nil
         currentGuestCall = nil

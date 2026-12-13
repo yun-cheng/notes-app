@@ -76,8 +76,8 @@ public enum TelegramMediaOut {
                 if type == "photo", let rawId = attrs["id"]?.stringValue, !rawId.isEmpty {
                     let facts = Doc.photoFacts(attrs)
                     let displayId = Doc.displayPhotoId(rawId, facts: facts)
-                    let tgFileId = nonEmpty(attrs["tgFileId"]?.stringValue)
-                    let emoji = nonEmpty(attrs["emoji"]?.stringValue)
+                    let tgFileId = attrs["tgFileId"]?.stringValue?.nilIfEmpty
+                    let emoji = attrs["emoji"]?.stringValue?.nilIfEmpty
                     if facts.look == .sticker {
                         let motionId = (facts.motion?.mime == StickerFile.animationMime) ? facts.motion?.id : nil
                         out.append(.sticker(
@@ -94,8 +94,8 @@ public enum TelegramMediaOut {
                     return
                 }
                 if type == "file", let file = Doc.files(node).first {
-                    let tgFileId = nonEmpty(attrs["tgFileId"]?.stringValue)
-                    let emoji = nonEmpty(attrs["emoji"]?.stringValue)
+                    let tgFileId = attrs["tgFileId"]?.stringValue?.nilIfEmpty
+                    let emoji = attrs["emoji"]?.stringValue?.nilIfEmpty
                     let rawLook = attrs["look"]?.stringValue.flatMap(MediaLook.init(rawValue:)) ?? file.look
                     let mimeLower = (file.mime ?? "").lowercased()
 
@@ -180,11 +180,6 @@ public enum TelegramMediaOut {
             }
         }
         return out
-    }
-
-    private static func nonEmpty(_ s: String?) -> String? {
-        guard let s, !s.isEmpty else { return nil }
-        return s
     }
 
     private static func clampPositiveInt(_ v: Double?) -> Int? {
@@ -296,7 +291,7 @@ public enum TelegramMediaOut {
             } else if motionId != nil || isAnimatedFile {
                 fileName = "sticker.tgs"
             } else if isVideo {
-                fileName = name.flatMap { $0.isEmpty ? nil : $0 } ?? "sticker.webm"
+                fileName = name?.nilIfEmpty ?? "sticker.webm"
             } else {
                 fileName = "sticker.webp"
             }

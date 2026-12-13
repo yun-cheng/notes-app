@@ -828,17 +828,13 @@ extension ServerAPI {
         var body: [String: JSONValue] = [:]
         if let shareOnline { body["shareOnline"] = .bool(shareOnline) }
         if let shareRead { body["shareRead"] = .bool(shareRead) }
-        let (data, status) = try await send("/account/privacy", method: "PUT", body: body)
-        guard (200..<300).contains(status) else { throw APIError.status(status) }
-        return try JSONDecoder().decode(ChatPrivacy.self, from: data)
+        return try await json(ChatPrivacy.self, "/account/privacy", method: "PUT", body: body)
     }
 
     /// Updates or clears (`nil`) the user's custom profile avatar (emoji or resized image data URL <= 64 KB).
     public func updateAccountAvatar(_ avatar: String?) async throws -> ChatPrivacy {
         let body: [String: JSONValue] = ["avatar": avatar.map(JSONValue.string) ?? .null]
-        let (data, status) = try await send("/account/avatar", method: "PUT", body: body)
-        guard (200..<300).contains(status) else { throw APIError.status(status) }
-        return try JSONDecoder().decode(ChatPrivacy.self, from: data)
+        return try await json(ChatPrivacy.self, "/account/avatar", method: "PUT", body: body)
     }
 
     public func pingPresence() async throws {
@@ -871,9 +867,8 @@ extension ServerAPI {
     /// Updates an existing member's role by `user_id` or anonymous `alias_id` (`PATCH /api/vaults/:id/members/:memberId`).
     public func updateMemberRole(_ vaultId: String, memberId: String, role: Vault.Role) async throws -> VaultPeople {
         struct Body: Encodable { let role: Vault.Role }
-        let (data, status) = try await send("\(Self.vault(vaultId))/members/\(Self.part(memberId))", method: "PATCH", body: Body(role: role))
-        guard (200..<300).contains(status) else { throw APIError.status(status) }
-        return try JSONDecoder().decode(VaultPeople.self, from: data)
+        let path = "\(Self.vault(vaultId))/members/\(Self.part(memberId))"
+        return try await json(VaultPeople.self, path, method: "PATCH", body: Body(role: role))
     }
 
     public func vaultInviteLinks(_ vaultId: String) async throws -> [VaultInviteLink] {
@@ -894,26 +889,22 @@ extension ServerAPI {
         ]
         if let expiresInDays { body["expiresInDays"] = .int(Int64(expiresInDays)) }
         if let maxUses { body["maxUses"] = .int(Int64(maxUses)) }
-        let (data, status) = try await send("\(Self.vault(vaultId))/invite-links", method: "POST", body: body)
-        guard (200..<300).contains(status) else { throw APIError.status(status) }
         struct Resp: Decodable { let link: VaultInviteLink; let links: [VaultInviteLink] }
-        let r = try JSONDecoder().decode(Resp.self, from: data)
-        return (r.link, r.links)
+        let created = try await json(Resp.self, "\(Self.vault(vaultId))/invite-links", method: "POST", body: body)
+        return (created.link, created.links)
     }
 
     public func revokeVaultInviteLink(_ vaultId: String, token: String) async throws -> [VaultInviteLink] {
         struct Resp: Decodable { let links: [VaultInviteLink] }
-        let (data, status) = try await send("\(Self.vault(vaultId))/invite-links/\(Self.part(token))", method: "DELETE")
-        guard (200..<300).contains(status) else { throw APIError.status(status) }
-        return try JSONDecoder().decode(Resp.self, from: data).links
+        return try await json(Resp.self, "\(Self.vault(vaultId))/invite-links/\(Self.part(token))", method: "DELETE").links
     }
 
     public func previewInviteLink(token: String) async throws -> InviteLinkPreview {
-        let (data, status) = try await send("/join/\(Self.part(token))", method: "GET")
+        let (data, status) = try await send("/join/\(Self.part(token))")
         if (200..<300).contains(status) {
             return try JSONDecoder().decode(InviteLinkPreview.self, from: data)
         }
-        throw Self.decodedError(data: data, status: status, fallback: "This invite link could not be opened.")
+        throw Self.decodedError(data: data, status: status)
     }
 
     public func acceptInviteLink(token: String, anonymous: Bool = false, alias: String? = nil) async throws -> JoinInviteResult {
@@ -924,10 +915,11 @@ extension ServerAPI {
         if (200..<300).contains(status) {
             return try JSONDecoder().decode(JoinInviteResult.self, from: data)
         }
-        throw Self.decodedError(data: data, status: status, fallback: "Could not join this space.")
+        throw Self.decodedError(data: data, status: status)
     }
 
-    private static func decodedError(data: Data, status: Int, fallback: String) -> Error {
+    /// The server's `{ "error": "..." }` message as a localized error, else `APIError.status`.
+    private static func decodedError(data: Data, status: Int) -> Error {
         struct ErrBody: Decodable { let error: String? }
         if let msg = (try? JSONDecoder().decode(ErrBody.self, from: data))?.error, !msg.isEmpty {
             return NSError(domain: "NotesAPI", code: status, userInfo: [NSLocalizedDescriptionKey: msg])

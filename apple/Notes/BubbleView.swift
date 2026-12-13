@@ -1248,9 +1248,7 @@ struct BubbleText: View {
                     } else if !mentions.isEmpty {
                         out += Self.styledMentions(piece.text, mentions: mentions, inHidden: inHidden)
                     } else {
-                        var a = AttributedString(piece.text)
-                        if inHidden { a.backgroundColor = Theme.sunken }
-                        out += a
+                        out += Self.plainRun(piece.text, inHidden: inHidden)
                     }
                 }
             }
@@ -1276,19 +1274,13 @@ struct BubbleText: View {
         inHidden: Bool
     ) -> AttributedString {
         let found = Aliases.findMentions(in: text)
-        guard !found.isEmpty else {
-            var a = AttributedString(text)
-            if inHidden { a.backgroundColor = Theme.sunken }
-            return a
-        }
+        guard !found.isEmpty else { return plainRun(text, inHidden: inHidden) }
         var out = AttributedString()
         var cursor = text.startIndex
         for m in found {
             guard let member = mentions[m.handle.lowercased()] else { continue }
             if cursor < m.range.lowerBound {
-                var plain = AttributedString(String(text[cursor..<m.range.lowerBound]))
-                if inHidden { plain.backgroundColor = Theme.sunken }
-                out += plain
+                out += plainRun(text[cursor..<m.range.lowerBound], inHidden: inHidden)
             }
             var pill = AttributedString(String(text[m.range]))
             let color = member.isYou ? Theme.accent : Theme.senderColor(for: member.id)
@@ -1298,11 +1290,16 @@ struct BubbleText: View {
             cursor = m.range.upperBound
         }
         if cursor < text.endIndex {
-            var tail = AttributedString(String(text[cursor..<text.endIndex]))
-            if inHidden { tail.backgroundColor = Theme.sunken }
-            out += tail
+            out += plainRun(text[cursor...], inHidden: inHidden)
         }
         return out
+    }
+
+    /// Plain words, shaded when they sit inside hidden text.
+    private static func plainRun(_ text: some StringProtocol, inHidden: Bool) -> AttributedString {
+        var run = AttributedString(String(text))
+        if inHidden { run.backgroundColor = Theme.sunken }
+        return run
     }
 }
 
@@ -2229,7 +2226,7 @@ struct SeveralMenu: View {
     var body: some View {
         let cards = ids.compactMap { model.card($0) }.sorted { $0.createdAt < $1.createdAt }
         let forwardable = Forwarding.forwardableCards(cards)
-        let canForward = !model.viewOnly && !forwardable.isEmpty && !Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults).isEmpty
+        let canForward = !model.viewOnly && !forwardable.isEmpty && model.hasForwardDestinations
         let manageable = cards.filter(model.canManage)
         let pinnable = cards.filter { !$0.archived && !$0.template && model.canPin($0) }
         let pinning = pinnable.contains { $0.pinnedAt == nil }
@@ -2262,10 +2259,7 @@ struct SeveralMenu: View {
                     Button { stop(); model.archive(manageable.map(\.id), archiving) } label: { Label(archiving ? "Archive" : "Unarchive", systemImage: "archivebox") }
                     Button(role: .destructive) { stop(); model.trash(manageable.map(\.id)) } label: { Label("Move to Trash", systemImage: "trash") }
                     if model.telegram.isConnected,
-                       manageable.contains(where: { c in
-                           TelegramMediaOut.canDeleteInTelegram(card: c, vault: model.vault(c.vaultId), accountId: model.accountId)
-                               && model.activeTelegramLink(forVault: c.vaultId) != nil
-                       }) {
+                       manageable.contains(where: model.canDeleteInTelegram) {
                         Button { stop(); model.trash(manageable.map(\.id), keepInTelegram: true) } label: { Label("Remove here only", systemImage: "trash") }
                     }
                 }

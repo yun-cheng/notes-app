@@ -107,13 +107,9 @@ enum StickerCutout {
         let w = cg.width, h = cg.height
         guard w > 4, h > 4 else { return nil }
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
-        let cs = CGColorSpaceCreateDeviceRGB()
         return rgba.withUnsafeMutableBytes { rawBuf -> CGImage? in
             guard let basePtr = rawBuf.baseAddress,
-                  let ctx = CGContext(
-                      data: basePtr, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                      space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  ) else { return nil }
+                  let ctx = makeRGBAContext(width: w, height: h, data: basePtr) else { return nil }
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             let px = rawBuf.bindMemory(to: UInt8.self)
 
@@ -169,13 +165,18 @@ enum StickerCutout {
         }
     }
 
+    /// An 8-bit premultiplied RGBA bitmap context, drawing into `data` (tightly packed rows) when given.
+    private nonisolated static func makeRGBAContext(width: Int, height: Int, data: UnsafeMutableRawPointer? = nil) -> CGContext? {
+        CGContext(
+            data: data, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: data == nil ? 0 : width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+    }
+
     private nonisolated static func ensureRGBA(_ cg: CGImage) -> CGImage? {
         let w = cg.width, h = cg.height
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let ctx = makeRGBAContext(width: w, height: h) else { return nil }
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         return ctx.makeImage()
     }
@@ -183,11 +184,7 @@ enum StickerCutout {
     private nonisolated static func applyShapeMask(_ cg: CGImage, circle: Bool) -> CGImage? {
         let side = min(cg.width, cg.height)
         let rect = CGRect(x: 0, y: 0, width: side, height: side)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let ctx = makeRGBAContext(width: side, height: side) else { return nil }
         if circle {
             ctx.addEllipse(in: rect)
         } else {
@@ -205,13 +202,9 @@ enum StickerCutout {
         let w = cg.width, h = cg.height
         guard w > 4, h > 4 else { return cg }
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
-        let cs = CGColorSpaceCreateDeviceRGB()
         let cropRect: CGRect? = rgba.withUnsafeMutableBytes { rawBuf in
             guard let basePtr = rawBuf.baseAddress,
-                  let ctx = CGContext(
-                      data: basePtr, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                      space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  ) else { return nil }
+                  let ctx = makeRGBAContext(width: w, height: h, data: basePtr) else { return nil }
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             let px = rawBuf.bindMemory(to: UInt8.self)
             var minX = w, minY = h, maxX = -1, maxY = -1
@@ -248,11 +241,7 @@ enum StickerCutout {
             height: drawH
         )
 
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil, width: canvasW, height: canvasH, bitsPerComponent: 8, bytesPerRow: 0,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let ctx = makeRGBAContext(width: canvasW, height: canvasH) else { return nil }
         ctx.interpolationQuality = .high
 
         if outline, let whiteSilhouette = makeWhiteSilhouette(fg) {
@@ -275,11 +264,7 @@ enum StickerCutout {
 
     private nonisolated static func makeWhiteSilhouette(_ cg: CGImage) -> CGImage? {
         let w = cg.width, h = cg.height
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let ctx = makeRGBAContext(width: w, height: h) else { return nil }
         let rect = CGRect(x: 0, y: 0, width: w, height: h)
         ctx.clip(to: rect, mask: cg)
         ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))

@@ -881,7 +881,7 @@ struct Sidebar: View {
             }
             if badge > 0 {
                 Button {
-                    model.markVaultSeen(vault.id, at: Int64(Date().timeIntervalSince1970 * 1000))
+                    model.markVaultSeen(vault.id, at: Repository.milliseconds())
                 } label: {
                     Label("Mark as read", systemImage: "checkmark.circle")
                 }

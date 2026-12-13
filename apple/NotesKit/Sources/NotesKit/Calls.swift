@@ -67,7 +67,6 @@ public struct CallInfo: Codable, Sendable, Hashable {
               let outcomeStr = obj["outcome"]?.stringValue,
               let outcome = CallOutcome(rawValue: outcomeStr) else { return nil }
         let kind: CallKind = obj["kind"]?.stringValue == "video" ? .video : .voice
-        let group = obj["group"]?.boolValue == true ? true : nil
         let duration: Int? = {
             switch obj["duration"] {
             case .int(let i) where i > 0: return Int(i)
@@ -75,20 +74,14 @@ public struct CallInfo: Codable, Sendable, Hashable {
             default: return nil
             }
         }()
-        let trimmedCid = obj["callId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let callId = (trimmedCid?.isEmpty == false) ? trimmedCid : nil
-        let participants = obj["participants"]?.arrayValue?
-            .compactMap { v -> String? in
-                let t = v.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-                return (t?.isEmpty == false) ? t : nil
-            }
+        // The designated initializer trims and drops empty `callId` / `participants` values.
         self.init(
             kind: kind,
-            group: group,
+            group: obj["group"]?.boolValue,
             outcome: outcome,
             duration: duration,
-            callId: callId,
-            participants: participants
+            callId: obj["callId"]?.stringValue,
+            participants: obj["participants"]?.arrayValue?.compactMap(\.stringValue)
         )
     }
 }
@@ -642,12 +635,17 @@ public struct SSEFrameParser: Sendable {
     }
 }
 
+/// SSE reconnect timing: first retry, retry ceiling, and the quick reconnect after a stream that delivered events.
+private let sseInitialBackoffMs: UInt64 = 400
+private let sseMaxBackoffMs: UInt64 = 5_000
+private let sseReconnectAfterEventMs: UInt64 = 120
+
 /// Reconnecting SSE stream for one active call (supports both authenticated `/api/calls/:id/events`
 /// and public guest `/api/public/calls/:token/events` endpoints).
-public actor CallEventStream<TState: Decodable & Sendable> {
+public actor CallEventStream<State: Decodable & Sendable> {
     private let buildRequest: @Sendable (Int) -> URLRequest?
-    private let isEnded: @Sendable (TState) -> Bool
-    private let onState: @Sendable (TState) async -> Void
+    private let isEnded: @Sendable (State) -> Bool
+    private let onState: @Sendable (State) async -> Void
     private let onSignal: @Sendable (CallSignalEvent) async -> Void
     private let session: URLSession
 
@@ -657,8 +655,8 @@ public actor CallEventStream<TState: Decodable & Sendable> {
 
     public init(
         buildRequest: @escaping @Sendable (Int) -> URLRequest?,
-        isEnded: @escaping @Sendable (TState) -> Bool,
-        onState: @escaping @Sendable (TState) async -> Void,
+        isEnded: @escaping @Sendable (State) -> Bool,
+        onState: @escaping @Sendable (State) async -> Void,
         onSignal: @escaping @Sendable (CallSignalEvent) async -> Void,
         session: URLSession = .shared
     ) {
@@ -669,6 +667,98 @@ public actor CallEventStream<TState: Decodable & Sendable> {
         self.session = session
     }
 
+    public func start() {
+        stopped = false
+        task?.cancel()
+        task = Task { [weak self] in
+            await self?.runLoop()
+        }
+    }
+
+    public func stop() {
+        stopped = true
+        task?.cancel()
+        task = nil
+    }
+
+    private func runLoop() async {
+        var backoffMs = sseInitialBackoffMs
+        while !stopped && !Task.isCancelled {
+            guard let req = buildRequest(lastSignalId) else { break }
+            var sawEvent = false
+            do {
+                let (bytes, response) = try await session.bytes(for: req)
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 {
+                        stopped = true
+                        break
+                    }
+                    throw APIError.status(http.statusCode)
+                }
+                // Parse raw bytes rather than `bytes.lines`, because `AsyncLineSequence` silently skips blank lines
+                // which SSE relies on as event frame terminators.
+                var lineBuffer: [UInt8] = []
+                var parser = SSEFrameParser()
+                for try await byte in bytes {
+                    if stopped || Task.isCancelled { break }
+                    if byte == 0x0A { // '\n'
+                        if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
+                        let line = String(decoding: lineBuffer, as: UTF8.self)
+                        lineBuffer.removeAll(keepingCapacity: true)
+                        if let frame = parser.feed(line) {
+                            sawEvent = true
+                            backoffMs = sseInitialBackoffMs
+                            if await dispatch(event: frame.event, data: frame.data) {
+                                stopped = true
+                                break
+                            }
+                        }
+                    } else {
+                        lineBuffer.append(byte)
+                    }
+                }
+                // A stream that ends without a trailing blank line still delivers its last frame.
+                if !stopped {
+                    if !lineBuffer.isEmpty {
+                        if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
+                        _ = parser.feed(String(decoding: lineBuffer, as: UTF8.self))
+                    }
+                    if let frame = parser.flush() {
+                        sawEvent = true
+                        backoffMs = sseInitialBackoffMs
+                        if await dispatch(event: frame.event, data: frame.data) {
+                            stopped = true
+                        }
+                    }
+                }
+            } catch {
+                // Reconnect with backoff below.
+            }
+            if stopped || Task.isCancelled { break }
+            let delay = sawEvent ? sseReconnectAfterEventMs : backoffMs
+            if !sawEvent { backoffMs = min(backoffMs * 2, sseMaxBackoffMs) }
+            try? await Task.sleep(for: .milliseconds(delay))
+        }
+    }
+
+    private func dispatch(event: String, data: String) async -> Bool {
+        guard let raw = data.data(using: .utf8) else { return false }
+        if event == "state" {
+            if let state = try? JSONDecoder().decode(State.self, from: raw) {
+                await onState(state)
+                return isEnded(state)
+            }
+        } else if event == "signal" {
+            if let sig = try? JSONDecoder().decode(CallSignalEvent.self, from: raw) {
+                if sig.id > lastSignalId { lastSignalId = sig.id }
+                await onSignal(sig)
+            }
+        }
+        return false
+    }
+}
+
+extension CallEventStream where State == CallSession {
     public static func forMember(
         site: URL,
         token: String,
@@ -696,7 +786,9 @@ public actor CallEventStream<TState: Decodable & Sendable> {
             session: session
         )
     }
+}
 
+extension CallEventStream where State == PublicCallSession {
     public static func forGuest(
         site: URL,
         inviteToken: String,
@@ -721,99 +813,5 @@ public actor CallEventStream<TState: Decodable & Sendable> {
             onSignal: onSignal,
             session: session
         )
-    }
-
-    public func start() {
-        stopped = false
-        task?.cancel()
-        task = Task { [weak self] in
-            await self?.runLoop()
-        }
-    }
-
-    public func stop() {
-        stopped = true
-        task?.cancel()
-        task = nil
-    }
-
-    private func runLoop() async {
-        var backoffMs: UInt64 = 400
-        while !stopped && !Task.isCancelled {
-            guard let req = buildRequest(lastSignalId) else { break }
-            var sawEvent = false
-            do {
-                let (bytes, response) = try await session.bytes(for: req)
-                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                    if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 {
-                        stopped = true
-                        break
-                    }
-                    throw APIError.status(http.statusCode)
-                }
-                // Parse raw bytes rather than `bytes.lines`, because `AsyncLineSequence` silently skips blank lines
-                // which SSE relies on as event frame terminators.
-                var lineBuffer: [UInt8] = []
-                var parser = SSEFrameParser()
-                for try await byte in bytes {
-                    if stopped || Task.isCancelled { break }
-                    if byte == 0x0A { // '\n'
-                        if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
-                        let line = String(decoding: lineBuffer, as: UTF8.self)
-                        lineBuffer.removeAll(keepingCapacity: true)
-                        if let frame = parser.feed(line) {
-                            sawEvent = true
-                            backoffMs = 400
-                            if await dispatch(event: frame.event, data: frame.data) {
-                                stopped = true
-                                break
-                            }
-                        }
-                    } else {
-                        lineBuffer.append(byte)
-                    }
-                }
-                if !lineBuffer.isEmpty && !stopped {
-                    if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
-                    let line = String(decoding: lineBuffer, as: UTF8.self)
-                    if let frame = parser.feed(line) {
-                        sawEvent = true
-                        backoffMs = 400
-                        if await dispatch(event: frame.event, data: frame.data) {
-                            stopped = true
-                        }
-                    }
-                }
-                if !stopped, let frame = parser.flush() {
-                    sawEvent = true
-                    backoffMs = 400
-                    if await dispatch(event: frame.event, data: frame.data) {
-                        stopped = true
-                    }
-                }
-            } catch {
-                // Reconnect with backoff below.
-            }
-            if stopped || Task.isCancelled { break }
-            let delay = sawEvent ? 120 : backoffMs
-            if !sawEvent { backoffMs = min(backoffMs * 2, 5_000) }
-            try? await Task.sleep(for: .milliseconds(delay))
-        }
-    }
-
-    private func dispatch(event: String, data: String) async -> Bool {
-        guard let raw = data.data(using: .utf8) else { return false }
-        if event == "state" {
-            if let state = try? JSONDecoder().decode(TState.self, from: raw) {
-                await onState(state)
-                return isEnded(state)
-            }
-        } else if event == "signal" {
-            if let sig = try? JSONDecoder().decode(CallSignalEvent.self, from: raw) {
-                if sig.id > lastSignalId { lastSignalId = sig.id }
-                await onSignal(sig)
-            }
-        }
-        return false
     }
 }

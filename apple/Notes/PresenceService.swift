@@ -24,8 +24,11 @@ final class PresenceService {
     @ObservationIgnored private var typingIdleTask: Task<Void, Never>?
     @ObservationIgnored private var appActive = true
 
-    static let onlinePollInterval: Duration = .seconds(30)
-    static let spacePollInterval: Duration = .milliseconds(2500)
+    private static let onlinePollInterval: Duration = .seconds(30)
+    private static let spacePollInterval: Duration = .milliseconds(2500)
+    /// Typing is sent again at most this often while typing, and cleared after this long idle.
+    private static let typingResendInterval: TimeInterval = 3.5
+    private static let typingIdleTimeout: Duration = .milliseconds(4500)
 
     func presence(for vaultId: String) -> SpacePresenceResponse? {
         byVault[vaultId]
@@ -64,7 +67,7 @@ final class PresenceService {
         }
     }
 
-    func stopOnlinePolling() {
+    private func stopOnlinePolling() {
         onlineTask?.cancel()
         onlineTask = nil
     }
@@ -117,12 +120,15 @@ final class PresenceService {
                     guard !Task.isCancelled, model.account?.id == expectedAccount else { break }
                     self.byVault[vaultId] = res
                     let anyOnline = res.members.contains { $0.isYou != true && $0.online == true }
-                    if anyOnline { self.onlineVaultIds.insert(vaultId) }
-                    else { self.onlineVaultIds.remove(vaultId) }
+                    if anyOnline {
+                        self.onlineVaultIds.insert(vaultId)
+                    } else {
+                        self.onlineVaultIds.remove(vaultId)
+                    }
                 }
                 try? await Task.sleep(for: Self.spacePollInterval)
             }
-            if let self { self.spacePollTasks.removeValue(forKey: vaultId) }
+            self?.spacePollTasks.removeValue(forKey: vaultId)
         }
         spacePollTasks[vaultId] = task
     }
@@ -153,12 +159,12 @@ final class PresenceService {
         }
         typingIdleTask?.cancel()
         typingIdleTask = Task { [weak self, weak model] in
-            try? await Task.sleep(for: .milliseconds(4500))
+            try? await Task.sleep(for: Self.typingIdleTimeout)
             guard !Task.isCancelled, let self, let model else { return }
             self.stopTyping(model: model)
         }
         let now = Date()
-        if activeTypingVaultId != vaultId || now.timeIntervalSince(lastTypingSentAt) >= 3.5 {
+        if activeTypingVaultId != vaultId || now.timeIntervalSince(lastTypingSentAt) >= Self.typingResendInterval {
             if let prev = activeTypingVaultId, prev != vaultId {
                 let api = model.api
                 Task { try? await api.sendVaultTyping(prev, typing: false) }
@@ -198,17 +204,15 @@ final class PresenceService {
         privacy = res
         if !res.shareOnline { onlineVaultIds = [] }
         if !res.shareOnline || !res.shareRead {
-            for vid in Array(byVault.keys) {
+            for vid in byVault.keys {
                 guard var snap = byVault[vid] else { continue }
                 snap.shareOnline = res.shareOnline
                 snap.shareRead = res.shareRead
-                if !res.shareOnline || !res.shareRead {
-                    snap.members = snap.members.map { m in
-                        var copy = m
-                        if !res.shareOnline { copy.online = nil; copy.lastSeenAt = nil }
-                        if !res.shareRead { copy.readAt = nil }
-                        return copy
-                    }
+                snap.members = snap.members.map { m in
+                    var copy = m
+                    if !res.shareOnline { copy.online = nil; copy.lastSeenAt = nil }
+                    if !res.shareRead { copy.readAt = nil }
+                    return copy
                 }
                 byVault[vid] = snap
             }

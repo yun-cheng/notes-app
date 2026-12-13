@@ -245,13 +245,15 @@ async function main() {
         await page.waitForSelector('.bubble', { state: 'visible', timeout: 15_000 });
         await settle(page, 600);
 
-        // 1. Entry context menu (right-click a visible bubble in the lower half of the stream).
-        const visibleBubbles = page.locator('.bubble');
+        // 1. Entry context menu (right-click a regular note/todo bubble, avoiding voice/photo sub-menus).
+        const plainBubbles = page.locator('.bubble:not(:has(.voice)):not(:has(img))');
+        const plainCount = await plainBubbles.count();
+        const visibleBubbles = plainCount > 0 ? plainBubbles : page.locator('.bubble');
         const bubbleCount = await visibleBubbles.count();
-        const targetBubble = visibleBubbles.nth(Math.max(0, bubbleCount - 2));
+        const targetBubble = visibleBubbles.nth(Math.max(0, bubbleCount - 1));
         await targetBubble.scrollIntoViewIfNeeded();
         await page.waitForTimeout(200);
-        await targetBubble.click({ button: 'right' });
+        await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
         await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
         await page.waitForTimeout(250);
         await page.screenshot({ path: join(variantDir, 'feature-context-menu.png'), animations: 'disabled' });

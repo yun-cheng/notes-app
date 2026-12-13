@@ -78,7 +78,19 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) model.touchVaults()
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            model.touchVaults()
+            if (model.phase == AppModel.Phase.signedIn && !model.addingAccount) {
+                val shortcut = classifyGlobalShortcut(
+                    event.keyCode,
+                    event.isCtrlPressed || event.isMetaPressed,
+                    event.isShiftPressed,
+                    event.unicodeChar,
+                    allowUnmodified = false,
+                )
+                if (handleGlobalShortcut(model, shortcut, closeEntryOnEscape = false)) return true
+            }
+        }
         return super.dispatchKeyEvent(event)
     }
 

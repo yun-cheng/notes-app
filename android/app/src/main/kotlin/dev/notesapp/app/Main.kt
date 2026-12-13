@@ -92,6 +92,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -116,7 +119,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 @Composable
 fun Root() {
     val model = LocalModel.current
-    Box(Modifier.fillMaxSize().background(Theme.bg)) {
+    val rootKeys = Modifier.onKeyEvent { ev ->
+        if (ev.type != KeyEventType.KeyDown || model.phase != AppModel.Phase.signedIn || model.addingAccount) return@onKeyEvent false
+        val native = ev.nativeKeyEvent
+        val shortcut = classifyGlobalShortcut(
+            native.keyCode,
+            native.isCtrlPressed || native.isMetaPressed,
+            native.isShiftPressed,
+            native.unicodeChar,
+            allowUnmodified = true,
+        )
+        handleGlobalShortcut(model, shortcut, closeEntryOnEscape = true)
+    }
+    Box(Modifier.fillMaxSize().background(Theme.bg).then(rootKeys)) {
         when (model.phase) {
             AppModel.Phase.loading -> {}
             // Here too: a newer version may be what signing in needs.
@@ -154,6 +169,12 @@ fun Root() {
                 }
             }
             FeedbackHost()
+            if (model.commandPaletteOpen) {
+                CommandPaletteDialog(onDismiss = { model.commandPaletteOpen = false })
+            }
+            if (model.shortcutsOpen) {
+                ShortcutsDialog(onDismiss = { model.shortcutsOpen = false })
+            }
             model.pendingJoinToken?.let { tok ->
                 JoinInviteDialog(initialToken = tok, onDismiss = { model.pendingJoinToken = null })
             }

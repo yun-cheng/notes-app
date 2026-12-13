@@ -684,6 +684,8 @@ class AppModel(private val context: Context, val site: String) {
     var syncStatus by mutableStateOf(SyncEngine.Status()); private set
     var toast by mutableStateOf<Toast?>(null)
     var copyOffer by mutableStateOf<CopyOffer?>(null)
+    var commandPaletteOpen by mutableStateOf(false)
+    var shortcutsOpen by mutableStateOf(false)
     var uploads by mutableStateOf(UploadState())
 
     /** Settings is to open at Your data. */
@@ -997,6 +999,8 @@ class AppModel(private val context: Context, val site: String) {
         sharedText = null
         sharedUris = emptyList()
         copyOffer = null
+        commandPaletteOpen = false
+        shortcutsOpen = false
         trail = emptyList()
         Drafts.onRemoteChange = null
         vaultSeen = emptyMap()

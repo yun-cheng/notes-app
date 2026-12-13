@@ -121,6 +121,7 @@ import dev.notesapp.core.PhotoEdit
 import dev.notesapp.core.PhotoFacts
 import dev.notesapp.core.PhotoInfo
 import dev.notesapp.core.PhotoMeta
+import dev.notesapp.core.RawPreview
 import dev.notesapp.core.StoredAttachment
 import dev.notesapp.core.get
 import dev.notesapp.core.str
@@ -1493,9 +1494,14 @@ private suspend fun decodeUriBitmap(context: android.content.Context, uri: andro
         fun decode(opts: BitmapFactory.Options) = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         decode(opts)
-        var sample = 1
-        while (maxOf(opts.outWidth, opts.outHeight) / sample > edge) sample *= 2
-        decode(BitmapFactory.Options().apply { inSampleSize = sample })
+        if (opts.outWidth > 0 && opts.outHeight > 0) {
+            var sample = 1
+            while (maxOf(opts.outWidth, opts.outHeight) / sample > edge) sample *= 2
+            return@runCatching decode(BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+        val preview = RawPreview.extract(raw) ?: return@runCatching null
+        Attachments.decodeScaled(preview.jpeg, edge, software = true)
     }.getOrNull()
 }
 
@@ -1523,14 +1529,15 @@ internal fun resolveUriMime(context: android.content.Context, uri: android.net.U
     }.getOrNull() ?: uri.lastPathSegment
     val ext = candidate?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= 8 }
     if (ext != null) {
+        RawPreview.rawMime(name = candidate)?.let { return it }
         android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
     }
     return resolver.getType(uri) ?: "application/octet-stream"
 }
 
-/** Whether a MIME type is a raster photo or video handled by the visual Send Media sheet. */
+/** Whether a MIME type is a raster photo, camera RAW, or video handled by the visual Send Media sheet. */
 internal fun isVisualMediaMime(mime: String): Boolean =
-    mime.startsWith("video/") || (mime.startsWith("image/") && mime != "image/svg+xml")
+    mime.startsWith("video/") || (mime.startsWith("image/") && mime != "image/svg+xml") || RawPreview.isRawMimeOrName(mime)
 
 /**
  * The photo or video at `uri`, to stage; null for anything else. One picked stays readable while the app runs. With
@@ -1540,7 +1547,7 @@ suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri
     val resolver = context.contentResolver
     val mime = resolveUriMime(context, uri)
     val isVideo = mime.startsWith("video/")
-    val isImage = mime.startsWith("image/") && mime != "image/svg+xml"
+    val isImage = (mime.startsWith("image/") && mime != "image/svg+xml") || RawPreview.isRawMimeOrName(mime)
     if (!isVideo && !isImage) return null
     return withContext(Dispatchers.IO) {
         fun <T> column(name: String, get: (android.database.Cursor) -> T): T? = runCatching {
@@ -1775,7 +1782,10 @@ private fun PhotoEditorDialog(
     val lockedAspect = aspectPresets.firstOrNull { it.first == aspectId }?.third
 
     LaunchedEffect(photoId) {
-        val raw = (facts?.original?.id?.let { Attachments.data(it, model) }) ?: Attachments.data(photoId, model)
+        val raw = facts?.original
+            ?.takeUnless { RawPreview.isRawMimeOrName(it.mime, it.name) }
+            ?.let { Attachments.data(it.id, model) }
+            ?: Attachments.data(photoId, model)
         sourceData = raw
         if (raw != null) {
             val bmp = decodePreviewBitmap(raw)

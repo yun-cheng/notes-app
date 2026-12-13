@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -46,22 +47,30 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -158,40 +167,100 @@ fun CalendarPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     val diaryDays = remember(model.index) { model.index.live.filter { it.isEntry && it.vaultId == model.diaryVault?.id }.map(Stream::entryDay).toSet() }
     fun go(by: Int) { month = DateKey.addMonths(month, by); picked = null }
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: "Calendar"
-    Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(
-            barTitle, openDrawer,
-            search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
-        ) {
-            IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
-                Icon(Icons.Outlined.Search, "Search", tint = Theme.text)
+    val dayBounds = remember(month) { mutableStateMapOf<String, Rect>() }
+    var dragging by remember(month) { mutableStateOf<CalendarDrag?>(null) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    Box(Modifier.fillMaxSize().background(Theme.bg).onGloballyPositioned { rootOrigin = it.positionInRoot() }) {
+        Column(Modifier.fillMaxSize()) {
+            TopBar(
+                barTitle, openDrawer,
+                search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
+            ) {
+                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                    Icon(Icons.Outlined.Search, "Search", tint = Theme.text)
+                }
+                if (inSpace != null) SpaceMenuButton(inSpace)
             }
-            if (inSpace != null) SpaceMenuButton(inSpace)
+            androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
+            DatedFilter(filter, layout = SpaceLayout.Calendar, compact = narrow) { filter = it }
+            DateNav(DateKey.formatMonth(month), "Previous month", "Next month", { go(-1) }, { go(1) }) { month = DateKey.monthKey(model.today); picked = model.today }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row {
+                    for (i in 0 until 7) Text(weekStart.plus(i.toLong()).getDisplayName(TextStyle.SHORT, Locale.getDefault()), Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted, textAlign = TextAlign.Center)
+                }
+                for (week in weeks) MonthWeek(
+                    week = week,
+                    month = month,
+                    all = all,
+                    picked = day,
+                    diaryDays = diaryDays,
+                    narrow = narrow,
+                    dayBounds = dayBounds,
+                    dragging = dragging,
+                    onDragUpdate = { dragging = it },
+                    onDrop = { cardId, fromDay, toDay ->
+                        val delta = DateKey.daysBetween(fromDay, toDay)
+                        if (delta != 0) model.shift(cardId, delta)
+                        picked = toDay
+                        if (DateKey.monthKey(toDay) != month) month = DateKey.monthKey(toDay)
+                    },
+                ) { d -> picked = d; if (DateKey.monthKey(d) != month) month = DateKey.monthKey(d) }
+                DayAgenda(day, all, Modifier.padding(top = 18.dp, bottom = 24.dp))
+            }
         }
-        androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
-        DatedFilter(filter, layout = SpaceLayout.Calendar, compact = narrow) { filter = it }
-        DateNav(DateKey.formatMonth(month), "Previous month", "Next month", { go(-1) }, { go(1) }) { month = DateKey.monthKey(model.today); picked = model.today }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row {
-                for (i in 0 until 7) Text(weekStart.plus(i.toLong()).getDisplayName(TextStyle.SHORT, Locale.getDefault()), Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted, textAlign = TextAlign.Center)
+        dragging?.let { d ->
+            val localPos = d.pointerRoot - rootOrigin
+            Row(
+                Modifier
+                    .offset { IntOffset((localPos.x - 40f).roundToInt(), (localPos.y - 16f).roundToInt()) }
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(spanFill(d.card))
+                    .border(1.5.dp, Theme.accent, RoundedCornerShape(7.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(d.card.displayTitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            for (week in weeks) MonthWeek(week, month, all, day, diaryDays, narrow) { d -> picked = d; if (DateKey.monthKey(d) != month) month = DateKey.monthKey(d) }
-            DayAgenda(day, all, Modifier.padding(top = 18.dp, bottom = 24.dp))
         }
     }
 }
+
+private data class CalendarDrag(
+    val card: Card,
+    val fromDay: String,
+    val pointerRoot: Offset,
+    val overDay: String?,
+)
+
+/** Returns the YYYY-MM-DD key of the calendar day cell containing `pointer`, or null if outside all cells. */
+internal fun calendarDayAt(dayBounds: Map<String, Rect>, pointer: Offset): String? =
+    dayBounds.entries.firstOrNull { (_, rect) -> rect.contains(pointer) }?.key
 
 private const val SHOWN_LANES = 3
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MonthWeek(week: List<String>, month: String, all: List<Span>, picked: String, diaryDays: Set<String>, narrow: Boolean, pick: (String) -> Unit) {
+private fun MonthWeek(
+    week: List<String>,
+    month: String,
+    all: List<Span>,
+    picked: String,
+    diaryDays: Set<String>,
+    narrow: Boolean,
+    dayBounds: MutableMap<String, Rect>,
+    dragging: CalendarDrag?,
+    onDragUpdate: (CalendarDrag?) -> Unit,
+    onDrop: (cardId: String, fromDay: String, toDay: String) -> Unit,
+    pick: (String) -> Unit,
+) {
     val model = LocalModel.current
     val rows = remember(week, all) { Span.lanes(week, all) }
     val shown = rows.take(SHOWN_LANES)
     val head = 28.dp
     val lane = 22.dp
     val height = if (narrow) 52.dp else maxOf(96.dp, head + lane * shown.size + (if (rows.size > shown.size) 18.dp else 0.dp) + 8.dp)
+    val latestOnDragUpdate by rememberUpdatedState(onDragUpdate)
+    val latestOnDrop by rememberUpdatedState(onDrop)
     BoxWithConstraints(Modifier.fillMaxWidth().height(height)) {
         val col = (maxWidth - 18.dp) / 7
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -199,11 +268,22 @@ private fun MonthWeek(week: List<String>, month: String, all: List<Span>, picked
                 val count = rows.count { l -> l.any { it.from <= d && d <= it.to } }
                 val more = count - shown.count { l -> l.any { it.from <= d && d <= it.to } }
                 val today = d == model.today
+                val isDropTarget = !narrow && dragging?.overDay == d
                 var menu by remember { mutableStateOf(false) }
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .then(if (!narrow) Modifier.onGloballyPositioned { dayBounds[d] = it.boundsInRoot() } else Modifier),
+                ) {
+                    val cellBg = when {
+                        isDropTarget -> Theme.accentSoft
+                        DateKey.monthKey(d) == month -> Theme.surface
+                        else -> Theme.surface.copy(alpha = 0.45f)
+                    }
                     Column(
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(9.dp)).background(if (DateKey.monthKey(d) == month) Theme.surface else Theme.surface.copy(alpha = 0.45f))
-                            .then(if (d == picked) Modifier.border(2.dp, Theme.accent, RoundedCornerShape(9.dp)) else Modifier)
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(9.dp)).background(cellBg)
+                            .then(if (d == picked || isDropTarget) Modifier.border(2.dp, Theme.accent, RoundedCornerShape(9.dp)) else Modifier)
                             .combinedClickable(onClick = { pick(d) }, onLongClick = { menu = true }).padding(top = 4.dp),
                         horizontalAlignment = if (narrow) Alignment.CenterHorizontally else Alignment.Start,
                     ) {
@@ -232,9 +312,48 @@ private fun MonthWeek(week: List<String>, month: String, all: List<Span>, picked
                 val width = (col + 3.dp) * length - 3.dp - (if (starts) 4.dp else 0.dp) - (if (ends) 4.dp else 0.dp)
                 val time = span.card.dueTime?.takeIf { maxOf(span.from, week.first()) == span.to }
                 val shape = RoundedCornerShape(topStart = if (starts) 6.dp else 0.dp, bottomStart = if (starts) 6.dp else 0.dp, topEnd = if (ends) 6.dp else 0.dp, bottomEnd = if (ends) 6.dp else 0.dp)
+                val movable = model.canEdit(span.card)
+                val latestSpan by rememberUpdatedState(span)
+                var pillOrigin by remember(span.card.id, week.first()) { mutableStateOf(Offset.Zero) }
+                val isDragged = dragging?.card?.id == span.card.id
                 Row(
-                    Modifier.offset(x = (col + 3.dp) * at + (if (starts) 4.dp else 0.dp), y = head + lane * n).width(maxOf(8.dp, width)).height(20.dp).clip(shape).background(spanFill(span.card))
-                        .clickable { model.openEntry = span.card.id }.padding(horizontal = 6.dp),
+                    Modifier
+                        .offset(x = (col + 3.dp) * at + (if (starts) 4.dp else 0.dp), y = head + lane * n)
+                        .width(maxOf(8.dp, width))
+                        .height(20.dp)
+                        .alpha(if (isDragged) 0.35f else 1f)
+                        .clip(shape)
+                        .background(spanFill(span.card))
+                        .onGloballyPositioned { pillOrigin = it.positionInRoot() }
+                        .then(
+                            if (movable) Modifier.pointerInput(span.card.id, week.first()) {
+                                var pointer = Offset.Zero
+                                var fromDay = maxOf(latestSpan.from, week.first())
+                                detectDragGestures(
+                                    onDragStart = { local ->
+                                        pointer = pillOrigin + local
+                                        fromDay = calendarDayAt(dayBounds, pointer) ?: maxOf(latestSpan.from, week.first())
+                                        latestOnDragUpdate(CalendarDrag(latestSpan.card, fromDay, pointer, fromDay))
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        pointer += amount
+                                        val over = calendarDayAt(dayBounds, pointer)
+                                        latestOnDragUpdate(CalendarDrag(latestSpan.card, fromDay, pointer, over))
+                                    },
+                                    onDragEnd = {
+                                        val target = calendarDayAt(dayBounds, pointer)
+                                        latestOnDragUpdate(null)
+                                        if (target != null && target != fromDay) {
+                                            latestOnDrop(latestSpan.card.id, fromDay, target)
+                                        }
+                                    },
+                                    onDragCancel = { latestOnDragUpdate(null) },
+                                )
+                            } else Modifier,
+                        )
+                        .clickable { model.openEntry = span.card.id }
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (time != null) Text(time, fontSize = 12.sp, color = Theme.muted)

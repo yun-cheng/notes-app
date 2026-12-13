@@ -25,6 +25,7 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.PhotoCamera
 import dev.notesapp.core.PhotoPlace
 import dev.notesapp.core.PlaceStrip
+import dev.notesapp.core.RawPreview
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.StoredAttachment
 import dev.notesapp.core.str
@@ -203,9 +204,21 @@ object Attachments {
 
     /**
      * A photo shrunk as the web app's `prepare.ts` does: no edge over 2048 points, a JPEG at 0.85, except a small PNG,
-     * GIF or WebP, which stays as it is.
+     * GIF or WebP, which stays as it is. Camera RAW files extract their embedded JPEG preview first.
      */
-    private fun prepare(raw: ByteArray): Prepared? {
+    private fun prepare(raw: ByteArray, rawPreview: RawPreview.Result? = null): Prepared? {
+        if (rawPreview != null) {
+            val bitmap = decodeScaled(rawPreview.jpeg, 2048, software = true) ?: return null
+            val oriented = if (rawPreview.orientation != null && !RawPreview.jpegHasOrientation(rawPreview.jpeg)) {
+                applyExifOrientation(bitmap, rawPreview.orientation)
+            } else bitmap
+            return try {
+                Prepared(oriented.jpeg(85), "image/jpeg", oriented.width.toDouble(), oriented.height.toDouble())
+            } finally {
+                if (oriented !== bitmap && !oriented.isRecycled) oriented.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
         val mime = bounds.outMimeType ?: return null
@@ -214,6 +227,21 @@ object Attachments {
         if (mime in setOf("image/png", "image/gif", "image/webp") && raw.size < 2_000_000 && maxOf(w, h) <= 2048) return Prepared(raw, mime, w, h)
         val bitmap = decodeScaled(raw, 2048, software = true) ?: return null
         return Prepared(bitmap.jpeg(85), "image/jpeg", bitmap.width.toDouble(), bitmap.height.toDouble())
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val m = android.graphics.Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+            else -> return bitmap
+        }
+        return runCatching { Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true) }.getOrDefault(bitmap)
     }
 
     /**
@@ -326,14 +354,16 @@ object Attachments {
         return null
     }
 
-    private fun extractPhotoMeta(raw: ByteArray, fileName: String?): ExtractedPhotoMeta {
+    private fun extractPhotoMeta(raw: ByteArray, fileName: String?, rawPreview: RawPreview.Result? = null): ExtractedPhotoMeta {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-        val rawW = bounds.outWidth.takeIf { it > 0 }
-        val rawH = bounds.outHeight.takeIf { it > 0 }
-        val origMime = bounds.outMimeType ?: "image/jpeg"
+        val rawMimeDetected = RawPreview.rawMime(name = fileName, head = raw)
+        val rawW = bounds.outWidth.takeIf { it > 0 } ?: rawPreview?.sourceWidth
+        val rawH = bounds.outHeight.takeIf { it > 0 } ?: rawPreview?.sourceHeight
+        val origMime = rawMimeDetected ?: bounds.outMimeType ?: "image/jpeg"
         val origExt = when {
             fileName?.contains('.') == true -> fileName.substringAfterLast('.').lowercase().takeIf { it.length in 1..5 } ?: "jpg"
+            rawMimeDetected != null -> rawMimeDetected.substringAfterLast('-').takeIf { it.length in 1..5 } ?: "raw"
             origMime == "image/png" -> "png"
             origMime == "image/webp" -> "webp"
             origMime == "image/heic" || origMime == "image/heif" -> "heic"
@@ -345,51 +375,73 @@ object Attachments {
         var place: PhotoPlace? = null
         var ow = rawW
         var oh = rawH
-        runCatching {
-            val exif = ExifInterface(raw.inputStream())
-            val orient = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            if (orient == ExifInterface.ORIENTATION_ROTATE_90 ||
-                orient == ExifInterface.ORIENTATION_ROTATE_270 ||
-                orient == ExifInterface.ORIENTATION_TRANSPOSE ||
-                orient == ExifInterface.ORIENTATION_TRANSVERSE
-            ) {
+        var orientedApplied = false
+        fun readExif(source: ByteArray) {
+            runCatching {
+                val exif = ExifInterface(source.inputStream())
+                if (!orientedApplied) {
+                    val orient = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                    if (orient == ExifInterface.ORIENTATION_ROTATE_90 ||
+                        orient == ExifInterface.ORIENTATION_ROTATE_270 ||
+                        orient == ExifInterface.ORIENTATION_TRANSPOSE ||
+                        orient == ExifInterface.ORIENTATION_TRANSVERSE
+                    ) {
+                        val t = ow; ow = oh; oh = t
+                        orientedApplied = true
+                    } else if (orient != ExifInterface.ORIENTATION_UNDEFINED && orient != ExifInterface.ORIENTATION_NORMAL) {
+                        orientedApplied = true
+                    }
+                }
+                if (taken == null) {
+                    val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                        ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+                        ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                    val rawOffset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
+                        ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED)
+                        ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME)
+                    if (rawDate != null) {
+                        val m = Regex("""^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})""").find(rawDate.trim())
+                        if (m != null) {
+                            val off = rawOffset?.trim()?.takeIf { Regex("""^([+-]\d{2}:\d{2}|Z)$""").matches(it) } ?: ""
+                            taken = "${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}T${m.groupValues[4]}:${m.groupValues[5]}:${m.groupValues[6]}$off"
+                        }
+                    }
+                }
+                if (camera == null) {
+                    val iso = (exif.getAttribute("PhotographicSensitivity") ?: exif.getAttribute("ISOSpeedRatings"))?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+                    val focal35 = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+                    val cam = PhotoCamera(
+                        make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim()?.takeIf { it.isNotEmpty() },
+                        model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim()?.takeIf { it.isNotEmpty() },
+                        lens = exif.getAttribute("LensModel")?.trim()?.takeIf { it.isNotEmpty() },
+                        f = parseRational(exif.getAttribute(ExifInterface.TAG_F_NUMBER)),
+                        exposure = parseRational(exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)),
+                        iso = iso,
+                        focal = parseRational(exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)),
+                        focal35 = focal35,
+                    )
+                    if (!cam.isEmpty) camera = cam
+                }
+                if (place == null) {
+                    val ll = FloatArray(2)
+                    @Suppress("DEPRECATION")
+                    if (exif.getLatLong(ll)) {
+                        val lat = ll[0].toDouble()
+                        val lng = ll[1].toDouble()
+                        if (lat.isFinite() && lng.isFinite() && abs(lat) <= 90.0 && abs(lng) <= 180.0 && !(lat == 0.0 && lng == 0.0)) {
+                            place = PhotoPlace(lat, lng)
+                        }
+                    }
+                }
+            }
+        }
+        readExif(raw)
+        if (rawPreview != null) {
+            if (!orientedApplied && rawPreview.orientation in setOf(5, 6, 7, 8)) {
                 val t = ow; ow = oh; oh = t
+                orientedApplied = true
             }
-            val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
-                ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-            val rawOffset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
-                ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED)
-                ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME)
-            if (rawDate != null) {
-                val m = Regex("""^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})""").find(rawDate.trim())
-                if (m != null) {
-                    val off = rawOffset?.trim()?.takeIf { Regex("""^([+-]\d{2}:\d{2}|Z)$""").matches(it) } ?: ""
-                    taken = "${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}T${m.groupValues[4]}:${m.groupValues[5]}:${m.groupValues[6]}$off"
-                }
-            }
-            val iso = (exif.getAttribute("PhotographicSensitivity") ?: exif.getAttribute("ISOSpeedRatings"))?.trim()?.toIntOrNull()?.takeIf { it > 0 }
-            val focal35 = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
-            val cam = PhotoCamera(
-                make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim()?.takeIf { it.isNotEmpty() },
-                model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim()?.takeIf { it.isNotEmpty() },
-                lens = exif.getAttribute("LensModel")?.trim()?.takeIf { it.isNotEmpty() },
-                f = parseRational(exif.getAttribute(ExifInterface.TAG_F_NUMBER)),
-                exposure = parseRational(exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)),
-                iso = iso,
-                focal = parseRational(exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)),
-                focal35 = focal35,
-            )
-            if (!cam.isEmpty) camera = cam
-            val ll = FloatArray(2)
-            @Suppress("DEPRECATION")
-            if (exif.getLatLong(ll)) {
-                val lat = ll[0].toDouble()
-                val lng = ll[1].toDouble()
-                if (lat.isFinite() && lng.isFinite() && abs(lat) <= 90.0 && abs(lng) <= 180.0 && !(lat == 0.0 && lng == 0.0)) {
-                    place = PhotoPlace(lat, lng)
-                }
-            }
+            if (taken == null || camera == null || place == null) readExif(rawPreview.jpeg)
         }
         return ExtractedPhotoMeta(taken, camera, place, ow, oh, origMime, origExt)
     }
@@ -446,7 +498,16 @@ object Attachments {
         val isCompanion = given != null && (given.endsWith("-poster") || given.endsWith("-orig") || given.endsWith("-motion") || given.endsWith("-edited"))
         val needMotionExtract = !isCompanion && motionVideo == null
         val (prepared, meta, embeddedMotion) = withContext(Dispatchers.Default) {
-            Triple(prepare(raw), extractPhotoMeta(raw, fileName), if (needMotionExtract) dev.notesapp.core.MotionPhoto.extractMotionVideo(raw) else null)
+            val rawDetected = RawPreview.rawMime(name = fileName, head = raw) != null
+            var effectivePreview = if (rawDetected) RawPreview.extract(raw) else null
+            var prep = prepare(raw, effectivePreview)
+            if (prep == null && !rawDetected) {
+                effectivePreview = RawPreview.extract(raw)
+                if (effectivePreview != null) prep = prepare(raw, effectivePreview)
+            }
+            val photoMeta = extractPhotoMeta(raw, fileName, effectivePreview)
+            val motion = if (needMotionExtract && !rawDetected && effectivePreview == null) dev.notesapp.core.MotionPhoto.extractMotionVideo(raw) else null
+            Triple(prep, photoMeta, motion)
         }
         if (prepared == null) throw AddError("That isn't a picture this app can read.")
         val id = given ?: newId()
@@ -830,14 +891,15 @@ fun rememberAttachmentPickers(vaultId: String, add: (JsonElement) -> Unit): Pick
                 val mime = resolveUriMime(context, uri, name)
                 // Too big is said before reading it all into memory.
                 val size = resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null }
+                val isRawPhoto = RawPreview.isRawMimeOrName(mime, name)
                 val limit = if (mime.startsWith("video/")) Attachments.MAX_VIDEO_BYTES else Attachments.MAX_FILE_BYTES
-                if (size != null && size > limit && !mime.startsWith("image/")) {
+                if (size != null && size > limit && !mime.startsWith("image/") && !isRawPhoto) {
                     throw Attachments.AddError("$name is ${Attachments.size(size)}. ${if (mime.startsWith("video/")) "Videos" else "Files"} can be up to ${Attachments.size(limit.toLong())}.")
                 }
                 val data = withContext(Dispatchers.IO) { resolver.openInputStream(uri)?.use { it.readBytes() } } ?: throw Attachments.AddError("That file can't be read.")
                 val node = when {
                     mime.startsWith("video/") -> Attachments.addVideo(data, name, mime, vaultId, model)
-                    mime.startsWith("image/") && mime != "image/svg+xml" -> Attachments.addPhoto(data, vaultId, model, fileName = name)
+                    (mime.startsWith("image/") && mime != "image/svg+xml") || isRawPhoto -> Attachments.addPhoto(data, vaultId, model, fileName = name)
                     else -> Attachments.addFile(data, name, mime, vaultId, model)
                 }
                 add(node)

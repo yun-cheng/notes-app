@@ -112,7 +112,10 @@ final class Feedback {
     func send(_ report: NewReport, model: AppModel) async throws -> Bool {
         let api = model.api
         let went = try await Reports.sendOrKeep(report, waiting(model.accountId)) { try await api.sendReport($0) }
-        if went { changed += 1 }
+        if went {
+            changed += 1
+            model.trackEvent("report_submitted", route: "/settings")
+        }
         return went
     }
 
@@ -225,7 +228,10 @@ struct FeedbackHost: ViewModifier {
         let prefs = DisplayPrefs.shared
         content
             .background(FeedbackButton(model: model, shown: feedback.asked == nil && !prefs.feedbackOff, left: prefs.feedbackLeft, y: prefs.feedbackY, scheme: prefs.theme))
-            .onChange(of: window.page, initial: true) { _, page in Trail.shared.note("page", plainPage(page)) }
+            .onChange(of: window.page, initial: true) { _, page in
+                Trail.shared.note("page", plainPage(page))
+                model.trackPage(page)
+            }
             .onChange(of: window.openEntry) { _, id in if let id { Trail.shared.note("page", "Open entry \(Trail.short(id))") } }
             .onChange(of: window.panel?.id) { _, _ in if let p = window.panel { Trail.shared.note("page", "Entry’s \(String(describing: p).prefix { $0.isLetter }) panel") } }
             // Each sync that worked means there's a connection for what waits.
@@ -808,6 +814,15 @@ enum Crashes {
     }
 
     nonisolated(unsafe) private(set) static var last: Crash?
+    @MainActor private static var telemetryConsumed = false
+
+    /// Returns the previous launch's crash once for automatic scrubbed crash reporting.
+    @MainActor
+    static func consumeForTelemetry() -> Crash? {
+        guard !telemetryConsumed, let crash = last else { return nil }
+        telemetryConsumed = true
+        return crash
+    }
 
     /// Called once, as the app starts.
     static func watch() {

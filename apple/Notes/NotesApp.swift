@@ -60,6 +60,7 @@ struct NotesApp: App {
         }
         // Gone to the background, every private vault locks, as the web's do when the page is hidden.
         if phase == .background {
+            model.flushTelemetry()
             model.setLiveActive(false)
             model.lockAll()
         }

@@ -158,6 +158,15 @@ final class DisplayPrefs {
     var photoStackTopPicks: [String: String] {
         didSet { UserDefaults.standard.set(photoStackTopPicks, forKey: "photoStackTopPicks") }
     }
+    /// Whether anonymous product analytics and scrubbed crash reports are enabled (default true).
+    var telemetryEnabled: Bool {
+        didSet { UserDefaults.standard.set(telemetryEnabled, forKey: Self.telemetryEnabledKey) }
+    }
+
+    nonisolated static let telemetryEnabledKey = "telemetryEnabled"
+    nonisolated static var isTelemetryEnabled: Bool {
+        UserDefaults.standard.object(forKey: telemetryEnabledKey) as? Bool ?? true
+    }
 
     private init() {
         let d = UserDefaults.standard
@@ -187,6 +196,7 @@ final class DisplayPrefs {
         feedbackOff = d.bool(forKey: "feedbackOff")
         unstackedPhotoStacks = Set(d.stringArray(forKey: "unstackedPhotoStacks") ?? [])
         photoStackTopPicks = (d.dictionary(forKey: "photoStackTopPicks") as? [String: String]) ?? [:]
+        telemetryEnabled = d.object(forKey: Self.telemetryEnabledKey) as? Bool ?? true
     }
 
     func setPlaceChoice(_ vaultId: String, _ choice: String?) {

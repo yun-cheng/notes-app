@@ -766,6 +766,10 @@ final class AppModel {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     /// The page `-page` asks for at launch, shown once the account opens.
     @ObservationIgnored private var launchPage: Page?
+    @ObservationIgnored private var telemetryClient: TelemetryClient?
+    @ObservationIgnored private var telemetryConfig: TelemetryConfig?
+    @ObservationIgnored private var telemetryFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var currentTelemetryRoute = "/"
 
     init(site: URL = ServerAPI.production) {
         self.site = site
@@ -823,6 +827,7 @@ final class AppModel {
         presence.reset()
         calls.reset()
         setCopyOffer(nil)
+        flushTelemetry()
         knownCardIds = []
         knownCardsSeeded = false
         lastChatNotifiedAt = [:]
@@ -868,8 +873,10 @@ final class AppModel {
         autoArchiving = false
         await repo.setMainVault("vault-\(account.id)")
         if let id = try? await repo.deviceId() { device = (id, Self.deviceName) }
-        let engine = SyncEngine(repo: repo, api: ServerAPI(site: site, token: token, device: device))
+        let sessionApi = ServerAPI(site: site, token: token, device: device)
+        let engine = SyncEngine(repo: repo, api: sessionApi)
         sync = engine
+        startTelemetry(api: sessionApi)
         let repoRef = repo
         let liveClient = LiveSync(
             site: site,
@@ -922,6 +929,139 @@ final class AppModel {
         }
     }
 
+    // MARK: - Telemetry & Crash Reporting
+
+    private func startTelemetry(api: ServerAPI) {
+        let client = TelemetryClient(
+            appVersion: AppBuild.version,
+            isEnabled: { DisplayPrefs.isTelemetryEnabled },
+            sendEvents: { platform, events in
+                try await api.sendTelemetryEvents(platform: platform, events: events)
+            },
+            sendError: { platform, version, route, name, message in
+                try await api.sendTelemetryError(
+                    platform: platform,
+                    appVersion: version,
+                    route: route,
+                    errorName: name,
+                    message: message
+                )
+            }
+        )
+        telemetryClient = client
+        let existingConfig = telemetryConfig
+        let pendingCrash = Crashes.consumeForTelemetry()
+        let initialRoute = activeWindow.map { Self.telemetryRoute(for: $0.page) } ?? currentTelemetryRoute
+        currentTelemetryRoute = initialRoute
+
+        Task { [weak self] in
+            if let existingConfig {
+                await client.configure(existingConfig)
+            } else if let fetched = try? await api.telemetryConfig() {
+                await client.configure(fetched)
+                self?.telemetryConfig = fetched
+            }
+            if let pendingCrash {
+                await client.reportSavedCrash(
+                    rawError: pendingCrash.error,
+                    crashVersion: pendingCrash.version,
+                    lastRoute: Self.routeFromCrashTrail(pendingCrash.trail)
+                )
+            }
+            await client.track("page_viewed", route: initialRoute)
+            self?.scheduleTelemetryFlush()
+        }
+    }
+
+    func trackPage(_ page: Page) {
+        let route = Self.telemetryRoute(for: page)
+        currentTelemetryRoute = route
+        trackEvent("page_viewed", route: route)
+    }
+
+    func trackEvent(_ event: String, route: String? = nil) {
+        guard let client = telemetryClient, DisplayPrefs.shared.telemetryEnabled else { return }
+        let targetRoute = route ?? currentTelemetryRoute
+        Task {
+            await client.track(event, route: targetRoute)
+        }
+        scheduleTelemetryFlush()
+    }
+
+    func flushTelemetry() {
+        telemetryFlushTask?.cancel()
+        telemetryFlushTask = nil
+        guard let client = telemetryClient else { return }
+        Task { await client.flush() }
+    }
+
+    func clearPendingTelemetry() {
+        telemetryFlushTask?.cancel()
+        telemetryFlushTask = nil
+        guard let client = telemetryClient else { return }
+        Task { await client.clearPending() }
+    }
+
+    private func scheduleTelemetryFlush() {
+        guard telemetryFlushTask == nil else { return }
+        telemetryFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled else { return }
+            self?.telemetryFlushTask = nil
+            if let client = self?.telemetryClient {
+                await client.flush()
+            }
+        }
+    }
+
+    private static func telemetryRoute(for page: Page) -> String {
+        switch page {
+        case .journal(let f):
+            if f.vaultId != nil && !f.across { return f.archived ? "/space/:id/archive" : "/space/:id" }
+            return f.archived ? "/archive" : "/"
+        case .trash(let f):
+            return f.vaultId != nil && !f.across ? "/space/:id/trash" : "/trash"
+        case .history(let f):
+            return f.vaultId != nil && !f.across ? "/space/:id/history" : "/history"
+        case .calendar(let f):
+            return f.vaultId != nil && !f.across ? "/space/:id/calendar" : "/calendar"
+        case .timeline(let f):
+            return f.vaultId != nil && !f.across ? "/space/:id/timeline" : "/timeline"
+        case .map(let f):
+            return f.vaultId != nil && !f.across ? "/space/:id/map" : "/map"
+        case .photos(let f):
+            return f.vaultId != nil && !f.across ? "/space/:id/photos" : "/photos"
+        case .links(let f):
+            return f.vaultId != nil && !f.across ? "/space/:id/links" : "/links"
+        case .files(let f):
+            return f.vaultId != nil && !f.across ? "/space/:id/files" : "/files"
+        case .spaceSettings:
+            return "/space/:id/settings"
+        case .tags:
+            return "/tags"
+        case .vaults:
+            return "/spaces"
+        case .settings:
+            return "/settings"
+        }
+    }
+
+    nonisolated private static func routeFromCrashTrail(_ trail: [TrailStep]) -> String {
+        guard let lastPage = trail.last(where: { $0.kind == "page" })?.what.lowercased() else { return "/" }
+        if lastPage.contains("settings") { return "/settings" }
+        if lastPage.contains("calendar") { return "/calendar" }
+        if lastPage.contains("timeline") { return "/timeline" }
+        if lastPage.contains("photo") { return "/photos" }
+        if lastPage.contains("map") { return "/map" }
+        if lastPage.contains("link") { return "/links" }
+        if lastPage.contains("file") { return "/files" }
+        if lastPage.contains("tag") { return "/tags" }
+        if lastPage.contains("space") { return "/space/:id" }
+        if lastPage.contains("trash") { return "/trash" }
+        if lastPage.contains("history") { return "/history" }
+        return "/"
+    }
+
     /// Signed in, on its own or as another account: it goes first in the list, and is opened.
     func signedIn(_ info: SessionInfo, token: String) async {
         Keychain.save(token, for: info.user.id)
@@ -957,6 +1097,8 @@ final class AppModel {
         // Its photos and files on this device: what its cards hold, read before they go.
         let held = Set(cards.flatMap { c in ([c.content] + c.morePages).flatMap { p in Doc.photoIds(p) + Doc.files(p).flatMap { [$0.id] + ($0.poster.map { [$0] } ?? []) } } })
         let oldLive = live
+        flushTelemetry()
+        telemetryClient = nil
         live = nil
         if let oldLive { Task { await oldLive.stop() } }
         account = nil
@@ -1562,6 +1704,9 @@ final class AppModel {
         }
         do {
             let result = try await repo.save(entries, stamped, in: context)
+            if case .saved(let ids, _) = result, !ids.isEmpty {
+                trackEvent("entry_created")
+            }
             if case .saved(let ids, _) = result, !ids.isEmpty, telegram.isConnected {
                 let hasLinkedTelegram = targetVaultId.flatMap { activeTelegramLink(forVault: $0) } != nil
                     || (entries.contains(where: \.diary) && diaryVault.flatMap { activeTelegramLink(forVault: $0.id) } != nil)
@@ -1642,6 +1787,7 @@ final class AppModel {
             say("Couldn't save: \(error.localizedDescription)")
         }
         if !ids.isEmpty {
+            trackEvent("attachment_uploaded")
             let label: String
             if photos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 photo" : "\(ids.count) photos")" }
             else if videos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 video" : "\(ids.count) videos")" }

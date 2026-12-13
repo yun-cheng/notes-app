@@ -654,6 +654,19 @@ private struct SettingsPrivacyPage: View {
                 Text("Chat presence and receipts")
             }
             Section {
+                Toggle("Share anonymous diagnostics", isOn: Binding(
+                    get: { prefs.telemetryEnabled },
+                    set: { next in
+                        prefs.telemetryEnabled = next
+                        if !next { model.clearPendingTelemetry() }
+                    }
+                ))
+                Text("Helps improve reliability with anonymous screen views, feature counts, and scrubbed crash reports. Never includes note text, titles, search queries, or personal details.")
+                    .font(.caption).foregroundStyle(Theme.muted)
+            } header: {
+                Text("Anonymous usage and crash reports")
+            }
+            Section {
                 Picker("Lock after", selection: Binding(
                     get: { prefs.lockAfter },
                     set: { next in prefs.lockAfter = next; model.touchVaults() }

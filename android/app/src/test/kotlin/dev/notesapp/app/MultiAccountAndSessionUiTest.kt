@@ -69,8 +69,10 @@ class MultiAccountAndSessionUiTest {
             Vault(id = "notes-u-sam", name = "Quick notes", owner_id = "u-sam", created_at = 2_000L),
             Vault(id = "vault-u-sam", name = "Sam Space", owner_id = "u-sam", created_at = 2_000L),
         )
-        server.account = sam
-        server.vaults = samVaults.toMutableList()
+        // Route /api/me and /api/sync/* by Bearer token so background sync for one account can never
+        // observe another account's vaults during an account switch.
+        server.sessionsByToken["test-token"] = demoAccount to demoVaults
+        server.sessionsByToken["sam-token"] = sam to samVaults
         NotesUiTestEnv.awaitMainIdle {
             model.signedIn(SessionInfo(user = sam, vaults = samVaults), token = "sam-token")
         }
@@ -92,13 +94,11 @@ class MultiAccountAndSessionUiTest {
             }
         }
 
-        // Restore server state for demo before switching back so sync does not treat demo's vault as revoked.
-        server.account = demoAccount
-        server.vaults = demoVaults.toMutableList()
         composeRule.onNodeWithText("Sam").assertIsDisplayed()
         composeRule.onNodeWithText("Demo User").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            model.account?.id == "u-demo" && model.loaded && model.syncStatus.state != SyncEngine.State.syncing
+            model.account?.id == "u-demo" && model.loaded && model.syncStatus.state != SyncEngine.State.syncing &&
+                model.cards.any { it.title == "Demo private thought" }
         }
 
         assertTrue(model.cards.any { it.title == "Demo private thought" })
@@ -112,11 +112,9 @@ class MultiAccountAndSessionUiTest {
         composeRule.waitForIdle()
         assertFalse(model.addingAccount)
 
-        server.account = sam
-        server.vaults = samVaults.toMutableList()
-        composeRule.onNodeWithText("Account and sync").performClick()
+        composeRule.onNodeWithText("Account and sync").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Sign out").performClick()
+        composeRule.onNodeWithText("Sign out").performSemanticsAction(SemanticsActions.OnClick)
         NotesUiTestEnv.waitUntilUi(composeRule) {
             model.account?.id == "u-sam" && model.loaded && model.syncStatus.state != SyncEngine.State.syncing
         }

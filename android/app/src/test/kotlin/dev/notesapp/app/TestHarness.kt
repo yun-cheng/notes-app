@@ -139,6 +139,8 @@ class FakeNotesHttpServer : AutoCloseable {
         Vault(id = "notes-u-demo", name = "Quick notes", owner_id = "u-demo", created_at = 1_000L),
         Vault(id = "vault-u-demo", name = "Personal", owner_id = "u-demo", created_at = 1_000L),
     )
+    /** Optional per-Bearer-token account & vaults map for race-free multi-account tests. */
+    val sessionsByToken = java.util.concurrent.ConcurrentHashMap<String, Pair<Account, List<Vault>>>()
     val records: MutableMap<String, CardRecord> = java.util.Collections.synchronizedMap(linkedMapOf())
     val commentsByCard = linkedMapOf<String, MutableList<CardComment>>()
     val chatFolders = mutableListOf<ChatFolder>()
@@ -168,11 +170,17 @@ class FakeNotesHttpServer : AutoCloseable {
             val method = parts[0]
             val target = parts[1]
             var contentLength = 0
+            var bearerToken: String? = null
             while (true) {
                 val h = readLineAscii(inp) ?: break
                 if (h.isEmpty()) break
                 if (h.startsWith("Content-Length:", ignoreCase = true)) {
                     contentLength = h.substringAfter(':').trim().toIntOrNull() ?: 0
+                } else if (h.startsWith("Authorization:", ignoreCase = true)) {
+                    val v = h.substringAfter(':').trim()
+                    if (v.startsWith("Bearer ", ignoreCase = true)) {
+                        bearerToken = v.substring(7).trim().ifEmpty { null }
+                    }
                 }
             }
             val bodyBytes = ByteArray(contentLength)
@@ -183,7 +191,7 @@ class FakeNotesHttpServer : AutoCloseable {
                 off += n
             }
             val body = bodyBytes.decodeToString()
-            val (status, contentType, respBody) = route(method, target, body)
+            val (status, contentType, respBody) = route(method, target, body, bearerToken)
             val payload = respBody.toByteArray(Charsets.UTF_8)
             val header = buildString {
                 append("HTTP/1.1 ").append(status).append(" OK\r\n")
@@ -211,7 +219,7 @@ class FakeNotesHttpServer : AutoCloseable {
         }
     }
 
-    private fun route(method: String, target: String, body: String): Triple<Int, String, String> {
+    private fun route(method: String, target: String, body: String, bearerToken: String? = null): Triple<Int, String, String> {
         requests.add(method to target)
         val forced = forceStatusOnSync
         if (forced != null && (target.startsWith("/api/sync/pull") || target.startsWith("/api/sync/push") || target == "/api/me")) {
@@ -222,9 +230,10 @@ class FakeNotesHttpServer : AutoCloseable {
         val query = target.substringAfter('?', "")
 
         synchronized(this) {
+            val (activeAccount, activeVaults) = bearerToken?.let { sessionsByToken[it] } ?: (account to vaults.toList())
             return when {
                 purePath == "/api/me" -> {
-                    val info = SessionInfo(user = account, vaults = vaults.toList())
+                    val info = SessionInfo(user = activeAccount, vaults = activeVaults)
                     Triple(200, "application/json", json.encodeToString(SessionInfo.serializer(), info))
                 }
                 purePath == "/api/shared" -> {
@@ -232,7 +241,7 @@ class FakeNotesHttpServer : AutoCloseable {
                 }
                 purePath == "/api/sync/pull" -> {
                     val since = query.substringAfter("since=", "").substringBefore('&').toLongOrNull() ?: 0L
-                    val reachable = vaults.filter { it.withheld != true }.map { it.id }.toSet()
+                    val reachable = activeVaults.filter { it.withheld != true }.map { it.id }.toSet()
                     val snapshot = synchronized(records) { records.values.toList() }
                     val pulled = snapshot.filter { it.seq > since && it.vault_id in reachable }
                     val resp = PullResponse(records = pulled, gone = emptyList(), next = seq, more = false)
@@ -244,7 +253,7 @@ class FakeNotesHttpServer : AutoCloseable {
                     val results = mutableListOf<JsonElement>()
                     for (el in pushed) {
                         val rec = runCatching { json.decodeFromJsonElement(CardRecord.serializer(), el) }.getOrNull() ?: continue
-                        val targetVault = vaults.firstOrNull { it.id == rec.vault_id }
+                        val targetVault = activeVaults.firstOrNull { it.id == rec.vault_id }
                         if (targetVault == null || targetVault.withheld == true || targetVault.role == "viewer") {
                             results.add(jobj("id" to j(rec.id), "status" to j("refused")))
                             continue

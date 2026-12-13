@@ -7,6 +7,11 @@ name: Screenshots
 on:
   workflow_dispatch:
     inputs:
+      screens:
+        description: 'Screen IDs or groups (e.g. features, settings, pages, feature-context-menu, board,timeline; blank = all)'
+        required: false
+        default: ''
+        type: string
       include_emulator:
         description: 'Capture real Android Emulator (Pixel 6 + Pixel Tablet) screenshots too'
         required: false
@@ -55,8 +60,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Resolve screen filter & Apple runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      screens: ${{ steps.resolve.outputs.screens }}
+      apple_runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/screenshots
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - id: resolve
+        env:
+          RAW_SCREENS: ${{ inputs.screens || '' }}
+        run: |
+          RESOLVED=$(node scripts/screenshots/resolve-screens.mjs "$RAW_SCREENS")
+          echo "Resolved screens filter: ${RESOLVED:-<all>}"
+          echo "screens=$RESOLVED" >> "$GITHUB_OUTPUT"
+      - id: pick
+        env:
+          REPO: ${{ github.repository }}
+          WHERE: ${{ inputs.apple_runner || 'mac' }}
+        run: |
+          if [ "$REPO" != yun-cheng/notes-app ] || [ "$WHERE" = github ]; then
+            echo 'runner="macos-26"' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runner=["self-hosted","macOS","ARM64","notes-mac"]' >> "$GITHUB_OUTPUT"
+          fi
+
   web:
     name: Web screenshots (Desktop, Tablet, Mobile)
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -70,15 +108,19 @@ jobs:
       - run: npm run build
       - run: npm run db:migrate:local
       - name: Seed demo DB and capture Web screenshots
+        env:
+          CAPTURE_SCREENS: ${{ needs.prepare.outputs.screens }}
         run: bash scripts/screenshots/with-demo-server.sh node scripts/screenshots/capture-web.mjs --out screenshots-web --base-url http://localhost:5191
       - uses: actions/upload-artifact@v6
         with:
           name: screenshots-web
           path: screenshots-web/
           retention-days: 7
+          if-no-files-found: ignore
 
   android-jvm:
     name: Android Fast JVM screenshots (Phone, Tablet)
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -103,11 +145,14 @@ jobs:
             robolectric-m2-
       - name: Seed demo DB and capture Robolectric Native Graphics screenshots
         working-directory: android
+        env:
+          CAPTURE_SCREENS: ${{ needs.prepare.outputs.screens }}
         run: |
           run_shots() {
             bash ../scripts/screenshots/with-demo-server.sh \
               ./gradlew :app:testDebugUnitTest \
               -DcaptureScreenshotsDir="$GITHUB_WORKSPACE/screenshots-android-jvm" \
+              -DcaptureScreens="$CAPTURE_SCREENS" \
               -DdemoServerUrl=http://127.0.0.1:5191 \
               --tests dev.notesapp.app.PhoneScreenshotCaptureTest \
               --tests dev.notesapp.app.TabletScreenshotCaptureTest
@@ -118,9 +163,11 @@ jobs:
           name: screenshots-android-jvm
           path: screenshots-android-jvm/
           retention-days: 7
+          if-no-files-found: ignore
 
   android-emulator:
     name: Android Emulator screenshots (${{ matrix.name }})
+    needs: prepare
     if: github.event_name != 'workflow_dispatch' || inputs.include_emulator == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -154,6 +201,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Capture real emulator screenshots (${{ matrix.profile }})
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          CAPTURE_SCREENS: ${{ needs.prepare.outputs.screens }}
         with:
           api-level: 34
           target: default
@@ -165,7 +214,11 @@ jobs:
           working-directory: android
           script: |
             adb reverse tcp:5191 tcp:5191
-            bash ../scripts/screenshots/with-demo-server.sh ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }} -Pandroid.testInstrumentationRunnerArguments.demoServerUrl=http://127.0.0.1:5191 || (adb logcat -d -s EmuShots | tail -n 50; adb logcat -d -b crash | tail -n 80; cat app/build/outputs/androidTest-results/connected/debug/*.xml 2>/dev/null || true; exit 1)
+            EXTRA_ARGS=()
+            if [ -n "$CAPTURE_SCREENS" ]; then
+              EXTRA_ARGS+=("-Pandroid.testInstrumentationRunnerArguments.captureScreens=$CAPTURE_SCREENS")
+            fi
+            bash ../scripts/screenshots/with-demo-server.sh ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.notesapp.app.EmulatorScreenshotTest -Pandroid.testInstrumentationRunnerArguments.captureScreenshots=true -Pandroid.testInstrumentationRunnerArguments.variantPrefix=${{ matrix.variant }} -Pandroid.testInstrumentationRunnerArguments.demoServerUrl=http://127.0.0.1:5191 "${EXTRA_ARGS[@]}" || (adb logcat -d -s EmuShots | tail -n 50; adb logcat -d -b crash | tail -n 80; cat app/build/outputs/androidTest-results/connected/debug/*.xml 2>/dev/null || true; exit 1)
             rm -rf "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
             adb pull /data/local/tmp/notes-screenshots "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}"
             find "$GITHUB_WORKSPACE/screenshots-android-emu-${{ matrix.name }}" -maxdepth 3 -type f | sort
@@ -174,31 +227,13 @@ jobs:
           name: screenshots-android-emu-${{ matrix.name }}
           path: screenshots-android-emu-${{ matrix.name }}/
           retention-days: 7
-
-  apple-where:
-    name: Select Apple runner
-    if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        env:
-          REPO: ${{ github.repository }}
-          WHERE: ${{ inputs.apple_runner || 'mac' }}
-        run: |
-          if [ "$REPO" != yun-cheng/notes-app ] || [ "$WHERE" = github ]; then
-            echo 'runner="macos-26"' >> "$GITHUB_OUTPUT"
-          else
-            echo 'runner=["self-hosted","macOS","ARM64","notes-mac"]' >> "$GITHUB_OUTPUT"
-          fi
+          if-no-files-found: ignore
 
   apple-ios:
     name: Apple iOS/iPadOS screenshots (${{ matrix.name }})
-    needs: apple-where
+    needs: prepare
     if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
-    runs-on: ${{ fromJSON(needs.apple-where.outputs.runner) }}
+    runs-on: ${{ fromJSON(needs.prepare.outputs.apple_runner) }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -244,6 +279,7 @@ jobs:
           SIM_FAMILY: ${{ matrix.family }}
           SHOT_VARIANT: ${{ matrix.variant }}
           SHOT_OUT: ${{ github.workspace }}/screenshots-apple-${{ matrix.name }}
+          CAPTURE_SCREENS: ${{ needs.prepare.outputs.screens }}
         run: |
           SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
           import json, os, re, sys
@@ -300,6 +336,7 @@ jobs:
           NOTES_API_PORT=18788 NOTES_WEB_PORT=15191 bash ../scripts/screenshots/with-demo-server.sh \
             env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
                 TEST_RUNNER_NOTES_SCREENSHOT_VARIANT="$SHOT_VARIANT" \
+                TEST_RUNNER_NOTES_SCREENSHOT_SCREENS="$CAPTURE_SCREENS" \
                 TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:15191" \
             xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
               -destination "platform=iOS Simulator,id=$SIM_ID" \
@@ -317,12 +354,13 @@ jobs:
           name: screenshots-apple-${{ matrix.name }}
           path: screenshots-apple-${{ matrix.name }}/
           retention-days: 7
+          if-no-files-found: ignore
 
   apple-macos:
     name: Apple macOS screenshots (Desktop)
-    needs: apple-where
+    needs: prepare
     if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
-    runs-on: ${{ fromJSON(needs.apple-where.outputs.runner) }}
+    runs-on: ${{ fromJSON(needs.prepare.outputs.apple_runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -356,6 +394,7 @@ jobs:
         working-directory: apple
         env:
           SHOT_OUT: ${{ github.workspace }}/screenshots-apple-macos
+          CAPTURE_SCREENS: ${{ needs.prepare.outputs.screens }}
         run: |
           rm -rf "$SHOT_OUT"
           mkdir -p "$SHOT_OUT"
@@ -374,6 +413,7 @@ jobs:
           NOTES_API_PORT=18788 NOTES_WEB_PORT=15191 bash ../scripts/screenshots/with-demo-server.sh \
             env TEST_RUNNER_NOTES_SCREENSHOTS_DIR="$SHOT_OUT" \
                 TEST_RUNNER_NOTES_SCREENSHOT_VARIANT="macos-desktop" \
+                TEST_RUNNER_NOTES_SCREENSHOT_SCREENS="$CAPTURE_SCREENS" \
                 TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:15191" \
             xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
               -destination 'platform=macOS' \
@@ -396,10 +436,11 @@ jobs:
           name: screenshots-apple-macos
           path: screenshots-apple-macos/
           retention-days: 7
+          if-no-files-found: ignore
 
   gallery:
     name: Build & publish comparison gallery
-    needs: [web, android-jvm, android-emulator, apple-ios, apple-macos]
+    needs: [prepare, web, android-jvm, android-emulator, apple-ios, apple-macos]
     if: always() && (needs.web.result == 'success' || needs.android-jvm.result == 'success' || needs.android-emulator.result == 'success' || needs.apple-ios.result == 'success' || needs.apple-macos.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -428,17 +469,25 @@ jobs:
       - name: Build static comparison gallery
         env:
           SNAP_LABEL: ${{ inputs.label || '' }}
+          RAW_SCREENS: ${{ inputs.screens || '' }}
+          CAPTURE_SCREENS: ${{ needs.prepare.outputs.screens }}
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
           SNAP_ID="$(date -u +%Y-%m-%d_%H%M%S)_${SHORT_SHA}"
+          EFFECTIVE_LABEL="${SNAP_LABEL:-$RAW_SCREENS}"
+          EXTRA_ARGS=()
+          if [ -n "$CAPTURE_SCREENS" ]; then
+            EXTRA_ARGS+=(--screens "$CAPTURE_SCREENS" --carry-forward)
+          fi
           node scripts/screenshots/build-gallery.mjs \
             --site-dir gallery-site \
             --add-snapshot merged-shots \
             --snapshot-id "$SNAP_ID" \
             --sha "$GITHUB_SHA" \
             --ref "$GITHUB_REF_NAME" \
-            --label "$SNAP_LABEL" \
-            --max-snapshots 30
+            --label "$EFFECTIVE_LABEL" \
+            --max-snapshots 30 \
+            "${EXTRA_ARGS[@]}"
       - name: Upload browsable gallery artifact
         uses: actions/upload-artifact@v6
         with:

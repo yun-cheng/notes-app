@@ -237,6 +237,24 @@ class EmulatorScreenshotTest {
             CaptureStep("sign-in", 600L) { m.openEntry = null; m.settingsRoute = null; m.addingAccount = true },
         )
 
+        val rawFilter = (InstrumentationRegistry.getArguments().getString("captureScreens") ?: "").trim()
+        val wantedScreens: Set<String>? = rawFilter
+            .split(',', ' ', '\n', '\t')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .takeIf { it.isNotEmpty() }
+            ?.toSet()
+        fun want(id: String) = wantedScreens == null || id.lowercase() in wantedScreens
+
+        val featureIds = listOf(
+            "feature-context-menu",
+            "feature-space-menu",
+            "feature-sticker-picker",
+            "feature-composer-add",
+            "feature-search-results",
+        )
+        val expectedPerTheme = pages.count { want(it.id) } + featureIds.count { want(it) }
+
         val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
         var saved = 0
         for (theme in listOf("light", "dark")) {
@@ -245,6 +263,7 @@ class EmulatorScreenshotTest {
             pumpFrames(400L)
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
             for (step in pages) {
+                if (!want(step.id)) continue
                 Log.i("EmuShots", "Capturing $variantPrefix-$theme/${step.id}")
                 composeRule.runOnUiThread {
                     m.toast = null
@@ -264,15 +283,17 @@ class EmulatorScreenshotTest {
                 bmp.recycle()
                 saved++
             }
-            saved += captureEmulatorFeatures(uiAutomation, m, mainVault, variantDir, "$variantPrefix-$theme")
-            val journalBytes = File(variantDir, "journal.png").readBytes()
-            val settingsBytes = File(variantDir, "settings.png").readBytes()
-            assertTrue(
-                "Expected distinct screenshots for $variantPrefix-$theme/journal.png vs settings.png",
-                !journalBytes.contentEquals(settingsBytes),
-            )
+            saved += captureEmulatorFeatures(uiAutomation, m, mainVault, variantDir, "$variantPrefix-$theme", ::want)
+            if (want("journal") && want("settings")) {
+                val journalBytes = File(variantDir, "journal.png").readBytes()
+                val settingsBytes = File(variantDir, "settings.png").readBytes()
+                assertTrue(
+                    "Expected distinct screenshots for $variantPrefix-$theme/journal.png vs settings.png",
+                    !journalBytes.contentEquals(settingsBytes),
+                )
+            }
         }
-        assertEquals("Expected all light+dark emulator screenshots to be written", (pages.size + 5) * 2, saved)
+        assertEquals("Expected all requested light+dark emulator screenshots to be written", expectedPerTheme * 2, saved)
 
         // UTP uninstalls the debug APK after connectedDebugAndroidTest finishes, which removes
         // /sdcard/Android/data/<pkg>/. Copy the captured PNGs into /data/local/tmp so `adb pull`
@@ -284,7 +305,7 @@ class EmulatorScreenshotTest {
         val exported = execShell(uiAutomation, "ls -R $exportDir")
         assertTrue(
             "Expected screenshots copied from ${outRoot.absolutePath} to $exportDir, got:\n$exported",
-            exported.contains("journal.png"),
+            expectedPerTheme == 0 || exported.contains(".png"),
         )
     }
 
@@ -295,6 +316,7 @@ class EmulatorScreenshotTest {
         mainVault: String,
         variantDir: File,
         prefix: String,
+        want: (String) -> Boolean,
     ): Int {
         fun saveShot(id: String) {
             Log.i("EmuShots", "Capturing $prefix/$id")
@@ -322,57 +344,74 @@ class EmulatorScreenshotTest {
             pumpFrames(700L)
         }
 
+        var count = 0
+
         // 1. Entry context menu (right-click a text/todo bubble near its top-left so photos aren't opened).
-        resetToJournal()
-        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
-        if (bubbles.isNotEmpty()) {
-            val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
-            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
-                .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
-            pumpFrames(400L)
+        if (want("feature-context-menu")) {
+            resetToJournal()
+            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+            if (bubbles.isNotEmpty()) {
+                val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
+                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+                pumpFrames(400L)
+            }
+            saveShot("feature-context-menu")
+            count++
         }
-        saveShot("feature-context-menu")
 
         // 2. Space menu (⋯) sheet.
-        resetToJournal()
-        val personalName = m.vault(mainVault)?.name ?: "Personal"
-        runCatching {
-            composeRule.onNodeWithContentDescription("More in $personalName", useUnmergedTree = true).performClick()
-            pumpFrames(450L)
+        if (want("feature-space-menu")) {
+            resetToJournal()
+            val personalName = m.vault(mainVault)?.name ?: "Personal"
+            runCatching {
+                composeRule.onNodeWithContentDescription("More in $personalName", useUnmergedTree = true).performClick()
+                pumpFrames(450L)
+            }
+            saveShot("feature-space-menu")
+            count++
         }
-        saveShot("feature-space-menu")
 
         // 3. Emoji & Stickers picker tray above the composer.
-        resetToJournal()
-        runCatching {
-            composeRule.onNodeWithContentDescription("Emoji & stickers", useUnmergedTree = true).performClick()
-            pumpFrames(450L)
+        if (want("feature-sticker-picker")) {
+            resetToJournal()
+            runCatching {
+                composeRule.onNodeWithContentDescription("Emoji & stickers", useUnmergedTree = true).performClick()
+                pumpFrames(450L)
+            }
+            saveShot("feature-sticker-picker")
+            count++
         }
-        saveShot("feature-sticker-picker")
 
         // 4. Composer Add (+) menu.
-        resetToJournal()
-        runCatching {
-            composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
-            pumpFrames(400L)
+        if (want("feature-composer-add")) {
+            resetToJournal()
+            runCatching {
+                composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
+                pumpFrames(400L)
+            }
+            saveShot("feature-composer-add")
+            count++
         }
-        saveShot("feature-composer-add")
 
         // 5. Search results with category filter chips & Archived toggle.
-        composeRule.runOnUiThread {
-            m.toast = null
-            m.addingAccount = false
-            m.openEntry = null
-            m.settingsRoute = null
-            m.page = Page.Search
+        if (want("feature-search-results")) {
+            composeRule.runOnUiThread {
+                m.toast = null
+                m.addingAccount = false
+                m.openEntry = null
+                m.settingsRoute = null
+                m.page = Page.Search
+            }
+            pumpFrames(500L)
+            runCatching {
+                composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
+                pumpFrames(450L)
+            }
+            saveShot("feature-search-results")
+            count++
         }
-        pumpFrames(500L)
-        runCatching {
-            composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
-            pumpFrames(450L)
-        }
-        saveShot("feature-search-results")
-        return 5
+        return count
     }
 
     private data class CaptureStep(

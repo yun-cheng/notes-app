@@ -338,11 +338,21 @@ private object AndroidScreenshotFixtures {
             CaptureStep("sign-in", 2) { model.openEntry = null; model.settingsRoute = null; model.addingAccount = true },
         )
 
+        val rawFilter = (System.getProperty("captureScreens") ?: "").trim()
+        val wantedScreens: Set<String>? = rawFilter
+            .split(',', ' ', '\n', '\t')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .takeIf { it.isNotEmpty() }
+            ?.toSet()
+        fun want(id: String) = wantedScreens == null || id.lowercase() in wantedScreens
+
         for (theme in listOf("light", "dark")) {
             composeRule.runOnIdle { Settings.themeAs(theme) }
             composeRule.waitForIdle()
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
             for (step in pages) {
+                if (!want(step.id)) continue
                 composeRule.runOnIdle {
                     model.toast = null
                     step.navigate()
@@ -359,23 +369,25 @@ private object AndroidScreenshotFixtures {
             }
 
             // Capture EntrySheet (rendered in a Dialog over Personal Journal).
-            composeRule.runOnIdle {
-                model.toast = null
-                model.addingAccount = false
-                model.settingsRoute = null
-                model.page = Page.Journal(StreamFilter(vaultId = mainVault))
-                model.openEntry = sampleNoteId
+            if (want("entry-sheet")) {
+                composeRule.runOnIdle {
+                    model.toast = null
+                    model.addingAccount = false
+                    model.settingsRoute = null
+                    model.page = Page.Journal(StreamFilter(vaultId = mainVault))
+                    model.openEntry = sampleNoteId
+                }
+                NotesUiTestEnv.waitUntilUi(composeRule) {
+                    runCatching { composeRule.onNode(isDialog()).assertExists(); true }.getOrDefault(false)
+                }
+                pumpAndSettle(composeRule, if (target.liveDemo) 8 else 2)
+                savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "entry-sheet.png"))
+                composeRule.runOnIdle { model.openEntry = null }
+                composeRule.waitForIdle()
             }
-            NotesUiTestEnv.waitUntilUi(composeRule) {
-                runCatching { composeRule.onNode(isDialog()).assertExists(); true }.getOrDefault(false)
-            }
-            pumpAndSettle(composeRule, if (target.liveDemo) 8 else 2)
-            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "entry-sheet.png"))
-            composeRule.runOnIdle { model.openEntry = null }
-            composeRule.waitForIdle()
 
             // Feature / interaction captures (menus, pickers, active search results).
-            captureFeatures(composeRule, model, mainVault, variantDir, if (target.liveDemo) 4 else 2)
+            captureFeatures(composeRule, model, mainVault, variantDir, if (target.liveDemo) 4 else 2, ::want)
         }
     }
 
@@ -386,6 +398,7 @@ private object AndroidScreenshotFixtures {
         mainVault: String,
         variantDir: File,
         settleTicks: Int,
+        want: (String) -> Boolean,
     ) {
         fun resetToJournal() {
             // Bounce through an empty page first so JournalView's local remember states (open menus/sheets/pickers) reset cleanly.
@@ -404,55 +417,65 @@ private object AndroidScreenshotFixtures {
         }
 
         // 1. Entry context menu (right-click a text/todo bubble near its top-left so photos aren't opened).
-        resetToJournal()
-        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
-        if (bubbles.isNotEmpty()) {
-            val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
-            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
-                .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
-            pumpAndSettle(composeRule, 2)
+        if (want("feature-context-menu")) {
+            resetToJournal()
+            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+            if (bubbles.isNotEmpty()) {
+                val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
+                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-context-menu.png"))
         }
-        savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-context-menu.png"))
 
         // 2. Space menu (⋯) sheet.
-        resetToJournal()
-        val personalName = model.vault(mainVault)?.name ?: "Personal"
-        runCatching {
-            composeRule.onNodeWithContentDescription("More in $personalName", useUnmergedTree = true).performClick()
-            pumpAndSettle(composeRule, 2)
+        if (want("feature-space-menu")) {
+            resetToJournal()
+            val personalName = model.vault(mainVault)?.name ?: "Personal"
+            runCatching {
+                composeRule.onNodeWithContentDescription("More in $personalName", useUnmergedTree = true).performClick()
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-space-menu.png"))
         }
-        savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-space-menu.png"))
 
         // 3. Emoji & Stickers picker tray above the composer.
-        resetToJournal()
-        runCatching {
-            composeRule.onNodeWithContentDescription("Emoji & stickers", useUnmergedTree = true).performClick()
-            pumpAndSettle(composeRule, 2)
+        if (want("feature-sticker-picker")) {
+            resetToJournal()
+            runCatching {
+                composeRule.onNodeWithContentDescription("Emoji & stickers", useUnmergedTree = true).performClick()
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-sticker-picker.png"))
         }
-        savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-sticker-picker.png"))
 
         // 4. Composer Add (+) menu.
-        resetToJournal()
-        runCatching {
-            composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
-            pumpAndSettle(composeRule, 2)
+        if (want("feature-composer-add")) {
+            resetToJournal()
+            runCatching {
+                composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-composer-add.png"))
         }
-        savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-composer-add.png"))
 
         // 5. Search results with category filter chips & Archived toggle.
-        composeRule.runOnIdle {
-            model.toast = null
-            model.addingAccount = false
-            model.openEntry = null
-            model.settingsRoute = null
-            model.page = Page.Search
-        }
-        pumpAndSettle(composeRule, 2)
-        runCatching {
-            composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
+        if (want("feature-search-results")) {
+            composeRule.runOnIdle {
+                model.toast = null
+                model.addingAccount = false
+                model.openEntry = null
+                model.settingsRoute = null
+                model.page = Page.Search
+            }
             pumpAndSettle(composeRule, 2)
+            runCatching {
+                composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "feature-search-results.png"))
         }
-        savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "feature-search-results.png"))
     }
 
     private val verticalScrollMatcher = SemanticsMatcher("verticalScrollable") { node ->

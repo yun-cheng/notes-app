@@ -27,6 +27,8 @@ const snapshotId = arg('--snapshot-id');
 const sha = arg('--sha', '');
 const ref = arg('--ref', '');
 const label = arg('--label', '');
+const screensArg = arg('--screens', '');
+const carryForward = process.argv.includes('--carry-forward');
 const maxSnapshots = Math.max(1, Number(arg('--max-snapshots', '30')) || 30);
 
 const snapshotsRoot = join(siteDir, 'snapshots');
@@ -39,13 +41,23 @@ if (addDir) {
   }
   const src = resolve(addDir);
   const dest = join(snapshotsRoot, snapshotId);
+
+  // When running a targeted screen capture, seed the new snapshot with the latest existing snapshot's
+  // PNGs so unchanged screens stay available for side-by-side / slider comparison in the gallery.
+  const prevId = carryForward
+    ? readdirSync(snapshotsRoot)
+        .filter((name) => name !== snapshotId && statSync(join(snapshotsRoot, name)).isDirectory())
+        .sort()
+        .reverse()[0]
+    : null;
+
   rmSync(dest, { recursive: true, force: true });
   mkdirSync(dest, { recursive: true });
 
-  // Copy only variant subdirectories containing PNGs.
-  if (existsSync(src)) {
-    for (const entry of readdirSync(src)) {
-      const full = join(src, entry);
+  const copyVariantPngs = (fromRoot) => {
+    if (!fromRoot || !existsSync(fromRoot)) return;
+    for (const entry of readdirSync(fromRoot)) {
+      const full = join(fromRoot, entry);
       if (!statSync(full).isDirectory()) continue;
       const pngs = readdirSync(full).filter((f) => f.endsWith('.png'));
       if (pngs.length === 0) continue;
@@ -55,7 +67,15 @@ if (addDir) {
         cpSync(join(full, png), join(vDest, png));
       }
     }
-  }
+  };
+
+  if (prevId) copyVariantPngs(join(snapshotsRoot, prevId));
+  copyVariantPngs(src);
+
+  const capturedScreens = screensArg
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   writeFileSync(
     join(dest, 'meta.json'),
@@ -66,6 +86,7 @@ if (addDir) {
         sha,
         ref,
         label,
+        ...(capturedScreens.length > 0 ? { screens: capturedScreens } : {}),
       },
       null,
       2,

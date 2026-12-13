@@ -477,6 +477,17 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
         ]
 
+        let rawFilter = (ProcessInfo.processInfo.environment["NOTES_SCREENSHOT_SCREENS"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let wantedScreens: Set<String>? = {
+            let parts = rawFilter
+                .components(separatedBy: CharacterSet(charactersIn: ", \n\t"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : Set(parts)
+        }()
+        let activeSteps = steps.filter { wantedScreens == nil || wantedScreens!.contains($0.id.lowercased()) }
+
         var totalWritten = 0
         for theme in ["light", "dark"] {
             print("[AppleShots] Switching theme=\(theme) variant=\(variantPrefix)")
@@ -489,7 +500,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             let variantDir = outRoot.appendingPathComponent("\(variantPrefix)-\(theme)", isDirectory: true)
             try FileManager.default.createDirectory(at: variantDir, withIntermediateDirectories: true)
 
-            for step in steps {
+            for step in activeSteps {
                 print("[AppleShots] Capturing \(variantPrefix)-\(theme)/\(step.id)")
                 fflush(stdout)
                 m.toast = nil
@@ -512,34 +523,24 @@ final class ScreenshotCaptureTests: XCTestCase {
             hostState.mode = .main
             await pumpRunLoop(milliseconds: 300)
 
-            let journalBytes = try Data(contentsOf: variantDir.appendingPathComponent("journal.png"))
-            let settingsBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings.png"))
-            let accountBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-account.png"))
-            let appearanceBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-appearance.png"))
-            let privacyBytes = try Data(contentsOf: variantDir.appendingPathComponent("settings-privacy.png"))
-            XCTAssertNotEqual(
-                journalBytes,
-                settingsBytes,
-                "Expected distinct screenshots for \(variantPrefix)-\(theme)/journal.png vs settings.png"
-            )
-            XCTAssertNotEqual(
-                settingsBytes,
-                appearanceBytes,
-                "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings.png vs settings-appearance.png"
-            )
-            XCTAssertNotEqual(
-                accountBytes,
-                appearanceBytes,
-                "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings-account.png vs settings-appearance.png"
-            )
-            XCTAssertNotEqual(
-                appearanceBytes,
-                privacyBytes,
-                "Expected distinct screenshots for \(variantPrefix)-\(theme)/settings-appearance.png vs settings-privacy.png"
-            )
+            func assertDistinct(_ a: String, _ b: String) throws {
+                let urlA = variantDir.appendingPathComponent("\(a).png")
+                let urlB = variantDir.appendingPathComponent("\(b).png")
+                guard FileManager.default.fileExists(atPath: urlA.path),
+                      FileManager.default.fileExists(atPath: urlB.path) else { return }
+                XCTAssertNotEqual(
+                    try Data(contentsOf: urlA),
+                    try Data(contentsOf: urlB),
+                    "Expected distinct screenshots for \(variantPrefix)-\(theme)/\(a).png vs \(b).png"
+                )
+            }
+            try assertDistinct("journal", "settings")
+            try assertDistinct("settings", "settings-appearance")
+            try assertDistinct("settings-account", "settings-appearance")
+            try assertDistinct("settings-appearance", "settings-privacy")
         }
 
-        XCTAssertEqual(totalWritten, steps.count * 2, "Expected all Light + Dark Apple screenshots")
+        XCTAssertEqual(totalWritten, activeSteps.count * 2, "Expected all requested Light + Dark Apple screenshots")
     }
 
     // MARK: - Model preparation

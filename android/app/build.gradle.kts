@@ -61,6 +61,9 @@ android {
                 System.getProperty("captureScreenshotsDir")?.let { dir ->
                     it.systemProperty("captureScreenshotsDir", dir)
                 }
+                System.getProperty("captureScreens")?.let { screens ->
+                    it.systemProperty("captureScreens", screens)
+                }
                 System.getProperty("demoServerUrl")?.let { url ->
                     it.systemProperty("demoServerUrl", url)
                 }

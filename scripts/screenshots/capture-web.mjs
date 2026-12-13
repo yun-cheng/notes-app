@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
+import { resolveScreens } from './resolve-screens.mjs';
 
 function arg(name, fallback) {
   const idx = process.argv.indexOf(name);
@@ -17,6 +18,9 @@ function arg(name, fallback) {
 
 const outDir = resolve(arg('--out', 'screenshots-out/web'));
 const baseURL = arg('--base-url', process.env.E2E_BASE_URL ?? 'http://localhost:5191').replace(/\/$/, '');
+const screenList = resolveScreens(arg('--screens', process.env.CAPTURE_SCREENS ?? ''));
+const wanted = screenList.length > 0 ? new Set(screenList) : null;
+const want = (id) => !wanted || wanted.has(id);
 
 const systemChrome = process.env.CI
   ? undefined
@@ -111,20 +115,25 @@ async function main() {
 
   try {
     // 1. Capture unauthenticated sign-in screen across all viewports & themes.
-    for (const vp of VIEWPORTS) {
-      for (const theme of THEMES) {
-        const variantDir = join(outDir, `web-${vp.name}-${theme}`);
-        mkdirSync(variantDir, { recursive: true });
-        const ctx = await browser.newContext({
-          viewport: { width: vp.width, height: vp.height },
-          deviceScaleFactor: vp.deviceScaleFactor,
-          colorScheme: theme,
-        });
-        const page = await ctx.newPage();
-        await capturePage(page, vp, variantDir, 'sign-in', '/journal', 500);
-        await ctx.close();
+    if (want('sign-in')) {
+      for (const vp of VIEWPORTS) {
+        for (const theme of THEMES) {
+          const variantDir = join(outDir, `web-${vp.name}-${theme}`);
+          mkdirSync(variantDir, { recursive: true });
+          const ctx = await browser.newContext({
+            viewport: { width: vp.width, height: vp.height },
+            deviceScaleFactor: vp.deviceScaleFactor,
+            colorScheme: theme,
+          });
+          const page = await ctx.newPage();
+          await capturePage(page, vp, variantDir, 'sign-in', '/journal', 500);
+          await ctx.close();
+        }
       }
     }
+
+    const needSignedIn = !wanted || [...wanted].some((id) => id !== 'sign-in');
+    if (!needSignedIn) return;
 
     // 2. Capture all signed-in screens using the local demo account.
     for (const vp of VIEWPORTS) {
@@ -216,82 +225,104 @@ async function main() {
         ];
 
         for (const [id, route, delayMs, selector, fullPage] of routes) {
+          if (!want(id)) continue;
           await capturePage(page, vp, variantDir, id, route, delayMs, selector, fullPage);
         }
 
-        await capturePage(
-          page,
-          vp,
-          variantDir,
-          'entry-sheet',
-          `/journal/${encodeURIComponent(sampleCardId)}`,
-          700,
-          '.note-sheet',
-          false,
-        );
-        await capturePage(
-          page,
-          vp,
-          variantDir,
-          'locked-space',
-          `/journal?vault=${encodeURIComponent(lockedVaultId)}`,
-          600,
-          null,
-          false,
-        );
+        if (want('entry-sheet')) {
+          await capturePage(
+            page,
+            vp,
+            variantDir,
+            'entry-sheet',
+            `/journal/${encodeURIComponent(sampleCardId)}`,
+            700,
+            '.note-sheet',
+            false,
+          );
+        }
+        if (want('locked-space')) {
+          await capturePage(
+            page,
+            vp,
+            variantDir,
+            'locked-space',
+            `/journal?vault=${encodeURIComponent(lockedVaultId)}`,
+            600,
+            null,
+            false,
+          );
+        }
 
         // Feature / interaction screenshots (menus, pickers, active search results).
-        await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-        await page.waitForSelector('.bubble', { state: 'visible', timeout: 15_000 });
-        await settle(page, 600);
+        const wantJournalFeature =
+          want('feature-context-menu') ||
+          want('feature-space-menu') ||
+          want('feature-sticker-picker') ||
+          want('feature-composer-add');
+        if (wantJournalFeature) {
+          await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+          await page.waitForSelector('.bubble', { state: 'visible', timeout: 15_000 });
+          await settle(page, 600);
 
-        // 1. Entry context menu (right-click a regular note/todo bubble, avoiding voice/photo sub-menus).
-        const plainBubbles = page.locator('.bubble:not(:has(.voice)):not(:has(img))');
-        const plainCount = await plainBubbles.count();
-        const visibleBubbles = plainCount > 0 ? plainBubbles : page.locator('.bubble');
-        const bubbleCount = await visibleBubbles.count();
-        const targetBubble = visibleBubbles.nth(Math.max(0, bubbleCount - 1));
-        await targetBubble.scrollIntoViewIfNeeded();
-        await page.waitForTimeout(200);
-        await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
-        await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
-        await page.waitForTimeout(250);
-        await page.screenshot({ path: join(variantDir, 'feature-context-menu.png'), animations: 'disabled' });
-        await page.keyboard.press('Escape');
-        await page.waitForTimeout(250);
+          // 1. Entry context menu (right-click a regular note/todo bubble, avoiding voice/photo sub-menus).
+          if (want('feature-context-menu')) {
+            const plainBubbles = page.locator('.bubble:not(:has(.voice)):not(:has(img))');
+            const plainCount = await plainBubbles.count();
+            const visibleBubbles = plainCount > 0 ? plainBubbles : page.locator('.bubble');
+            const bubbleCount = await visibleBubbles.count();
+            const targetBubble = visibleBubbles.nth(Math.max(0, bubbleCount - 1));
+            await targetBubble.scrollIntoViewIfNeeded();
+            await page.waitForTimeout(200);
+            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
+            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: join(variantDir, 'feature-context-menu.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(250);
+          }
 
-        // 2. Space menu (⋯) showing phone Call actions + Archive/Trash/History/Space settings.
-        await page.locator('button[aria-label^="More in "]').first().click();
-        await page.waitForSelector('.pick-menu, .pick-sheet', { state: 'visible', timeout: 10_000 });
-        await page.waitForTimeout(250);
-        await page.screenshot({ path: join(variantDir, 'feature-space-menu.png'), animations: 'disabled' });
-        await page.keyboard.press('Escape');
-        await page.waitForTimeout(250);
+          // 2. Space menu (⋯) showing phone Call actions + Archive/Trash/History/Space settings.
+          if (want('feature-space-menu')) {
+            await page.locator('button[aria-label^="More in "]').first().click();
+            await page.waitForSelector('.pick-menu, .pick-sheet', { state: 'visible', timeout: 10_000 });
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: join(variantDir, 'feature-space-menu.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(250);
+          }
 
-        // 3. Emoji & Stickers picker tray above the composer.
-        await page.locator('button[aria-label="Emoji & stickers"]').first().click();
-        await page.waitForSelector('.sticker-picker, .emoji-picker', { state: 'visible', timeout: 10_000 });
-        await page.waitForTimeout(300);
-        await page.screenshot({ path: join(variantDir, 'feature-sticker-picker.png'), animations: 'disabled' });
-        await page.keyboard.press('Escape');
-        await page.waitForTimeout(250);
+          // 3. Emoji & Stickers picker tray above the composer.
+          if (want('feature-sticker-picker')) {
+            await page.locator('button[aria-label="Emoji & stickers"]').first().click();
+            await page.waitForSelector('.sticker-picker, .emoji-picker', { state: 'visible', timeout: 10_000 });
+            await page.waitForTimeout(300);
+            await page.screenshot({ path: join(variantDir, 'feature-sticker-picker.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(250);
+          }
 
-        // 4. Composer Add (+) menu.
-        await page.locator('.composer button[aria-label="Add"]').first().click();
-        await page.waitForSelector('.style-menu, .pick-sheet, [role="menu"]', { state: 'visible', timeout: 10_000 });
-        await page.waitForTimeout(250);
-        await page.screenshot({ path: join(variantDir, 'feature-composer-add.png'), animations: 'disabled' });
-        await page.keyboard.press('Escape');
-        await page.waitForTimeout(200);
+          // 4. Composer Add (+) menu.
+          if (want('feature-composer-add')) {
+            await page.locator('.composer button[aria-label="Add"]').first().click();
+            await page.waitForSelector('.style-menu, .pick-sheet, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: join(variantDir, 'feature-composer-add.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(200);
+          }
+        }
 
         // 5. Search results with category filter chips & Archived toggle.
-        await page.goto(`${baseURL}/search`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-        await page.waitForSelector('.search-box__input', { state: 'visible', timeout: 15_000 });
-        await settle(page, 350);
-        await page.locator('.search-box__input').fill('plan');
-        await page.waitForSelector('.search-filters', { state: 'visible', timeout: 10_000 });
-        await page.waitForTimeout(350);
-        await page.screenshot({ path: join(variantDir, 'feature-search-results.png'), animations: 'disabled' });
+        if (want('feature-search-results')) {
+          await page.goto(`${baseURL}/search`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+          await page.waitForSelector('.search-box__input', { state: 'visible', timeout: 15_000 });
+          await settle(page, 350);
+          await page.locator('.search-box__input').fill('plan');
+          await page.waitForSelector('.search-filters', { state: 'visible', timeout: 10_000 });
+          await page.waitForTimeout(350);
+          await page.screenshot({ path: join(variantDir, 'feature-search-results.png'), animations: 'disabled' });
+        }
 
         await ctx.close();
       }

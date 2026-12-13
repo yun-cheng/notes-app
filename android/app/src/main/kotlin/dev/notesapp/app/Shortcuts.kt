@@ -1,7 +1,6 @@
 package dev.notesapp.app
 
 import android.view.KeyEvent
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -105,29 +104,30 @@ internal enum class GlobalShortcut {
 }
 
 /**
- * Classifies an Android hardware `KeyEvent` into a global shortcut.
- * `allowUnmodified` is true when no text input consumed the event (e.g. bubbling `onKeyEvent` on root).
+ * Classifies an Android hardware `KeyEvent` into a global shortcut. `outsideTextInput` is true only when no text field
+ * consumed the key (the root `onKeyEvent`): then Undo/Redo and the bare `?`, `!` and `/` keys apply as well; inside a
+ * text field only the modifier shortcuts and Esc do, so typing and the field's own undo are left alone.
  */
 internal fun classifyGlobalShortcut(
     keyCode: Int,
     ctrlOrMeta: Boolean,
     shift: Boolean,
     unicodeChar: Int,
-    allowUnmodified: Boolean,
+    outsideTextInput: Boolean,
 ): GlobalShortcut? {
     if (keyCode == KeyEvent.KEYCODE_ESCAPE) return GlobalShortcut.Escape
     if (ctrlOrMeta) {
         return when (keyCode) {
             KeyEvent.KEYCODE_K -> GlobalShortcut.TogglePalette
             KeyEvent.KEYCODE_BACKSLASH -> GlobalShortcut.ToggleSidebar
-            KeyEvent.KEYCODE_Z -> if (allowUnmodified) {
+            KeyEvent.KEYCODE_Z -> if (outsideTextInput) {
                 if (shift) GlobalShortcut.Redo else GlobalShortcut.Undo
             } else null
-            KeyEvent.KEYCODE_Y -> if (allowUnmodified && !shift) GlobalShortcut.Redo else null
+            KeyEvent.KEYCODE_Y -> if (outsideTextInput && !shift) GlobalShortcut.Redo else null
             else -> null
         }
     }
-    if (!allowUnmodified) return null
+    if (!outsideTextInput) return null
     return when (unicodeChar.toChar()) {
         '?' -> GlobalShortcut.ShowShortcuts
         '!' -> GlobalShortcut.ReportBug
@@ -350,7 +350,6 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
         cmd.run()
     }
 
-    BackHandler(onBack = onDismiss)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -496,7 +495,6 @@ private val SHORTCUT_GROUPS: List<Pair<String, List<Pair<String, String>>>> = li
 /** Keyboard shortcuts reference dialog opened via `?` or the Command Palette. */
 @Composable
 fun ShortcutsDialog(onDismiss: () -> Unit) {
-    BackHandler(onBack = onDismiss)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),

@@ -86,7 +86,7 @@ class MainActivity : FragmentActivity() {
                     event.isCtrlPressed || event.isMetaPressed,
                     event.isShiftPressed,
                     event.unicodeChar,
-                    allowUnmodified = false,
+                    outsideTextInput = false,
                 )
                 if (handleGlobalShortcut(model, shortcut, closeEntryOnEscape = false)) return true
             }

@@ -40,7 +40,8 @@ object RawPreview {
     private const val MIN_JPEG_BYTES = 128
     private const val FALLBACK_SCAN_LIMIT = 16 * 1024 * 1024
 
-    data class Result(
+    /** The largest embedded JPEG found in a RAW file, with the container's orientation and sensor size when known. */
+    class Extracted(
         val jpeg: ByteArray,
         val orientation: Int? = null,
         val sourceWidth: Int? = null,
@@ -71,7 +72,7 @@ object RawPreview {
     }
 
     /** Extracts the largest embedded JPEG preview from a camera RAW file, or null when none can be found. */
-    fun extract(bytes: ByteArray): Result? =
+    fun extract(bytes: ByteArray): Extracted? =
         previewFromRaf(bytes) ?: previewFromCr3(bytes) ?: previewFromTiff(bytes) ?: scanEmbeddedJpeg(bytes)
 
     /** Whether a JPEG's own EXIF APP1 segment already carries an Orientation tag (`0x0112`). */
@@ -164,13 +165,13 @@ object RawPreview {
         return null
     }
 
-    private fun previewFromRaf(b: ByteArray): Result? {
+    private fun previewFromRaf(b: ByteArray): Extracted? {
         if (!isFujiRaf(b)) return null
         val offset = u32be(b, 84)
         val length = u32be(b, 88)
         if (!isJpegAt(b, offset, length)) return null
         val at = offset.toInt()
-        return Result(jpeg = b.copyOfRange(at, at + length.toInt()))
+        return Extracted(jpeg = b.copyOfRange(at, at + length.toInt()))
     }
 
     private data class IsoBox(val type: String, val body: Int, val end: Int)
@@ -199,7 +200,7 @@ object RawPreview {
         return out
     }
 
-    private fun previewFromCr3(b: ByteArray): Result? {
+    private fun previewFromCr3(b: ByteArray): Extracted? {
         if (!isCanonCr3(b)) return null
         val moov = isoBoxes(b, 0, b.size).firstOrNull { it.type == "moov" } ?: return null
         var bestOff = -1
@@ -239,10 +240,10 @@ object RawPreview {
                 if (offset > 0L && sampleSize > 0L) consider(offset, sampleSize)
             }
         }
-        return if (bestOff >= 0) Result(jpeg = b.copyOfRange(bestOff, bestOff + bestLen)) else null
+        return if (bestOff >= 0) Extracted(jpeg = b.copyOfRange(bestOff, bestOff + bestLen)) else null
     }
 
-    private fun previewFromTiff(b: ByteArray): Result? {
+    private fun previewFromTiff(b: ByteArray): Extracted? {
         val little = tiffOrder(b, 0) ?: return null
 
         fun readInts(entry: Int): List<Long> {
@@ -338,10 +339,10 @@ object RawPreview {
             }
         }
 
-        return if (bestOff >= 0) Result(b.copyOfRange(bestOff, bestOff + bestLen), orientation, sourceW, sourceH) else null
+        return if (bestOff >= 0) Extracted(b.copyOfRange(bestOff, bestOff + bestLen), orientation, sourceW, sourceH) else null
     }
 
-    private fun scanEmbeddedJpeg(b: ByteArray): Result? {
+    private fun scanEmbeddedJpeg(b: ByteArray): Extracted? {
         var bestOff = -1
         var bestLen = 0
         var at = 0
@@ -398,6 +399,6 @@ object RawPreview {
             }
             at = start + 1
         }
-        return if (bestOff >= 0) Result(jpeg = b.copyOfRange(bestOff, bestOff + bestLen)) else null
+        return if (bestOff >= 0) Extracted(jpeg = b.copyOfRange(bestOff, bestOff + bestLen)) else null
     }
 }

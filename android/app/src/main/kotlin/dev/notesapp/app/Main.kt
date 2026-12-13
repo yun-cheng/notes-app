@@ -127,7 +127,7 @@ fun Root() {
             native.isCtrlPressed || native.isMetaPressed,
             native.isShiftPressed,
             native.unicodeChar,
-            allowUnmodified = true,
+            outsideTextInput = true,
         )
         handleGlobalShortcut(model, shortcut, closeEntryOnEscape = true)
     }

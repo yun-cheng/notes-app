@@ -22,43 +22,43 @@ class ShortcutsAndCalendarDragTest {
     fun classifyGlobalShortcutDistinguishesModifiedAndUnmodifiedKeys() {
         assertEquals(
             GlobalShortcut.TogglePalette,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_K, ctrlOrMeta = true, shift = false, unicodeChar = 'k'.code, allowUnmodified = false),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_K, ctrlOrMeta = true, shift = false, unicodeChar = 'k'.code, outsideTextInput = false),
         )
         assertEquals(
             GlobalShortcut.ToggleSidebar,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_BACKSLASH, ctrlOrMeta = true, shift = false, unicodeChar = '\\'.code, allowUnmodified = false),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_BACKSLASH, ctrlOrMeta = true, shift = false, unicodeChar = '\\'.code, outsideTextInput = false),
         )
         assertEquals(
             GlobalShortcut.Escape,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_ESCAPE, ctrlOrMeta = false, shift = false, unicodeChar = 0, allowUnmodified = false),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_ESCAPE, ctrlOrMeta = false, shift = false, unicodeChar = 0, outsideTextInput = false),
         )
-        // Undo/Redo and single-char shortcuts must not hijack focused text inputs (allowUnmodified = false).
-        assertNull(classifyGlobalShortcut(KeyEvent.KEYCODE_Z, ctrlOrMeta = true, shift = false, unicodeChar = 'z'.code, allowUnmodified = false))
-        assertNull(classifyGlobalShortcut(KeyEvent.KEYCODE_SLASH, ctrlOrMeta = false, shift = true, unicodeChar = '?'.code, allowUnmodified = false))
+        // Undo/Redo and single-char shortcuts must not hijack focused text inputs (outsideTextInput = false).
+        assertNull(classifyGlobalShortcut(KeyEvent.KEYCODE_Z, ctrlOrMeta = true, shift = false, unicodeChar = 'z'.code, outsideTextInput = false))
+        assertNull(classifyGlobalShortcut(KeyEvent.KEYCODE_SLASH, ctrlOrMeta = false, shift = true, unicodeChar = '?'.code, outsideTextInput = false))
 
         assertEquals(
             GlobalShortcut.Undo,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_Z, ctrlOrMeta = true, shift = false, unicodeChar = 'z'.code, allowUnmodified = true),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_Z, ctrlOrMeta = true, shift = false, unicodeChar = 'z'.code, outsideTextInput = true),
         )
         assertEquals(
             GlobalShortcut.Redo,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_Z, ctrlOrMeta = true, shift = true, unicodeChar = 'Z'.code, allowUnmodified = true),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_Z, ctrlOrMeta = true, shift = true, unicodeChar = 'Z'.code, outsideTextInput = true),
         )
         assertEquals(
             GlobalShortcut.Redo,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_Y, ctrlOrMeta = true, shift = false, unicodeChar = 'y'.code, allowUnmodified = true),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_Y, ctrlOrMeta = true, shift = false, unicodeChar = 'y'.code, outsideTextInput = true),
         )
         assertEquals(
             GlobalShortcut.ShowShortcuts,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_SLASH, ctrlOrMeta = false, shift = true, unicodeChar = '?'.code, allowUnmodified = true),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_SLASH, ctrlOrMeta = false, shift = true, unicodeChar = '?'.code, outsideTextInput = true),
         )
         assertEquals(
             GlobalShortcut.ReportBug,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_1, ctrlOrMeta = false, shift = true, unicodeChar = '!'.code, allowUnmodified = true),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_1, ctrlOrMeta = false, shift = true, unicodeChar = '!'.code, outsideTextInput = true),
         )
         assertEquals(
             GlobalShortcut.TogglePalette,
-            classifyGlobalShortcut(KeyEvent.KEYCODE_SLASH, ctrlOrMeta = false, shift = false, unicodeChar = '/'.code, allowUnmodified = true),
+            classifyGlobalShortcut(KeyEvent.KEYCODE_SLASH, ctrlOrMeta = false, shift = false, unicodeChar = '/'.code, outsideTextInput = true),
         )
     }
 

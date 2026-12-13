@@ -206,7 +206,7 @@ object Attachments {
      * A photo shrunk as the web app's `prepare.ts` does: no edge over 2048 points, a JPEG at 0.85, except a small PNG,
      * GIF or WebP, which stays as it is. Camera RAW files extract their embedded JPEG preview first.
      */
-    private fun prepare(raw: ByteArray, rawPreview: RawPreview.Result? = null): Prepared? {
+    private fun prepare(raw: ByteArray, rawPreview: RawPreview.Extracted? = null): Prepared? {
         if (rawPreview != null) {
             val bitmap = decodeScaled(rawPreview.jpeg, 2048, software = true) ?: return null
             val orient = rawPreview.orientation
@@ -355,7 +355,13 @@ object Attachments {
         return null
     }
 
-    private fun extractPhotoMeta(raw: ByteArray, fileName: String?, rawPreview: RawPreview.Result? = null): ExtractedPhotoMeta {
+    /** EXIF orientations 5–8 (transpose, rotate 90, transverse, rotate 270) turn the picture on its side. */
+    private fun swapsWidthAndHeight(orientation: Int?): Boolean = orientation != null && orientation in 5..8
+
+    private val EXIF_DATE = Regex("""^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})""")
+    private val EXIF_OFFSET = Regex("""^([+-]\d{2}:\d{2}|Z)$""")
+
+    private fun extractPhotoMeta(raw: ByteArray, fileName: String?, rawPreview: RawPreview.Extracted? = null): ExtractedPhotoMeta {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
         val rawMimeDetected = RawPreview.rawMime(name = fileName, head = raw)
@@ -364,6 +370,7 @@ object Attachments {
         val origMime = rawMimeDetected ?: bounds.outMimeType ?: "image/jpeg"
         val origExt = when {
             fileName?.contains('.') == true -> fileName.substringAfterLast('.').lowercase().takeIf { it.length in 1..5 } ?: "jpg"
+            // `image/x-adobe-dng` -> `dng`.
             rawMimeDetected != null -> rawMimeDetected.substringAfterLast('-').takeIf { it.length in 1..5 } ?: "raw"
             origMime == "image/png" -> "png"
             origMime == "image/webp" -> "webp"
@@ -376,22 +383,18 @@ object Attachments {
         var place: PhotoPlace? = null
         var ow = rawW
         var oh = rawH
-        var orientedApplied = false
+        // Set once an orientation has been read, so a RAW's preview can't turn the size a second time.
+        var orientationKnown = false
+        fun applyOrientation(orientation: Int) {
+            if (swapsWidthAndHeight(orientation)) ow = oh.also { oh = ow }
+            orientationKnown = true
+        }
         fun readExif(source: ByteArray) {
             runCatching {
                 val exif = ExifInterface(source.inputStream())
-                if (!orientedApplied) {
-                    val orient = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-                    if (orient == ExifInterface.ORIENTATION_ROTATE_90 ||
-                        orient == ExifInterface.ORIENTATION_ROTATE_270 ||
-                        orient == ExifInterface.ORIENTATION_TRANSPOSE ||
-                        orient == ExifInterface.ORIENTATION_TRANSVERSE
-                    ) {
-                        val t = ow; ow = oh; oh = t
-                        orientedApplied = true
-                    } else if (orient != ExifInterface.ORIENTATION_UNDEFINED && orient != ExifInterface.ORIENTATION_NORMAL) {
-                        orientedApplied = true
-                    }
+                if (!orientationKnown) {
+                    val orient = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)
+                    if (orient != ExifInterface.ORIENTATION_UNDEFINED && orient != ExifInterface.ORIENTATION_NORMAL) applyOrientation(orient)
                 }
                 if (taken == null) {
                     val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
@@ -400,12 +403,10 @@ object Attachments {
                     val rawOffset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
                         ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED)
                         ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME)
-                    if (rawDate != null) {
-                        val m = Regex("""^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})""").find(rawDate.trim())
-                        if (m != null) {
-                            val off = rawOffset?.trim()?.takeIf { Regex("""^([+-]\d{2}:\d{2}|Z)$""").matches(it) } ?: ""
-                            taken = "${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}T${m.groupValues[4]}:${m.groupValues[5]}:${m.groupValues[6]}$off"
-                        }
+                    val m = rawDate?.let { EXIF_DATE.find(it.trim()) }
+                    if (m != null) {
+                        val off = rawOffset?.trim()?.takeIf { EXIF_OFFSET.matches(it) } ?: ""
+                        taken = "${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}T${m.groupValues[4]}:${m.groupValues[5]}:${m.groupValues[6]}$off"
                     }
                 }
                 if (camera == null) {
@@ -438,10 +439,7 @@ object Attachments {
         }
         readExif(raw)
         if (rawPreview != null) {
-            if (!orientedApplied && rawPreview.orientation in setOf(5, 6, 7, 8)) {
-                val t = ow; ow = oh; oh = t
-                orientedApplied = true
-            }
+            rawPreview.orientation?.let { if (!orientationKnown) applyOrientation(it) }
             if (taken == null || camera == null || place == null) readExif(rawPreview.jpeg)
         }
         return ExtractedPhotoMeta(taken, camera, place, ow, oh, origMime, origExt)

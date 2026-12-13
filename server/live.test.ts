@@ -95,12 +95,13 @@ describe('live sync events (SSE)', () => {
     const body = await reading;
     expect(body).toContain('event: hello');
     expect(body).not.toContain('event: sync');
+    expect(body).toContain('event: done');
     expect(body).toContain(': keepalive');
   });
 
-  it('wakes within a second for a write seen by another server instance, by its change mark', async () => {
+  it('wakes within a few seconds for a write seen by another server instance, by its change mark', async () => {
     const { ann, call, db } = await people();
-    const res = await call('/api/sync/events?since=0&timeout=4000', {}, ann.cookie);
+    const res = await call('/api/sync/events?since=0&timeout=6000', {}, ann.cookie);
     const reading = readStreamText(res);
     await new Promise((r) => setTimeout(r, 30));
     // Another isolate's write bumps the mark, without waking this one's listeners.
@@ -108,7 +109,7 @@ describe('live sync events (SSE)', () => {
     const started = Date.now();
     const body = await reading;
     expect(body).toContain('event: sync');
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(3800);
   });
 
   it('says a comment came while the stream was away, from the last one it saw', async () => {

@@ -32,7 +32,8 @@ export const CALL_INVITE_RING_TIMEOUT_MS = 15 * 60_000;
 export const CALL_STALE_PEER_MS = 35_000;
 const SSE_DEFAULT_TIMEOUT_MS = 25_000;
 const SSE_MAX_TIMEOUT_MS = 25_000;
-const SSE_POLL_INTERVAL_MS = 350;
+const SSE_POLL_INTERVAL_MS = 1_000;
+const SSE_PRUNE_INTERVAL_MS = 10_000;
 const MAX_SIGNAL_BYTES = 64 * 1024;
 const MAX_PEER_ID_LEN = 80;
 const MAX_GUEST_NAME_LEN = 40;
@@ -507,9 +508,14 @@ function buildCallEventStream(
 
       let lastId = afterParam;
       let lastSig = '';
+      let lastPrune = 0;
 
       const flush = async (): Promise<boolean> => {
-        await pruneStaleCalls(db, now());
+        const at = now();
+        if (at - lastPrune >= SSE_PRUNE_INTERVAL_MS) {
+          lastPrune = at;
+          await pruneStaleCalls(db, at);
+        }
         const session = await getCallSession(db, callId);
         if (!session || closed) return true;
         const sig = stateSignature(session);

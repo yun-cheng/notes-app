@@ -1,10 +1,10 @@
 import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { SyncHttpError } from '../sync/engine';
-import { fetchOnlineSpaces, fetchSpacePresence, pingPresence } from '../sync/http';
+import { fetchOnlineSpaces, fetchSpacePresence } from '../sync/http';
 import type { SpaceMemberPresence, SpacePresenceResponse } from '../sync/protocol';
 
 const ONLINE_POLL_MS = 30_000;
-const SPACE_POLL_MS = 2_500;
+const SPACE_POLL_MS = 4_000;
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 const visListeners = new Set<() => void>();
@@ -82,7 +82,7 @@ export function useOnlineSpaces(enabled: boolean): ReadonlySet<string> {
     if (!enabled || !visible) return;
     let alive = true;
     const tick = () => {
-      void pingPresence().catch(() => undefined);
+      // GET /api/presence/online updates last_seen_at on the server, so no separate /presence/ping is needed.
       void fetchOnlineSpaces()
         .then((res) => {
           if (alive) setOnline(new Set(res.onlineVaultIds));

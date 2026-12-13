@@ -99,7 +99,7 @@ export class LiveSync {
     const es = new EventSource(`/api/sync/events?${params.toString()}`, { withCredentials: true });
     this.source = es;
 
-    let gotHello = false;
+    let gotDone = false;
     let handled = false;
     /** Parses what the server sent without advancing `lastComments` until the sync succeeds. */
     const parsePayload = (ev: Event): LiveNews & { commentsAt: number | null } => {
@@ -114,16 +114,20 @@ export class LiveSync {
     };
 
     es.addEventListener('hello', (ev) => {
-      gotHello = true;
-      this.backoffMs = 1000;
       const { commentsAt } = parsePayload(ev);
       // Establish baseline on first hello (when lastComments is still 0) without skipping unread comments.
       if (this.lastComments === 0 && commentsAt !== null && commentsAt > 0) this.lastComments = commentsAt;
     });
 
+    es.addEventListener('done', () => {
+      gotDone = true;
+      this.backoffMs = 1000;
+    });
+
     es.addEventListener('sync', (ev) => {
       if (handled) return;
       handled = true;
+      this.backoffMs = 1000;
       const { commentsAt, ...news } = parsePayload(ev);
       if (this.source === es) this.source = null;
       es.close();
@@ -148,9 +152,9 @@ export class LiveSync {
       if (this.source === es) this.source = null;
       es.close();
       if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible' || navigator.onLine === false) return;
-      // Normal 25s server cycle closes after `hello`: reconnect promptly; network errors back off gently.
-      const delay = gotHello ? 250 : this.backoffMs;
-      if (!gotHello) this.backoffMs = Math.min(this.backoffMs * 2, 15_000);
+      // Normal 25s server cycle emits `done` before closing: reconnect promptly; aborted streams back off.
+      const delay = gotDone ? 250 : this.backoffMs;
+      if (!gotDone) this.backoffMs = Math.min(this.backoffMs * 2, 15_000);
       this.scheduleReconnect(delay);
     };
   }

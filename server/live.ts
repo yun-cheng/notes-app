@@ -1,22 +1,21 @@
 import type { Hono } from 'hono';
 import { SHARED_WITH } from './access';
 import type { AppEnv, Database } from './db';
-import { touchLastSeen } from './presence';
 
 /**
  * Live message delivery via Server-Sent Events (`GET /api/sync/events`).
  *
  * Clients open an SSE connection with their current sync cursor (`since`). Within the same Worker isolate (including
  * local dev and users on the same Cloudflare edge), pushes and comments wake listeners immediately (<10ms). Across
- * isolates, the same writes bump each reader's `users.live_mark`, which an open stream reads once a second: one row,
- * where checking every card the account reaches would read thousands each time. The full watermark is read once, as
- * a stream opens. Each stream stays open at most 25 seconds so it works cleanly on Cloudflare Workers (Free and Paid)
- * without Durable Objects, and clients reconnect seamlessly.
+ * isolates, the same writes bump each reader's `users.live_mark`, which an open stream checks every few seconds: one
+ * row, where checking every card the account reaches would read thousands each time. The full watermark is read once,
+ * as a stream opens. Each stream stays open at most 25 seconds so it works cleanly on Cloudflare Workers (Free and Paid)
+ * without Durable Objects, emits `event: done` before closing cleanly, and clients reconnect seamlessly.
  */
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const MAX_TIMEOUT_MS = 25_000;
-const CHECK_INTERVAL_MS = 1_000;
+const CHECK_INTERVAL_MS = 3_000;
 
 const listeners = new Map<string, Set<() => void>>();
 
@@ -153,8 +152,6 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
     const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, MAX_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS;
     const db = c.env.DB;
     const signal = c.req.raw.signal;
-    // Piggyback lightweight online/last-seen presence whenever an account opens its live stream.
-    void touchLastSeen(db, userId, now());
 
     let cleanup: (() => void) | null = null;
     const stream = new ReadableStream<Uint8Array>({
@@ -234,6 +231,7 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
             }
           }
           if (!closed && !signal.aborted) {
+            controller.enqueue(sse('done', {}));
             controller.enqueue(encoder.encode(': keepalive\n\n'));
           }
         } catch (err) {

@@ -569,14 +569,19 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       accountId,
       () => repo.getCursor(),
       async (news) => {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('notes:live-wake', { detail: { accountId, changed: !!news.changed } }));
-        }
+        const wakeCalls = () => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('notes:live-wake', { detail: { accountId, changed: !!news.changed } }));
+          }
+        };
+        wakeCalls();
         // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's newest, there's
         // nothing more to fetch, so it doesn't sync all over again.
         await engine.settled();
         if (!news.comments && !news.changed && engine.getStatus().state === 'idle' && (await repo.getCursor()) >= news.seq) return true;
         await engine.sync();
+        // Re-check incoming calls after a potentially long initial sync finishes so calls started mid-sync ring right away.
+        wakeCalls();
         return engine.getStatus().state === 'idle';
       },
       () => engine.getStatus().state !== 'expired',

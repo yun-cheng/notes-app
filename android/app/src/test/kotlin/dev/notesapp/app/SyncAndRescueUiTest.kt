@@ -58,6 +58,7 @@ class SyncAndRescueUiTest {
         model.save(listOf(Entry(Entry.Kind.note, title = "Version A", content = dev.notesapp.core.Doc.fromText("alpha"), tags = emptyList())), opts)
         model.refresh()
         model.sync?.sync()
+        model.sync?.settled()
         assertEquals(1, server.records.size)
 
         val card = model.index.live.single { it.title == "Version A" }
@@ -73,8 +74,8 @@ class SyncAndRescueUiTest {
         server.conflictOnNextPush = true
 
         model.repo.update(card.id) { it.withTitle("Local C") }
-        model.refresh()
         model.sync?.sync()
+        model.sync?.settled()
         model.refresh()
 
         assertTrue(model.index.live.any { it.title == "Remote B" })

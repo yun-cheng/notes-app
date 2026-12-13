@@ -1,6 +1,21 @@
 import { expect, test, type Page } from '@playwright/test';
 import { latestSeq, signInDemo, watchPageErrors } from './helpers';
 
+async function endActiveCallsInVault(page: Page, vaultId: string) {
+  await page
+    .evaluate(async (vid) => {
+      const res = await fetch('/api/calls/active');
+      if (!res.ok) return;
+      const { calls } = (await res.json()) as { calls: { id: string; vaultId: string }[] };
+      await Promise.all(
+        calls
+          .filter((c) => c.vaultId === vid)
+          .map((c) => fetch(`/api/calls/${encodeURIComponent(c.id)}/end`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => undefined)),
+      );
+    }, vaultId)
+    .catch(() => undefined);
+}
+
 async function cleanupCallCards(page: Page, since: number) {
   await page
     .evaluate(async (after) => {
@@ -77,11 +92,27 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
     since = await latestSeq(demoPage);
 
     // 1. Both users open the shared space and finish initial sync.
+    const waitFinalPull = (page: Page) =>
+      page.waitForResponse(
+        async (res) => {
+          if (!res.url().includes('/api/sync/pull') || !res.ok()) return false;
+          const data = (await res.json().catch(() => null)) as { more?: boolean } | null;
+          return data?.more === false;
+        },
+        { timeout: 25_000 },
+      );
     const url = `/journal?vault=${encodeURIComponent(sharedVaultId)}`;
+    await endActiveCallsInVault(demoPage, sharedVaultId);
+    const demoPulled = waitFinalPull(demoPage);
+    const samPulled = waitFinalPull(samPage);
     await Promise.all([demoPage.goto(url), samPage.goto(url)]);
-    await expect(demoPage.locator('[aria-label="Start voice call"]')).toBeVisible();
-    await expect(samPage.locator('[aria-label="Start voice call"]')).toBeVisible();
+    await Promise.all([demoPulled, samPulled]);
+    await expect(demoPage.getByRole('button', { name: 'Sync: Synced' })).toBeVisible({ timeout: 20_000 });
+    await expect(samPage.getByRole('button', { name: 'Sync: Synced' })).toBeVisible({ timeout: 20_000 });
+    await expect(demoPage.locator('[aria-label="Start voice call"]')).toBeVisible({ timeout: 15_000 });
+    await expect(samPage.locator('[aria-label="Start voice call"]')).toBeVisible({ timeout: 15_000 });
     await expect(demoPage.locator('.bubble').first()).toBeVisible({ timeout: 15_000 });
+    await expect(samPage.locator('.bubble').first()).toBeVisible({ timeout: 15_000 });
     const beforeCalls = await demoPage.locator('.bubble--call').count();
 
     // 2. Demo starts a voice call.
@@ -139,7 +170,10 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
     demoGuard.assertClean();
     samGuard.assertClean();
   } finally {
-    if (sharedVaultId) await cleanupCallCards(demoPage, since);
+    if (sharedVaultId) {
+      await endActiveCallsInVault(demoPage, sharedVaultId);
+      await cleanupCallCards(demoPage, since);
+    }
     await demoCtx.close();
     await samCtx.close();
   }

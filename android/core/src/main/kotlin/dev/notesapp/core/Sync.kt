@@ -48,6 +48,8 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
     /** Runs a sync. If one is already running, another follows it. */
     suspend fun sync() {
         if (stopped) return
+        debounce?.cancel()
+        debounce = null
         if (_status.value.state == State.signedOut) {
             // What's written meanwhile waits for the next sign-in, and is counted.
             runCatching { repo.pendingCount() }.onSuccess { _status.value = _status.value.copy(pending = it) }

@@ -139,7 +139,7 @@ class FakeNotesHttpServer : AutoCloseable {
         Vault(id = "notes-u-demo", name = "Quick notes", owner_id = "u-demo", created_at = 1_000L),
         Vault(id = "vault-u-demo", name = "Personal", owner_id = "u-demo", created_at = 1_000L),
     )
-    val records = linkedMapOf<String, CardRecord>()
+    val records: MutableMap<String, CardRecord> = java.util.Collections.synchronizedMap(linkedMapOf())
     val commentsByCard = linkedMapOf<String, MutableList<CardComment>>()
     val chatFolders = mutableListOf<ChatFolder>()
     val reports = mutableListOf<Report>()
@@ -233,7 +233,8 @@ class FakeNotesHttpServer : AutoCloseable {
                 purePath == "/api/sync/pull" -> {
                     val since = query.substringAfter("since=", "").substringBefore('&').toLongOrNull() ?: 0L
                     val reachable = vaults.filter { it.withheld != true }.map { it.id }.toSet()
-                    val pulled = records.values.filter { it.seq > since && it.vault_id in reachable }
+                    val snapshot = synchronized(records) { records.values.toList() }
+                    val pulled = snapshot.filter { it.seq > since && it.vault_id in reachable }
                     val resp = PullResponse(records = pulled, gone = emptyList(), next = seq, more = false)
                     Triple(200, "application/json", json.encodeToString(PullResponse.serializer(), resp))
                 }

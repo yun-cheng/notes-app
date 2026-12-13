@@ -7,7 +7,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class Round1ParityTest {
+class CardLinksAndPhotoCropTest {
     @Test
     fun resolveCardLinksReplacesWikiLinksAndSkipsCode() {
         val doc = jobj(

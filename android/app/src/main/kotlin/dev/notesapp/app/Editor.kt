@@ -18,11 +18,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatListNumbered
@@ -442,10 +440,6 @@ private fun TextStretch(
             ) {
                 Text("Link to entry", Modifier.padding(start = 10.dp, top = 6.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                 for (opt in wikiOptions) {
-                    val (label, hint, icon) = when (opt) {
-                        is CardLinkOption.Existing -> Triple(opt.title, if (opt.isTodo) "Todo" else "Note", if (opt.isTodo) Icons.Outlined.CheckBox else Icons.Outlined.Description)
-                        is CardLinkOption.Create -> Triple("Create “${opt.title}”", "new note", Icons.Outlined.Add)
-                    }
                     Row(
                         Modifier.fillMaxWidth().clickable {
                             val (targetId, targetTitle) = resolveCardLinkOption(model, opt, vaultId)
@@ -457,9 +451,9 @@ private fun TextStretch(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(icon, null, Modifier.size(18.dp), tint = Theme.muted)
-                        Text(label, Modifier.weight(1f), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(hint, fontSize = 12.sp, color = Theme.muted)
+                        Icon(opt.icon, null, Modifier.size(18.dp), tint = Theme.muted)
+                        Text(opt.label, Modifier.weight(1f), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(opt.hint, fontSize = 12.sp, color = Theme.muted)
                     }
                 }
             }

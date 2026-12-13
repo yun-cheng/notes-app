@@ -1946,16 +1946,14 @@ private fun PhotoEditorDialog(
                             }
                             // Crisp outer border.
                             drawRect(Color.White, Offset(l, t), Size(w, h), style = Stroke(width = borderStrokePx))
-                            // Bold L-shaped corner handles.
+                            // Bold L-shaped corner handles: each corner draws one horizontal and one vertical arm inward.
                             val arm = minOf(handleLenPx, w / 3f, h / 3f)
-                            drawLine(Color.White, Offset(l, t), Offset(l + arm, t), strokeWidth = handleStrokePx)
-                            drawLine(Color.White, Offset(l, t), Offset(l, t + arm), strokeWidth = handleStrokePx)
-                            drawLine(Color.White, Offset(r, t), Offset(r - arm, t), strokeWidth = handleStrokePx)
-                            drawLine(Color.White, Offset(r, t), Offset(r, t + arm), strokeWidth = handleStrokePx)
-                            drawLine(Color.White, Offset(l, b), Offset(l + arm, b), strokeWidth = handleStrokePx)
-                            drawLine(Color.White, Offset(l, b), Offset(l, b - arm), strokeWidth = handleStrokePx)
-                            drawLine(Color.White, Offset(r, b), Offset(r - arm, b), strokeWidth = handleStrokePx)
-                            drawLine(Color.White, Offset(r, b), Offset(r, b - arm), strokeWidth = handleStrokePx)
+                            for ((cx, sx) in listOf(l to 1f, r to -1f)) {
+                                for ((cy, sy) in listOf(t to 1f, b to -1f)) {
+                                    drawLine(Color.White, Offset(cx, cy), Offset(cx + sx * arm, cy), strokeWidth = handleStrokePx)
+                                    drawLine(Color.White, Offset(cx, cy), Offset(cx, cy + sy * arm), strokeWidth = handleStrokePx)
+                                }
+                            }
                         }
                     }
                 } else {

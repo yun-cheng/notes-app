@@ -222,7 +222,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     spacePresence = null
                     break
                 }
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 // Transient offline/network error — retry on the next tick.
             }
             kotlinx.coroutines.delay(2_500L)

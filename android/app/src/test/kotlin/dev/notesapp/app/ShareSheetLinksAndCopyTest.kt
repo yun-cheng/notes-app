@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
-class Round1AppTest {
+class ShareSheetLinksAndCopyTest {
     @Test
     fun activeWikiLinkQueryDetectsOpenSpanAndIgnoresClosedOrCodeFence() {
         val q1 = activeWikiLinkQuery("Check [[Proj", 12)

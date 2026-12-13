@@ -522,29 +522,9 @@ fun JournalBox(
                 wiki?.let { cardLinkSuggestions(model, it.query) }.orEmpty()
             }
             if (wiki != null && wikiOptions.isNotEmpty()) {
-                val items = wikiOptions.map { opt ->
-                    when (opt) {
-                        is CardLinkOption.Existing -> TypeaheadItem(
-                            id = "card:${opt.id}",
-                            label = opt.title,
-                            hint = if (opt.isTodo) "Todo" else "Note",
-                            icon = if (opt.isTodo) Icons.Outlined.CheckBox else Icons.Outlined.Description,
-                            insert = "[[${opt.title}]] ",
-                        )
-                        is CardLinkOption.Create -> TypeaheadItem(
-                            id = "create:${opt.title}",
-                            label = "Create “${opt.title}”",
-                            hint = "new note",
-                            icon = Icons.Outlined.Add,
-                            insert = "[[${opt.title}]] ",
-                        )
-                    }
-                }
+                val items = wikiOptions.mapIndexed { i, opt -> TypeaheadItem("link:$i", opt.label, opt.hint, opt.icon, insert = "") }
                 TypeaheadMenu("Link to entry", items) { pickedItem ->
-                    val opt = wikiOptions.firstOrNull {
-                        (it is CardLinkOption.Existing && "card:${it.id}" == pickedItem.id) ||
-                            (it is CardLinkOption.Create && "create:${it.title}" == pickedItem.id)
-                    } ?: return@TypeaheadMenu
+                    val opt = wikiOptions.getOrNull(items.indexOf(pickedItem)) ?: return@TypeaheadMenu
                     val (targetId, targetTitle) = resolveCardLinkOption(model, opt, targetVault)
                     linkedEntries[targetTitle.lowercase()] = targetId to targetTitle
                     val inserted = "[[$targetTitle]] "
@@ -1015,9 +995,23 @@ internal fun activeWikiLinkQuery(text: String, cursor: Int): WikiLinkQuery? {
     return WikiLinkQuery(start = open, end = at, query = inside)
 }
 
+/** A `[[` suggestion: an existing note or todo to link, or a new note to create under the typed title. */
 internal sealed class CardLinkOption {
-    data class Existing(val id: String, val title: String, val isTodo: Boolean) : CardLinkOption()
-    data class Create(val title: String) : CardLinkOption()
+    abstract val title: String
+
+    data class Existing(val id: String, override val title: String, val isTodo: Boolean) : CardLinkOption()
+    data class Create(override val title: String) : CardLinkOption()
+
+    /** What the suggestion row says, its hint, and its icon, shared by the writing box and the open entry. */
+    val label: String get() = if (this is Create) "Create “$title”" else title
+    val hint: String get() = when (this) {
+        is Existing -> if (isTodo) "Todo" else "Note"
+        is Create -> "new note"
+    }
+    val icon: ImageVector get() = when (this) {
+        is Existing -> if (isTodo) Icons.Outlined.CheckBox else Icons.Outlined.Description
+        is Create -> Icons.Outlined.Add
+    }
 }
 
 /** Resolves a picked `[[` suggestion to `(cardId, title)`, creating a new note when `Create` is chosen. */

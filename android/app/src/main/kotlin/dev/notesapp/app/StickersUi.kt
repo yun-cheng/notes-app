@@ -121,6 +121,7 @@ private object StickerThumbCache {
     fun put(id: String, bmp: ImageBitmap) { cache.put(id, bmp) }
 }
 
+/** Where a sticker's caption sits, as the web Sticker Maker's Top / Bottom toggle. */
 enum class StickerCaptionPos(val label: String) {
     Bottom("Bottom"),
     Top("Top"),

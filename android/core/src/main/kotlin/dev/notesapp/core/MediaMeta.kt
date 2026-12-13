@@ -585,32 +585,32 @@ data class PhotoCrop(val x: Double, val y: Double, val w: Double, val h: Double)
         if (handle == CropHandle.nw || handle == CropHandle.ne) top = (y + dy).coerceIn(0.0, bottom - DRAG_MIN_CROP)
         if (handle == CropHandle.sw || handle == CropHandle.se) bottom = (y + h + dy).coerceIn(top + DRAG_MIN_CROP, 1.0)
 
-        var nw = right - left
-        var nh = bottom - top
+        var newW = right - left
+        var newH = bottom - top
         if (lock != null) {
-            val desiredH = (nw * safeAspect) / lock
+            val desiredH = (newW * safeAspect) / lock
             if (handle == CropHandle.nw || handle == CropHandle.ne) {
-                nh = desiredH.coerceIn(DRAG_MIN_CROP, bottom)
-                nw = (nh * lock) / safeAspect
-                top = bottom - nh
-                if (handle == CropHandle.nw) left = right - nw
+                newH = desiredH.coerceIn(DRAG_MIN_CROP, bottom)
+                newW = (newH * lock) / safeAspect
+                top = bottom - newH
+                if (handle == CropHandle.nw) left = right - newW
             } else {
-                nh = desiredH.coerceIn(DRAG_MIN_CROP, 1.0 - top)
-                nw = (nh * lock) / safeAspect
-                if (handle == CropHandle.sw) left = right - nw
+                newH = desiredH.coerceIn(DRAG_MIN_CROP, 1.0 - top)
+                newW = (newH * lock) / safeAspect
+                if (handle == CropHandle.sw) left = right - newW
             }
             if (left < 0.0) {
                 left = 0.0
-                nw = minOf(nw, right)
-                nh = (nw * safeAspect) / lock
-                if (handle == CropHandle.nw) top = bottom - nh
-            } else if (left + nw > 1.0) {
-                nw = 1.0 - left
-                nh = (nw * safeAspect) / lock
-                if (handle == CropHandle.ne) top = bottom - nh
+                newW = minOf(newW, right)
+                newH = (newW * safeAspect) / lock
+                if (handle == CropHandle.nw) top = bottom - newH
+            } else if (left + newW > 1.0) {
+                newW = 1.0 - left
+                newH = (newW * safeAspect) / lock
+                if (handle == CropHandle.ne) top = bottom - newH
             }
         }
-        return PhotoCrop(left, top, nw, nh)
+        return PhotoCrop(left, top, newW, newH)
     }
 
     companion object {

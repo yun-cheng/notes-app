@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - 'apple/**'
+      - '!apple/**/*.md'
       - '.github/workflows/mac-release.yml'
   workflow_dispatch:
 
@@ -23,6 +24,7 @@ jobs:
   release:
     # macOS 26 with Xcode 26, which the app's macOS 26 target needs.
     runs-on: macos-26
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,6 +75,25 @@ jobs:
             TELEGRAM_API_ID="$TELEGRAM_API_ID" TELEGRAM_API_HASH="$TELEGRAM_API_HASH" \
             MARKETING_VERSION=${{ steps.version.outputs.name }} CURRENT_PROJECT_VERSION=${{ steps.version.outputs.code }} \
             build
+
+      - name: Archive macOS dSYM symbols for crash symbolication
+        uses: actions/upload-artifact@v6
+        with:
+          name: mac-dsym-${{ steps.version.outputs.name }}
+          path: ${{ runner.temp }}/build/Build/Products/Release/*.dSYM
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload dSYM symbols to Sentry (optional)
+        if: vars.SENTRY_ORG != '' && vars.SENTRY_PROJECT != ''
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+        run: |
+          if [ -n "$SENTRY_AUTH_TOKEN" ] && command -v npx >/dev/null 2>&1 && ls "$RUNNER_TEMP/build/Build/Products/Release/"*.dSYM >/dev/null 2>&1; then
+            npx --yes @sentry/cli debug-files upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" "$RUNNER_TEMP/build/Build/Products/Release/"*.dSYM || echo "::warning::Sentry dSYM upload failed; continuing release."
+          fi
 
       - name: Make the disk image
         env:

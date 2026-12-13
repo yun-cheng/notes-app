@@ -65,6 +65,18 @@ jobs:
         run: npx wrangler deploy --dry-run --outdir=/tmp/wrangler-ci-check
       - name: Validate D1 migrations apply cleanly on fresh local DB
         run: npm run db:migrate:local
+      - name: Upload hidden web source maps to Sentry (optional, main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SENTRY_ORG != '' && vars.SENTRY_PROJECT != ''
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+        run: |
+          if [ -n "$SENTRY_AUTH_TOKEN" ]; then
+            npx vite build --outDir /tmp/sentry-dist --sourcemap hidden
+            npx --yes @sentry/cli sourcemaps upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" /tmp/sentry-dist/assets || echo "::warning::Sentry sourcemap upload failed; continuing."
+            rm -rf /tmp/sentry-dist
+          fi
 
   e2e:
     name: Playwright E2E (shard ${{ matrix.shard }}/3)

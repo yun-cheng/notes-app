@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - 'android/**'
+      - '!android/**/*.md'
       - '.github/workflows/android-release.yml'
   workflow_dispatch:
 
@@ -22,6 +23,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +72,25 @@ jobs:
           VITE_TELEGRAM_API_ID: ${{ secrets.VITE_TELEGRAM_API_ID }}
           VITE_TELEGRAM_API_HASH: ${{ secrets.VITE_TELEGRAM_API_HASH }}
         run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }}
+
+      - name: Archive R8 mapping for crash symbolication
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-r8-mapping-${{ steps.version.outputs.name }}
+          path: android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload R8 mapping to Sentry (optional)
+        if: vars.SENTRY_ORG != '' && vars.SENTRY_PROJECT != ''
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+        run: |
+          if [ -n "$SENTRY_AUTH_TOKEN" ] && [ -f android/app/build/outputs/mapping/release/mapping.txt ]; then
+            npx --yes @sentry/cli upload-proguard --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" android/app/build/outputs/mapping/release/mapping.txt || echo "::warning::Sentry ProGuard upload failed; continuing release."
+          fi
 
       - name: Publish the release
         env:

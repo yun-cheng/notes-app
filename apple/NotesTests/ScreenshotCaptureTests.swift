@@ -526,7 +526,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
             CaptureStep("feature-multi-select", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
-                let pickIds = Array(m.cards.filter { $0.vaultId == prepared.personalVaultId && !$0.deleted && !$0.archived && $0.isEntry }.prefix(2).map(\.id))
+                let pickIds = m.cards.filter { $0.vaultId == prepared.personalVaultId && !$0.deleted && !$0.archived && $0.isEntry }.prefix(2).map { $0.id }
                 hostState.mode = .multiSelectOverlay(pickIds.isEmpty ? [prepared.sampleNoteId] : pickIds)
             },
             CaptureStep("feature-reply-composer", settleMs: 650) {
@@ -656,15 +656,28 @@ final class ScreenshotCaptureTests: XCTestCase {
         let flowId = (env["NOTES_VIDEO_FLOW"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         try XCTSkipIf(flowId.isEmpty, "Skipping video flow unless NOTES_VIDEO_FLOW is set")
 
-        let demoUrl = (env["NOTES_DEMO_SERVER_URL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let prepared = try await prepareModel(demoUrl: demoUrl.isEmpty ? nil : demoUrl)
+        let demoURLString = (env["NOTES_DEMO_SERVER_URL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        previousTheme = DisplayPrefs.shared.theme
+        let prepared = try await prepareModel(demoURLString: demoURLString)
         let m = prepared.model
-        let windowState = WindowState()
+        self.model = m
+        self.fakeServer = prepared.fakeServer
+        self.signedInAccountId = prepared.accountId
+
+        let windowState = WindowState(
+            initialPage: .journal(StreamFilter(vaultId: prepared.personalVaultId)),
+            persistsTabs: false
+        )
+        windowState.sidebarHidden = false
+        windowState.attach(to: m)
+        defer { windowState.detach() }
+
         let hostState = CaptureHostState()
         DisplayPrefs.shared.theme = "light"
         hostState.colorScheme = .light
 
-        let screenCapture = try mountHost(model: m, window: windowState, host: hostState)
+        let hostView = CaptureRootView(model: m, window: windowState, host: hostState)
+        let screenCapture = try mountHost(view: hostView)
         defer { screenCapture.tearDown() }
         screenCapture.applyTheme("light")
 
@@ -711,7 +724,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             await pumpRunLoop(milliseconds: 500)
 
         case "flow-multi-select":
-            let ids = Array(m.cards.filter { $0.vaultId == prepared.personalVaultId && !$0.deleted && !$0.archived && $0.isEntry }.prefix(2).map(\.id))
+            let ids = m.cards.filter { $0.vaultId == prepared.personalVaultId && !$0.deleted && !$0.archived && $0.isEntry }.prefix(2).map { $0.id }
             let first = ids.first ?? prepared.sampleNoteId
             hostState.mode = .multiSelectOverlay([first])
             await pumpRunLoop(milliseconds: 900)

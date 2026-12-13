@@ -45,6 +45,7 @@ import { callPublicRoutes, callRoutes } from './calls';
 import { imageRoutes, unfurlRoutes, type WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import { settingsLogRoutes } from './settingsLog';
+import { logSlowRequest, monitoringRoutes, recordServerError, runTelemetryTask, safeRoutePattern, SLOW_REQUEST_MS } from './telemetry';
 
 type Env = AppEnv;
 
@@ -123,8 +124,25 @@ export function createApp({
   };
 
   app.use(async (c, next) => {
+    const started = Date.now();
     await next();
     if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store');
+    const status = c.res.status;
+    if (status >= 500 && !c.error && typeof c.env?.DB?.prepare === 'function') {
+      runTelemetryTask(
+        c,
+        recordServerError(c.env.DB, {
+          method: c.req.method,
+          route: safeRoutePattern(c),
+          status,
+          errorName: `HTTP_${status}`,
+          at: now(),
+        }),
+      );
+    } else if (!c.res.headers.get('content-type')?.includes('text/event-stream')) {
+      const elapsed = Date.now() - started;
+      if (elapsed >= SLOW_REQUEST_MS) logSlowRequest(c.req.method, safeRoutePattern(c), status, elapsed);
+    }
   });
 
   app.get('/config', (c) => c.json<ConfigResponse>({ googleClientId: c.env.GOOGLE_CLIENT_ID ?? '', googleAppleClientId: c.env.GOOGLE_APPLE_CLIENT_ID ?? '' }));
@@ -247,9 +265,22 @@ export function createApp({
   draftRoutes(app, now);
   reportRoutes(app, now, sendPush);
   callRoutes(app, now, sendPush, webFetch);
+  monitoringRoutes(app, now);
 
   app.onError((err, c) => {
     console.error(err);
+    if (typeof c.env?.DB?.prepare === 'function') {
+      runTelemetryTask(
+        c,
+        recordServerError(c.env.DB, {
+          method: c.req.method,
+          route: safeRoutePattern(c),
+          status: 500,
+          errorName: err instanceof Error && err.name ? err.name : 'UnhandledError',
+          at: now(),
+        }),
+      );
+    }
     return c.json({ error: 'Server error' }, 500);
   });
 

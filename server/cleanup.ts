@@ -3,6 +3,7 @@ import { DRAFT_DAYS } from './drafts';
 import { PHOTOS_CHANGED } from './photoVersions';
 import { SHOT_DAYS } from './reports';
 import { removeOldShots } from './reportsSpace';
+import { TELEMETRY_RETENTION_DAYS } from './telemetry';
 import { utcDay } from './translate';
 
 /**
@@ -54,6 +55,9 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM calls WHERE state = 'ended' AND ended_at < ?`).bind(now - 86_400_000),
     // Expired ephemeral typing indicators.
     db.prepare(`DELETE FROM vault_typing WHERE until_at < ?`).bind(now - 3_600_000),
+    // Daily metadata-only monitoring rollups older than 90 days.
+    db.prepare(`DELETE FROM mcp_telemetry_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
+    db.prepare(`DELETE FROM server_errors_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
 }

@@ -20,6 +20,14 @@
   // reminders (server/reminders.ts), which need VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY set as secrets.
   // Workers AI, for translating entries where the browser can't on the device (server/translate.ts).
   "ai": { "binding": "AI", "remote": true },
+  // Built-in Cloudflare Workers Observability: captures structured JSON logs and per-request invocation traces/CPU.
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    }
+  },
   "triggers": { "crons": ["17 4 * * *", "*/5 * * * *"] },
   "vars": {
     "GOOGLE_CLIENT_ID": "468133721722-vll21ap6270hafml9rc7gra71sbbmg3i.apps.googleusercontent.com",

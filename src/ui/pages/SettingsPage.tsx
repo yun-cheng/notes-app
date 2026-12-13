@@ -77,7 +77,7 @@ const GROUPS: readonly Group[] = [
 
 /** The groups of settings, as rows to their pages, then help and feedback, with Delete account apart at the end. */
 function SettingsGroups() {
-  const { unread } = useReportsSummary();
+  const { unread, owner } = useReportsSummary();
   return (
     <>
       <div className="list settings-groups">
@@ -110,6 +110,20 @@ function SettingsGroups() {
             <Icon name="right" size={16} />
           </span>
         </Link>
+        {owner && (
+          <Link className="row row--link" to="/admin">
+            <span className="row__icon">
+              <Icon name="info" size={18} />
+            </span>
+            <span className="row__body">
+              <span className="row__title">Monitoring &amp; health</span>
+              <span className="row__preview">Active users, MCP telemetry, and server errors</span>
+            </span>
+            <span className="row__chevron" aria-hidden="true">
+              <Icon name="right" size={16} />
+            </span>
+          </Link>
+        )}
         <Link className="row row--link row--danger" to="/settings/delete">
           <span className="row__icon">
             <Icon name="trash" size={18} />

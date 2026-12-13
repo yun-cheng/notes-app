@@ -60,6 +60,7 @@ const PhotosPage = lazy(() => import('./pages/photos').then((m) => ({ default: m
 const MapPage = lazy(() => import('./pages/map').then((m) => ({ default: m.MapPage })));
 const FeedbackPage = lazy(() => import('./pages/feedback').then((m) => ({ default: m.FeedbackPage })));
 const ReportPage = lazy(() => import('./pages/feedback').then((m) => ({ default: m.ReportPage })));
+const AdminHealthPage = lazy(() => import('./pages/admin').then((m) => ({ default: m.AdminHealthPage })));
 const JoinPage = lazy(() => import('./pages/join').then((m) => ({ default: m.JoinPage })));
 
 /** How often an open app looks for a new version of itself. */
@@ -332,6 +333,7 @@ function SignedInApp() {
             <Route path="settings/:group" element={<SettingsGroupPage />} />
             <Route path="feedback" element={<FeedbackPage />} />
             <Route path="feedback/:id" element={<ReportPage />} />
+            <Route path="admin" element={<AdminHealthPage />} />
             <Route path="card/:id" element={<CardPage />} />
             <Route path="card/:id/history" element={<HistoryPage />} />
             <Route path="day/:date" element={<DayPage />} />

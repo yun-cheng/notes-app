@@ -200,8 +200,9 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
   const missing = (c: Context<AppEnv>) => c.json({ error: 'Not found' }, 404);
 
   app.get('/reports/summary', async (c) => {
-    const row = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM reports WHERE user_id = ? AND reporter_unread = 1`).bind(c.get('user').id).first<{ n: number }>();
-    return c.json<ReportsSummary>({ unread: row?.n ?? 0 });
+    const user = c.get('user');
+    const row = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM reports WHERE user_id = ? AND reporter_unread = 1`).bind(user.id).first<{ n: number }>();
+    return c.json<ReportsSummary>({ unread: row?.n ?? 0, ...(isOwner(c.env, user) ? { owner: true } : {}) });
   });
 
   app.get('/reports', async (c) => c.json({ reports: await listReports(c.env.DB, c.get('user').id, false) }));

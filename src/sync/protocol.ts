@@ -349,3 +349,82 @@ export interface SpacePresenceResponse {
   members: SpaceMemberPresence[];
   typing: { id: string; name: string }[];
 }
+
+export interface AdminMcpToolStat {
+  operation: string;
+  scope: string;
+  calls: number;
+  errors: number;
+  avgMs: number;
+  maxMs: number;
+}
+
+export interface AdminMcpClientStat {
+  client: string;
+  calls: number;
+  errors: number;
+  avgMs: number;
+}
+
+export interface AdminMcpDailyPoint {
+  day: string;
+  calls: number;
+  errors: number;
+}
+
+export interface AdminServerErrorRow {
+  day: string;
+  method: string;
+  route: string;
+  status: number;
+  errorName: string;
+  count: number;
+  lastAt: number;
+}
+
+/** Owner-only aggregate health, usage, MCP, and error summary (`GET /api/admin/health`). Metadata only, zero user content. */
+export interface AdminHealthResponse {
+  generatedAt: number;
+  days: number;
+  users: {
+    total: number;
+    dau: number;
+    wau: number;
+    mau: number;
+    activeSessions: number;
+    new7d: number;
+    new30d: number;
+  };
+  content: {
+    vaults: number;
+    sharedVaults: number;
+    encryptedVaults: number;
+    pinLockedVaults: number;
+    activeCards: number;
+    trashedCards: number;
+    attachments: number;
+    attachmentBytes: number;
+    openReports: number;
+  };
+  integrations: {
+    drive: number;
+    notion: number;
+    googlePhotos: number;
+    telegramUsers: number;
+    aiApps: number;
+  };
+  mcp: {
+    totalCalls: number;
+    totalErrors: number;
+    avgMs: number;
+    maxMs: number;
+    byTool: AdminMcpToolStat[];
+    byClient: AdminMcpClientStat[];
+    daily: AdminMcpDailyPoint[];
+  };
+  errors: {
+    total24h: number;
+    totalWindow: number;
+    recent: AdminServerErrorRow[];
+  };
+}

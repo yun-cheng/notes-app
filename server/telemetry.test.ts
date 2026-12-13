@@ -1,0 +1,135 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { AdminHealthResponse } from '../src/sync/protocol';
+import { removeExpired } from './cleanup';
+import { extractMcpOperation, inspectMcpReply, loadAdminHealth, recordServerError, TELEMETRY_RETENTION_DAYS } from './telemetry';
+import { connectAi, DAY, notePayload, rec, setup } from './testHarness';
+
+describe('monitoring telemetry & owner /api/admin/health', () => {
+  it('extracts metadata-only MCP operation labels without arguments or resource URIs', () => {
+    expect(extractMcpOperation({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_cards', arguments: { query: 'secret salary' } } })).toBe('tool:search_cards');
+    expect(extractMcpOperation({ jsonrpc: '2.0', id: 2, method: 'prompts/get', params: { name: 'daily_briefing', arguments: { topic: 'private' } } })).toBe('prompt:daily_briefing');
+    expect(extractMcpOperation({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'notes://card/secret-card-id-123' } })).toBe('resources/read');
+    expect(extractMcpOperation({ jsonrpc: '2.0', id: 4, method: 'tools/list' })).toBe('tools/list');
+    expect(extractMcpOperation(null)).toBe('invalid');
+
+    expect(inspectMcpReply({ jsonrpc: '2.0', id: 1, result: { content: [] } })).toEqual({ ok: true });
+    expect(inspectMcpReply({ jsonrpc: '2.0', id: 1, result: { isError: true, content: [] } })).toEqual({ ok: false, errorCode: 'tool_error' });
+    expect(inspectMcpReply({ jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'bad' } })).toEqual({ ok: false, errorCode: '-32602' });
+  });
+
+  it('gates /api/admin/health to OWNER_EMAILS and exposes owner flag only to owners on /api/reports/summary', async () => {
+    const t = setup({ owner: 'ann@example.com', startAt: Date.UTC(2026, 11, 13, 12, 0, 0) });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+
+    const annSummary = (await (await t.call('/api/reports/summary', {}, ann.cookie)).json()) as { unread: number; owner?: boolean };
+    const benSummary = (await (await t.call('/api/reports/summary', {}, ben.cookie)).json()) as { unread: number; owner?: boolean };
+    expect(annSummary.owner).toBe(true);
+    expect(benSummary.owner).toBeUndefined();
+
+    const denied = await t.call('/api/admin/health', {}, ben.cookie);
+    expect(denied.status).toBe(403);
+
+    const ok = await t.call('/api/admin/health?days=7', {}, ann.cookie);
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as AdminHealthResponse;
+    expect(body.days).toBe(7);
+    expect(body.users.total).toBe(2);
+    expect(body.users.activeSessions).toBe(2);
+    expect(body.mcp.daily).toHaveLength(7);
+    expect(body.errors.totalWindow).toBe(0);
+  });
+
+  it('records metadata-only MCP calls, tool errors, and server errors into /api/admin/health without leaking content', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const startAt = Date.UTC(2026, 11, 13, 12, 0, 0);
+      const t = setup({ owner: 'ann@example.com', startAt });
+      const ann = await t.signIn('ann');
+      const ben = await t.signIn('ben');
+
+      // Mark Ann active today and Ben active 3 days ago; create cards & a shared space.
+      await t.call('/api/presence/ping', { method: 'POST' }, ann.cookie);
+      await t.db.prepare(`UPDATE users SET last_seen_at = ? WHERE id = ?`).bind(startAt - 3 * DAY, ben.user.id).run();
+      await t.push(ann.cookie, [rec(ann.vault, 'c1', { payload: notePayload('Top secret note') })]);
+      await t.call(`/api/vaults/${ann.vault}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, ann.cookie);
+
+      // Connect an AI app and run both successful and failing MCP calls.
+      const ai = await connectAi(t.call, ann.cookie, 'Claude Desktop');
+      const mcp = (body: object) =>
+        t.call('/api/mcp', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${ai.access_token}` },
+          body: JSON.stringify(body),
+        });
+
+      expect((await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).status).toBe(200);
+      expect(
+        (await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_cards', arguments: { query: 'ULTRA_SECRET_QUERY' } } })).status,
+      ).toBe(200);
+      expect(
+        (await mcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'nonexistent_tool', arguments: { secret: 'DO_NOT_LOG' } } })).status,
+      ).toBe(200);
+      expect(
+        (await mcp({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'notes://card/secret-uri-999' } })).status,
+      ).toBe(200);
+
+      // Record a 5xx server error rollup and verify aggregation.
+      await recordServerError(t.db, {
+        method: 'POST',
+        route: '/api/sync/push',
+        status: 500,
+        errorName: 'TypeError',
+        at: startAt,
+      });
+
+      const res = await t.call('/api/admin/health?days=7', {}, ann.cookie);
+      expect(res.status).toBe(200);
+      const health = (await res.json()) as AdminHealthResponse;
+
+      expect(health.users.dau).toBe(1);
+      expect(health.users.wau).toBe(2);
+      expect(health.users.mau).toBe(2);
+      expect(health.content.activeCards).toBe(1);
+      expect(health.content.sharedVaults).toBe(1);
+      expect(health.integrations.aiApps).toBe(1);
+
+      expect(health.mcp.totalCalls).toBe(4);
+      expect(health.mcp.totalErrors).toBe(2); // nonexistent_tool + missing resource
+      expect(health.mcp.byClient).toEqual([expect.objectContaining({ client: 'Claude Desktop', calls: 4, errors: 2 })]);
+      expect(health.mcp.byTool.map((x) => x.operation).sort()).toEqual([
+        'resources/read',
+        'tool:nonexistent_tool',
+        'tool:search_cards',
+        'tools/list',
+      ]);
+
+      expect(health.errors.total24h).toBe(1);
+      expect(health.errors.totalWindow).toBe(1);
+      expect(health.errors.recent[0]).toMatchObject({
+        method: 'POST',
+        route: '/api/sync/push',
+        status: 500,
+        errorName: 'TypeError',
+        count: 1,
+      });
+
+      // Strict privacy check: neither logs nor health response contain arguments, queries, or resource URIs.
+      const serialized = JSON.stringify(health) + logSpy.mock.calls.flat().join('\n') + errSpy.mock.calls.flat().join('\n');
+      expect(serialized).not.toContain('ULTRA_SECRET_QUERY');
+      expect(serialized).not.toContain('DO_NOT_LOG');
+      expect(serialized).not.toContain('secret-uri-999');
+      expect(serialized).not.toContain('Top secret note');
+
+      // Daily cleanup prunes telemetry rollups older than 90 days.
+      await removeExpired(t.db, startAt + (TELEMETRY_RETENTION_DAYS + 2) * DAY);
+      const afterPrune = await loadAdminHealth(t.db, 90, startAt);
+      expect(afterPrune.mcp.totalCalls).toBe(0);
+      expect(afterPrune.errors.totalWindow).toBe(0);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+});

@@ -88,9 +88,10 @@ export interface FullReport extends Report {
   messages: ReportMessage[];
 }
 
-/** How many of an account's reports have something new for it. */
+/** How many of an account's reports have something new for it, plus whether this account is an app owner. */
 export interface ReportsSummary {
   unread: number;
+  owner?: boolean;
 }
 
 const ago = (s: number) => (s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 360) / 10}h`);

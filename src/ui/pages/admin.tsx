@@ -1,0 +1,307 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router';
+import { SyncHttpError } from '../../sync/engine';
+import { fetchAdminHealth } from '../../sync/http';
+import type { AdminHealthResponse } from '../../sync/protocol';
+import { Page, Section } from '../components';
+
+const WINDOWS = [7, 14, 30] as const;
+
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let n = bytes;
+  let u = 0;
+  while (n >= 1024 && u < units.length - 1) {
+    n /= 1024;
+    u++;
+  }
+  return `${n >= 10 || u === 0 ? Math.round(n) : n.toFixed(1)} ${units[u]}`;
+}
+
+function formatAgo(ts: number, now: number): string {
+  const diff = Math.max(0, Math.floor((now - ts) / 1000));
+  if (diff < 60) return `${diff}s ago`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+function formatErrorRate(errors: number, calls: number): string {
+  if (calls <= 0) return '0%';
+  const pct = (errors / calls) * 100;
+  return pct === 0 ? '0%' : pct < 1 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
+}
+
+/**
+ * Owner-only health, usage, MCP telemetry, and server error dashboard (`/admin`).
+ * Displays metadata-only aggregates — never note text, queries, or user PII.
+ */
+export function AdminHealthPage() {
+  const [days, setDays] = useState<(typeof WINDOWS)[number]>(7);
+  const [data, setData] = useState<AdminHealthResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [forbidden, setForbidden] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async (windowDays: number) => {
+    setLoading(true);
+    setError(null);
+    setForbidden(false);
+    try {
+      const next = await fetchAdminHealth(windowDays);
+      setData(next);
+    } catch (err) {
+      if (err instanceof SyncHttpError && err.status === 403) {
+        setForbidden(true);
+        setData(null);
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not load health data');
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(days);
+  }, [days, load]);
+
+  const controls = !forbidden ? (
+    <div className="admin-controls">
+      <div className="admin-window" role="group" aria-label="Time window">
+        {WINDOWS.map((w) => (
+          <button
+            key={w}
+            type="button"
+            className={`admin-window__btn${days === w ? ' is-active' : ''}`}
+            aria-pressed={days === w}
+            onClick={() => setDays(w)}
+          >
+            {w}d
+          </button>
+        ))}
+      </div>
+      <button type="button" className="btn" disabled={loading} onClick={() => void load(days)}>
+        {loading ? 'Refreshing…' : 'Refresh'}
+      </button>
+    </div>
+  ) : null;
+
+  return (
+    <Page title="Monitoring & health" up="/settings" actions={controls} viewOnly={false}>
+      {forbidden ? (
+        <Section title="Owner access required">
+          <p className="muted">This page is only available to accounts listed in the server’s OWNER_EMAILS configuration.</p>
+        </Section>
+      ) : error && !data ? (
+        <Section title="Could not load monitoring data">
+          <p className="muted">{error}</p>
+          <button type="button" className="btn" onClick={() => void load(days)}>
+            Try again
+          </button>
+        </Section>
+      ) : !data ? (
+        <p className="muted">Loading health summary…</p>
+      ) : (
+        <div className="admin-page">
+          <p className="muted admin-note">
+            Metadata-only aggregates — zero note contents, queries, or personal data. For per-request Worker CPU and traces, open Cloudflare Workers Observability Logs.
+          </p>
+
+          <div className="admin-grid">
+            <div className="admin-stat">
+              <div className="admin-stat__label">Active users (DAU / WAU / MAU)</div>
+              <div className="admin-stat__value">
+                {data.users.dau} / {data.users.wau} / {data.users.mau}
+              </div>
+              <div className="admin-stat__sub">
+                {data.users.total} total · +{data.users.new7d} (7d) · {data.users.activeSessions} sessions
+              </div>
+            </div>
+
+            <div className="admin-stat">
+              <div className="admin-stat__label">Spaces & entries</div>
+              <div className="admin-stat__value">{data.content.activeCards.toLocaleString()}</div>
+              <div className="admin-stat__sub">
+                {data.content.vaults} spaces ({data.content.sharedVaults} shared, {data.content.encryptedVaults} E2EE, {data.content.pinLockedVaults} PIN)
+              </div>
+            </div>
+
+            <div className="admin-stat">
+              <div className="admin-stat__label">MCP calls ({data.days}d)</div>
+              <div className="admin-stat__value">{data.mcp.totalCalls.toLocaleString()}</div>
+              <div className="admin-stat__sub">
+                {formatErrorRate(data.mcp.totalErrors, data.mcp.totalCalls)} errors · {data.mcp.avgMs} ms avg · {data.mcp.maxMs} ms max
+              </div>
+            </div>
+
+            <div className={`admin-stat${data.errors.total24h > 0 ? ' admin-stat--alert' : ''}`}>
+              <div className="admin-stat__label">Server 5xx errors</div>
+              <div className="admin-stat__value">
+                {data.errors.total24h} <span className="admin-stat__unit">24h</span>
+              </div>
+              <div className="admin-stat__sub">
+                {data.errors.totalWindow} in last {data.days}d ·{' '}
+                <Link to="/feedback">{data.content.openReports} open reports</Link>
+              </div>
+            </div>
+          </div>
+
+          <Section title={`MCP activity (last ${data.days} days)`}>
+            {data.mcp.totalCalls === 0 ? (
+              <p className="muted">No MCP calls recorded in the last {data.days} days.</p>
+            ) : (
+              <>
+                <div className="admin-bars" role="img" aria-label={`Daily MCP calls over the last ${data.days} days`}>
+                  {(() => {
+                    const max = Math.max(1, ...data.mcp.daily.map((d) => d.calls));
+                    return data.mcp.daily.map((d) => {
+                      const pct = Math.max(d.calls > 0 ? 6 : 0, Math.round((d.calls / max) * 100));
+                      return (
+                        <div key={d.day} className="admin-bars__col" title={`${d.day}: ${d.calls} calls, ${d.errors} errors`}>
+                          <div className="admin-bars__track">
+                            <div
+                              className={`admin-bars__fill${d.errors > 0 ? ' is-warn' : ''}`}
+                              style={{ height: `${pct}%` }}
+                            />
+                          </div>
+                          {data.days <= 14 && <span className="admin-bars__day">{d.day.slice(5)}</span>}
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+
+                <div className="admin-split">
+                  <div>
+                    <h3 className="admin-subhead">Top operations</h3>
+                    <div className="admin-table-wrap">
+                      <table className="admin-table">
+                        <thead>
+                          <tr>
+                            <th>Operation</th>
+                            <th>Calls</th>
+                            <th>Errors</th>
+                            <th>Avg</th>
+                            <th>Max</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.mcp.byTool.map((row) => (
+                            <tr key={`${row.scope}:${row.operation}`}>
+                              <td>
+                                <code>{row.operation}</code>
+                                {row.scope !== 'notes' && <span className="admin-badge">{row.scope}</span>}
+                              </td>
+                              <td>{row.calls}</td>
+                              <td className={row.errors > 0 ? 'admin-num--alert' : ''}>{row.errors}</td>
+                              <td>{row.avgMs} ms</td>
+                              <td>{row.maxMs} ms</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="admin-subhead">AI clients</h3>
+                    <div className="admin-table-wrap">
+                      <table className="admin-table">
+                        <thead>
+                          <tr>
+                            <th>Client</th>
+                            <th>Calls</th>
+                            <th>Errors</th>
+                            <th>Avg</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.mcp.byClient.map((row) => (
+                            <tr key={row.client}>
+                              <td>{row.client}</td>
+                              <td>{row.calls}</td>
+                              <td className={row.errors > 0 ? 'admin-num--alert' : ''}>{row.errors}</td>
+                              <td>{row.avgMs} ms</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </Section>
+
+          <Section title={`Server errors (last ${data.days} days)`}>
+            {data.errors.recent.length === 0 ? (
+              <p className="admin-ok">No 5xx or uncaught Worker errors recorded in the last {data.days} days.</p>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Route</th>
+                      <th>Status</th>
+                      <th>Error</th>
+                      <th>Count</th>
+                      <th>Last seen</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.errors.recent.map((row) => (
+                      <tr key={`${row.day}:${row.method}:${row.route}:${row.status}:${row.errorName}`}>
+                        <td>
+                          <span className="admin-method">{row.method}</span> <code>{row.route}</code>
+                        </td>
+                        <td className="admin-num--alert">{row.status}</td>
+                        <td>
+                          <code>{row.errorName}</code>
+                        </td>
+                        <td>{row.count}</td>
+                        <td className="muted">{formatAgo(row.lastAt, data.generatedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Section>
+
+          <Section title="Connected integrations & storage">
+            <div className="admin-kv">
+              <div className="admin-kv__item">
+                <span className="muted">Google Drive</span>
+                <strong>{data.integrations.drive}</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">Notion</span>
+                <strong>{data.integrations.notion}</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">Google Photos</span>
+                <strong>{data.integrations.googlePhotos}</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">Telegram users</span>
+                <strong>{data.integrations.telegramUsers}</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">Active AI apps</span>
+                <strong>{data.integrations.aiApps}</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">Attachments</span>
+                <strong>
+                  {data.content.attachments.toLocaleString()} ({formatBytes(data.content.attachmentBytes)})
+                </strong>
+              </div>
+            </div>
+          </Section>
+        </div>
+      )}
+    </Page>
+  );
+}

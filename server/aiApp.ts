@@ -25,6 +25,7 @@ import {
 } from './oauth';
 import { getAiDefaultAccess, setAiDefaultAccess } from './vaults';
 import { accountChange, logSettings } from './settingsLog';
+import { extractMcpOperation, inspectMcpReply, recordMcpCall, runTelemetryTask } from './telemetry';
 
 const origin = (c: Context) => new URL(c.req.url).origin;
 
@@ -151,8 +152,39 @@ export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: 
       return c.body(null, 405);
     }
     const message = await c.req.json<unknown>().catch(() => undefined);
-    const reply = await answer(c, caller, message);
-    return reply === null ? c.body(null, 202) : c.json(reply);
+    const started = Date.now();
+    const operation = extractMcpOperation(message);
+    try {
+      const reply = await answer(c, caller, message);
+      const outcome = inspectMcpReply(reply);
+      runTelemetryTask(
+        c,
+        recordMcpCall(c.env.DB, {
+          scope,
+          clientName: caller.app,
+          operation,
+          ok: outcome.ok,
+          errorCode: outcome.errorCode,
+          durationMs: Date.now() - started,
+          at: now(),
+        }),
+      );
+      return reply === null ? c.body(null, 202) : c.json(reply);
+    } catch (err) {
+      runTelemetryTask(
+        c,
+        recordMcpCall(c.env.DB, {
+          scope,
+          clientName: caller.app,
+          operation,
+          ok: false,
+          errorCode: err instanceof Error && err.name ? err.name : 'exception',
+          durationMs: Date.now() - started,
+          at: now(),
+        }),
+      );
+      throw err;
+    }
   };
   app.all('/mcp', mcp('notes', (c, caller, message) => handleMcp(c.env.DB, caller, message, now, { ai: c.env.AI, drive: driveConfig(c, googleFetch) })));
   app.all('/mcp/reports', mcp('reports', (c, caller, message) => handleReportsMcp({ env: c.env, caller, now, send: sendPush }, message)));

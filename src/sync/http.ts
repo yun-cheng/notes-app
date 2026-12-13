@@ -833,4 +833,14 @@ export async function deleteIntegrationSyncedLink(provider: string, sourceId: st
   }).catch(() => undefined);
 }
 
+/** Owner-only aggregate app, server, and MCP health summary (`GET /api/admin/health`). */
+export async function fetchAdminHealth(days = 7): Promise<import('./protocol').AdminHealthResponse> {
+  const res = await rawRequest(`/admin/health?days=${encodeURIComponent(String(days))}`);
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new SyncHttpError(res.status, body?.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as import('./protocol').AdminHealthResponse;
+}
+
 

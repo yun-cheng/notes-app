@@ -47,8 +47,9 @@ test('invite links for shared spaces and Copy direct link to an entry', async ({
     const bubble = demoPage.locator('.bubble', { hasText: noteText }).first();
     await expect(bubble).toBeVisible({ timeout: 10_000 });
 
-    // 2. Copy direct link to entry via right-click menu and open it directly.
+    // 2. Copy direct link to entry via right-click menu (More…) and open it directly.
     await bubble.click({ button: 'right' });
+    await demoPage.getByRole('menuitem', { name: 'More…' }).click();
     await demoPage.getByRole('menuitem', { name: 'Copy link' }).click();
     await expect(demoPage.locator('.toast', { hasText: 'Copied link' })).toBeVisible({ timeout: 5_000 });
     const copiedEntryUrl = await demoPage.evaluate(() => navigator.clipboard.readText());

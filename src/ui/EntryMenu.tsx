@@ -451,7 +451,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const { repo, drafts, index, vaults, locked, accountId } = useCards();
   const author = useAuthor();
   const toast = useToast();
-  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | null>(null);
+  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
   const [forwardQuery, setForwardQuery] = useState('');
   const [newStickerCol, setNewStickerCol] = useState('');
   const [newStickerColOpen, setNewStickerColOpen] = useState(false);
@@ -691,7 +691,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   if (panel === 'vaults') {
     return (
       <ContextMenu at={at} label="Spaces" onClose={onClose} layout={panel}>
-        <PanelHeader title="Spaces" onBack={() => setPanel(null)} />
+        <PanelHeader title="Spaces" onBack={() => setPanel('more')} />
         <VaultChoices card={card} onMoved={onClose} />
       </ContextMenu>
     );
@@ -700,7 +700,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     const allStacks = index.live.filter((c): c is NoteCard => isStack(c));
     return (
       <ContextMenu at={at} label="Add to stack" onClose={onClose} layout={panel}>
-        <PanelHeader title="Add to stack" onBack={() => setPanel(null)} />
+        <PanelHeader title="Add to stack" onBack={() => setPanel('more')} />
         <div className="style-menu__group">
           {targetStacks.map((s) => (
             <Item
@@ -802,13 +802,94 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     const shared = (vaults.find((v) => v.id === card.vaultId)?.members ?? 1) > 1;
     toast(shared ? 'Copied link · Only people in this space can open it' : 'Copied link · Only you can open it');
   };
-  // Copying it, picking it and ticking a todo have their own buttons on the bubble (the copy button in its corner,
-  // the circle beside it, the todo's box), so the menu keeps to the rest. In order: opening it, then what's on the
-  // entry (tags, dates, its type, its color), then what's done with it (translated, kept as a template, shared, kept
-  // from changes), then where it goes (its vaults, out of its stack, the Archive, the Trash).
+  const showTranslateInMore = !!extras.translate && !extras.translated;
+  const hasMoreOrganize = can.edit || movable || targetStacks.length > 0 || inStack;
+  const hasMoreTools = showTranslateInMore || can.share || !line || saveIt || can.protect;
+  const hasMore = hasMoreOrganize || !!entryPlace || hasMoreTools;
+
+  if (panel === 'more') {
+    return (
+      <ContextMenu at={at} label="More" onClose={onClose} layout={panel}>
+        <PanelHeader title="More" onBack={() => setPanel(null)} />
+        {hasMoreOrganize && (
+          <div className="style-menu__group">
+            {can.edit && (
+              <Item icon={to} onClick={run(() => actions.retype(card.id, to))}>
+                {to === 'todo' ? 'Make it a todo' : 'Make it a note'}
+              </Item>
+            )}
+            {movable && (
+              <Item icon="vault" onClick={() => setPanel('vaults')}>
+                Spaces…
+              </Item>
+            )}
+            {targetStacks.length > 0 && (
+              <Item icon="stack" onClick={() => setPanel('stack')}>
+                Add to stack…
+              </Item>
+            )}
+            {inStack && (
+              <Item icon="stack" onClick={run(() => takeOut(card))}>
+                Take out of the stack
+              </Item>
+            )}
+            {can.edit && (
+              <Item icon="location" onClick={run(onPlace)}>
+                {card.location ? 'Location…' : 'Add location…'}
+              </Item>
+            )}
+          </div>
+        )}
+        {entryPlace && <LocationItems place={entryPlace} cardId={card.id} photoId={entryPlace.photoId} onClose={onClose} />}
+        {hasMoreTools && (
+          <div className="style-menu__group">
+            {showTranslateInMore && (
+              <Item icon="translate" onClick={run(extras.translate!)}>
+                {extras.keptIn ? `Show in ${extras.keptIn}` : extras.translatesHere ? 'Translate' : 'Translate with Google'}
+              </Item>
+            )}
+            {can.share && (
+              <Item icon="share" onClick={run(onShare)}>
+                Share…
+              </Item>
+            )}
+            {!line && (
+              <Item icon="link" onClick={run(copyEntryLink)}>
+                Copy link
+              </Item>
+            )}
+            {/* A copy under Templates, to start new entries from; the entry stays where it is. */}
+            {saveIt && (
+              <Item icon="template" onClick={run(() => saveAsTemplate(card))}>
+                Save as template
+              </Item>
+            )}
+            {can.protect && (
+              <Item icon="eye" checked={!!card.viewOnly} onClick={run(toggleViewOnly)}>
+                View only
+              </Item>
+            )}
+          </div>
+        )}
+      </ContextMenu>
+    );
+  }
+
+  const hasPrimary =
+    !!extras.open ||
+    (!!extras.reply && !viewOnly && !card.archived) ||
+    canForward ||
+    (can.pin && !card.archived && !card.template) ||
+    !!selection ||
+    useIt ||
+    (!!extras.translate && !!extras.translated) ||
+    !!sticker;
+
+  // Keep the top-level menu compact: everyday actions + quick organize (Tags, Due date, Color),
+  // with secondary management actions grouped under More….
   return (
     <ContextMenu at={at} label="Entry" onClose={onClose} layout="entry">
-      {(extras.open || extras.reply || canForward || !!selection || useIt || can.edit) && (
+      {hasPrimary && (
         <div className="style-menu__group">
           {/* An entry shared only to read, or set to view only, just opens. */}
           {extras.open && (
@@ -824,11 +905,6 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           {canForward && (
             <Item icon="forward" onClick={() => setPanel('forward')}>
               Forward to…
-            </Item>
-          )}
-          {selection && (
-            <Item icon="check" onClick={run(() => selection.toggle(card.id))}>
-              {selection.has(card.id) ? 'Unselect' : 'Select'}
             </Item>
           )}
           {can.pin && !card.archived && !card.template && (
@@ -852,40 +928,21 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               {card.pinnedAt ? 'Unpin' : 'Pin'}
             </Item>
           )}
+          {selection && (
+            <Item icon="check" onClick={run(() => selection.toggle(card.id))}>
+              {selection.has(card.id) ? 'Unselect' : 'Select'}
+            </Item>
+          )}
           {useIt && (
             <Item icon="template" onClick={run(() => startFrom(card))}>
               Use this template
             </Item>
           )}
-          {can.edit && (
-            <>
-              <Item icon="tag" onClick={() => setPanel('tags')}>
-                Tags…
-              </Item>
-              {card.type === 'todo' && (
-                <Item icon="calendar" onClick={() => setPanel('due')}>
-                  Due date…
-                </Item>
-              )}
-              <Item icon="location" onClick={run(onPlace)}>
-                {card.location ? 'Location…' : 'Add location…'}
-              </Item>
-              <Item icon={to} onClick={run(() => actions.retype(card.id, to))}>
-                {to === 'todo' ? 'Make it a todo' : 'Make it a note'}
-              </Item>
-            </>
+          {extras.translate && extras.translated && (
+            <Item icon="translate" onClick={run(extras.translate)}>
+              Show original
+            </Item>
           )}
-        </div>
-      )}
-      {entryPlace && <LocationItems place={entryPlace} cardId={card.id} photoId={entryPlace.photoId} onClose={onClose} />}
-      {can.edit && (
-        <div className="style-menu__group">
-          <span className="style-menu__label">Color</span>
-          <ColorSwatches value={card.color} onPick={(color) => (onClose(), void repo.update(card.id, { color }))} />
-        </div>
-      )}
-      {(extras.translate || saveIt || sticker || !line || can.share || can.protect) && (
-        <div className="style-menu__group">
           {sticker && (
             <>
               <Item icon="star" checked={favSticker} onClick={run(toggleStickerFavorite)}>
@@ -896,52 +953,27 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               </Item>
             </>
           )}
-          {extras.translate && (
-            <Item icon="translate" onClick={run(extras.translate)}>
-              {extras.translated ? 'Show original' : extras.keptIn ? `Show in ${extras.keptIn}` : extras.translatesHere ? 'Translate' : 'Translate with Google'}
-            </Item>
-          )}
-          {/* A copy under Templates, to start new entries from; the entry stays where it is. */}
-          {saveIt && (
-            <Item icon="template" onClick={run(() => saveAsTemplate(card))}>
-              Save as template
-            </Item>
-          )}
-          {!line && (
-            <Item icon="link" onClick={run(copyEntryLink)}>
-              Copy link
-            </Item>
-          )}
-          {can.share && (
-            <Item icon="share" onClick={run(onShare)}>
-              Share…
-            </Item>
-          )}
-          {can.protect && (
-            <Item icon="eye" checked={!!card.viewOnly} onClick={run(toggleViewOnly)}>
-              View only
-            </Item>
-          )}
         </div>
       )}
-      {/* Its vaults; in an open stack, back out into the stream, which changes the stack, so it needs leave to change that. */}
-      {(movable || inStack || targetStacks.length > 0) && (
+      {can.edit && (
         <div className="style-menu__group">
-          {movable && (
-            <Item icon="vault" onClick={() => setPanel('vaults')}>
-              Vaults…
+          <Item icon="tag" onClick={() => setPanel('tags')}>
+            Tags…
+          </Item>
+          {card.type === 'todo' && (
+            <Item icon="calendar" onClick={() => setPanel('due')}>
+              Due date…
             </Item>
           )}
-          {targetStacks.length > 0 && (
-            <Item icon="stack" onClick={() => setPanel('stack')}>
-              Add to stack…
-            </Item>
-          )}
-          {inStack && (
-            <Item icon="stack" onClick={run(() => takeOut(card))}>
-              Take out of the stack
-            </Item>
-          )}
+          <span className="style-menu__label">Color</span>
+          <ColorSwatches value={card.color} onPick={(color) => (onClose(), void repo.update(card.id, { color }))} />
+        </div>
+      )}
+      {hasMore && (
+        <div className="style-menu__group">
+          <Item icon="more" onClick={() => setPanel('more')}>
+            More…
+          </Item>
         </div>
       )}
       {can.manage && (

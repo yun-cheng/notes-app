@@ -7,10 +7,8 @@ import AppKit
 import UIKit
 #endif
 
-/// An entry's menu, as the web app's, in its order: what opens it (Edit, Use this template); what it is (Tags…, Due
-/// date…, Make it a todo or a note); its color, as a row of swatches; what's done with it (Translate, Save as template,
-/// Share…, View only); where it goes (Vaults…, Take out of the stack); then Archive and Move to Trash. Each only where
-/// this account may.
+/// An entry's context menu, matching Web and Android: fast everyday actions + quick organize (Tags, Due date, Color)
+/// at the top level, secondary management actions grouped in a More submenu, and Archive / Move to Trash at the bottom.
 struct EntryMenu: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
@@ -57,12 +55,23 @@ struct EntryMenu: View {
     @ViewBuilder
     private var menu: some View {
         let edit = model.canEdit(card)
+        let translationState = Translations.shared.states[card.id]
+        let isTranslated: Bool = {
+            if case .done(let kept)? = translationState { return kept.shown }
+            return false
+        }()
+        let currentStack = model.index.stackOf[card.id]
+        let targetStacks = (!card.isStack && !card.deleted && !model.viewOnly)
+            ? model.index.live.filter { $0.isStack && !$0.archived && $0.id != currentStack && model.canEdit($0) }
+            : []
+
         if let seenLabel = seenByLabel {
             Section {
                 Button {} label: { Label(seenLabel, systemImage: "checkmark.circle") }
                     .disabled(true)
             }
         }
+        // Group 1: everyday actions (+ contextual items only when relevant).
         Section {
             Button { window.openEntry = card.id } label: { Label(edit ? "Edit" : "Open", systemImage: edit ? "pencil" : "arrow.up.forward.square") }
             if !model.viewOnly && !card.archived {
@@ -75,53 +84,27 @@ struct EntryMenu: View {
                     window.panel = .forward([card.id])
                 } label: { Label("Forward to…", systemImage: "arrowshape.turn.up.right") }
             }
-            if let onPick {
-                Button(action: onPick) {
-                    Label(picked ? "Unselect" : "Select", systemImage: picked ? "checkmark.circle.fill" : "checkmark.circle")
-                }
-            }
             if model.canPin(card) && !card.archived && !card.template {
                 let pinning = card.pinnedAt == nil
                 Button {
                     model.pin([card], pinning)
                 } label: { Label(pinning ? "Pin" : "Unpin", systemImage: pinning ? "pin" : "pin.slash") }
             }
+            if let onPick {
+                Button(action: onPick) {
+                    Label(picked ? "Unselect" : "Select", systemImage: picked ? "checkmark.circle.fill" : "checkmark.circle")
+                }
+            }
             if card.template && !model.viewOnly {
                 Button { model.startFrom(card, window: window) } label: { Label("Use this template", systemImage: "doc.on.doc") }
             }
-            if edit {
-                Button { window.panel = .tags(card.id) } label: { Label("Tags…", systemImage: "tag") }
-                if card.type == .todo { Button { window.panel = .due(card.id) } label: { Label("Due date…", systemImage: "calendar") } }
-                Button { window.panel = .place(card.id) } label: { Label(card.location == nil ? "Add location…" : "Location…", systemImage: "mappin.and.ellipse") }
-                Button {
-                    let id = card.id
-                    let to: CardType = card.type == .todo ? .note : .todo
-                    model.perform { try await $0.retype(id, to: to) }
-                } label: { Label(card.type == .todo ? "Make it a note" : "Make it a todo", systemImage: card.type == .todo ? "doc.text" : "checkmark.square") }
-            }
-        }
-        if edit {
-            Section("Color") {
-                Picker("Color", selection: Binding(get: { card.color.map { $0.rawValue } ?? "" }, set: { setColor(CardColor(rawValue: $0)) })) {
-                    Image(platform: Swatch.image(nil)).tag("")
-                    ForEach(CardColor.allCases, id: \.self) { c in Image(platform: Swatch.image(c)).tag(c.rawValue).accessibilityLabel(Theme.colorName(c)) }
+            if isTranslated {
+                Button { Translations.shared.show(card.id, false) } label: {
+                    Label("Show original", systemImage: "translate")
                 }
-                .pickerStyle(.palette)
-            }
-        }
-        Section {
-            if case .done(let kept)? = Translations.shared.states[card.id] {
-                Button { Translations.shared.show(card.id, !kept.shown) } label: {
-                    Label(kept.shown ? "Show original" : "Show in \(Locale.current.localizedString(forLanguageCode: kept.to) ?? kept.to)", systemImage: "translate")
-                }
-            } else {
-                Button { Translations.shared.translate(card, model: model) } label: { Label("Translate", systemImage: "translate") }
             }
             if Doc.previewLines(card.content, hidden: .mark).joined().contains(Doc.hideOpen) {
                 Button(action: revealHidden) { Label("Show hidden words", systemImage: "eye") }
-            }
-            if !card.template && card.isEntry && edit {
-                Button { model.saveAsTemplate(card) } label: { Label("Save as template", systemImage: "doc.on.doc") }
             }
             if let sticker = Stickers.stickerOfCard(card, vault: model.vault(card.vaultId)) {
                 let isFav = Stickers.isFavorite(model.stickers.favorites, id: sticker.id, sourceId: sticker.sourceId)
@@ -137,43 +120,89 @@ struct EntryMenu: View {
                     Label("Organize sticker…", systemImage: "folder.badge.plus")
                 }
             }
-            if model.canManage(card) { Button { window.panel = .share(card.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") } }
-            Button { model.copyEntryLink(card) } label: { Label("Copy link", systemImage: "link") }
-            if model.canWrite(card) && !model.viewOnly {
-                Toggle(isOn: Binding(get: { card.viewOnly }, set: { on in model.update(card.id) { $0.viewOnly = on } })) { Label("View only", systemImage: "eye") }
+        }
+        // Group 2: quick organize (Tags, Due date on todos, Color palette).
+        if edit {
+            Section {
+                Button { window.panel = .tags(card.id) } label: { Label("Tags…", systemImage: "tag") }
+                if card.type == .todo { Button { window.panel = .due(card.id) } label: { Label("Due date…", systemImage: "calendar") } }
+            }
+            Section("Color") {
+                Picker("Color", selection: Binding(get: { card.color.map { $0.rawValue } ?? "" }, set: { setColor(CardColor(rawValue: $0)) })) {
+                    Image(platform: Swatch.image(nil)).tag("")
+                    ForEach(CardColor.allCases, id: \.self) { c in Image(platform: Swatch.image(c)).tag(c.rawValue).accessibilityLabel(Theme.colorName(c)) }
+                }
+                .pickerStyle(.palette)
             }
         }
-        if let at = model.place(of: card) { LocationItems(place: at.place, cardId: card.id, photoId: at.photoId) }
+        // Group 3: secondary actions tucked into a clean More submenu.
         Section {
-            if model.canManage(card) { Button { window.panel = .vaults(card.id) } label: { Label("Spaces…", systemImage: "tray.2") } }
-            let currentStack = model.index.stackOf[card.id]
-            let targetStacks = (!card.isStack && !card.deleted && !model.viewOnly)
-                ? model.index.live.filter { $0.isStack && !$0.archived && $0.id != currentStack && model.canEdit($0) }
-                : []
-            if !targetStacks.isEmpty {
-                Menu {
-                    ForEach(targetStacks) { target in
-                        Button(target.displayTitle) {
-                            let stacks = model.index.live.filter(\.isStack)
-                            let plan = stackPlan([card.id], into: target, stacks: stacks)
-                            let group = model.repo.action()
-                            model.perform { repo in
-                                for (stackId, list) in plan {
-                                    try await repo.update(stackId, group: group) { $0.stack = list }
+            Menu {
+                Section {
+                    if edit {
+                        Button {
+                            let id = card.id
+                            let to: CardType = card.type == .todo ? .note : .todo
+                            model.perform { try await $0.retype(id, to: to) }
+                        } label: { Label(card.type == .todo ? "Make it a note" : "Make it a todo", systemImage: card.type == .todo ? "doc.text" : "checkmark.square") }
+                    }
+                    if model.canManage(card) {
+                        Button { window.panel = .vaults(card.id) } label: { Label("Spaces…", systemImage: "tray.2") }
+                    }
+                    if !targetStacks.isEmpty {
+                        Menu {
+                            ForEach(targetStacks) { target in
+                                Button(target.displayTitle) {
+                                    let stacks = model.index.live.filter(\.isStack)
+                                    let plan = stackPlan([card.id], into: target, stacks: stacks)
+                                    let group = model.repo.action()
+                                    model.perform { repo in
+                                        for (stackId, list) in plan {
+                                            try await repo.update(stackId, group: group) { $0.stack = list }
+                                        }
+                                    }
+                                    model.say("Added to “\(target.displayTitle)”", undoable: true)
                                 }
                             }
-                            model.say("Added to “\(target.displayTitle)”", undoable: true)
+                        } label: { Label("Add to stack", systemImage: "square.stack.3d.up") }
+                    }
+                    if let stack = currentStack, edit {
+                        Button {
+                            let id = card.id
+                            model.update(stack) { $0.stack = ($0.stack ?? []).filter { $0 != id } }
+                        } label: { Label("Take out of the stack", systemImage: "square.stack") }
+                    }
+                    if edit {
+                        Button { window.panel = .place(card.id) } label: { Label(card.location == nil ? "Add location…" : "Location…", systemImage: "mappin.and.ellipse") }
+                    }
+                }
+                if let at = model.place(of: card) {
+                    LocationItems(place: at.place, cardId: card.id, photoId: at.photoId)
+                }
+                Section {
+                    if !isTranslated {
+                        if case .done(let kept)? = translationState {
+                            Button { Translations.shared.show(card.id, true) } label: {
+                                Label("Show in \(Locale.current.localizedString(forLanguageCode: kept.to) ?? kept.to)", systemImage: "translate")
+                            }
+                        } else {
+                            Button { Translations.shared.translate(card, model: model) } label: { Label("Translate", systemImage: "translate") }
                         }
                     }
-                } label: { Label("Add to stack", systemImage: "square.stack.3d.up") }
-            }
-            if let stack = currentStack, model.canEdit(card) {
-                Button {
-                    let id = card.id
-                    model.update(stack) { $0.stack = ($0.stack ?? []).filter { $0 != id } }
-                } label: { Label("Take out of the stack", systemImage: "square.stack") }
+                    if model.canManage(card) { Button { window.panel = .share(card.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") } }
+                    Button { model.copyEntryLink(card) } label: { Label("Copy link", systemImage: "link") }
+                    if !card.template && card.isEntry && edit {
+                        Button { model.saveAsTemplate(card) } label: { Label("Save as template", systemImage: "doc.on.doc") }
+                    }
+                    if model.canWrite(card) && !model.viewOnly {
+                        Toggle(isOn: Binding(get: { card.viewOnly }, set: { on in model.update(card.id) { $0.viewOnly = on } })) { Label("View only", systemImage: "eye") }
+                    }
+                }
+            } label: {
+                Label("More", systemImage: "ellipsis.circle")
             }
         }
+        // Group 4: lifecycle actions.
         if model.canManage(card) {
             Section {
                 Button { model.archive([card.id], !card.archived) } label: { Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }

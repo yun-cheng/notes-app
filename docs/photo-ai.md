@@ -23,7 +23,7 @@ _Last updated 2026-12-07._
 ## 2. Stage 1 & 2A — Things, Scenes, Text (OCR) & Semantic Embeddings
 
 ### 2.1 Database Schema (D1)
-Defined in [0032_photo_vision.sql](migrations/0032_photo_vision.sql) and [0033_photo_embeddings.sql](migrations/0033_photo_embeddings.sql):
+Defined in [0032_photo_vision.sql](../migrations/0032_photo_vision.sql) and [0033_photo_embeddings.sql](../migrations/0033_photo_embeddings.sql):
 
 - **`photo_vision`**
   - `photo_id TEXT PRIMARY KEY` — the photo attachment ID, or the **video attachment ID** when indexing a video's poster still (same key space as `photo_places`).
@@ -36,7 +36,7 @@ Defined in [0032_photo_vision.sql](migrations/0032_photo_vision.sql) and [0033_p
 - **`vision_counts`**
   - `(user_id, day)` primary key (`day` = UTC `YYYY-MM-DD`), atomic counter capped at `DAILY_VISION_PHOTOS = 200`, old days purged by `server/cleanup.ts`.
 
-### 2.2 Server Models & Endpoints ([server/photoVision.ts](server/photoVision.ts))
+### 2.2 Server Models & Endpoints ([server/photoVision.ts](../server/photoVision.ts))
 - **Vision LLM:** `@cf/google/gemma-4-26b-a4b-it` (multimodal `messages` with `image_url` base64 data URI, `temperature: 0.1`, `max_tokens: 320`).
 - **Multilingual Embedding Model:** `@cf/baai/bge-m3` (100+ languages, 1024-dim float vector over `[summary, labels, ocr]`).
 
@@ -90,7 +90,7 @@ Every platform decodes and scores `embedding` identically (`src/domain/photoVisi
 
 ## 3. Stage 2B — On-Device People (Face Clustering)
 
-### 3.1 Local Data Model ([src/domain/photoPeople.ts](src/domain/photoPeople.ts))
+### 3.1 Local Data Model ([src/domain/photoPeople.ts](../src/domain/photoPeople.ts))
 Stored locally per account (web: IndexedDB meta key `photoPeople`; native: local SQLite table):
 - `scanned: string[]` — photo IDs already scanned (including photos with 0 faces, so scanning is resumable and never re-scans).
 - `faces: DetectedFace[]`:

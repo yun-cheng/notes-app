@@ -1,8 +1,9 @@
 # Working on this project
 
 Read by every coding agent working here (Claude Code through `CLAUDE.md`, Antigravity, Gemini, Codex and others), so
-they all work the same way. How to run things is in README.md; the plan and what's been decided in PLAN.md; how each
-native app compares with the web app in PARITY.md; speed in PERFORMANCE.md.
+they all work the same way. Overview and quick start live in `README.md`; deeper guides live in `docs/`
+(`architecture.md`, `setup-and-deploy.md`, `native-apps.md`, `telegram.md`, `photo-ai.md`); product decisions and
+history live in `PLAN.md`; cross-platform feature parity in `PARITY.md`; benchmarks in `PERFORMANCE.md`.
 
 This file is public, as the repository is. Anything about the owner, their accounts or this computer (local test
 PINs, paths, tools, account details) goes in `.agents/rules/private.md` instead, which git ignores: Antigravity reads
@@ -126,8 +127,8 @@ Features here interact heavily. Before changing any route, sync path, or client 
 ## Setup notes
 
 - **Dev servers** run in tmux, so they outlive any agent's shell: session `notes-app`, window `api` (`npm run dev:api`,
-  port 8788) and window `web` (`npm run dev`, port 5191). Check `tmux ls` before starting new ones (README.md has the
-  command).
+  port 8788) and window `web` (`npm run dev`, port 5191). Check `tmux ls` before starting new ones
+  (`docs/setup-and-deploy.md` has the command).
 - **Apple:** run `xcodegen` in `apple/` first (the project isn't committed). Builds need `-allowProvisioningUpdates`
   and sign with the team in `project.yml`. The Mac release is ad hoc signed (`.github/workflows/mac-release.yml`). A Debug
   build is a separate app, "Notes Dev" (`dev.notesapp.notes.dev`, scheme `notesapp-dev://`). Launch it with

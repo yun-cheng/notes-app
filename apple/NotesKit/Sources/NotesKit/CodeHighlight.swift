@@ -16,36 +16,43 @@ public enum CodeHighlight {
         }
     }
 
-    private struct LangMeta {
-        let id: String
-        let label: String
-        let aliases: [String]
+    public struct Language: Sendable, Hashable, Identifiable {
+        public let id: String
+        public let label: String
+        public let aliases: [String]
+
+        public init(id: String, label: String, aliases: [String] = []) {
+            self.id = id
+            self.label = label
+            self.aliases = aliases
+        }
     }
 
-    private static let languages: [LangMeta] = [
+    /// Offered code-block languages, A to Z (matching web `codeLanguages.ts`).
+    public static let allLanguages: [Language] = [
         .init(id: "c", label: "C", aliases: ["h"]),
         .init(id: "csharp", label: "C#", aliases: ["cs", "c#"]),
         .init(id: "cpp", label: "C++", aliases: ["c++", "cc", "hpp", "cxx"]),
-        .init(id: "css", label: "CSS", aliases: []),
+        .init(id: "css", label: "CSS"),
         .init(id: "diff", label: "Diff", aliases: ["patch"]),
         .init(id: "go", label: "Go", aliases: ["golang"]),
         .init(id: "graphql", label: "GraphQL", aliases: ["gql"]),
         .init(id: "html", label: "HTML", aliases: ["xhtml"]),
-        .init(id: "java", label: "Java", aliases: []),
+        .init(id: "java", label: "Java"),
         .init(id: "javascript", label: "JavaScript", aliases: ["js", "jsx", "mjs", "cjs"]),
         .init(id: "json", label: "JSON", aliases: ["jsonc"]),
         .init(id: "kotlin", label: "Kotlin", aliases: ["kt", "kts"]),
-        .init(id: "lua", label: "Lua", aliases: []),
+        .init(id: "lua", label: "Lua"),
         .init(id: "markdown", label: "Markdown", aliases: ["md"]),
-        .init(id: "php", label: "PHP", aliases: []),
+        .init(id: "php", label: "PHP"),
         .init(id: "plaintext", label: "Plain text", aliases: ["text", "txt", "plain"]),
         .init(id: "python", label: "Python", aliases: ["py"]),
-        .init(id: "r", label: "R", aliases: []),
+        .init(id: "r", label: "R"),
         .init(id: "ruby", label: "Ruby", aliases: ["rb"]),
         .init(id: "rust", label: "Rust", aliases: ["rs"]),
         .init(id: "bash", label: "Shell", aliases: ["sh", "shell", "zsh", "console"]),
-        .init(id: "sql", label: "SQL", aliases: []),
-        .init(id: "swift", label: "Swift", aliases: []),
+        .init(id: "sql", label: "SQL"),
+        .init(id: "swift", label: "Swift"),
         .init(id: "typescript", label: "TypeScript", aliases: ["ts", "tsx", "mts"]),
         .init(id: "xml", label: "XML", aliases: ["svg"]),
         .init(id: "yaml", label: "YAML", aliases: ["yml"]),
@@ -54,14 +61,14 @@ public enum CodeHighlight {
     /// Canonical highlight language id (e.g. `"js"` -> `"javascript"`), or nil when unknown or absent.
     public static func canonicalLanguage(_ language: String?) -> String? {
         guard let raw = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { return nil }
-        return languages.first { $0.id == raw || $0.aliases.contains(raw) }?.id
+        return allLanguages.first { $0.id == raw || $0.aliases.contains(raw) }?.id
     }
 
     /// Display label for a code block's language, as the web app's `languageLabel`.
     public static func languageLabel(_ language: String?) -> String? {
         guard let trimmed = language?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
-        return languages.first { $0.id == lower || $0.aliases.contains(lower) }?.label ?? trimmed
+        return allLanguages.first { $0.id == lower || $0.aliases.contains(lower) }?.label ?? trimmed
     }
 
     /// Splits `code` into adjacent colored tokens for `language` (or a generic code pass when `language` is nil).

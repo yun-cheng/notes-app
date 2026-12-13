@@ -40,7 +40,6 @@ struct TrashPage: View {
         let baseTitle = inSpace.flatMap { id in model.vault(id).map { "\($0.name) · Trash" } } ?? "Trash"
         VStack(spacing: 0) {
             FilterRow(filter: $filter, pickDates: .constant(false), mode: .trash, space: filter.vaultId == nil || filter.across)
-            if searching { PageSearchField(query: $query, placeholder: "Search \(baseTitle)", close: { searching = false; query = "" }) }
             // The rail goes by the day each entry was trashed, newest first, as the web's.
             let days = Self.days(items)
             ScrollViewReader { proxy in
@@ -52,6 +51,11 @@ struct TrashPage: View {
         }
         .pageBackground()
         .navigationTitle(picked.isEmpty ? baseTitle : "\(picked.count) selected")
+        .pageSearchBar(
+            isPresented: Binding(get: { searching && picked.isEmpty }, set: { searching = $0; if !$0 { query = "" } }),
+            query: $query,
+            placeholder: "Search \(baseTitle)"
+        )
         #if os(macOS)
         .navigationSubtitle(picked.isEmpty ? "\(items.count + tags.count)" : "of \(items.count)")
         #endif
@@ -70,8 +74,10 @@ struct TrashPage: View {
                 }
             } else {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
-                        .keyboardShortcut("/", modifiers: [])
+                    if !searching {
+                        Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                            .keyboardShortcut("/", modifiers: [])
+                    }
                     if let vaultId = inSpace { SpaceMenuButton(vaultId: vaultId, here: .trash) }
                     PhoneTail()
                 }
@@ -199,7 +205,6 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
         let all = shown.flatMap(\.items)
         VStack(spacing: 0) {
             LibraryFilterRow(filter: $filter, mode: mode, space: filter.vaultId == nil || filter.across, leadOn: leadOn, onClear: onClear) { lead }
-            if searching { PageSearchField(query: $query, placeholder: "Search \((!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title)", close: { searching = false; query = "" }) }
             if all.isEmpty {
                 ContentUnavailableView {
                     Label(!q.isEmpty ? "No \(noun.1) here have “\(q)”" : (filtered ? "No \(noun.1) here match" : "No \(noun.1) yet"), systemImage: mode == .links ? "link" : "doc")
@@ -268,14 +273,20 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
         }
         .pageBackground()
         .navigationTitle((!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title)
-        // As the web's: a search button (or /) opens a field under the filters, narrowing the page as it's typed.
+        .pageSearchBar(
+            isPresented: $searching,
+            query: $query,
+            placeholder: "Search \((!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title)"
+        )
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if let onAdd {
                     Button(action: onAdd) { Label(addLabel, systemImage: "plus") }
                 }
-                Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
-                    .keyboardShortcut("/", modifiers: [])
+                if !searching {
+                    Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                        .keyboardShortcut("/", modifiers: [])
+                }
                 if !filter.across, let vaultId = filter.vaultId {
                     SpaceMenuButton(vaultId: vaultId)
                 }

@@ -159,7 +159,6 @@ struct CalendarPage: View {
         let title = inSpace.flatMap { model.vault($0)?.name } ?? "Calendar"
         VStack(spacing: 0) {
             FilterChipsForDated(filter: $filter, layout: .calendar)
-            if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
             nav
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
@@ -178,10 +177,13 @@ struct CalendarPage: View {
         }
         .pageBackground()
         .navigationTitle(title)
+        .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
-                    .keyboardShortcut("/", modifiers: [])
+                if !searching {
+                    Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                        .keyboardShortcut("/", modifiers: [])
+                }
                 if let vaultId = inSpace {
                     SpaceMenuButton(vaultId: vaultId)
                 }
@@ -439,7 +441,6 @@ struct TimelinePage: View {
         let anchorDay = days.firstIndex(of: model.today).map { days[max(0, $0 - (narrow ? 2 : 5))] } ?? days[0]
         VStack(spacing: 0) {
             FilterChipsForDated(filter: $filter, layout: .timeline)
-            if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
             DateNav(label: label, earlier: "Two weeks earlier", later: "Two weeks later", onEarlier: { from = DateKey.adding(-Self.step, to: start) }, onLater: { from = DateKey.adding(Self.step, to: start) }, onToday: { from = nil; jumpToToday += 1 })
             if filter.status != .done && doneCount > 0 {
                 HStack {
@@ -527,10 +528,13 @@ struct TimelinePage: View {
         }
         .pageBackground()
         .navigationTitle(title)
+        .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
-                    .keyboardShortcut("/", modifiers: [])
+                if !searching {
+                    Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                        .keyboardShortcut("/", modifiers: [])
+                }
                 if let vaultId = inSpace {
                     SpaceMenuButton(vaultId: vaultId)
                 }

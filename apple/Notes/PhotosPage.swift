@@ -500,7 +500,6 @@ struct PhotosPage: View {
                     .buttonStyle(.plain)
                 }
             }
-            if searching { PageSearchField(query: $query, placeholder: "Search \(pageTitle)", close: { searching = false; query = "" }) }
             if all.isEmpty {
                 emptyStateView(query: q)
             } else {
@@ -543,6 +542,7 @@ struct PhotosPage: View {
         }
         .pageBackground()
         .navigationTitle(pageTitle)
+        .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(pageTitle)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !picked.isEmpty {
@@ -573,8 +573,10 @@ struct PhotosPage: View {
                     if canUpload {
                         Button { addingMedia = true } label: { Label("Add photos or videos", systemImage: "plus") }
                     }
-                    Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
-                        .keyboardShortcut("/", modifiers: [])
+                    if !searching {
+                        Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                            .keyboardShortcut("/", modifiers: [])
+                    }
                     if let vaultId = inSpace {
                         SpaceMenuButton(vaultId: vaultId)
                     }

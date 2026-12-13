@@ -196,6 +196,11 @@ struct PageStatus: View {
     var eye = true
 
     var body: some View {
+        #if os(macOS)
+        if model.account?.email.lowercased().hasSuffix(".test") == true {
+            DemoTag()
+        }
+        #endif
         SyncBadge()
         if eye {
             Button { model.viewOnly.toggle() } label: {
@@ -218,6 +223,7 @@ struct PhoneFrame: View {
     /// by its depth.
     enum Over: Hashable { case page(Int) }
     @State private var query = ""
+    @State private var searching = false
     @AppStorage("sidebarTab") private var savedTab = ""
 
     /// The list of spaces shows for the bare journal: no stream mixes every space.
@@ -240,14 +246,25 @@ struct PhoneFrame: View {
                 }
             }
             .phoneSidebarButton(filters: false, eye: false)
-            // Pulled down from under the title, as Apple's apps search a list with tabs below it. It stays on the Account
-            // tab, unlike the web's: put back after it, iOS moves the field to the foot of the screen.
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search notes, todos and tags")
+            .pageSearchBar(
+                isPresented: Binding(get: { searching && savedTab != "account" }, set: { searching = $0; if !$0 { query = "" } }),
+                query: $query,
+                placeholder: "Search notes, todos and tags"
+            )
             .toolbar {
-                if savedTab != "account" {
+                if savedTab != "account" && !searching {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { window.newNote(in: model) } label: { Label("New note", systemImage: "square.and.pencil") }
                     }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                    }
+                }
+            }
+            .onChange(of: savedTab) { _, next in
+                if next == "account" {
+                    searching = false
+                    query = ""
                 }
             }
             .navigationDestination(for: Over.self) { over in

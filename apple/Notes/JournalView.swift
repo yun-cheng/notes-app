@@ -388,7 +388,7 @@ struct JournalView: View {
                 SpaceCallBanner(call: activeCall)
             }
             VoiceBar()
-            if searching && locked == nil { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
+            // `FilterRow` stays right under the title bar; search opens in the title bar via `.pageSearchBar`.
             if let locked {
                 UnlockView(vault: locked)
             } else if let board = filter.board {
@@ -644,6 +644,11 @@ struct JournalView: View {
         }
         .pageBackground()
         .navigationTitle(title)
+        .pageSearchBar(
+            isPresented: Binding(get: { searching && locked == nil }, set: { searching = $0; if !$0 { query = "" } }),
+            query: $query,
+            placeholder: "Search \(title)"
+        )
         .toolbar { toolbar(all: pickableAllIds) }
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
         .onChange(of: window.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
@@ -1239,8 +1244,8 @@ struct JournalView: View {
                 }
                 .help("About this space: people, notifications and admin settings")
             }
-            if lockedVault == nil {
-                Button { searching.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
+            if lockedVault == nil && !searching {
+                Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
                     .keyboardShortcut("/", modifiers: [])
             }
             if let vaultId = filter.vaultId, !filter.across {
@@ -1337,7 +1342,8 @@ struct EmptyJournal: View {
     }
 }
 
-/// A page's search field, a row under the title bar.
+/// Compact search field placed in the navigation/title bar while in-page search is active, matching web `PageSearch`.
+/// Esc clears a non-empty query first, then closes the search field.
 struct PageSearchField: View {
     @Binding var query: String
     var placeholder = "Search"
@@ -1345,22 +1351,66 @@ struct PageSearchField: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-            TextField(placeholder, text: $query).textFieldStyle(.plain).focused($focused)
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(Theme.muted)
+            TextField(placeholder, text: $query)
+                .textFieldStyle(.plain)
+                .font(.subheadline)
+                .focused($focused)
                 .onSubmit {}
                 .onKeyPress(.escape) {
-                    close()
+                    if !query.isEmpty {
+                        query = ""
+                    } else {
+                        close()
+                    }
                     return .handled
                 }
-            Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(Theme.muted)
+            Button(action: close) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close search")
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 38)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(focused ? Theme.accent : Theme.line))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 30)
+        #if os(macOS)
+        .frame(minWidth: 200, maxWidth: 340)
+        #else
+        .frame(maxWidth: .infinity)
+        #endif
+        .background(Capsule().fill(Theme.surface).stroke(focused ? Theme.accent : Theme.line))
         .onAppear { focused = true }
+    }
+}
+
+private struct PageSearchBarModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var query: String
+    let placeholder: String
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if isPresented {
+                ToolbarItem(placement: .principal) {
+                    PageSearchField(query: $query, placeholder: placeholder) {
+                        isPresented = false
+                        query = ""
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// Replaces the navigation bar's principal title area with an inline search field while `isPresented` is true.
+    func pageSearchBar(isPresented: Binding<Bool>, query: Binding<String>, placeholder: String) -> some View {
+        modifier(PageSearchBarModifier(isPresented: isPresented, query: query, placeholder: placeholder))
     }
 }
 

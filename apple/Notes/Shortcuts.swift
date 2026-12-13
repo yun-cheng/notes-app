@@ -15,7 +15,7 @@ struct ShortcutsSheet: View {
             ("Return", "Save"), ("⇧Return", "New line"), ("[] or TODO", "Start a todo"), ("#", "Tag"), ("@", "Due date, time (@3pm) or repeat (@weekly)"),
             ("#diary", "File it in the Diary"),
         ]),
-        ("An open entry", [("⇧⌘H", "Hide the picked words"), ("Esc", "Close it")]),
+        ("An open entry", [("⌘E", "Inline code or code block"), ("⇧⌘H", "Hide the picked words"), ("/", "Insert heading, list, code, photo or link"), ("Esc", "Close it")]),
         ("Photos full screen", [("← →", "Previous or next photo"), ("Esc", "Close it")]),
     ]
 

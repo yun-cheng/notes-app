@@ -286,7 +286,6 @@ struct MapPage: View {
                       leadOn: show != .all || pickedPlace != nil, onClear: { show = .all; showAll() }, inView: tagged, lead: { chips(points, towns) }, end: {
                 LayoutMenu(current: .map, filter: filter).padding(.trailing, 8)
             })
-            if searching { PageSearchField(query: $query, placeholder: "Search the map", close: { searching = false; query = "" }).padding(.top, 8) }
             GeometryReader { geo in
                 let wide = geo.size.width >= 600
                 // As tall as the map is: the list slides over all but a strip of it, the map staying where it is.
@@ -301,11 +300,14 @@ struct MapPage: View {
         }
         .pageBackground()
         .navigationTitle(title)
+        .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search the map")
         .navigationSubtitle(points.isEmpty ? "" : shown.count.formatted())
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
-                    .keyboardShortcut("/", modifiers: [])
+                if !searching {
+                    Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                        .keyboardShortcut("/", modifiers: [])
+                }
                 if let vaultId = inSpace { SpaceMenuButton(vaultId: vaultId) }
                 PhoneTail()
             }

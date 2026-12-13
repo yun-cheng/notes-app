@@ -74,7 +74,6 @@ struct HistoryPage: View {
                 SettingsHistoryView(vaultId: initialVaultId ?? filter.vaultId)
             } else {
                 FilterRow(filter: $filter, pickDates: .constant(false), mode: .history, space: initialVaultId == nil || filter.across)
-                if searching { PageSearchField(query: $query, placeholder: "Search \(pageTitle)", close: { searching = false; query = "" }) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         Text("What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.")
@@ -104,6 +103,11 @@ struct HistoryPage: View {
         }
         .pageBackground()
         .navigationTitle(pageTitle)
+        .pageSearchBar(
+            isPresented: Binding(get: { searching && !showSettings }, set: { searching = $0; if !$0 { query = "" } }),
+            query: $query,
+            placeholder: "Search \(pageTitle)"
+        )
         .toolbar {
             #if os(macOS)
             if let vaultId = inSpace {
@@ -112,8 +116,10 @@ struct HistoryPage: View {
             #endif
             ToolbarItemGroup(placement: .primaryAction) {
                 if !showSettings {
-                    Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
-                        .keyboardShortcut("/", modifiers: [])
+                    if !searching {
+                        Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                            .keyboardShortcut("/", modifiers: [])
+                    }
                     #if os(macOS)
                     Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.help("Undo the last change made on this device")
                     Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.help("Redo what was undone last")

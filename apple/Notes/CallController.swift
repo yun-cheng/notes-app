@@ -217,6 +217,7 @@ final class CallController {
                 peerId: peerId,
                 invite: isInviteSpace
             )
+            model.trackEvent("call_started")
             let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
             await beginMemberCall(
                 session: session,

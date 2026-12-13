@@ -94,7 +94,10 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
         loading = true
         error = null
         try {
-            status = model.api.googlePhotosStatus()
+            val wasConnected = status?.connected
+            val next = model.api.googlePhotosStatus()
+            if (wasConnected == false && next.connected) model.trackEvent("google_photos_connected")
+            status = next
         } catch (e: Exception) {
             error = e.message ?: "Couldn’t check Google Photos status."
         } finally {

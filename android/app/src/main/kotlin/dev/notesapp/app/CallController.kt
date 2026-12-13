@@ -253,6 +253,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         model.scope.launch {
             try {
                 val session = model.api.startCall(vaultId, kind, peerId, invite = invite)
+                model.trackEvent("call_started")
                 val token = session.inviteToken
                 if (!token.isNullOrBlank()) {
                     val url = model.api.callInviteLink(token)

@@ -228,6 +228,13 @@ final class AppModel {
     }
 
     func searchHits(_ query: String) -> [CardSearch.Hit] {
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let now = Date().timeIntervalSince1970
+            if now - lastSearchTrackedAt >= 5 {
+                lastSearchTrackedAt = now
+                trackEvent("search_used")
+            }
+        }
         let base = textSearchHits(query)
         let photos = photoTextMatches(query)
         let peopleHits = peopleSearchHits(query)
@@ -771,6 +778,7 @@ final class AppModel {
     @ObservationIgnored private var telemetryFlushTask: Task<Void, Never>?
     @ObservationIgnored private var currentTelemetryRoute = "/journal"
     @ObservationIgnored private var initialPageTrackedForSession = false
+    @ObservationIgnored private var lastSearchTrackedAt: TimeInterval = 0
 
     init(site: URL = ServerAPI.production) {
         self.site = site
@@ -1671,6 +1679,9 @@ final class AppModel {
                     c.tags = Board.tagsForStatus(c.tags, groups: groups, done: false)
                 }
             }
+            if done, updated != nil {
+                await MainActor.run { self.trackEvent("todo_completed") }
+            }
             if done, let updated, updated.repeat != nil, let next = updated.due {
                 await MainActor.run { self.say("Next due \(DateKey.relativeDayInSentence(next, today: today))", undoable: true) }
             }
@@ -1872,6 +1883,7 @@ final class AppModel {
             node = Self.stampedSticker(node, emoji: sticker.emoji, key: sticker.sourceId ?? sticker.id)
 
             let ids = await savePureMedia(items: [(kind, node, "")], vaultId: targetVaultId, replyTo: replyTo, toastPrefix: "Sent")
+            if !ids.isEmpty { trackEvent("sticker_sent") }
             return !ids.isEmpty
         } catch {
             say("Couldn’t send sticker: \(error.localizedDescription)")
@@ -1934,6 +1946,7 @@ final class AppModel {
             node = Self.stampedSticker(node, emoji: doc.emoji, key: "tg:\(doc.id)")
 
             let ids = await savePureMedia(items: [(kind, node, "")], vaultId: targetVaultId, replyTo: replyTo, toastPrefix: "Sent")
+            if !ids.isEmpty { trackEvent("sticker_sent") }
             return !ids.isEmpty
         } catch {
             say("Couldn’t send sticker: \(error.localizedDescription)")
@@ -2016,6 +2029,7 @@ final class AppModel {
 
             if let targetVault = sendingToVault {
                 let ids = await savePureMedia(items: [("photo", node, "")], vaultId: targetVault, replyTo: replyTo, toastPrefix: "Sent")
+                if !ids.isEmpty { trackEvent("sticker_sent") }
                 return !ids.isEmpty
             } else {
                 say("Sticker saved")

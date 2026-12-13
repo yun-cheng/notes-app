@@ -104,7 +104,7 @@ class MultiAccountAndSessionUiTest {
         assertTrue(model.cards.any { it.title == "Demo private thought" })
         assertFalse(model.cards.any { it.title == "Sam secret roadmap" })
 
-        composeRule.onNodeWithText("Add another account").performClick()
+        composeRule.onNodeWithText("Add another account").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertTrue(model.addingAccount)
         composeRule.onNodeWithText("Sign in with Google").assertIsDisplayed()

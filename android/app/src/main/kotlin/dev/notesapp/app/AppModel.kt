@@ -216,6 +216,7 @@ class AppModel(private val context: Context, val site: String) {
         sendError = { p, ver, route, name, msg -> if (account != null) api.sendTelemetryError(p, ver, route, name, msg) },
     )
     private var telemetryConfigured = false
+    private var lastSearchTrackedAt = 0L
 
     fun trackEvent(event: String, route: String? = null) {
         telemetry.track(event, route)
@@ -646,6 +647,13 @@ class AppModel(private val context: Context, val site: String) {
         vaults.filter { it.id !in lockedVaults && !it.isWithheld }.map { it.id }.toSet()
 
     fun searchFor(query: String): List<CardSearch.Hit> {
+        if (query.isNotBlank()) {
+            val now = System.currentTimeMillis()
+            if (now - lastSearchTrackedAt >= 5_000L) {
+                lastSearchTrackedAt = now
+                trackEvent("search_used")
+            }
+        }
         val base = textSearchFor(query)
         val photos = photoTextMatches(query)
         val personPhotos = dev.notesapp.core.PhotoPeople.photosMatchingPersonQuery(PhotoPeopleStore.data, unlockedVaultIds(), query)
@@ -957,7 +965,10 @@ class AppModel(private val context: Context, val site: String) {
                     replyTo = replyTo,
                     toastPrefix = "Sent",
                 )
-                if (ids.isNotEmpty()) onDone()
+                if (ids.isNotEmpty()) {
+                    trackEvent("sticker_sent")
+                    onDone()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Attachments.AddError) {
@@ -1625,6 +1636,7 @@ class AppModel(private val context: Context, val site: String) {
                     next.withTags(Board.tagsForStatus(next.tags, groups, false))
                 }
             }
+            if (done && updated != null) trackEvent("todo_completed")
             if (done && updated?.repeat != null) updated.due?.let { say("Next due ${DateKey.relativeDayInSentence(it, currentDay)}", undoable = true) }
         }
     }

@@ -1103,6 +1103,7 @@ private struct SettingsDataPage: View {
     private func exportBackup() {
         let locked = model.lockedVaults
         guard let data = try? Backup.make(vaults: model.vaults.filter { !locked.contains($0.id) }, cards: model.cards.filter { !locked.contains($0.vaultId) && !$0.sealed }) else { return }
+        model.trackEvent("backup_exported")
         exporting = ExportFile(data: data, type: .json, name: "notes-backup-\(stamp).json")
     }
 

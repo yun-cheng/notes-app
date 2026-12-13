@@ -1092,6 +1092,7 @@ private fun SettingsDataPage(back: () -> Unit) {
         val vaults = model.vaults.filter { it.id !in locked }
         val cards = model.cards.filter { it.vaultId !in locked && !it.sealed }
         exportDoc("notes-backup-${DateKey.today()}.json", "Couldn't prepare the backup.") {
+            model.trackEvent("backup_exported")
             Backup.make(vaults, cards).toByteArray()
         }
     }

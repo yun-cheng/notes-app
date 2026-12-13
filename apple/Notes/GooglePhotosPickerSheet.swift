@@ -134,7 +134,10 @@ struct GooglePhotosPickerSheet: View {
         loading = true
         errorMessage = nil
         do {
-            status = try await model.api.googlePhotosStatus()
+            let wasConnected = status?.connected
+            let next = try await model.api.googlePhotosStatus()
+            if wasConnected == false && next.connected { model.trackEvent("google_photos_connected") }
+            status = next
         } catch {
             errorMessage = error.localizedDescription
         }

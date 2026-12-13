@@ -397,7 +397,9 @@ struct NotionConnectSheet: View {
         loading = true
         errorMessage = nil
         do {
+            let wasConnected = status?.connected
             let st = try await model.api.notionStatus()
+            if wasConnected == false && st.connected { model.trackEvent("notion_connected") }
             status = st
             links = await NotionSyncEngine.syncLinksRegistry(model: model)
             if st.connected {

@@ -89,6 +89,7 @@ class VaultEncryption(private val model: AppModel) {
             throw e
         }
         repo.keyring.set(vault.id, made.key)
+        model.trackEvent("space_encrypted")
         model.openVault(vault.id)
         finishEncrypting(vault.id)
         // Its photos and files are sealed too, in the background.

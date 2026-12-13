@@ -595,6 +595,7 @@ object TelegramLiveService {
             chatType = live.chat.type,
         )
         TelegramLocalLinks.put(model.repo, link)
+        model.trackEvent("telegram_linked")
         publishScrollStates(model.repo)
         model.scope.launch {
             model.api.upsertTelegramSyncedLink(live.chat.id, live.peerId, vault.id, vault.name, mode, link.since)

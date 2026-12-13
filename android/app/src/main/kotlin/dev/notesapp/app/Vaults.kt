@@ -547,7 +547,11 @@ private fun NewSpacePage(back: () -> Unit) {
                 val made = if (newPin.isNotEmpty() && encrypt) withContext(Dispatchers.Default) { VaultKeys.create(newPin) } else null
                 val changes = VaultChanges(name = trimmedName, pin = hashed, encryption = made?.encryption)
                 val vault = model.repo.createVaultLocal(model.accountId, changes)
-                if (made != null) model.repo.keyring.set(vault.id, made.key)
+                model.trackEvent("space_created")
+                if (made != null) {
+                    model.trackEvent("space_encrypted")
+                    model.repo.keyring.set(vault.id, made.key)
+                }
                 model.refresh()
                 if (newPin.isNotEmpty()) model.openVault(vault.id)
                 model.sync?.schedule(model.scope, 0)

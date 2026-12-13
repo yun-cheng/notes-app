@@ -239,7 +239,11 @@ struct NewSpacePage: View {
                     encryption: made.map { .some($0.encryption) }
                 )
                 let vault = try await model.repo.createVaultLocal(ownerId: model.accountId, changes: changes)
-                if let made { model.repo.keyring.set(vault.id, key: made.key) }
+                model.trackEvent("space_created")
+                if let made {
+                    model.trackEvent("space_encrypted")
+                    model.repo.keyring.set(vault.id, key: made.key)
+                }
                 await model.refresh()
                 if !p.isEmpty { await model.open(vault.id) }
                 model.sync?.schedule(after: 0)

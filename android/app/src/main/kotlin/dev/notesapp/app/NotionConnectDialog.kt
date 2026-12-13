@@ -193,7 +193,9 @@ fun NotionConnectDialog(onClose: () -> Unit) {
         loading = true
         error = null
         try {
+            val wasConnected = status?.connected
             val st = model.api.notionStatus()
+            if (wasConnected == false && st.connected) model.trackEvent("notion_connected")
             status = st
             val local = readLocalNotionLinks(model)
             val remote = model.api.fetchIntegrationSyncedLinks("notion")

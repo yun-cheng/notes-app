@@ -858,6 +858,7 @@ final class TelegramLiveService {
         model.sync?.schedule(after: 0)
         rebuildPendingComingQueues()
         startBackgroundSyncForLinked()
+        if !linkedVaultIds.isEmpty { model.trackEvent("telegram_linked") }
         model.say("Linked \(picks.count) Telegram \(picks.count == 1 ? "chat" : "chats")")
     }
 

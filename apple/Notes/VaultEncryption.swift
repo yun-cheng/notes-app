@@ -43,6 +43,7 @@ struct VaultEncryption {
             throw error
         }
         repo.keyring.set(vault.id, key: made.key)
+        model.trackEvent("space_encrypted")
         await model.open(vault.id)
         _ = await finishEncrypting(vault.id)
         // Its photos and files are sealed too, in the background.

@@ -288,7 +288,12 @@ struct MonthWeek: View {
         .lineLimit(1)
         .padding(.horizontal, 6)
         .frame(width: max(8, width), height: 20, alignment: .leading)
-        .background(UnevenRoundedRectangle(topLeadingRadius: starts ? 6 : 0, bottomLeadingRadius: starts ? 6 : 0, bottomTrailingRadius: ends ? 6 : 0, topTrailingRadius: ends ? 6 : 0).fill(span.fill))
+        .background {
+            SpanBarFill(
+                span: span,
+                shape: UnevenRoundedRectangle(topLeadingRadius: starts ? 6 : 0, bottomLeadingRadius: starts ? 6 : 0, bottomTrailingRadius: ends ? 6 : 0, topTrailingRadius: ends ? 6 : 0)
+            )
+        }
         .opacity(span.card.isDone ? 0.7 : 1)
         .contentShape(Rectangle())
         .onTapGesture { window.openEntry = span.card.id }
@@ -383,7 +388,10 @@ struct TimelinePage: View {
     @State private var filter: StreamFilter
     @State private var query = ""
     @State private var searching = false
+    @State private var showDone = false
+    @State private var jumpToToday = 0
     static let day: CGFloat = 34
+    static let headHeight: CGFloat = 50
     static let length = 56
     static let step = 14
 
@@ -399,8 +407,15 @@ struct TimelinePage: View {
         #endif
     }
 
-    private var names: CGFloat { narrow ? 110 : 180 }
+    private var names: CGFloat { narrow ? 128 : 220 }
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
+
+    private static func rangeLabel(from a: String, to b: String) -> String {
+        guard let d0 = DateKey.date(a), let d1 = DateKey.date(b) else { return "\(a) – \(b)" }
+        let withYear = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
+        let sameYear = Calendar.current.isDate(d0, equalTo: d1, toGranularity: .year)
+        return "\(d0.formatted(sameYear ? .dateTime.month(.abbreviated).day() : withYear)) – \(d1.formatted(withYear))"
+    }
 
     @MainActor
     static func weekOf(_ day: String) -> String {
@@ -415,56 +430,93 @@ struct TimelinePage: View {
         let q = query.trimmingCharacters(in: .whitespaces)
         let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
         let todos = model.datedTodos(filter, in: window).filter { hits == nil || hits!.contains($0.id) }
-        let rows = Span.of(todos).compactMap { s in s.place(in: days).map { (span: s, at: $0.at, length: $0.length) } }
-        let label = "\(DateKey.formatDay(days[0])) – \(DateKey.formatDay(days[days.count - 1]))"
+        let placed = Span.of(todos).compactMap { s in s.place(in: days).map { (span: s, at: $0.at, length: $0.length) } }
+        let doneCount = placed.count { $0.span.card.isDone }
+        let includeDone = showDone || filter.status == .done
+        let rows = includeDone ? placed : placed.filter { !$0.span.card.isDone }
+        let label = Self.rangeLabel(from: days[0], to: days[days.count - 1])
         let title = inSpace.flatMap { model.vault($0)?.name } ?? "Timeline"
+        let anchorDay = days.firstIndex(of: model.today).map { days[max(0, $0 - (narrow ? 2 : 5))] } ?? days[0]
         VStack(spacing: 0) {
             FilterChipsForDated(filter: $filter, layout: .timeline)
             if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
-            DateNav(label: label, earlier: "Two weeks earlier", later: "Two weeks later", onEarlier: { from = DateKey.adding(-Self.step, to: start) }, onLater: { from = DateKey.adding(Self.step, to: start) }, onToday: { from = nil })
+            DateNav(label: label, earlier: "Two weeks earlier", later: "Two weeks later", onEarlier: { from = DateKey.adding(-Self.step, to: start) }, onLater: { from = DateKey.adding(Self.step, to: start) }, onToday: { from = nil; jumpToToday += 1 })
+            if filter.status != .done && doneCount > 0 {
+                HStack {
+                    Spacer()
+                    Button(showDone ? "Hide done (\(doneCount))" : "Show done (\(doneCount))") { showDone.toggle() }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Theme.accent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 4)
+            }
             if rows.isEmpty {
-                ContentUnavailableView("No todos with dates in these weeks", systemImage: "align.horizontal.left", description: Text("Give a todo a due date, and a start date for one that takes days."))
+                if !includeDone && doneCount > 0 {
+                    ContentUnavailableView(
+                        "All \(doneCount) dated \(doneCount == 1 ? "todo" : "todos") done",
+                        systemImage: "checkmark.circle",
+                        description: Text("Toggle Show done above to view completed todos in these weeks.")
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView("No todos with dates in these weeks", systemImage: "align.horizontal.left", description: Text("Give a todo a due date, and a start date for one that takes days."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
-                            Color.clear.frame(height: 46)
+                            Color.clear.frame(width: names, height: Self.headHeight)
                             ForEach(rows, id: \.span.id) { row in
                                 Button { window.openEntry = row.span.card.id } label: {
-                                    Text(row.span.card.displayTitle).font(.system(size: 14)).lineLimit(1)
-                                        .foregroundStyle(row.span.card.isDone ? Theme.muted : Theme.text)
-                                        .padding(.horizontal, 10)
-                                        .frame(width: names, height: 32, alignment: .leading)
-                                        .contentShape(Rectangle())
+                                    HStack(spacing: 7) {
+                                        TimelineStatusIcon(done: row.span.card.isDone, waiting: row.span.card.waiting)
+                                        Text(row.span.card.displayTitle)
+                                            .font(.system(size: 14))
+                                            .lineLimit(1)
+                                            .strikethrough(row.span.card.isDone)
+                                            .foregroundStyle(row.span.card.isDone ? Theme.muted : Theme.text)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .frame(width: names, height: 34, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
+                        .frame(width: names, alignment: .leading)
                         .overlay(alignment: .trailing) { Rectangle().fill(Theme.line).frame(width: 1) }
-                        ScrollView(.horizontal) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                TimelineHead(days: days)
-                                ZStack(alignment: .topLeading) {
-                                    HStack(spacing: 0) {
-                                        ForEach(days, id: \.self) { d in
-                                            Rectangle().fill(TimelineHead.weekend(d) ? Theme.sunken.opacity(0.6) : .clear).frame(width: Self.day)
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    TimelineHead(days: days)
+                                    ZStack(alignment: .topLeading) {
+                                        HStack(spacing: 0) {
+                                            ForEach(days, id: \.self) { d in
+                                                Rectangle().fill(TimelineHead.weekend(d) ? Theme.sunken.opacity(0.6) : .clear)
+                                                    .frame(width: Self.day)
+                                                    .id(d)
+                                            }
+                                        }
+                                        if let at = days.firstIndex(of: model.today) {
+                                            Rectangle().fill(Theme.accent.opacity(0.5)).frame(width: 2).offset(x: (CGFloat(at) + 0.5) * Self.day - 1)
+                                        }
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            ForEach(rows, id: \.span.id) { row in
+                                                TimelineBar(span: row.span, at: row.at, length: row.length, days: days).frame(height: 34, alignment: .topLeading)
+                                            }
                                         }
                                     }
-                                    if let at = days.firstIndex(of: model.today) {
-                                        Rectangle().fill(Theme.accent.opacity(0.5)).frame(width: 2).offset(x: (CGFloat(at) + 0.5) * Self.day - 1)
-                                    }
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        ForEach(rows, id: \.span.id) { row in
-                                            TimelineBar(span: row.span, at: row.at, length: row.length, days: days).frame(height: 32, alignment: .topLeading)
-                                        }
-                                    }
+                                    .frame(height: CGFloat(rows.count) * 34 + 8)
                                 }
-                                .frame(height: CGFloat(rows.count) * 32 + 8)
+                                .frame(width: CGFloat(Self.length) * Self.day)
                             }
-                            .frame(width: CGFloat(Self.length) * Self.day)
+                            // Default window (`from == nil`) opens near today; paged windows start at `days[0]`. `jumpToToday` re-scrolls when `from` is already nil.
+                            .onChange(of: start, initial: true) { proxy.scrollTo(from == nil ? anchorDay : days[0], anchor: .leading) }
+                            .onChange(of: jumpToToday) { proxy.scrollTo(anchorDay, anchor: .leading) }
                         }
-                        .defaultScrollAnchor(.leading)
                     }
                     .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
@@ -519,6 +571,7 @@ struct TimelineHead: View {
                 }
             }
         }
+        .frame(height: TimelinePage.headHeight)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
     }
 }
@@ -547,9 +600,14 @@ struct TimelineBar: View {
             if movable { handle { stretchEnd = $0 } end: { model.stretch(span.card.id, end: true, by: Self.days($0)); stretchEnd = 0 } }
         }
         .frame(width: width, height: 22)
-        .background(UnevenRoundedRectangle(topLeadingRadius: cutStart ? 0 : 7, bottomLeadingRadius: cutStart ? 0 : 7, bottomTrailingRadius: cutEnd ? 0 : 7, topTrailingRadius: cutEnd ? 0 : 7).fill(span.fill))
+        .background {
+            SpanBarFill(
+                span: span,
+                shape: UnevenRoundedRectangle(topLeadingRadius: cutStart ? 0 : 7, bottomLeadingRadius: cutStart ? 0 : 7, bottomTrailingRadius: cutEnd ? 0 : 7, topTrailingRadius: cutEnd ? 0 : 7)
+            )
+        }
         .opacity(span.card.isDone ? 0.55 : 1)
-        .offset(x: CGFloat(at) * w + 2 + drag + stretchStart, y: 5)
+        .offset(x: CGFloat(at) * w + 2 + drag + stretchStart, y: 6)
         .gesture(movable ? DragGesture(minimumDistance: 4).onChanged { drag = $0.translation.width }.onEnded { v in
             model.shift(span.card.id, by: Self.days(v.translation.width))
             drag = 0
@@ -566,5 +624,51 @@ struct TimelineBar: View {
             #if os(macOS)
             .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
             #endif
+    }
+}
+
+private struct TimelineStatusIcon: View {
+    let done: Bool
+    let waiting: Bool
+
+    var body: some View {
+        Group {
+            if done {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Theme.accent)
+            } else if waiting {
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Theme.muted, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
+            } else {
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Theme.muted, lineWidth: 1.5)
+            }
+        }
+        .frame(width: 12, height: 12)
+    }
+}
+
+private struct SpanBarFill<S: Shape>: View {
+    let span: Span
+    let shape: S
+
+    var body: some View {
+        if span.card.waiting && !span.card.isDone {
+            ZStack {
+                shape.fill(Theme.sunken.opacity(0.45))
+                Canvas { ctx, size in
+                    var path = Path()
+                    for x in stride(from: -size.height, to: size.width + size.height, by: 10) {
+                        path.move(to: CGPoint(x: x, y: size.height))
+                        path.addLine(to: CGPoint(x: x + size.height, y: 0))
+                    }
+                    ctx.stroke(path, with: .color(Theme.line.opacity(0.8)), lineWidth: 3)
+                }
+                .clipShape(shape)
+                shape.stroke(Theme.line, lineWidth: 1)
+            }
+        } else {
+            shape.fill(span.fill)
+        }
     }
 }

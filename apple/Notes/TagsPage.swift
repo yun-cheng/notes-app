@@ -7,7 +7,9 @@ import SwiftUI
 struct TagsPage: View {
     @Environment(AppModel.self) private var model
     @State private var newGroup = ""
+    @State private var addingGroup = false
     @State private var newTag = ""
+    @State private var addingTag = false
     /// The vault a new tag is kept to; nil until picked, meaning the account's own. "" is all vaults.
     @State private var pickedVault: String?
     private var newTagVault: String { pickedVault ?? model.mainVault?.id ?? "" }
@@ -26,22 +28,34 @@ struct TagsPage: View {
                 if !groups.groups.contains(where: { $0.title.lowercased() == "priority" }) {
                     Button("Add Priority: High, Medium, Low") { addPriority() }
                 }
-                HStack {
-                    TextField("", text: $newGroup, prompt: Text("New group, like Topics or Area")).labelsHidden().onSubmit(makeGroup)
-                    Button(action: makeGroup) { Image(systemName: "plus") }.disabled(newGroup.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityLabel("Add group")
+                if addingGroup {
+                    HStack {
+                        TextField("", text: $newGroup, prompt: Text("New group, like Topics or Area")).labelsHidden().onSubmit(makeGroup)
+                        Button("Add", action: makeGroup).disabled(newGroup.trimmingCharacters(in: .whitespaces).isEmpty)
+                        Button("Cancel") { newGroup = ""; addingGroup = false }.foregroundStyle(Theme.muted)
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    Button("New group") { addingGroup = true }
                 }
             }
             Section {
                 Text("A tag is kept to the spaces you pick: it's offered only on entries there, and everyone in them has it. One for all spaces is offered everywhere, and only you see it.")
                     .foregroundStyle(Theme.muted)
-                HStack {
+                if addingTag {
                     TextField("", text: $newTag, prompt: Text("New tag")).labelsHidden().onSubmit(makeTag)
                     Picker("Where the new tag can go", selection: Binding(get: { newTagVault }, set: { pickedVault = $0 })) {
                         ForEach(TagEdits.homes(model)) { Text($0.name).tag($0.id) }
                         Text("All spaces").tag("")
                     }
-                    .labelsHidden().fixedSize()
-                    Button(action: makeTag) { Image(systemName: "plus") }.disabled(newTag.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityLabel("Add tag")
+                    HStack {
+                        Button("Add tag", action: makeTag).disabled(newTag.trimmingCharacters(in: .whitespaces).isEmpty)
+                        Spacer()
+                        Button("Cancel") { newTag = ""; addingTag = false }.foregroundStyle(Theme.muted)
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    Button("New tag") { addingTag = true }
                 }
                 ForEach(groups.loose) { TagRow(tag: $0) }
                 if groups.loose.isEmpty {
@@ -51,7 +65,7 @@ struct TagsPage: View {
                 Text(groups.groups.isEmpty ? "Tags" : "Other tags")
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Tags")
     }
 
@@ -73,6 +87,7 @@ struct TagsPage: View {
             return
         }
         newGroup = ""
+        addingGroup = false
         model.perform { try await $0.createTag(title: title, members: [], choosesOne: false, ordered: false) }
     }
 
@@ -85,6 +100,7 @@ struct TagsPage: View {
             return
         }
         newTag = ""
+        addingTag = false
         model.perform { try await $0.createTag(title: title, vaultId: vault) }
     }
 }
@@ -144,52 +160,67 @@ struct TagRow: View {
                     }
             } else {
                 TagColorDot(tag: tag)
+                if tag.pinned {
+                    Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Theme.muted)
+                }
+                let countLabel = count == 1 ? "1 entry" : "\(count) entries"
+                let spacesLabel = vaults?.compactMap { model.vault($0)?.name }.joined(separator: ", ") ?? "All spaces"
                 Button { window.page = .journal(StreamFilter(tagId: tag.id)) } label: {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(tag.displayTitle).fontWeight(.semibold)
-                        Text(count == 1 ? "1 entry" : "\(count) entries").font(.caption).foregroundStyle(Theme.muted)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tag.displayTitle).fontWeight(.semibold).lineLimit(1)
+                        Text("\(countLabel) · \(spacesLabel)")
+                            .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                 }
                 .buttonStyle(.plain)
             }
             Spacer()
-            Menu {
-                if !tag.keptToVault || vaults == nil {
-                    Button("All spaces ✓") {}
-                } else {
-                    Button("All spaces") { TagEdits.setVaults(tag, nil, model: model) }
-                }
-                Divider()
-                ForEach(TagEdits.homes(model)) { v in
-                    let on = vaults?.contains(v.id) ?? false
-                    Button((on ? "✓ " : "") + v.name) {
-                        var next = vaults ?? []
-                        if on { next.removeAll { $0 == v.id } } else if v.isPrivate && !(next.isEmpty) {
-                            model.say("\(v.name) keeps its tags to itself: it's locked by a PIN.")
-                            return
-                        } else {
-                            next.append(v.id)
-                        }
-                        TagEdits.setVaults(tag, next.isEmpty ? nil : next, model: model)
-                    }
-                }
-            } label: {
-                Text(vaults?.compactMap { model.vault($0)?.name }.joined(separator: ", ") ?? "All spaces").font(.caption)
-            }
-            .menuStyle(.button).fixedSize()
             if let group {
                 Button { move(group, -1) } label: { Image(systemName: "chevron.up") }.disabled(group.members.first?.id == tag.id)
                 Button { move(group, 1) } label: { Image(systemName: "chevron.down") }.disabled(group.members.last?.id == tag.id)
-                Button { takeOut(group) } label: { Image(systemName: "minus.circle") }.help("Take out of the group (the tag stays)")
             }
-            Button { editing = tag.title } label: { Image(systemName: "pencil") }.help("Rename")
-            Button {
-                let on = !tag.pinned
-                model.update(tag.id) { $0.payload["pinned"] = .bool(on) }
-            } label: { Image(systemName: tag.pinned ? "pin.slash" : "pin") }.help(tag.pinned ? "Unpin from the sidebar" : "Pin to the sidebar")
-            if model.canManage(tag) {
-                Button(role: .destructive) { trash(count) } label: { Image(systemName: "trash") }.help("Move to Trash")
+            Menu {
+                Button { editing = tag.title } label: { Label("Rename", systemImage: "pencil") }
+                Menu("Spaces") {
+                    if !tag.keptToVault || vaults == nil {
+                        Button("All spaces ✓") {}
+                    } else {
+                        Button("All spaces") { TagEdits.setVaults(tag, nil, model: model) }
+                    }
+                    Divider()
+                    ForEach(TagEdits.homes(model)) { v in
+                        let on = vaults?.contains(v.id) ?? false
+                        Button((on ? "✓ " : "") + v.name) {
+                            var next = vaults ?? []
+                            if on { next.removeAll { $0 == v.id } } else if v.isPrivate && !(next.isEmpty) {
+                                model.say("\(v.name) keeps its tags to itself: it's locked by a PIN.")
+                                return
+                            } else {
+                                next.append(v.id)
+                            }
+                            TagEdits.setVaults(tag, next.isEmpty ? nil : next, model: model)
+                        }
+                    }
+                }
+                Button {
+                    let on = !tag.pinned
+                    model.update(tag.id) { $0.payload["pinned"] = .bool(on) }
+                } label: { Label(tag.pinned ? "Unpin from the sidebar" : "Pin to the sidebar", systemImage: tag.pinned ? "pin.slash" : "pin") }
+                if let group {
+                    Button { takeOut(group) } label: { Label("Take out of the group", systemImage: "minus.circle") }
+                }
+                if model.canManage(tag) {
+                    Divider()
+                    Button(role: .destructive) { trash(count) } label: { Label("Move to Trash", systemImage: "trash") }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.body)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.leading, 2)
             }
+            .menuIndicator(.hidden)
+            .fixedSize()
         }
         .buttonStyle(.borderless)
     }
@@ -260,18 +291,32 @@ struct GroupBlock: View {
     @Environment(AppModel.self) private var model
     let group: TagGroup
     @State private var name = ""
+    @State private var editingName = false
     @State private var adding = ""
+    @State private var showingAdd = false
 
     var body: some View {
         Section {
-            HStack {
-                TextField("", text: $name, prompt: Text("Group name")).labelsHidden().font(.headline).onSubmit(rename)
-                Button(role: .destructive) {
-                    let id = group.id
-                    model.perform { try await $0.setDeleted(id, true) }
-                    model.say("Removed the \(group.title) group. Its tags stay on entries.", undoable: true)
-                } label: { Image(systemName: "trash") }
-                .buttonStyle(.borderless).help("Remove group (its tags stay)")
+            if editingName {
+                HStack {
+                    TextField("", text: $name, prompt: Text("Group name")).labelsHidden().font(.headline).onSubmit(rename)
+                    Button("Save", action: rename).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Cancel") { name = group.title; editingName = false }.foregroundStyle(Theme.muted)
+                }
+                .buttonStyle(.borderless)
+            } else {
+                HStack {
+                    Text(group.title).font(.headline)
+                    Spacer()
+                    Button("Rename") { name = group.title; editingName = true }
+                        .buttonStyle(.borderless)
+                    Button(role: .destructive) {
+                        let id = group.id
+                        model.perform { try await $0.setDeleted(id, true) }
+                        model.say("Removed the \(group.title) group. Its tags stay on entries.", undoable: true)
+                    } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless).help("Remove group (its tags stay)")
+                }
             }
             Picker("Per entry", selection: Binding(get: { group.choosesOne }, set: { one in set("choice", one ? "one" : "many") })) {
                 Text("One per entry").tag(true)
@@ -284,17 +329,25 @@ struct GroupBlock: View {
             ForEach(Array(group.members.enumerated()), id: \.element.id) { i, tag in
                 TagRow(tag: tag, group: group, rank: group.ordered ? i + 1 : nil)
             }
-            HStack {
-                TextField("", text: $adding, prompt: Text("Add a tag to \(group.title)")).labelsHidden().onSubmit(add)
-                let q = adding.trimmingCharacters(in: .whitespaces).lowercased()
-                if !q.isEmpty {
-                    Menu("Pick") {
-                        ForEach(model.index.tags.filter { t in t.title.lowercased().contains(q) && !group.members.contains(where: { m in m.id == t.id }) }.prefix(8)) { t in
-                            Button(t.title + (model.index.tagGroups.groupOf[t.id].map { " (from \($0.title))" } ?? "")) { addTag(t.id) }
+            if showingAdd {
+                HStack {
+                    TextField("", text: $adding, prompt: Text("Add a tag to \(group.title)")).labelsHidden().onSubmit(add)
+                    let q = adding.trimmingCharacters(in: .whitespaces).lowercased()
+                    if !q.isEmpty {
+                        Menu("Pick") {
+                            ForEach(model.index.tags.filter { t in t.title.lowercased().contains(q) && !group.members.contains(where: { m in m.id == t.id }) }.prefix(8)) { t in
+                                Button(t.title + (model.index.tagGroups.groupOf[t.id].map { " (from \($0.title))" } ?? "")) { addTag(t.id) }
+                            }
                         }
+                        .fixedSize()
                     }
-                    .fixedSize()
+                    Button("Add", action: add)
+                        .disabled(adding.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "#", with: "").isEmpty)
+                    Button("Cancel") { adding = ""; showingAdd = false }.foregroundStyle(Theme.muted)
                 }
+                .buttonStyle(.borderless)
+            } else {
+                Button("Add a tag to \(group.title)") { showingAdd = true }
             }
         }
         .onAppear { name = group.title }
@@ -307,6 +360,7 @@ struct GroupBlock: View {
     private func rename() {
         let text = name.trimmingCharacters(in: .whitespaces)
         if text.isEmpty || text == group.title { name = group.title } else { set("title", .string(text)) }
+        editingName = false
     }
 
     private func add() {
@@ -323,6 +377,7 @@ struct GroupBlock: View {
             }
         }
         adding = ""
+        showingAdd = false
     }
 
     /// Adds a tag to this group; it leaves any other group it was in.
@@ -337,5 +392,6 @@ struct GroupBlock: View {
             try await repo.update(group.id, group: action) { $0.payload["members"] = .array((group.members.map(\.id).filter { $0 != tagId } + [tagId]).map(JSONValue.string)) }
         }
         adding = ""
+        showingAdd = false
     }
 }

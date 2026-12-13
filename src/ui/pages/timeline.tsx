@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { endPatch, placeIn, type Span } from '../../domain/calendar';
 import { displayTitle } from '../../domain/content';
 import { addDays, formatDate, formatDay, formatRange, isDateKey, parseDateKey, relativeDayInSentence } from '../../domain/dates';
+import { count } from '../../domain/plural';
 import { isNarrowed } from '../../domain/stream';
 import { useCards, useToday } from '../../state/CardsContext';
 import { Empty, Page } from '../components';
@@ -51,15 +52,23 @@ export function TimelinePage() {
   const filter = useJournalFilter();
   // Search, as the journal's: the todos with the words typed (since 2026-12-05).
   const search = usePageSearch({ placeholder: 'Search todos' });
+  const [showDone, setShowDone] = useState(false);
   const all = useDatedTodos(filter, search.found);
   const [params, setParams] = useSearchParams();
   const param = params.get('from');
   const from = param && isDateKey(param) ? param : addDays(weekOf(today), -7);
-  const days = Array.from({ length: LENGTH }, (_, i) => addDays(from, i));
-  const rows = all.flatMap((span) => {
-    const place = placeIn(days, span);
-    return place ? [{ span, ...place }] : [];
-  });
+  const days = useMemo(() => Array.from({ length: LENGTH }, (_, i) => addDays(from, i)), [from]);
+  const placed = useMemo(
+    () =>
+      all.flatMap((span) => {
+        const place = placeIn(days, span);
+        return place ? [{ span, ...place }] : [];
+      }),
+    [all, days],
+  );
+  const doneCount = useMemo(() => placed.filter((r) => r.span.card.status === 'done').length, [placed]);
+  const includeDone = showDone || filter.status === 'done';
+  const rows = useMemo(() => (includeDone ? placed : placed.filter((r) => r.span.card.status !== 'done')), [placed, includeDone]);
   // Other weeks keep the filter.
   const go = (day: string) => setParams(datedParams(filter, { from: day }), { replace: true });
   const nav = dateNav({
@@ -69,6 +78,17 @@ export function TimelinePage() {
     onEarlier: () => go(addDays(from, -STEP)),
     onLater: () => go(addDays(from, STEP)),
     onToday: () => go(addDays(weekOf(today), -7)),
+    extra:
+      filter.status !== 'done' && doneCount > 0 ? (
+        <button
+          type="button"
+          className={`btn btn--quiet timeline__done-toggle${showDone ? ' is-active' : ''}`}
+          aria-pressed={showDone}
+          onClick={() => setShowDone((v) => !v)}
+        >
+          {showDone ? `Hide done (${doneCount})` : `Show done (${doneCount})`}
+        </button>
+      ) : null,
   });
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -101,7 +121,8 @@ export function TimelinePage() {
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
       if (Math.abs(ev.clientX - x0) > 3) moved = true;
-      setDrag({ id: span.card.id, handle, days: Math.round((ev.clientX - x0) / DAY) });
+      const nextDays = Math.round((ev.clientX - x0) / DAY);
+      setDrag((prev) => (prev?.id === span.card.id && prev.handle === handle && prev.days === nextDays ? prev : { id: span.card.id, handle, days: nextDays }));
     };
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
@@ -187,7 +208,11 @@ export function TimelinePage() {
               return (
                 <div key={todo.id} className="timeline__row">
                   <button type="button" className={`timeline__name${todo.status === 'done' ? ' is-done' : ''}`} onClick={() => open(todo)}>
-                    {displayTitle(todo)}
+                    <span
+                      className={`timeline__status${todo.status === 'done' ? ' is-done' : todo.waiting ? ' is-waiting' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span className="timeline__name-text">{displayTitle(todo)}</span>
                   </button>
                   <div
                     className={cls}
@@ -211,7 +236,14 @@ export function TimelinePage() {
         </div>
       </div>
       {rows.length === 0 &&
-        (isNarrowed(filter) ? (
+        (!includeDone && doneCount > 0 ? (
+          <Empty>
+            All {count(doneCount, 'dated todo')} in these weeks {doneCount === 1 ? 'is' : 'are'} done.{' '}
+            <button type="button" className="link-btn" onClick={() => setShowDone(true)}>
+              Show done
+            </button>
+          </Empty>
+        ) : isNarrowed(filter) ? (
           <Empty>
             No todos in these weeks match the filters. <Link replace to={datedPath('/timeline', {}, params)}>Show all</Link>
           </Empty>

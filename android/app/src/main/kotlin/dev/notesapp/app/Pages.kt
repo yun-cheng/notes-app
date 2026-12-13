@@ -6,8 +6,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,16 +49,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
+import dev.notesapp.core.CardSearch
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
+import dev.notesapp.core.FolderTab
 import dev.notesapp.core.Markdown
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
+import dev.notesapp.core.Vault
+import dev.notesapp.core.arr
+import dev.notesapp.core.get
+import dev.notesapp.core.str
 import java.io.File
+import java.time.Instant
 import kotlinx.coroutines.launch
 
 /**
@@ -171,23 +183,97 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     }
 }
 
-/** Search over everything, as on the web's Search page: notes, todos and tags, each with its icon. */
+/** Search over everything: notes, todos, photos, links, files, tags, and spaces, with type filters and a quick-jump empty state. */
 @Composable
 fun SearchPage(openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
     var query by remember { mutableStateOf("") }
-    // Kept to the folder picked above the list of spaces, as the other views across spaces are.
+    var kind by remember { mutableStateOf(SearchKind.All) }
+    var includeArchived by remember { mutableStateOf(false) }
+    val trimmed = query.trim()
     val scope = model.folderScope
-    val hits = remember(query, model.index, model.readySearch, model.photoVision, model.readyPhotoText, scope, model.sharedInto) { model.searchFor(query).filter { model.inFolder(it.card) } }
+    val scopedVaults = remember(model.shownVaults, scope) {
+        val ids = scope?.second
+        if (ids == null) model.shownVaults else model.shownVaults.filter { it.id in ids }
+    }
+    val rawHits = remember(trimmed, model.index, model.readySearch, model.photoVision, model.readyPhotoText, scope, model.sharedInto) {
+        if (trimmed.isEmpty()) emptyList()
+        else model.searchFor(trimmed).filter { hit -> model.inFolder(hit.card) }
+    }
+    val allHits = remember(rawHits, includeArchived) {
+        if (includeArchived) rawHits else rawHits.filter { it.card.type == CardType.tag || !it.card.archived }
+    }
+    val vaultById = remember(model.vaults) { model.vaults.associateBy { it.id } }
+    val (taggedHits, kindCounts) = remember(allHits) { summarizeSearchKinds(allHits) }
+    val hits = remember(allHits, taggedHits, kind) {
+        if (kind == SearchKind.All) allHits
+        else taggedHits.mapNotNull { (hit, mask) -> if (matchesSearchKind(hit.card, mask, kind)) hit else null }
+    }
+    val matchedSpaces = remember(trimmed, scopedVaults) {
+        if (trimmed.isEmpty()) emptyList()
+        else scopedVaults.filter { it.name.contains(trimmed, ignoreCase = true) }.take(5)
+    }
+    val showingSpaces = trimmed.isNotEmpty() && matchedSpaces.isNotEmpty() && kind == SearchKind.All
+    val pinnedTags = remember(model.index) { model.index.tags.filter { it.pinned }.take(8) }
+    fun spacePills(list: List<Vault>) = list.map { v -> v.name to { model.page = Page.forSpace(v, locked = v.id in model.lockedVaults) } }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Search", openDrawer, filters = false)
-        PageSearchField(query, { query = it }, placeholder = "Search notes, todos and tags") { query = "" }
+        TopBar("Search", openDrawer, filters = false, eye = false)
+        PageSearchField(query, { query = it; if (it.isBlank()) kind = SearchKind.All }, placeholder = "Search notes, todos, photos, links and spaces") { query = ""; kind = SearchKind.All }
+        if (trimmed.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(SearchKind.entries, key = { it }) { k ->
+                    val count = kindCounts[k] ?: 0
+                    if (k == SearchKind.All || count > 0 || kind == k) {
+                        SearchFilterChip(if (count > 0) "${k.label} $count" else k.label, active = kind == k) { kind = k }
+                    }
+                }
+                item {
+                    SearchFilterChip("Archived", active = includeArchived) { includeArchived = !includeArchived }
+                }
+            }
+        }
         if (scope != null) Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("In ${scope.first.label} only. ", fontSize = 13.sp, color = Theme.muted)
-            Text("Search every space", Modifier.clickable { Settings.chatFolderAs(dev.notesapp.core.FolderTab.ALL) }, fontSize = 13.sp, color = Theme.accent)
+            Text("Search every space", Modifier.clickable { Settings.chatFolderAs(FolderTab.ALL) }, fontSize = 13.sp, color = Theme.accent)
         }
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            if (trimmed.isEmpty()) {
+                item {
+                    val quick = listOf(
+                        "Today" to { model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true)) },
+                        "Upcoming" to { model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.upcoming, across = true)) },
+                        "Calendar" to { model.page = Page.Calendar() },
+                        "Timeline" to { model.page = Page.Timeline() },
+                        "Photos" to { model.page = Page.Photos() },
+                        "Links" to { model.page = Page.Links() },
+                        "Files" to { model.page = Page.Files() },
+                        "Map" to { model.page = Page.Map() },
+                        "Archive" to { model.page = Page.Journal(StreamFilter(archived = true, across = true)) },
+                        "Templates" to { model.page = Page.Journal(StreamFilter(template = true, across = true)) },
+                    )
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        SearchPillGroup("Jump to", quick)
+                        if (pinnedTags.isNotEmpty()) {
+                            SearchPillGroup("Pinned tags", pinnedTags.map { t -> "#${t.title}" to { model.page = Page.Journal(StreamFilter(tagId = t.id)) } })
+                        }
+                        if (scopedVaults.isNotEmpty()) {
+                            SearchPillGroup("Spaces", spacePills(scopedVaults.take(10)))
+                        }
+                    }
+                }
+            }
+            if (showingSpaces) {
+                item {
+                    SearchPillGroup("Spaces", spacePills(matchedSpaces), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                }
+            }
             items(hits, key = { it.card.id }) { hit ->
+                val spaceName = vaultById[hit.card.vaultId]?.name
+                val day = DateKey.relativeDay(DateKey.of(Instant.ofEpochMilli(hit.card.createdAt)), model.today)
+                val meta = listOfNotNull(spaceName, if (hit.card.type != CardType.tag && hit.card.archived) "Archived" else null, day).joinToString(" · ")
                 Row(
                     Modifier.fillMaxWidth().clickable { if (hit.card.isEntry) model.openEntry = hit.card.id else model.page = Page.Journal(StreamFilter(tagId = hit.card.id)) }.padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -198,16 +284,126 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
                         else -> Icons.Outlined.Description
                     }
                     Icon(icon, null, Modifier.size(20.dp), tint = Theme.muted)
-                    Column {
-                        Text(hit.card.displayTitle, fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 1)
-                        if (hit.snippet.isNotEmpty()) Text(hit.snippet, fontSize = 13.sp, color = Theme.muted, maxLines = 2)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(hit.card.displayTitle, fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (hit.snippet.isNotEmpty()) Text(hit.snippet, fontSize = 13.sp, color = Theme.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (meta.isNotEmpty()) Text(meta, fontSize = 11.5.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 HorizontalDivider(color = Theme.line)
             }
-            if (query.isNotBlank() && hits.isEmpty()) item { Text(if (model.readySearch == null) "Searching…" else "No results for “${query.trim()}”.", Modifier.fillMaxWidth().padding(top = 60.dp), color = Theme.muted, textAlign = TextAlign.Center) }
+            if (trimmed.isNotEmpty() && hits.isEmpty() && !showingSpaces) item {
+                Text(
+                    if (model.readySearch == null) "Searching…" else "No results for “$trimmed”.",
+                    Modifier.fillMaxWidth().padding(top = 60.dp),
+                    color = Theme.muted,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun SearchFilterChip(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (active) Theme.accentSoft else Theme.sunken)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Text(
+            label,
+            fontSize = 13.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) Theme.accent else Theme.text,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchPillGroup(title: String, items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for ((label, onClick) in items) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Theme.surface)
+                        .clickable(onClick = onClick)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(label, fontSize = 13.sp, color = Theme.text)
+                }
+            }
+        }
+    }
+}
+
+internal enum class SearchKind(val label: String) {
+    All("All"),
+    Note("Notes"),
+    Todo("Todos"),
+    Photo("Photos"),
+    Link("Links"),
+    File("Files"),
+    Tag("Tags"),
+}
+
+internal const val SEARCH_KIND_PHOTO = 1
+internal const val SEARCH_KIND_LINK = 2
+internal const val SEARCH_KIND_FILE = 4
+private const val SEARCH_KIND_ALL_CONTENT = SEARCH_KIND_PHOTO or SEARCH_KIND_LINK or SEARCH_KIND_FILE
+private val SEARCH_URL_REGEX = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
+
+internal fun searchKindMask(card: Card): Int {
+    if (card.type == CardType.tag) return 0
+    var mask = 0
+    for (page in listOf(card.content) + card.morePages) {
+        Doc.walk(page) { n ->
+            if (mask == SEARCH_KIND_ALL_CONTENT) return@walk
+            when (n["type"].str) {
+                "photo" -> if (n["attrs"]["id"].str != null) mask = mask or SEARCH_KIND_PHOTO
+                "file" -> if (n["attrs"]["id"].str != null) {
+                    mask = mask or SEARCH_KIND_FILE
+                    // Videos are stored as file nodes but also belong under Photos.
+                    if (n["attrs"]["mime"].str?.startsWith("video/") == true) mask = mask or SEARCH_KIND_PHOTO
+                }
+                "text" -> if ((mask and SEARCH_KIND_LINK) == 0) {
+                    val hasLink = n["marks"].arr?.any { m ->
+                        val href = m["attrs"]["href"].str
+                        m["type"].str == "link" && href != null && (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true))
+                    } == true
+                    val text = n["text"].str
+                    if (hasLink || (text != null && SEARCH_URL_REGEX.containsMatchIn(text))) mask = mask or SEARCH_KIND_LINK
+                }
+            }
+        }
+        if (mask == SEARCH_KIND_ALL_CONTENT) break
+    }
+    return mask
+}
+
+internal fun summarizeSearchKinds(hits: List<CardSearch.Hit>): Pair<List<Pair<CardSearch.Hit, Int>>, Map<SearchKind, Int>> {
+    val tagged = hits.map { it to searchKindMask(it.card) }
+    val counts = SearchKind.entries.associateWith { kind -> tagged.count { (hit, mask) -> matchesSearchKind(hit.card, mask, kind) } }
+    return tagged to counts
+}
+
+internal fun matchesSearchKind(card: Card, mask: Int, kind: SearchKind): Boolean = when (kind) {
+    SearchKind.All -> true
+    SearchKind.Note -> card.type == CardType.note
+    SearchKind.Todo -> card.type == CardType.todo
+    SearchKind.Tag -> card.type == CardType.tag
+    SearchKind.Photo -> (mask and SEARCH_KIND_PHOTO) != 0
+    SearchKind.Link -> (mask and SEARCH_KIND_LINK) != 0
+    SearchKind.File -> (mask and SEARCH_KIND_FILE) != 0
 }
 
 /** A todo on the calendar and the timeline: from its start date to its due date, or on the one day it has. */

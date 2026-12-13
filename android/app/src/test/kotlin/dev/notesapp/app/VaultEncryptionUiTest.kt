@@ -76,9 +76,9 @@ class VaultEncryptionUiTest {
             }
         }
 
-        // Wait for VaultPeopleSection to settle (either with "Email address" field or empty), then type into "PIN".
         // Note: `encryptNew` in VaultDetail defaults to `true`, so leave the "Encrypt end to end" switch on.
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("Make private").performScrollTo().performClick()
         composeRule.onNodeWithText("PIN").performScrollTo()
         val pinNode = composeRule.onNode(
             hasSetTextAction() and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("PIN")),

@@ -211,16 +211,32 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     if (entry.kind === 'note') writes.push({ id: 'save-todo', group: 'Write', label: `Add todo “${text}”`, icon: 'todo', run: write(true) });
   }
 
-  const found: Command[] = text && !onlyCommands
-    ? (engine?.search(text) ?? []).slice(0, 8).map((hit) => ({
-        id: `card-${hit.card.id}`,
-        group: 'Notes',
-        label: displayTitle(hit.card),
-        hint: TYPE_NAME[hit.card.type],
-        icon: TYPE_ICON[hit.card.type],
-        run: () => void navigate(cardPath(hit.card), { state: sheetState(location, hit.card) }),
-      }))
-    : [];
+  const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
+  const allFound = useMemo(
+    () => (text && !onlyCommands ? (engine?.search(text) ?? []).filter((h) => h.card.type === 'tag' || !h.card.archived) : []),
+    [engine, text, onlyCommands],
+  );
+  const found: Command[] = allFound.slice(0, 8).map((hit) => {
+    const spaceName = vaultById.get(hit.card.vaultId)?.name;
+    return {
+      id: `card-${hit.card.id}`,
+      group: 'Notes',
+      label: displayTitle(hit.card),
+      hint: [spaceName, TYPE_NAME[hit.card.type]].filter(Boolean).join(' · '),
+      icon: TYPE_ICON[hit.card.type],
+      run: () => void navigate(cardPath(hit.card), { state: sheetState(location, hit.card) }),
+    };
+  });
+  if (text && !onlyCommands && allFound.length > 0) {
+    found.push({
+      id: 'search-all-results',
+      group: 'Notes',
+      label: `Search all results for “${text}”`,
+      hint: String(allFound.length),
+      icon: 'search',
+      run: go(`/search?q=${encodeURIComponent(text)}`),
+    });
+  }
   // Commands whose name has every word come before those that match only by group or keyword.
   const inLabel = (c: Command) => words.every((w) => c.label.toLowerCase().includes(w));
   const matched = words.length ? commands.filter((c) => matches(c, words)).sort((a, b) => Number(inLabel(b)) - Number(inLabel(a))) : commands;

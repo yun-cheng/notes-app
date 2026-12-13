@@ -18,7 +18,7 @@ object Settings {
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE).also { this.prefs = it }
         copyStyle = prefs.getString("copyStyle", null) ?: "rich"
         pasteStyle = prefs.getString("pasteStyle", null) ?: "rich"
-        photoStyle = prefs.getString("photoStyle", null) ?: "large"
+        photoStyle = prefs.getString("photoStyle", null) ?: "thumbs"
         linkStyle = prefs.getString("linkStyle", null) ?: "card"
         railYears = prefs.getString("railYears", null) ?: "entries"
         theme = prefs.getString("theme", null) ?: "system"
@@ -100,7 +100,7 @@ object Settings {
     var pasteStyle by mutableStateOf("rich")
         private set
     /** `large`, `thumbs`, or `off` for a count. */
-    var photoStyle by mutableStateOf("large")
+    var photoStyle by mutableStateOf("thumbs")
         private set
     /** `card`, `compact` or `off`. */
     var linkStyle by mutableStateOf("card")

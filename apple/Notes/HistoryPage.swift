@@ -114,8 +114,17 @@ struct HistoryPage: View {
                 if !showSettings {
                     Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
                         .keyboardShortcut("/", modifiers: [])
+                    #if os(macOS)
                     Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.help("Undo the last change made on this device")
                     Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.help("Redo what was undone last")
+                    #else
+                    Menu {
+                        Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                        Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                    } label: {
+                        Label("Undo or redo", systemImage: "arrow.uturn.backward")
+                    }
+                    #endif
                 }
                 if let vaultId = inSpace {
                     SpaceMenuButton(vaultId: vaultId, here: .history)
@@ -228,13 +237,16 @@ struct ChangeRow: View {
             Image(systemName: change.sealed ? "lock" : (card ?? change.after).type == .tag ? "tag" : (card ?? change.after).type == .todo ? "checkmark.square" : "doc.text")
                 .foregroundStyle(Theme.muted).frame(width: 20).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    Text(Changes.describe(change)).foregroundStyle(Theme.muted)
-                    if let card, !card.deleted, !change.sealed {
-                        Button { window.openEntry = card.id } label: { Text(card.displayTitle).fontWeight(.semibold).foregroundStyle(Theme.text).lineLimit(1) }.buttonStyle(.plain)
-                    } else {
-                        Text(change.sealed ? "Locked entry" : (card ?? change.after).displayTitle).fontWeight(.semibold).lineLimit(1)
-                    }
+                let actionText = Text("\(Changes.describe(change)) ").foregroundStyle(Theme.muted)
+                let titleText = Text(change.sealed ? "Locked entry" : (card ?? change.after).displayTitle).fontWeight(.semibold).foregroundStyle(Theme.text)
+                let headline = Text("\(actionText)\(titleText)")
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                if let card, !card.deleted, !change.sealed {
+                    Button { window.openEntry = card.id } label: { headline }
+                        .buttonStyle(.plain)
+                } else {
+                    headline
                 }
                 FlowLayout(spacing: 8) {
                     Text(Date(ms: change.until).formatted(date: .omitted, time: .shortened))

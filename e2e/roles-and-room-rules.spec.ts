@@ -41,6 +41,7 @@ test('compound: shared space roles & room rules (editor reply -> broadcast mode 
       .toBeTruthy();
 
     await demoPage.goto(`/vault/${encodeURIComponent(vaultId!)}`);
+    await demoPage.getByRole('button', { name: 'Share with someone' }).click();
     await demoPage.getByLabel('Email address to share with').fill('sam@demo.test');
     demoPage.once('dialog', (d) => d.accept());
     await demoPage.getByRole('button', { name: 'Share', exact: true }).click();

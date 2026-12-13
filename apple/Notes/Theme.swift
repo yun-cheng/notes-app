@@ -264,6 +264,15 @@ final class DisplayPrefs {
 extension View {
     /// The web's page background behind a scrolling page.
     func pageBackground() -> some View { background(Theme.bg.ignoresSafeArea()) }
+
+    /// Grouped form on `Theme.bg` instead of the default system grouped-form background.
+    func themedForm() -> some View {
+        self
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg.ignoresSafeArea())
+            .tint(Theme.accent)
+    }
 }
 
 /// A PIN typed in, hidden, that the system doesn't take for an account's password: no strong-password offer, no

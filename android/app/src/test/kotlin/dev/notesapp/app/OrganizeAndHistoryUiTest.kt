@@ -80,8 +80,9 @@ class OrganizeAndHistoryUiTest {
 
         // Open the newly created space settings from SpacesListPage and rename it.
         composeRule.onNodeWithText("Field notes").performScrollTo().assertIsDisplayed().performClick()
-        composeRule.onAllNodes(hasSetTextAction())[0].performTextReplacement("Studio notes")
         composeRule.onNodeWithText("Rename").performScrollTo().performClick()
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextReplacement("Studio notes")
+        composeRule.onNodeWithText("Save").performScrollTo().performClick()
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
             model.vault(created.id)?.name == "Studio notes"

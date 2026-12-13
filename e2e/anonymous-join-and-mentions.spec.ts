@@ -33,8 +33,9 @@ test('anonymous join via invite link with persistent alias and @mentions', async
 
     await demoPage.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(demoPage.getByRole('heading', { name: 'Invite links' })).toBeVisible({ timeout: 10_000 });
-    await demoPage.getByLabel('Allow joining anonymously (with an alias)').check();
     await demoPage.getByRole('button', { name: 'Create invite link' }).click();
+    await demoPage.getByLabel('Allow joining anonymously (with an alias)').check();
+    await demoPage.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(demoPage.locator('.toast', { hasText: 'Invite link created' })).toBeVisible({ timeout: 5_000 });
     await expect(demoPage.getByText('Anonymous allowed')).toBeVisible();
     const inviteUrl = await demoPage.evaluate(() => navigator.clipboard.readText());

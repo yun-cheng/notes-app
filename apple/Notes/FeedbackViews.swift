@@ -537,7 +537,7 @@ struct FeedbackPage: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Help and feedback")
         .navigationDestination(item: $open) { ReportPage(id: $0) }
         // Again as one is sent, or closed after reading it.

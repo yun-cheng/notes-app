@@ -62,8 +62,9 @@ test('invite links for shared spaces and Copy direct link to an entry', async ({
     // 3. Demo opens Space settings → People and creates a 1-person invite link.
     await demoPage.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(demoPage.getByRole('heading', { name: 'Invite links' })).toBeVisible({ timeout: 10_000 });
-    await demoPage.getByLabel('Invite link limit').selectOption('1');
     await demoPage.getByRole('button', { name: 'Create invite link' }).click();
+    await demoPage.getByLabel('Invite link limit').selectOption('1');
+    await demoPage.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(demoPage.locator('.toast', { hasText: 'Invite link created' })).toBeVisible({ timeout: 5_000 });
     const inviteUrl = await demoPage.evaluate(() => navigator.clipboard.readText());
     expect(inviteUrl).toContain('/join/');
@@ -80,8 +81,9 @@ test('invite links for shared spaces and Copy direct link to an entry', async ({
     await expect(samPage.getByRole('dialog')).toContainText(noteText, { timeout: 10_000 });
 
     // 6. Demo creates a second link, revokes it, and Sam sees the revoked message.
-    await demoPage.getByLabel('Invite link limit').selectOption('');
     await demoPage.getByRole('button', { name: 'Create invite link' }).click();
+    await demoPage.getByLabel('Invite link limit').selectOption('');
+    await demoPage.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(demoPage.getByRole('button', { name: 'Revoke' }).first()).toBeVisible({ timeout: 10_000 });
     await demoPage.getByRole('button', { name: 'Copy link' }).first().click();
     const revokedUrl = await demoPage.evaluate(() => navigator.clipboard.readText());

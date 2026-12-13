@@ -87,6 +87,7 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
     // 3. Demo shares the encrypted space with Sam (editor) via Space settings UI (accepting first-share confirm dialog).
     await demoPage.getByRole('button', { name: `More in ${vaultName}` }).click();
     await demoPage.getByRole('menuitemradio', { name: 'Space settings' }).click();
+    await demoPage.getByRole('button', { name: 'Share with someone' }).click();
     await demoPage.getByLabel('Email address to share with').fill('sam@demo.test');
     demoPage.once('dialog', (d) => d.accept());
     await demoPage.getByRole('button', { name: 'Share', exact: true }).click();

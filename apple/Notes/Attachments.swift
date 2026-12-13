@@ -775,7 +775,7 @@ struct PhotoThumb: View {
 struct EntryAttachments: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
-    @AppStorage("photoStyle") private var deviceStyle = "large"
+    @AppStorage("photoStyle") private var deviceStyle = "thumbs"
     let card: Card
     @State private var viewing: String?
 

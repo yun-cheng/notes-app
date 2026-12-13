@@ -18,12 +18,14 @@ struct SignInView: View {
     var body: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "note.text")
+            Image(systemName: "doc.text")
                 .font(.system(size: 56))
-                .foregroundStyle(.tint)
-            Text("Notes").font(.largeTitle.bold())
+                .foregroundStyle(Theme.accent)
+            Text("Notes")
+                .font(.system(.largeTitle, design: .serif, weight: .bold))
+                .foregroundStyle(Theme.text)
             Text("Your notes, todos and diary, on every device.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.muted)
                 .multilineTextAlignment(.center)
 
             if let pairing {
@@ -41,7 +43,10 @@ struct SignInView: View {
                 Button {
                     startGoogle()
                 } label: {
-                    Group { if busy { ProgressView().controlSize(.small) } else { Text("Sign in with Google") } }.frame(maxWidth: 260)
+                    Group {
+                        if busy { ProgressView().controlSize(.small).tint(Theme.onAccent) } else { Text("Sign in with Google").foregroundStyle(Theme.onAccent) }
+                    }
+                    .frame(maxWidth: 260)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -66,6 +71,8 @@ struct SignInView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.bg.ignoresSafeArea())
+        .tint(Theme.accent)
         .onDisappear { attempt?.cancel() }
     }
 

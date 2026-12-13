@@ -110,14 +110,18 @@ class VaultLockUiTest {
             }
         }
 
-        // Secret note must never be visible before unlocking.
+        // Secret note and search/filter chrome must stay hidden while locked.
         composeRule.onNodeWithText("Private confession").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Search").assertDoesNotExist()
+        composeRule.onNodeWithText("Type").assertDoesNotExist()
         composeRule.onNodeWithText("Diary is locked. Type its PIN below to open it.").assertIsDisplayed()
 
-        // Unlock with correct PIN -> entry appears immediately.
+        // Unlock with correct PIN -> entry and search/filter chrome appear immediately.
         composeRule.onNode(hasSetTextAction()).performTextInput("2468")
         composeRule.onNodeWithContentDescription("Unlock").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) { lockedVault.id !in model.lockedVaults && model.index.live.any { it.title == "Private confession" } }
+        composeRule.onNodeWithContentDescription("Search").assertIsDisplayed()
+        composeRule.onNodeWithText("Type").assertIsDisplayed()
         composeRule.onNodeWithText("Private confession").assertIsDisplayed()
 
         // Attempting to lock or encrypt the default vault programmatically via VaultEncryption is also blocked.

@@ -251,6 +251,7 @@ struct JournalView: View {
     }
 
     private func subtitleText(count: Int) -> String {
+        if lockedVault != nil { return "" }
         if let vault = liveSharedVault,
            let sub = Presence.sharedHeaderSubtitle(vault: vault, presence: model.presence.presence(for: vault.id)) {
             #if os(macOS)
@@ -364,12 +365,14 @@ struct JournalView: View {
         let batchLead = batchInfo.leadByCard
         let batchMembers = batchInfo.membersByLead
         VStack(spacing: 0) {
-            FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
-                HStack(spacing: 2) {
-                    SortOrColumnsMenu(filter: $filter)
-                    LayoutMenu(current: filter.board != nil ? .board : .list, filter: filter, onlyLists: filter.archived || filter.template)
+            if locked == nil {
+                FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
+                    HStack(spacing: 2) {
+                        SortOrColumnsMenu(filter: $filter)
+                        LayoutMenu(current: filter.board != nil ? .board : .list, filter: filter, onlyLists: filter.archived || filter.template)
+                    }
+                    .padding(.trailing, 8)
                 }
-                .padding(.trailing, 8)
             }
             if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template {
                 Text(desc)
@@ -386,7 +389,7 @@ struct JournalView: View {
                 SpaceCallBanner(call: activeCall)
             }
             VoiceBar()
-            if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
+            if searching && locked == nil { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
             if let locked {
                 UnlockView(vault: locked)
             } else if let board = filter.board {
@@ -633,7 +636,7 @@ struct JournalView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .background(Theme.surface)
-                } else {
+                } else if !filter.archived {
                     JournalBox(filter: filter, onSent: {
                         if let visit = unreadSnapshot?.visit { unreadDismissedVisit = visit }
                     })
@@ -720,7 +723,13 @@ struct JournalView: View {
             try? await Task.sleep(for: Self.holdUntilCancelled)
         }
         .task(id: readStateTaskID(all: all)) { updateReadState(all: all) }
-        .navigationSubtitle(subtitleText(count: pickableAllIds.count))
+        .onChange(of: locked != nil) { _, isLocked in
+            if isLocked {
+                searching = false
+                query = ""
+            }
+        }
+        .navigationSubtitle(subtitleText(count: filter.board == Board.state ? all.count { $0.card.type == .todo } : pickableAllIds.count))
     }
 
     /// What the read-state task depends on: the space, the unread scope, and the newest entry shown.
@@ -1222,8 +1231,10 @@ struct JournalView: View {
                 }
                 .help("About this space: people, notifications and admin settings")
             }
-            Button { searching.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
-                .keyboardShortcut("/", modifiers: [])
+            if lockedVault == nil {
+                Button { searching.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
+                    .keyboardShortcut("/", modifiers: [])
+            }
             if let vaultId = filter.vaultId, !filter.across {
                 SpaceMenuButton(vaultId: vaultId, here: filter.archived ? .archive : nil)
             }

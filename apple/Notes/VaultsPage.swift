@@ -27,7 +27,7 @@ struct VaultsPage: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Spaces and folders")
         .navigationDestination(item: $route) { route in
             switch route {
@@ -127,7 +127,7 @@ struct SpacesListPage: View {
                 Text("A space decides who can see a note. Use tags for topics.")
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Spaces")
         .navigationDestination(item: $route) { route in
             switch route {
@@ -178,7 +178,7 @@ struct FoldersPage: View {
                 Text("Group spaces into folders, shown as tabs above the list of spaces in this order, after All, Shared and Personal. Synced across all your devices.")
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Folders")
         .navigationDestination(item: $editing) { e in FolderPage(id: e.id) { editing = nil } }
     }
@@ -215,7 +215,7 @@ struct NewSpacePage: View {
                 if let message { Text(message).foregroundStyle(Theme.alert) }
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("New space")
         .sheet(id: $recoveryKey, onDismiss: done) { key in RecoveryKeySheet(key: key) }
     }
@@ -269,7 +269,7 @@ struct HiddenSpacePage: View {
                 Text("A hidden space stays out of the app until its PIN is entered here.")
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Open a hidden space")
     }
 
@@ -323,7 +323,7 @@ struct FolderPage: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle(folder?.name ?? "New folder")
         .onAppear {
             guard !loaded else { return }
@@ -377,8 +377,11 @@ struct VaultDetail: View {
     @Environment(AppModel.self) private var model
     let id: String
     @State private var name = ""
+    @State private var editingName = false
     @State private var pin = ""
+    @State private var editingPin = false
     @State private var currentPin = ""
+    @State private var encryptingNow = false
     @State private var encryptNew = true
     @State private var busy: String?
     @State private var recoveryKey: String?
@@ -387,6 +390,7 @@ struct VaultDetail: View {
     @State private var deviceOn = false
     @State private var roomDescription = ""
     @State private var customSpaceIcon = ""
+    @State private var editingDesc = false
 
     var body: some View {
         if let vault = model.vault(id) {
@@ -400,10 +404,36 @@ struct VaultDetail: View {
                     if !vault.isWithheld && (admin || ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) || (vault.chat?.archiveDoneDays ?? 0) > 0 || vault.chat?.defaultLayout != nil) {
                         Section("This space") {
                             if admin {
-                                HStack {
-                                    TextField("Space name", text: $name)
-                                    Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
-                                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
+                                if editingName {
+                                    let trimmed = name.trimmingCharacters(in: .whitespaces)
+                                    HStack {
+                                        TextField("Space name", text: $name)
+                                        Button("Save") {
+                                            change(vault, VaultChanges(name: trimmed), done: "Renamed") {
+                                                editingName = false
+                                            }
+                                        }
+                                        .disabled(trimmed.isEmpty || trimmed == vault.name || busy != nil)
+                                        Button("Cancel") {
+                                            name = vault.name
+                                            editingName = false
+                                        }
+                                        .foregroundStyle(Theme.muted)
+                                    }
+                                    .buttonStyle(.borderless)
+                                } else {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Name").font(.caption).foregroundStyle(Theme.muted)
+                                            Text(vault.name)
+                                        }
+                                        Spacer()
+                                        Button("Rename") {
+                                            name = vault.name
+                                            editingName = true
+                                        }
+                                        .buttonStyle(.borderless)
+                                    }
                                 }
                                 Picker("Default layout", selection: Binding(
                                     get: { vault.chat?.defaultLayout ?? "list" },
@@ -469,12 +499,10 @@ struct VaultDetail: View {
                     }
                     if let busy { Section { HStack { ProgressView(); Text(busy) } } }
                 }
-                .formStyle(.grouped)
+                .themedForm()
                 .navigationTitle(vault.name)
-                .onAppear {
-                    name = vault.name
-                    roomDescription = vault.chat?.description ?? ""
-                    deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
+                .onChange(of: id, initial: true) {
+                    if let v = model.vault(id) { resetDrafts(for: v) }
                 }
                 .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
                 .confirmationDialog("Stop encrypting \(vault.name)?", isPresented: $confirmStop) {
@@ -491,6 +519,18 @@ struct VaultDetail: View {
         } else {
             ContentUnavailableView("Not found", systemImage: "questionmark.folder")
         }
+    }
+
+    private func resetDrafts(for vault: Vault) {
+        editingName = false
+        editingDesc = false
+        editingPin = false
+        encryptingNow = false
+        pin = ""
+        currentPin = ""
+        name = vault.name
+        roomDescription = vault.chat?.description ?? ""
+        deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
     }
 
     @ViewBuilder
@@ -550,15 +590,38 @@ struct VaultDetail: View {
     private func roomControls(_ vault: Vault) -> some View {
         let chat = vault.chat ?? Vault.ChatSettings()
         if vault.isAdmin {
-            HStack {
-                TextField("Room description or topic…", text: $roomDescription)
-                Button("Save") {
-                    var next = chat
-                    let trimmed = roomDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-                    next.description = trimmed.isEmpty ? nil : String(trimmed.prefix(280))
-                    change(vault, VaultChanges(chat: .some(next.normalized)), done: "Room description updated")
+            if editingDesc {
+                HStack {
+                    TextField("Room description or topic…", text: $roomDescription)
+                    Button("Save") {
+                        var next = chat
+                        let trimmed = roomDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                        next.description = trimmed.isEmpty ? nil : String(trimmed.prefix(280))
+                        change(vault, VaultChanges(chat: .some(next.normalized)), done: "Room description updated") {
+                            editingDesc = false
+                        }
+                    }
+                    .disabled(roomDescription.trimmingCharacters(in: .whitespacesAndNewlines) == (chat.description ?? "") || busy != nil)
+                    Button("Cancel") {
+                        roomDescription = chat.description ?? ""
+                        editingDesc = false
+                    }
+                    .foregroundStyle(Theme.muted)
                 }
-                .disabled(roomDescription.trimmingCharacters(in: .whitespacesAndNewlines) == (chat.description ?? ""))
+                .buttonStyle(.borderless)
+            } else {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Description").font(.caption).foregroundStyle(Theme.muted)
+                        Text(chat.description ?? "Not set").foregroundStyle(chat.description == nil ? Theme.muted : Theme.text)
+                    }
+                    Spacer()
+                    Button(chat.description == nil ? "Add" : "Edit") {
+                        roomDescription = chat.description ?? ""
+                        editingDesc = true
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
             Toggle("Only admins can post (broadcast mode)", isOn: Binding(
                 get: { chat.onlyAdminsPost == true },
@@ -671,6 +734,7 @@ struct VaultDetail: View {
     @ViewBuilder
     private func lock(_ vault: Vault) -> some View {
         let owner = vault.isOwner
+        let isDefault = owner && vault.isDefault(of: model.accountId)
         if vault.isEncrypted {
             Text(vault.isMemberCopy
                 ? "End-to-end encrypted. Your PIN holds your copy of its key."
@@ -686,18 +750,48 @@ struct VaultDetail: View {
                 step("Asking…") { try await VaultEncryption(model: model).askForKey(vault, pin: p); model.say("Asked for its key") }
             }
             .disabled(pin.count < VaultPin.minLength)
-        } else {
+        } else if !isDefault {
             if let pub = vault.encryption?["member"]?["public"]?.stringValue, vault.isWithheld {
                 Text("Asked for its key. Compare this code with the owner's: \(VaultKeys.keyCode(pub))").font(.callout)
             }
-            PinField(vault.isPrivate ? "New PIN" : "PIN", text: $pin)
-            if !vault.isPrivate && owner { Toggle("Encrypt end to end", isOn: $encryptNew) }
-            Button(vault.isPrivate ? "Change PIN" : owner ? "Make private" : "Lock with my PIN") { setPin(vault) }
-                .disabled(pin.count < VaultPin.minLength || busy != nil)
+            if editingPin {
+                PinField(vault.isPrivate ? "New PIN" : "PIN", text: $pin)
+                if !vault.isPrivate && owner { Toggle("Encrypt end to end", isOn: $encryptNew) }
+                InlineFormActions(
+                    confirm: vault.isPrivate ? "Save PIN" : owner ? "Make private" : "Lock with my PIN",
+                    disabled: pin.count < VaultPin.minLength || busy != nil,
+                    onConfirm: { setPin(vault) { editingPin = false } },
+                    onCancel: { pin = ""; editingPin = false }
+                )
+            } else {
+                let lockStatus = if !vault.isPrivate { "Unlocked" } else if vault.isEncrypted { "Encrypted" } else { "Locked" }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(vault.isPrivate ? "PIN lock" : "Space lock")
+                        Text(lockStatus)
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }
+                    Spacer()
+                    Button(vault.isPrivate ? "Change PIN" : owner ? "Make private" : "Lock with PIN") {
+                        editingPin = true
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(busy != nil)
+                }
+            }
         }
-        if owner && vault.isPrivate && !vault.isEncrypted {
-            PinField("Current PIN, to encrypt with", text: $currentPin)
-            Button("Encrypt end to end") { encryptNow(vault) }.disabled(currentPin.isEmpty || busy != nil)
+        if owner && !isDefault && vault.isPrivate && !vault.isEncrypted {
+            if encryptingNow {
+                PinField("Current PIN, to encrypt with", text: $currentPin)
+                InlineFormActions(
+                    confirm: "Encrypt",
+                    disabled: currentPin.isEmpty || busy != nil,
+                    onConfirm: { encryptNow(vault) { encryptingNow = false } },
+                    onCancel: { currentPin = ""; encryptingNow = false }
+                )
+            } else {
+                Button("Encrypt end to end…") { encryptingNow = true }.disabled(busy != nil)
+            }
         }
         if owner && vault.isEncrypted { Button("Stop encrypting…") { confirmStop = true }.disabled(busy != nil) }
         if owner && vault.isPrivate {
@@ -722,44 +816,47 @@ struct VaultDetail: View {
         }
     }
 
-    private func step(_ label: String, _ work: @escaping () async throws -> Void) {
+    private func step(_ label: String, onSuccess: @escaping () -> Void = {}, _ work: @escaping () async throws -> Void) {
         busy = label
         Task {
             defer { busy = nil }
-            do { try await work() } catch {
+            do {
+                try await work()
+                onSuccess()
+            } catch {
                 model.say((error as? LocalizedError)?.errorDescription ?? (error as? APIError == .offline ? "Connect to the internet to change a space." : "That didn't work. Try again."))
             }
         }
     }
 
-    private func change(_ vault: Vault, _ changes: VaultChanges, done: String) {
-        step("Saving…") {
+    private func change(_ vault: Vault, _ changes: VaultChanges, done: String, onSuccess: @escaping () -> Void = {}) {
+        step("Saving…", onSuccess: onSuccess) {
             try await VaultEncryption(model: model).save(vault, changes)
             model.say(done)
         }
     }
 
-    private func setPin(_ vault: Vault) {
+    private func setPin(_ vault: Vault, onSuccess: @escaping () -> Void = {}) {
         let next = pin
         pin = ""
         let crypt = VaultEncryption(model: model)
         if vault.isEncrypted {
-            step("Changing the PIN…") { try await crypt.rewrap(vault, newPin: next); model.say("PIN changed") }
+            step("Changing the PIN…", onSuccess: onSuccess) { try await crypt.rewrap(vault, newPin: next); model.say("PIN changed") }
         } else if !vault.isPrivate && vault.isOwner && encryptNew {
-            step("Encrypting…") { recoveryKey = try await crypt.encrypt(vault, pin: next) }
+            step("Encrypting…", onSuccess: onSuccess) { recoveryKey = try await crypt.encrypt(vault, pin: next) }
         } else {
-            change(vault, VaultChanges(pin: .some(VaultPin.hash(next))), done: vault.isPrivate ? "PIN changed" : vault.isOwner ? "Space is private" : "Locked with your PIN")
+            change(vault, VaultChanges(pin: .some(VaultPin.hash(next))), done: vault.isPrivate ? "PIN changed" : vault.isOwner ? "Space is private" : "Locked with your PIN", onSuccess: onSuccess)
         }
     }
 
-    private func encryptNow(_ vault: Vault) {
+    private func encryptNow(_ vault: Vault, onSuccess: @escaping () -> Void = {}) {
         let entered = currentPin
         currentPin = ""
         guard let stored = vault.pin, VaultPin.verify(entered, against: stored) else {
             model.say("That PIN isn't right.")
             return
         }
-        step("Encrypting…") { recoveryKey = try await VaultEncryption(model: model).encrypt(vault, pin: entered) }
+        step("Encrypting…", onSuccess: onSuccess) { recoveryKey = try await VaultEncryption(model: model).encrypt(vault, pin: entered) }
     }
 
     private func setDevice(_ vault: Vault, userId: String, on: Bool) {
@@ -789,6 +886,24 @@ struct VaultDetail: View {
     }
 }
 
+private struct InlineFormActions: View {
+    let confirm: String
+    let disabled: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        HStack {
+            Button(confirm, action: onConfirm)
+                .disabled(disabled)
+            Spacer()
+            Button("Cancel", role: .cancel, action: onCancel)
+                .foregroundStyle(Theme.muted)
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
 /// Who can see a vault: its members and invites, adding and removing them, and letting members into an encrypted
 /// vault after comparing a code.
 struct VaultPeopleSection: View {
@@ -797,6 +912,7 @@ struct VaultPeopleSection: View {
     @State private var people: VaultPeople?
     @State private var offline = false
     @State private var email = ""
+    @State private var addingPerson = false
     @State private var role: Vault.Role = .editor
     @State private var confirmFirst = false
     @State private var confirmLeave = false
@@ -869,18 +985,27 @@ struct VaultPeopleSection: View {
                     }
                 }
                 if vault.isAdmin && people != nil {
-                    HStack {
+                    if addingPerson {
                         TextField("Email address", text: $email)
-                        Picker("", selection: $role) {
+                        Picker("Role", selection: $role) {
                             if vault.isOwner { Text("Admin").tag(Vault.Role.admin) }
                             Text("Can edit").tag(Vault.Role.editor)
                             Text("Can view and comment").tag(Vault.Role.viewer)
                         }
-                        .labelsHidden().fixedSize()
-                        Button("Share") {
-                            if (people?.members.count ?? 1) + (people?.invites.count ?? 0) == 1 { confirmFirst = true } else { add() }
-                        }
-                        .disabled(!email.contains("@"))
+                        InlineFormActions(
+                            confirm: "Share",
+                            disabled: !email.contains("@"),
+                            onConfirm: {
+                                if (people?.members.count ?? 1) + (people?.invites.count ?? 0) == 1 {
+                                    confirmFirst = true
+                                } else {
+                                    add()
+                                }
+                            },
+                            onCancel: { email = ""; addingPerson = false }
+                        )
+                    } else {
+                        Button("Share with someone") { addingPerson = true }
                     }
                 }
                 if vault.isEncrypted, let key = model.repo.keyring.key(vault.id), (people?.members.count ?? 0) > 1 {
@@ -976,6 +1101,10 @@ struct VaultPeopleSection: View {
                 inviteLinks = []
             }
         }
+        .onChange(of: vault.id) {
+            addingPerson = false
+            email = ""
+        }
         .confirmationDialog("Share \(vault.name)?", isPresented: $confirmFirst) {
             Button("Share", action: add)
         } message: {
@@ -1048,17 +1177,20 @@ struct VaultPeopleSection: View {
 
     private func add() {
         let address = email.trimmingCharacters(in: .whitespaces)
-        email = ""
         let r = role
-        run { try await $0.addMember(vault.id, email: address, role: r) }
+        run(onSuccess: {
+            email = ""
+            addingPerson = false
+        }) { try await $0.addMember(vault.id, email: address, role: r) }
     }
 
-    private func run(done: String? = nil, _ work: @escaping (ServerAPI) async throws -> VaultPeople) {
+    private func run(done: String? = nil, onSuccess: @escaping () -> Void = {}, _ work: @escaping (ServerAPI) async throws -> VaultPeople) {
         let api = model.api
         Task {
             do {
                 people = try await work(api)
                 offline = false
+                onSuccess()
                 if let done { model.say(done) }
                 await model.sync?.sync()
             } catch APIError.offline {

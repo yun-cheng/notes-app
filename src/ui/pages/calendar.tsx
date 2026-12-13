@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties, type DragEvent } from 'react';
+import { useMemo, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { count } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { diaryVault } from '../../domain/access';
@@ -77,11 +77,28 @@ export function useDatedTodos(filter: StreamFilter, found: ReadonlySet<string> |
  * calendar app heads its month, with Today and ‹ › at its end (since 2026-12-05; before, Today and ‹ › sat in the
  * title bar, the month in its title, and only a narrow phone had the row). The title bar is left to the page's name.
  */
-export function dateNav({ label, earlier, later, onEarlier, onLater, onToday }: { label: string; earlier: string; later: string; onEarlier: () => void; onLater: () => void; onToday: () => void }) {
+export function dateNav({
+  label,
+  earlier,
+  later,
+  onEarlier,
+  onLater,
+  onToday,
+  extra,
+}: {
+  label: string;
+  earlier: string;
+  later: string;
+  onEarlier: () => void;
+  onLater: () => void;
+  onToday: () => void;
+  extra?: ReactNode;
+}) {
   return {
     row: (
       <div className="date-nav" role="group" aria-label={label}>
         <h2 className="date-nav__label">{label}</h2>
+        {extra}
         <button type="button" className="btn date-nav__today" onClick={onToday}>
           Today
         </button>

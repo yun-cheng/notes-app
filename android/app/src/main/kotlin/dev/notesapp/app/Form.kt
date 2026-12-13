@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -18,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +81,22 @@ fun FormButton(label: String, enabled: Boolean = true, color: Color? = null, onC
         label, Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = 13.dp),
         color = if (!enabled) Theme.muted else color ?: Theme.accent, fontWeight = FontWeight.Medium, fontSize = 16.sp,
     )
+}
+
+/** Trailing Cancel + Confirm action buttons for an inline disclosure form. */
+@Composable
+fun FormActions(
+    confirm: String,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+) {
+    Row(modifier.fillMaxWidth().padding(contentPadding), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        TextButton(onClick = onCancel) { Text("Cancel") }
+        TextButton(enabled = enabled, onClick = onConfirm) { Text(confirm, fontWeight = FontWeight.SemiBold) }
+    }
 }
 
 /** A row naming a choice, which opens a menu of the others. */

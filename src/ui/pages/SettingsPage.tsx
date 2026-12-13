@@ -90,6 +90,9 @@ function SettingsGroups() {
               <span className="row__title">{g.title}</span>
               <span className="row__preview">{g.about}</span>
             </span>
+            <span className="row__chevron" aria-hidden="true">
+              <Icon name="right" size={16} />
+            </span>
           </Link>
         ))}
       </div>
@@ -103,6 +106,9 @@ function SettingsGroups() {
             <span className="row__preview">Report a problem, suggest something, see the answers</span>
           </span>
           {unread > 0 && <span className="new-dot" role="img" aria-label={`${unread} new`} title={`${unread} new`} />}
+          <span className="row__chevron" aria-hidden="true">
+            <Icon name="right" size={16} />
+          </span>
         </Link>
         <Link className="row row--link row--danger" to="/settings/delete">
           <span className="row__icon">
@@ -110,6 +116,9 @@ function SettingsGroups() {
           </span>
           <span className="row__body">
             <span className="row__title">Delete account</span>
+          </span>
+          <span className="row__chevron" aria-hidden="true">
+            <Icon name="right" size={16} />
           </span>
         </Link>
       </div>

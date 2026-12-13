@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AdminHealthResponse } from '../src/sync/protocol';
 import { removeExpired } from './cleanup';
-import { extractMcpOperation, inspectMcpReply, loadAdminHealth, recordCronRun, recordServerError, recordSlowRequest, TELEMETRY_RETENTION_DAYS } from './telemetry';
+import { ALERT_COOLDOWN_MS, ALERT_ESCALATION_MIN_GAP_MS, ALERT_STATE_RETENTION_MS, checkMonitoringAlerts } from './monitoringAlerts';
+import { reportsSpaceId } from './reportsSpace';
+import { extractMcpOperation, inspectMcpReply, loadAdminHealth, recordClientError, recordCronRun, recordServerError, recordSlowRequest, TELEMETRY_RETENTION_DAYS } from './telemetry';
 import { connectAi, DAY, notePayload, rec, setup } from './testHarness';
 
 describe('monitoring telemetry & owner /api/admin/health', () => {
@@ -240,6 +242,114 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
       expect(afterPrune.clientErrors.totalWindow).toBe(0);
       expect(afterPrune.slowRequests.totalWindow).toBe(0);
       expect(afterPrune.users.dailyActive.every((d) => d.dau === 0)).toBe(true);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('posts proactive alerts into the owner Reports space with cooldown, escalation, and cron recovery reset', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const startAt = Date.UTC(2026, 11, 13, 12, 0, 0);
+      const t = setup({ owner: 'ann@example.com', startAt });
+      const ann = await t.signIn('ann');
+      const env = { OWNER_EMAILS: 'ann@example.com' };
+
+      // Below threshold: no alerts sent.
+      for (let i = 0; i < 3; i++) {
+        await recordServerError(t.db, { method: 'POST', route: '/api/sync/push', status: 500, errorName: 'Error', at: startAt });
+      }
+      expect(await checkMonitoringAlerts(t.db, env, startAt)).toEqual({ sent: [] });
+
+      // Cross server 5xx threshold (10), client crash threshold (10), and fail a cron job.
+      for (let i = 0; i < 7; i++) {
+        await recordServerError(t.db, { method: 'POST', route: '/api/sync/push', status: 500, errorName: 'Error', at: startAt });
+      }
+      for (let i = 0; i < 6; i++) {
+        await recordClientError(t.db, {
+          platform: 'ios',
+          appVersion: '0.1.0',
+          route: '/space/vault-secret-123',
+          errorName: 'SIGABRT',
+          message: 'Crash reading "Secret Note" for bob@secret.com',
+          at: startAt,
+        });
+      }
+      for (let i = 0; i < 4; i++) {
+        await recordClientError(t.db, {
+          platform: 'android',
+          appVersion: '1.0.0',
+          route: '/settings',
+          errorName: 'NullPointerException',
+          message: 'Null deref',
+          at: startAt,
+        });
+      }
+      await expect(
+        recordCronRun(
+          t.db,
+          'drive_deletions',
+          async () => {
+            throw new RangeError('boom');
+          },
+          startAt,
+        ),
+      ).rejects.toThrow('boom');
+
+      const first = await checkMonitoringAlerts(t.db, env, startAt);
+      expect(first.sent).toEqual(['server_errors_24h', 'client_errors_24h', 'cron_error:drive_deletions']);
+
+      const space = reportsSpaceId(ann.user.id);
+      const cardsAfterFirst = (
+        await t.db.prepare(`SELECT id, payload FROM cards WHERE vault_id = ? AND deleted = 0 ORDER BY id`).bind(space).all<{ id: string; payload: string }>()
+      ).results.filter((c) => c.id.startsWith('alert-'));
+      expect(cardsAfterFirst).toHaveLength(3);
+      const joined = cardsAfterFirst.map((c) => c.payload).join('\n');
+      expect(joined).toContain('Server 5xx spike (10 in 24h)');
+      expect(joined).toContain('Client crash spike (10 in 24h)');
+      expect(joined).toContain('ios: 6, android: 4');
+      expect(joined).toContain('Background job \\"drive_deletions\\" failing');
+      expect(joined).not.toContain('Secret Note');
+      expect(joined).not.toContain('bob@secret.com');
+      expect(joined).not.toContain('vault-secret-123');
+
+      // Within cooldown: running again 10 minutes later does NOT spam duplicate alerts.
+      expect(await checkMonitoringAlerts(t.db, env, startAt + 10 * 60_000)).toEqual({ sent: [] });
+
+      // Escalation: if server errors double (>= 20) after >= 30 min gap, re-alerts once with escalated title.
+      for (let i = 0; i < 10; i++) {
+        await recordServerError(t.db, { method: 'POST', route: '/api/sync/push', status: 500, errorName: 'Error', at: startAt + ALERT_ESCALATION_MIN_GAP_MS });
+      }
+      const escalated = await checkMonitoringAlerts(t.db, env, startAt + ALERT_ESCALATION_MIN_GAP_MS);
+      expect(escalated.sent).toEqual(['server_errors_24h']);
+
+      // Cron recovery clears cooldown state so a subsequent failure alerts immediately.
+      const recoveredAt = startAt + 40 * 60_000;
+      await recordCronRun(t.db, 'drive_deletions', async () => 'ok', recoveredAt);
+      expect(await checkMonitoringAlerts(t.db, env, recoveredAt)).toEqual({ sent: [] });
+
+      const failedAgainAt = startAt + 45 * 60_000;
+      await expect(
+        recordCronRun(
+          t.db,
+          'drive_deletions',
+          async () => {
+            throw new TypeError('again');
+          },
+          failedAgainAt,
+        ),
+      ).rejects.toThrow('again');
+      expect(await checkMonitoringAlerts(t.db, env, failedAgainAt)).toEqual({ sent: ['cron_error:drive_deletions'] });
+
+      // After full 6h cooldown expires, still-active spike alerts again.
+      const afterCooldown = startAt + ALERT_COOLDOWN_MS + 60_000;
+      const repeated = await checkMonitoringAlerts(t.db, env, afterCooldown);
+      expect(repeated.sent).toContain('client_errors_24h');
+
+      // Cleanup removes alert rows older than 30 days.
+      await removeExpired(t.db, afterCooldown + ALERT_STATE_RETENTION_MS + DAY);
+      const remaining = await t.db.prepare(`SELECT COUNT(*) AS n FROM monitoring_alerts_sent`).first<{ n: number }>();
+      expect(remaining?.n).toBe(0);
     } finally {
       errSpy.mockRestore();
     }

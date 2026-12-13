@@ -81,6 +81,45 @@ const photo = (s: Shot): JSONNode => ({ type: 'photo', attrs: { id: s.id, alt: n
 const paragraph = (text: string): JSONNode => ({ type: 'paragraph', content: [{ type: 'text', text }] });
 
 /**
+ * Posts a metadata-only system card (such as a proactive monitoring alert) directly into the owner's
+ * Reports space as the Reports bot, triggering normal unread counts and push notifications.
+ */
+export async function postOwnerSystemCard(
+  db: Database,
+  env: PushEnv,
+  card: { id: string; title: string; lines: string[]; kind?: ReportKind },
+  now: number,
+  send?: SendPush,
+): Promise<boolean> {
+  const owner = await spaceOwner(db, env);
+  if (!owner) return false;
+  const space = await ensureSpace(db, owner, now);
+  if (!space) return false;
+  const bot = { id: BOT.id, name: BOT.name, picture: null };
+  const payload: CardPayload = {
+    type: 'todo',
+    title: card.title,
+    content: card.lines.length ? { type: 'doc', content: card.lines.map(paragraph) } : EMPTY_DOC,
+    tags: card.kind ? [tagId(owner.id, card.kind)] : [],
+    status: 'open',
+    due: null,
+    completedAt: null,
+    createdAt: now,
+    author: author(bot),
+  };
+  const record: CardRecord = {
+    id: card.id,
+    vault_id: space,
+    updated_at: now,
+    deleted: false,
+    seq: 0,
+    payload: JSON.stringify(payload),
+  };
+  const status = await write(db, BOT.id, record, now, async (written) => void (await notifyNewMessages(db, env, bot, written, now, send)));
+  return status === 'ok' || status === 'conflict_server_won';
+}
+
+/**
  * Puts the reports and messages that aren't in the owner's space there. After each new one, and every few minutes for
  * any that couldn't be: an owner who hasn't signed in yet, or a space they encrypted, which only their devices can
  * write in. Each is dated as it was sent, and only a fresh one notifies.

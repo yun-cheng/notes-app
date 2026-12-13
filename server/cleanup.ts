@@ -3,6 +3,7 @@ import { DRAFT_DAYS } from './drafts';
 import { PHOTOS_CHANGED } from './photoVersions';
 import { SHOT_DAYS } from './reports';
 import { removeOldShots } from './reportsSpace';
+import { ALERT_STATE_RETENTION_MS } from './monitoringAlerts';
 import { TELEMETRY_RETENTION_DAYS } from './telemetry';
 import { utcDay } from './translate';
 
@@ -62,6 +63,7 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM client_errors_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
     db.prepare(`DELETE FROM active_users_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
     db.prepare(`DELETE FROM slow_requests_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
+    db.prepare(`DELETE FROM monitoring_alerts_sent WHERE last_sent_at < ?`).bind(now - ALERT_STATE_RETENTION_MS),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
 }

@@ -60,6 +60,8 @@ jobs:
         env:
           # The public half of the key updates are signed with; without it, the app doesn't look for updates.
           UPDATE_PUBLIC_KEY: ${{ vars.MAC_UPDATE_PUBLIC_KEY }}
+          TELEGRAM_API_ID: ${{ secrets.VITE_TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.VITE_TELEGRAM_API_HASH }}
         run: |
           xcodegen -q
           # Signed ad hoc: no team, no certificate. The sandbox and the rest of its entitlements still apply. With no
@@ -68,6 +70,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/build" \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES \
             UPDATE_FEED="https://github.com/$GITHUB_REPOSITORY/releases/download/app-updates/mac.xml" UPDATE_PUBLIC_KEY="$UPDATE_PUBLIC_KEY" \
+            TELEGRAM_API_ID="$TELEGRAM_API_ID" TELEGRAM_API_HASH="$TELEGRAM_API_HASH" \
             MARKETING_VERSION=${{ steps.version.outputs.name }} CURRENT_PROJECT_VERSION=${{ steps.version.outputs.code }} \
             build
 

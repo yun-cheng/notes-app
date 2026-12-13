@@ -1,5 +1,8 @@
 import NotesKit
 import SwiftUI
+#if os(iOS)
+import AVKit
+#endif
 
 #if os(macOS)
 import AppKit
@@ -256,6 +259,14 @@ struct CallStageView: View {
             Color(red: 0.08, green: 0.09, blue: 0.12).ignoresSafeArea()
             VStack(spacing: 14) {
                 topBar
+                if model.calls.screenOn {
+                    Text("You’re sharing your screen")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(.green.opacity(0.32)))
+                }
                 if let notice = model.calls.statusNotice {
                     Text(notice)
                         .font(.caption)
@@ -281,9 +292,15 @@ struct CallStageView: View {
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(stageSubtitle)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.75))
+                HStack(spacing: 6) {
+                    Text(stageSubtitle)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.75))
+                    if let quality = model.calls.engine.quality {
+                        CallSignalBarsView(quality: quality)
+                            .help("Connection: \(quality.rawValue)\(model.calls.engine.rttMs.map { " (\($0) ms)" } ?? "")")
+                    }
+                }
             }
             Spacer(minLength: 8)
             if model.calls.safetyEmojis.count == 4 {
@@ -295,6 +312,19 @@ struct CallStageView: View {
                 .padding(.vertical, 5)
                 .background(Capsule().fill(.white.opacity(0.12)))
                 .help("End-to-end encrypted (DTLS-SRTP). If the other person sees the same 4 emoji, your call is private.")
+            }
+            if model.calls.isHost(for: model), !(model.calls.currentCall?.inviteToken ?? "").isEmpty {
+                Button {
+                    Task { await model.calls.revokeInviteLink(model: model) }
+                } label: {
+                    Image(systemName: "link.badge.minus")
+                        .foregroundStyle(.red)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .help("Revoke invite link")
+                .accessibilityLabel("Revoke invite link")
             }
             if let token = model.calls.currentCall?.inviteToken ?? model.calls.currentGuestCall?.token {
                 Button {
@@ -344,6 +374,7 @@ struct CallStageView: View {
                     : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
                 LazyVGrid(columns: cols, spacing: 10) {
                     ForEach(remoteTiles) { peer in
+                        let speaking = model.calls.engine.speakingPeers.contains(peer.id)
                         ZStack(alignment: .bottomLeading) {
                             RoundedRectangle(cornerRadius: 16)
                                 .fill(.white.opacity(0.08))
@@ -356,6 +387,14 @@ struct CallStageView: View {
                             }
                             HStack(spacing: 5) {
                                 Text(peer.name).font(.caption.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                                if peer.screen {
+                                    Text("Screen")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(.green))
+                                }
                                 if peer.muted {
                                     Image(systemName: "mic.slash.fill").font(.caption2).foregroundStyle(.red)
                                 }
@@ -364,7 +403,31 @@ struct CallStageView: View {
                             .padding(.vertical, 4)
                             .background(Capsule().fill(.black.opacity(0.55)))
                             .padding(10)
+                            if model.calls.isHost(for: model) {
+                                VStack {
+                                    HStack {
+                                        Spacer()
+                                        Button {
+                                            Task { await model.calls.kickParticipant(peerId: peer.id, model: model) }
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.caption.weight(.bold))
+                                                .foregroundStyle(.red)
+                                                .frame(width: 26, height: 26)
+                                                .background(Circle().fill(.black.opacity(0.55)))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .padding(8)
+                                        .accessibilityLabel("Remove \(peer.name)")
+                                    }
+                                    Spacer()
+                                }
+                            }
                         }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16)
+                                .stroke(speaking ? Color.green : Color.clear, lineWidth: 2.5)
+                        )
                         .frame(minHeight: remoteTiles.count == 1 ? 280 : 180)
                     }
                 }
@@ -400,10 +463,18 @@ struct CallStageView: View {
                 model.calls.toggleVideo(model: model)
             }
 
-            if model.calls.videoOn {
+            if model.calls.videoOn && !model.calls.screenOn {
                 callControlButton(icon: "arrow.triangle.2.circlepath.camera", label: "Flip", active: false) {
                     model.calls.switchCamera()
                 }
+            }
+
+            callControlButton(
+                icon: model.calls.screenOn ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle",
+                label: model.calls.screenOn ? "Stop share" : "Share",
+                active: model.calls.screenOn
+            ) {
+                model.calls.toggleScreenShare(model: model)
             }
 
             #if os(iOS)
@@ -413,6 +484,14 @@ struct CallStageView: View {
                 active: model.calls.speakerOn
             ) {
                 model.calls.toggleSpeaker()
+            }
+            VStack(spacing: 4) {
+                AudioRoutePickerButton()
+                    .frame(width: 48, height: 48)
+                    .background(Circle().fill(.white.opacity(0.16)))
+                Text("Audio")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.8))
             }
             #endif
 
@@ -575,5 +654,51 @@ struct GuestCallSheet: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+#if os(iOS)
+/// Native iOS audio route picker (AirPods, Bluetooth headsets, Speaker, Earpiece).
+private struct AudioRoutePickerButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .white
+        view.activeTintColor = UIColor(red: 0.36, green: 0.71, blue: 0.65, alpha: 1.0)
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+#endif
+
+private struct CallSignalBarsView: View {
+    let quality: WebRtcCallEngine.CallQuality
+
+    private var activeCount: Int {
+        switch quality {
+        case .good: return 3
+        case .fair: return 2
+        case .poor: return 1
+        }
+    }
+
+    private var activeColor: Color {
+        switch quality {
+        case .good: return .green
+        case .fair: return .orange
+        case .poor: return .red
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(0..<3, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(i < activeCount ? activeColor : Color.white.opacity(0.25))
+                    .frame(width: 3, height: CGFloat(4 + i * 3))
+            }
+        }
+        .accessibilityLabel("Connection quality: \(quality.rawValue)")
     }
 }

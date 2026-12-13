@@ -23,10 +23,22 @@ final class WebRtcCallEngine {
         let onSafetyEmojis: @MainActor (_ emojis: [String]) -> Void
     }
 
+    enum CallQuality: String, Sendable {
+        case good, fair, poor
+    }
+
     private(set) var localVideoTrack: RTCVideoTrack?
     private(set) var remoteVideoTracks: [String: RTCVideoTrack] = [:]
+    private(set) var speakingPeers: Set<String> = []
+    private(set) var quality: CallQuality?
+    private(set) var rttMs: Int?
     private(set) var hasLocalAudio = false
     private(set) var localVideoActive = false
+    private(set) var screenShareActive = false
+
+    @ObservationIgnored private var statsTask: Task<Void, Never>?
+    @ObservationIgnored private var screenCapturer: CallScreenCapturer?
+    @ObservationIgnored private var screenVideoTrack: RTCVideoTrack?
 
     @ObservationIgnored private static var sslInitialized = false
     @ObservationIgnored private var factory: RTCPeerConnectionFactory?
@@ -50,6 +62,9 @@ final class WebRtcCallEngine {
         var pendingIce: [RTCIceCandidate] = []
         var localFingerprint: String?
         var remoteFingerprint: String?
+        var disconnectTask: Task<Void, Never>?
+        var prevLost: Double = 0
+        var prevRecv: Double = 0
         weak var owner: WebRtcCallEngine?
 
         init(remotePeerId: String, polite: Bool, connection: RTCPeerConnection, owner: WebRtcCallEngine) {
@@ -108,17 +123,32 @@ final class WebRtcCallEngine {
         if wantVideo {
             await enableLocalVideo()
         }
+        startStatsMonitor()
     }
 
     func stop() {
         isActive = false
+        statsTask?.cancel()
+        statsTask = nil
+        speakingPeers = []
+        quality = nil
+        rttMs = nil
         capturer?.stopCapture()
         capturer = nil
         localVideoTrack?.isEnabled = false
         localVideoTrack = nil
+        if let sc = screenCapturer {
+            Task { await sc.stop() }
+        }
+        screenCapturer = nil
+        screenVideoTrack?.isEnabled = false
+        screenVideoTrack = nil
+        screenShareActive = false
         localAudioTrack?.isEnabled = false
         localAudioTrack = nil
         for (_, slot) in peers {
+            slot.disconnectTask?.cancel()
+            slot.disconnectTask = nil
             slot.connection.delegate = nil
             slot.connection.close()
         }
@@ -143,16 +173,49 @@ final class WebRtcCallEngine {
             if localVideoTrack == nil {
                 await enableLocalVideo()
                 guard isActive, self.factory != nil else { return }
-                attachLocalVideoToExistingPeers()
+                if !screenShareActive { attachVideoTrackToExistingPeers(localVideoTrack) }
             } else {
                 localVideoTrack?.isEnabled = true
                 startCameraCapture()
                 localVideoActive = true
+                if !screenShareActive { attachVideoTrackToExistingPeers(localVideoTrack) }
             }
         } else {
             localVideoTrack?.isEnabled = false
             await capturer?.stopCapture()
             localVideoActive = false
+            if !screenShareActive { attachVideoTrackToExistingPeers(nil) }
+        }
+    }
+
+    func setScreenShareEnabled(_ enabled: Bool) async -> Bool {
+        guard isActive else { return false }
+        if enabled {
+            guard !screenShareActive, let factory else { return screenShareActive }
+            let src = factory.videoSource()
+            let track = factory.videoTrack(with: src, trackId: "screen0")
+            track.isEnabled = true
+            let cap = CallScreenCapturer(videoSource: src)
+            let ok = await cap.start()
+            guard ok, isActive else {
+                await cap.stop()
+                return false
+            }
+            screenCapturer = cap
+            screenVideoTrack = track
+            screenShareActive = true
+            attachVideoTrackToExistingPeers(track)
+            return true
+        } else {
+            if let cap = screenCapturer {
+                await cap.stop()
+            }
+            screenCapturer = nil
+            screenVideoTrack?.isEnabled = false
+            screenVideoTrack = nil
+            screenShareActive = false
+            attachVideoTrackToExistingPeers(localVideoActive ? localVideoTrack : nil)
+            return false
         }
     }
 
@@ -288,6 +351,8 @@ final class WebRtcCallEngine {
 
     private func closePeer(_ peerId: String) {
         if let slot = peers.removeValue(forKey: peerId) {
+            slot.disconnectTask?.cancel()
+            slot.disconnectTask = nil
             slot.connection.delegate = nil
             slot.connection.close()
         }
@@ -297,13 +362,12 @@ final class WebRtcCallEngine {
         }
     }
 
-    private func attachLocalVideoToExistingPeers() {
-        guard let track = localVideoTrack else { return }
+    private func attachVideoTrackToExistingPeers(_ track: RTCVideoTrack?) {
         for (_, slot) in peers {
             if let existing = slot.connection.transceivers.first(where: { $0.mediaType == .video }) {
                 existing.sender.track = track
-                existing.setDirection(.sendRecv, error: nil)
-            } else {
+                existing.setDirection(track != nil ? .sendRecv : .recvOnly, error: nil)
+            } else if let track {
                 slot.connection.add(track, streamIds: ["stream0"])
             }
         }
@@ -342,6 +406,77 @@ final class WebRtcCallEngine {
             guard isCurrent(slot) else { return }
             try? await addIceCandidate(slot.connection, c)
         }
+    }
+
+    private func startStatsMonitor() {
+        statsTask?.cancel()
+        statsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled, let self, self.isActive else { break }
+                await self.pollStats()
+            }
+        }
+    }
+
+    private func pollStats() async {
+        let currentPeers = Array(peers)
+        if currentPeers.isEmpty {
+            if !speakingPeers.isEmpty { speakingPeers = [] }
+            if quality != nil { quality = nil }
+            if rttMs != nil { rttMs = nil }
+            return
+        }
+        var nextSpeaking = Set<String>()
+        var worstRtt: Int?
+        var worstLoss = 0.0
+        for (peerId, slot) in currentPeers {
+            let report: RTCStatisticsReport = await withCheckedContinuation { cont in
+                slot.connection.statistics { r in
+                    cont.resume(returning: r)
+                }
+            }
+            var lost = 0.0
+            var recv = 0.0
+            for (_, stat) in report.statistics {
+                let values = stat.values
+                if stat.type == "candidate-pair", (values["state"] as? String) == "succeeded",
+                   let rtt = (values["currentRoundTripTime"] as? NSNumber)?.doubleValue {
+                    let ms = Int((rtt * 1000.0).rounded())
+                    if worstRtt == nil || ms > worstRtt! { worstRtt = ms }
+                } else if stat.type == "inbound-rtp" {
+                    let kind = (values["kind"] as? String) ?? (values["mediaType"] as? String)
+                    if kind == "audio" || kind == "video" {
+                        if let l = (values["packetsLost"] as? NSNumber)?.doubleValue { lost += max(0, l) }
+                        if let r = (values["packetsReceived"] as? NSNumber)?.doubleValue { recv += max(0, r) }
+                    }
+                    if kind == "audio", let level = (values["audioLevel"] as? NSNumber)?.doubleValue, level > 0.04 {
+                        nextSpeaking.insert(peerId)
+                    }
+                } else if stat.type == "media-source", (values["kind"] as? String) == "audio",
+                          let level = (values["audioLevel"] as? NSNumber)?.doubleValue, level > 0.04,
+                          localAudioTrack?.isEnabled == true {
+                    nextSpeaking.insert(localPeerId)
+                }
+            }
+            let dLost = max(0.0, lost - slot.prevLost)
+            let dRecv = max(0.0, recv - slot.prevRecv)
+            slot.prevLost = lost
+            slot.prevRecv = recv
+            if dRecv + dLost > 10 {
+                worstLoss = max(worstLoss, dLost / (dRecv + dLost))
+            }
+        }
+        guard isActive else { return }
+        let nextQuality: CallQuality? = {
+            guard let rtt = worstRtt else { return nil }
+            if rtt > 350 || worstLoss > 0.08 { return .poor }
+            if rtt > 160 || worstLoss > 0.03 { return .fair }
+            return .good
+        }()
+        if speakingPeers != nextSpeaking { speakingPeers = nextSpeaking }
+        if quality != nextQuality { quality = nextQuality }
+        if rttMs != worstRtt { rttMs = worstRtt }
     }
 
     private func maybeEmitSafetyEmojis(for slot: PeerSlot) {
@@ -545,7 +680,24 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
         }
     }
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isCurrent(self) else { return }
+            self.disconnectTask?.cancel()
+            self.disconnectTask = nil
+            guard !self.polite else { return }
+            if newState == .failed {
+                self.connection.restartIce()
+            } else if newState == .disconnected {
+                self.disconnectTask = Task { @MainActor [weak owner, weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled, let owner, let self, owner.isCurrent(self),
+                          self.connection.iceConnectionState == .disconnected else { return }
+                    self.connection.restartIce()
+                }
+            }
+        }
+    }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
 

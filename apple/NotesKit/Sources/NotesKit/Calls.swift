@@ -453,6 +453,27 @@ extension ServerAPI {
         return (res.inviteToken, res.call)
     }
 
+    public func revokeCallInvite(callId: String) async throws -> CallSession {
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(Resp.self, "/calls/\(Self.part(callId))/invite", method: "DELETE").call
+    }
+
+    public func kickCallParticipant(callId: String, peerId: String) async throws -> CallSession {
+        struct Body: Encodable { let peer_id: String }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(Resp.self, "/calls/\(Self.part(callId))/kick", method: "POST", body: Body(peer_id: peerId)).call
+    }
+
+    public func registerCallPushToken(_ token: String) async throws {
+        struct Body: Encodable { let platform: String; let token: String }
+        _ = try await send("/calls/push-token", method: "POST", body: Body(platform: "ios_voip", token: token))
+    }
+
+    public func unregisterCallPushToken(_ token: String) async throws {
+        struct Body: Encodable { let platform: String; let token: String }
+        _ = try await send("/calls/push-token", method: "DELETE", body: Body(platform: "ios_voip", token: token))
+    }
+
     public func joinCallSession(
         callId: String,
         peerId: String,

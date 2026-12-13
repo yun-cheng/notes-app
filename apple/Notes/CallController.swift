@@ -14,6 +14,7 @@ final class CallController {
     var minimized = false
     private(set) var muted = false
     private(set) var videoOn = false
+    private(set) var screenOn = false
     private(set) var speakerOn = true
     /// 4-emoji DTLS-SRTP E2EE verification code for 1-on-1 calls.
     private(set) var safetyEmojis: [String] = []
@@ -21,6 +22,10 @@ final class CallController {
     var statusNotice: String?
 
     let engine = WebRtcCallEngine()
+    @ObservationIgnored private let ringtone = CallRingtonePlayer()
+    @ObservationIgnored private let callKit = CallKitBridge()
+    @ObservationIgnored private var callKitWired = false
+    @ObservationIgnored private var activeIncomingCallKitId: String?
 
     @ObservationIgnored private var pollGen: UInt64 = 0
     @ObservationIgnored private var callGen: UInt64 = 0
@@ -70,6 +75,7 @@ final class CallController {
 
     func setAppActive(_ active: Bool, model: AppModel) {
         activeModel = model
+        wireCallKitIfNeeded(model: model)
         guard appActive != active else {
             if active { startPollingIfNeeded(model: model) }
             return
@@ -85,8 +91,71 @@ final class CallController {
 
     func startPollingIfNeeded(model: AppModel) {
         activeModel = model
+        wireCallKitIfNeeded(model: model)
         guard appActive, model.phase == .signedIn, pollTask == nil else { return }
         startPolling(model: model)
+    }
+
+    private func wireCallKitIfNeeded(model: AppModel) {
+        guard !callKitWired else { return }
+        callKitWired = true
+        callKit.setCallbacks(
+            CallKitBridge.Callbacks(
+                onAnswer: { [weak self, weak model] callId, hasVideo in
+                    guard let self, let model else { return }
+                    guard let call = self.activeCalls.first(where: { $0.id == callId }) else { return }
+                    Task { await self.joinCall(call, video: hasVideo, model: model) }
+                },
+                onEnd: { [weak self, weak model] callId in
+                    guard let self, let model else { return }
+                    if self.currentCall?.id == callId || self.currentGuestCall?.session.id == callId {
+                        Task { await self.leaveCall(model: model) }
+                    } else if let incoming = self.activeCalls.first(where: { $0.id == callId }) {
+                        Task { await self.declineCall(incoming, model: model) }
+                    }
+                },
+                onSetMuted: { [weak self, weak model] _, isMuted in
+                    guard let self, let model, self.muted != isMuted else { return }
+                    self.toggleMute(model: model)
+                }
+            )
+        )
+    }
+
+    private func syncRingtoneAndCallKit(model: AppModel?) {
+        if let call = currentCall {
+            if call.state == .ringing, call.createdBy == model?.account?.id, (call.inviteToken ?? "").isEmpty {
+                ringtone.start(.outgoing)
+            } else {
+                ringtone.stop()
+            }
+            if call.state == .active {
+                callKit.reportOutgoingConnected(callId: call.id)
+            }
+            return
+        }
+        if currentGuestCall != nil {
+            ringtone.stop()
+            return
+        }
+        if let model, let accountId = model.account?.id, let ring = incomingCall(for: accountId, model: model) {
+            if let prev = activeIncomingCallKitId, prev != ring.id {
+                callKit.endCall(callId: prev)
+            }
+            activeIncomingCallKitId = ring.id
+            ringtone.start(.incoming)
+            callKit.reportIncomingCall(
+                callId: ring.id,
+                callerName: ring.creatorName.isEmpty ? ring.vaultName : ring.creatorName,
+                hasVideo: ring.kind == .video
+            )
+        } else {
+            ringtone.stop()
+            if let stale = activeIncomingCallKitId {
+                activeIncomingCallKitId = nil
+                callKit.endCall(callId: stale)
+            }
+        }
     }
 
     func reset() {
@@ -122,6 +191,7 @@ final class CallController {
         let expectedAccount = model.account?.id
         if let calls = try? await model.api.fetchActiveCalls(), model.account?.id == expectedAccount {
             activeCalls = calls
+            syncRingtoneAndCallKit(model: model)
         }
     }
 
@@ -210,6 +280,9 @@ final class CallController {
 
     func declineCall(_ call: CallSession, model: AppModel) async {
         dismissedIncomingIds.insert(call.id)
+        if activeIncomingCallKitId == call.id { activeIncomingCallKitId = nil }
+        ringtone.stop()
+        callKit.endCall(callId: call.id)
         let peerId = Self.makePeerId()
         if let updated = try? await model.api.declineCallSession(callId: call.id, peerId: peerId), updated.state == .ended {
             await recordCallHistoryCard(updated, model: model)
@@ -232,6 +305,34 @@ final class CallController {
             model.say("Call invite link copied")
         } catch {
             model.say("Couldn’t create invite link")
+        }
+    }
+
+    func isHost(for model: AppModel) -> Bool {
+        guard let call = currentCall, let me = model.account?.id else { return false }
+        return call.createdBy == me
+    }
+
+    func revokeInviteLink(model: AppModel) async {
+        guard let call = currentCall, !(call.inviteToken ?? "").isEmpty else { return }
+        do {
+            let updated = try await model.api.revokeCallInvite(callId: call.id)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+            model.say("Invite link revoked")
+        } catch {
+            model.say("Couldn’t revoke invite link")
+        }
+    }
+
+    func kickParticipant(peerId: String, model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.kickCallParticipant(callId: call.id, peerId: peerId)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+        } catch {
+            model.say("Couldn’t remove participant")
         }
     }
 
@@ -292,6 +393,9 @@ final class CallController {
     func toggleMute(model: AppModel) {
         muted.toggle()
         engine.setMuted(muted)
+        if let id = currentCall?.id ?? currentGuestCall?.session.id {
+            callKit.reportMuted(callId: id, muted: muted)
+        }
         pushMediaState(model: model)
     }
 
@@ -301,6 +405,18 @@ final class CallController {
         Task {
             await engine.setVideoEnabled(next)
             videoOn = engine.localVideoActive
+            pushMediaState(model: model)
+        }
+    }
+
+    func toggleScreenShare(model: AppModel) {
+        let want = !screenOn
+        Task {
+            let active = await engine.setScreenShareEnabled(want)
+            screenOn = active
+            if want && !active {
+                model.say("Screen sharing couldn’t start")
+            }
             pushMediaState(model: model)
         }
     }
@@ -317,11 +433,12 @@ final class CallController {
     private func pushMediaState(model: AppModel) {
         let isMuted = muted
         let isVideoOn = videoOn
+        let isScreenOn = screenOn
         let peerId = localPeerId
         if let call = currentCall {
-            Task { try? await model.api.updateCallMediaState(callId: call.id, peerId: peerId, muted: isMuted, video: isVideoOn) }
+            Task { try? await model.api.updateCallMediaState(callId: call.id, peerId: peerId, muted: isMuted, video: isVideoOn, screen: isScreenOn) }
         } else if let guest = currentGuestCall {
-            Task { try? await model.api.updatePublicCallState(token: guest.token, peerId: peerId, muted: isMuted, video: isVideoOn) }
+            Task { try? await model.api.updatePublicCallState(token: guest.token, peerId: peerId, muted: isMuted, video: isVideoOn, screen: isScreenOn) }
         }
     }
 
@@ -394,6 +511,10 @@ final class CallController {
         let gen = callGen
         currentCall = session
         currentGuestCall = nil
+        if session.createdBy == model.account?.id {
+            callKit.startOutgoingCall(callId: session.id, title: session.vaultName, hasVideo: wantVideo)
+        }
+        syncRingtoneAndCallKit(model: model)
 
         let remotes = Set(session.joinedParticipants.map(\.peerId)).subtracting([peerId])
         let ready = await startEngineForCall(
@@ -486,7 +607,8 @@ final class CallController {
             onState: { [weak self] updated in
                 await MainActor.run {
                     guard let self, self.callGen == gen, self.currentGuestCall?.token == token else { return }
-                    if updated.state == .ended {
+                    let selfRow = updated.participants.first(where: { $0.peerId == self.localPeerId })
+                    if updated.state == .ended || selfRow?.state == .left {
                         self.teardownLocalCall()
                     } else {
                         self.currentGuestCall = (token, updated)
@@ -506,15 +628,21 @@ final class CallController {
     }
 
     private func handleMemberStateUpdate(_ updated: CallSession, model: AppModel) {
-        if updated.state == .ended {
+        let selfRow = updated.participants.first(where: { $0.peerId == localPeerId })
+        if updated.state == .ended || selfRow?.state == .left {
             teardownLocalCall()
             Task {
-                await recordCallHistoryCard(updated, model: model)
+                if updated.state == .ended {
+                    await recordCallHistoryCard(updated, model: model)
+                } else {
+                    model.say("You were removed from the call")
+                }
                 await refreshActiveCalls(model: model)
             }
             return
         }
         currentCall = updated
+        syncRingtoneAndCallKit(model: model)
         let remotes = Set(updated.joinedParticipants.map(\.peerId)).subtracting([localPeerId])
         engine.syncPeers(remotes)
     }
@@ -553,6 +681,9 @@ final class CallController {
         memberStream = nil
         if let stream = guestStream { Task { await stream.stop() } }
         guestStream = nil
+        ringtone.stop()
+        activeIncomingCallKitId = nil
+        callKit.endAllCalls()
         engine.stop()
         currentCall = nil
         currentGuestCall = nil
@@ -560,6 +691,7 @@ final class CallController {
         minimized = false
         muted = false
         videoOn = false
+        screenOn = false
         safetyEmojis = []
         elapsedSeconds = 0
         statusNotice = nil

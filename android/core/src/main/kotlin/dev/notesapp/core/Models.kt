@@ -24,6 +24,14 @@ data class TelegramSpaceLink(
     val personal: Boolean? = null,
 )
 
+/** Link from a space to an imported WhatsApp chat. */
+@Serializable
+data class WhatsAppSpaceLink(
+    val chat: String,
+    val me: String? = null,
+    val personal: Boolean? = null,
+)
+
 /** Admin-controlled settings for a shared vault / chat room. */
 @Serializable
 data class VaultChatSettings(
@@ -41,6 +49,8 @@ data class VaultChatSettings(
     val sharePlaces: Boolean? = null,
     /** Set when this space holds a Telegram chat. */
     val telegram: TelegramSpaceLink? = null,
+    /** Set when this space holds an imported WhatsApp chat. */
+    val whatsapp: WhatsAppSpaceLink? = null,
 ) {
     /** Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set. */
     val hasRoomSettings: Boolean
@@ -56,8 +66,9 @@ data class VaultChatSettings(
         val archive = archiveDoneDays?.takeIf { it > 0 }
         val places = sharePlaces?.takeIf { it }
         val tg = telegram?.takeIf { it.chat.isNotBlank() }
-        return if (desc == null && ic == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null && tg == null) null
-        else VaultChatSettings(desc, ic, layout, post, pin, slow, archive, places, tg)
+        val wa = whatsapp?.takeIf { it.chat.isNotBlank() }
+        return if (desc == null && ic == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null && tg == null && wa == null) null
+        else VaultChatSettings(desc, ic, layout, post, pin, slow, archive, places, tg, wa)
     }
 
     companion object {
@@ -158,13 +169,13 @@ data class Vault(
     /** Whether this space is a Telegram Saved Messages feed (down one side, not two). */
     val isSavedMessages get() = chat?.telegram?.let { it.saved == true || it.me == "user${it.chat}" } == true
 
-    /** Whether this space renders as a chat (shared with others, or a Telegram chat). */
-    val isChatSpace get() = (members ?: 1) > 1 || chat?.telegram != null
+    /** Whether this space renders as a chat (shared with others, Telegram, or WhatsApp). */
+    val isChatSpace get() = (members ?: 1) > 1 || chat?.telegram != null || chat?.whatsapp != null
 
     /** Whether this chat is with one other person, so sender names are omitted. */
     fun isOneOnOne(others: Int): Boolean {
         if (!isChatSpace || isSavedMessages) return false
-        val personal = chat?.telegram?.personal
+        val personal = chat?.telegram?.personal ?: chat?.whatsapp?.personal
         if (personal != null) return personal
         return (members ?: 1) <= 2 && others <= 1
     }

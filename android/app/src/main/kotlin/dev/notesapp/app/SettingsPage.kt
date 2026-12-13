@@ -1128,6 +1128,10 @@ private fun SettingsDataPage(back: () -> Unit) {
     var importingPhotos by remember { mutableStateOf(false) }
     var importingTelegram by remember { mutableStateOf(false) }
     var connectingTelegram by remember { mutableStateOf(false) }
+    var importingWhatsApp by remember { mutableStateOf(false) }
+    var importingNotes by remember { mutableStateOf(false) }
+    var connectingNotion by remember { mutableStateOf(false) }
+    var pickingGooglePhotos by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Your data", null, filters = false, eye = false, back = back)
@@ -1137,14 +1141,7 @@ private fun SettingsDataPage(back: () -> Unit) {
                 FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
                 FormButton("Export as Markdown", onClick = ::exportMarkdown)
             }
-            FormSection("Import", "Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Or import a photo library from Google Takeout, iCloud Photos, or a local folder, or chats from Telegram Desktop.") {
-                FormButton("Import Markdown") { import.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }
-                FormDivider()
-                FormButton("Import photo library…") { importingPhotos = true }
-                FormDivider()
-                FormButton("Import from Telegram…") { importingTelegram = true }
-            }
-            FormSection("Telegram", "Connect your own Telegram account on this device (never through the app’s server) to bring in chats live and keep them up to date.") {
+            FormSection("Connect & sync", "Keep chats, pages, and photos synced directly from your other accounts. Linked chats and Notion sources stay in sync across all your devices.") {
                 val tgUser = TelegramLiveService.currentUser
                 val tgProblem = TelegramLiveService.problem
                 when {
@@ -1157,6 +1154,21 @@ private fun SettingsDataPage(back: () -> Unit) {
                         FormButton("Connect Telegram…") { connectingTelegram = true }
                     }
                 }
+                FormDivider()
+                FormButton("Connect Notion…") { connectingNotion = true }
+                FormDivider()
+                FormButton("Pick from Google Photos…") { pickingGooglePhotos = true }
+            }
+            FormSection("Import from another app", "Bring in chats from WhatsApp or Telegram Desktop, notes from Google Keep, Day One, Notion, or Obsidian/Markdown, or a photo library.") {
+                FormButton("Import WhatsApp chat…") { importingWhatsApp = true }
+                FormDivider()
+                FormButton("Import notes & journals (Keep, Day One, Notion, Markdown)…") { importingNotes = true }
+                FormDivider()
+                FormButton("Import Markdown files") { import.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }
+                FormDivider()
+                FormButton("Import photo library…") { importingPhotos = true }
+                FormDivider()
+                FormButton("Import Telegram export…") { importingTelegram = true }
             }
             FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.") {
                 if (offline) FormText("Connect to the internet to see whether Google Drive is connected.")
@@ -1205,6 +1217,10 @@ private fun SettingsDataPage(back: () -> Unit) {
     if (importingPhotos) PhotoLibraryImportDialog { importingPhotos = false }
     if (importingTelegram) TelegramImportDialog { importingTelegram = false }
     if (connectingTelegram) TelegramConnectDialog { connectingTelegram = false }
+    if (importingWhatsApp) WhatsAppImportDialog { importingWhatsApp = false }
+    if (importingNotes) NotesImportDialog { importingNotes = false }
+    if (connectingNotion) NotionConnectDialog { connectingNotion = false }
+    if (pickingGooglePhotos) GooglePhotosPickerDialog { pickingGooglePhotos = false }
 }
 
 @Composable

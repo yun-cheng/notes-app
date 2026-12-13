@@ -730,4 +730,11 @@ object TelegramImport {
         val hex = hash.copyOf(16).joinToString("") { "%02x".format(it) }
         return "${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20, 32)}"
     }
+
+    /** Deterministic attachment ID matching Web (`tgatt-<20 hex>`) so simultaneous handoff uploads deduplicate on the server. */
+    fun attachmentId(vaultId: String, chatId: String, messageId: Long): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest("$vaultId|telegram-att|$chatId|$messageId".toByteArray(Charsets.UTF_8))
+        val hex = hash.copyOf(10).joinToString("") { "%02x".format(it) }
+        return "tgatt-$hex"
+    }
 }

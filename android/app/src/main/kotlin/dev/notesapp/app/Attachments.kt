@@ -443,7 +443,8 @@ object Attachments {
         motionVideo: Pair<ByteArray, String>? = null,
         onPatch: (dev.notesapp.core.PlacePatch) -> Unit = {},
     ): JsonElement {
-        val needMotionExtract = given == null && motionVideo == null
+        val isCompanion = given != null && (given.endsWith("-poster") || given.endsWith("-orig") || given.endsWith("-motion") || given.endsWith("-edited"))
+        val needMotionExtract = !isCompanion && motionVideo == null
         val (prepared, meta, embeddedMotion) = withContext(Dispatchers.Default) {
             Triple(prepare(raw), extractPhotoMeta(raw, fileName), if (needMotionExtract) dev.notesapp.core.MotionPhoto.extractMotionVideo(raw) else null)
         }
@@ -468,11 +469,11 @@ object Attachments {
         }
         meta.taken?.let { attrs["taken"] = j(it) }
         meta.camera?.let { attrs["camera"] = cameraJson(it) }
-        if (given == null) model.enqueuePhotoVision(id, vaultId, photo.data)
+        if (!isCompanion) model.enqueuePhotoVision(id, vaultId, photo.data)
 
         // One whose place can't be taken out isn't kept: the photo shown is.
         val original = when {
-            !keepOriginal || given != null || raw.size > MAX_ORIGINAL_BYTES || asIs -> null
+            !keepOriginal || isCompanion || raw.size > MAX_ORIGINAL_BYTES || asIs -> null
             hides -> withContext(Dispatchers.Default) { PlaceStrip.photo(raw, strict = true) }
             else -> PlaceStrip.Clean(raw, emptyList())
         }
@@ -504,7 +505,7 @@ object Attachments {
         }
 
         val motionSource: Pair<ByteArray, String>? = motionVideo ?: embeddedMotion?.let { it to "video/mp4" }
-        if (given == null && motionSource != null && motionSource.first.isNotEmpty() && motionSource.first.size <= MAX_VIDEO_BYTES) {
+        if ((!isCompanion || motionVideo != null) && motionSource != null && motionSource.first.isNotEmpty() && motionSource.first.size <= MAX_VIDEO_BYTES) {
             val (motionBytes, motionMime) = motionSource
             val motionId = dev.notesapp.core.PhotoMeta.motionId(id)
             val isStickerAnim = motionMime == dev.notesapp.core.StickerFile.MIME
@@ -535,7 +536,7 @@ object Attachments {
                 patches[motionId] = clip.patch
             }
         }
-        if (given == null) model.putPhotoPlace(id, vaultId, meta.place, patches)
+        if (!isCompanion) model.putPhotoPlace(id, vaultId, meta.place, patches)
         return jobj("type" to j("photo"), "attrs" to JsonObject(attrs))
     }
 
@@ -619,9 +620,9 @@ object Attachments {
     }
 
     /** Keeps a video with its still beside it, as a photo under the video's ID plus `-poster`. */
-    suspend fun addVideo(data: ByteArray, name: String, mime: String, vaultId: String, model: AppModel): JsonElement {
+    suspend fun addVideo(data: ByteArray, name: String, mime: String, vaultId: String, model: AppModel, given: String? = null): JsonElement {
         val facts = videoFacts(data)
-        val id = newId()
+        val id = given ?: newId()
         var extra = jobj()
         facts.poster?.let { p -> runCatching { addPhoto(p, vaultId, model, Doc.posterId(id), keepOriginal = false) }.getOrNull()?.let { extra = extra.with("poster", it["attrs"]["id"]) } }
         facts.width?.let { extra = extra.with("width", j(it)) }

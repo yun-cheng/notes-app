@@ -148,6 +148,17 @@ object TelegramLocalLinks {
         notifyChanged()
     }
 
+    /** Unlinks locally and mirrors the unlink to the account's synced Telegram link registry. */
+    suspend fun unlink(model: AppModel, chatId: String) {
+        unlinkHere(model.repo, chatId)
+        runCatching { model.api.deleteTelegramSyncedLink(chatId) }
+    }
+
+    suspend fun replaceAll(repo: Repository, links: Map<String, TelegramLocalLink>) {
+        repo.setMetaString(TelegramImport.LINKED_META_KEY, if (links.isEmpty()) null else json.encodeToString(mapSer, links))
+        notifyChanged()
+    }
+
     suspend fun clearAll(repo: Repository) {
         repo.setMetaString(TelegramImport.LINKED_META_KEY, null)
         notifyChanged()
@@ -247,7 +258,7 @@ object TelegramStorage {
         }.getOrNull()
     }
 
-    private suspend fun saveAnimatedSticker(s: Saving, media: TelegramMedia): Pair<JsonObject, String>? {
+    private suspend fun saveAnimatedSticker(s: Saving, media: TelegramMedia, attId: String): Pair<JsonObject, String>? {
         val animPath = media.animation ?: return null
         val raw = openFile(s.files, animPath)
         val lottieJson = raw?.let { StickerFile.readSticker(it) }
@@ -258,6 +269,7 @@ object TelegramStorage {
             raw = stillBytes,
             vaultId = s.vaultId,
             model = s.model,
+            given = attId,
             fileName = "Sticker.webp",
             keepOriginal = false,
             motionVideo = motion,
@@ -269,7 +281,8 @@ object TelegramStorage {
 
     private suspend fun saveMedia(context: Context, s: Saving, m: TelegramMessage): Pair<JsonObject, String>? {
         val media = m.media ?: return null
-        if (media.animation != null) return saveAnimatedSticker(s, media)
+        val attId = TelegramImport.attachmentId(s.vaultId, s.chatId, m.id)
+        if (media.animation != null) return saveAnimatedSticker(s, media, attId)
         val raw = openFile(s.files, media.path) ?: return null
         val ext = media.name.substringAfterLast('.', "").lowercase().ifEmpty { if (media.kind == "voice") "ogg" else "bin" }
         val name = if (media.kind == "voice") {
@@ -284,6 +297,7 @@ object TelegramStorage {
                     raw = raw,
                     vaultId = s.vaultId,
                     model = s.model,
+                    given = attId,
                     fileName = name,
                     keepOriginal = media.look != "sticker",
                 ).obj ?: return null
@@ -300,6 +314,7 @@ object TelegramStorage {
                     mime = mime,
                     vaultId = s.vaultId,
                     model = s.model,
+                    given = attId,
                 ).obj ?: return null
                 val withLook = if (media.look != null) {
                     val attrs = (node["attrs"].obj ?: jobj()).with("look", j(media.look))
@@ -316,6 +331,7 @@ object TelegramStorage {
                     vaultId = s.vaultId,
                     model = s.model,
                     duration = dur,
+                    given = attId,
                 ).obj ?: return null
                 node to "audio"
             }
@@ -326,6 +342,7 @@ object TelegramStorage {
                     mime = mime,
                     vaultId = s.vaultId,
                     model = s.model,
+                    given = attId,
                 ).obj ?: return null
                 node to "file"
             }

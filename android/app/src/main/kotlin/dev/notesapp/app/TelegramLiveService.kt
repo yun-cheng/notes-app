@@ -79,6 +79,7 @@ import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.CardType
 import dev.notesapp.core.ComingChatQueue
 import dev.notesapp.core.Doc
+import dev.notesapp.core.ExternalImporters
 import dev.notesapp.core.LiveMediaRef
 import dev.notesapp.core.Repository
 import dev.notesapp.core.StreamFilter
@@ -146,6 +147,9 @@ private const val TG_RECONNECT_INITIAL_MS = 5_000L
 private const val TG_RECONNECT_MAX_MS = 60_000L
 private const val TG_MEDIA_RETRY_DELAY_MS = 15_000L
 private const val TG_MEDIA_IDLE_POLL_MS = 60_000L
+private const val TG_DEVICE_ID_KEY = "telegram:deviceId"
+private const val TG_LEASE_HEARTBEAT_MS = 25_000L
+private const val TG_LEADER_WAIT_MS = 15_000L
 
 @Serializable
 private data class StoredComingEntry(
@@ -197,6 +201,9 @@ object TelegramLiveService {
     private var updateJob: Job? = null
     private var writeBackJob: Job? = null
     private var fillFilesJob: Job? = null
+    private var leaseJob: Job? = null
+    @Volatile private var isUploadLeader = false
+    private var activeDeviceId: String? = null
     private val comingLock = Mutex()
     private val writeStateLock = Mutex()
     private val loadingEarlier = mutableSetOf<String>()
@@ -294,16 +301,25 @@ object TelegramLiveService {
     }
 
     fun stop() {
+        val prevModel = boundModel
+        val prevDevice = activeDeviceId
+        if (prevModel != null && prevDevice != null) {
+            prevModel.scope.launch { runCatching { prevModel.api.releaseTelegramUploadLease(prevDevice) } }
+        }
         connectJob?.cancel()
         followJob?.cancel()
         updateJob?.cancel()
         writeBackJob?.cancel()
         fillFilesJob?.cancel()
+        leaseJob?.cancel()
         connectJob = null
         followJob = null
         updateJob = null
         writeBackJob = null
         fillFilesJob = null
+        leaseJob = null
+        isUploadLeader = false
+        activeDeviceId = null
         updateCh.close()
         updateCh = Channel(Channel.UNLIMITED)
         client?.close()
@@ -413,18 +429,31 @@ object TelegramLiveService {
         startFollowing(model, c, user)
     }
 
+    private suspend fun deviceId(repo: Repository): String {
+        repo.metaString(TG_DEVICE_ID_KEY)?.takeIf { it.isNotBlank() }?.let { return it }
+        val fresh = "android-${java.util.UUID.randomUUID()}"
+        repo.setMetaString(TG_DEVICE_ID_KEY, fresh)
+        return fresh
+    }
+
     suspend fun signOut(model: AppModel) {
         val c = client
+        val prevDevice = activeDeviceId
         connectJob?.cancel()
         followJob?.cancel()
         updateJob?.cancel()
         writeBackJob?.cancel()
         fillFilesJob?.cancel()
+        leaseJob?.cancel()
         connectJob = null
         followJob = null
         updateJob = null
         writeBackJob = null
         fillFilesJob = null
+        leaseJob = null
+        isUploadLeader = false
+        activeDeviceId = null
+        if (prevDevice != null) runCatching { model.api.releaseTelegramUploadLease(prevDevice) }
         if (c != null) runCatching { c.logOut(model.scope) }
         client = null
         currentUser = null
@@ -567,6 +596,9 @@ object TelegramLiveService {
         )
         TelegramLocalLinks.put(model.repo, link)
         publishScrollStates(model.repo)
+        model.scope.launch {
+            model.api.upsertTelegramSyncedLink(live.chat.id, live.peerId, vault.id, vault.name, mode, link.since)
+        }
 
         val allMsgs = mutableListOf<TlObject>()
         val usersAcc = mutableMapOf<Long, String>()
@@ -630,6 +662,10 @@ object TelegramLiveService {
         if (mode == "scroll") {
             TelegramLocalLinks.put(model.repo, prev.copy(mode = "scroll"))
             publishScrollStates(model.repo)
+            model.scope.launch {
+                val vName = model.vault(prev.vaultId)?.name ?: "Telegram chat"
+                model.api.upsertTelegramSyncedLink(chatId, chatId.toLongOrNull() ?: 0L, prev.vaultId, vName, "scroll", prev.since)
+            }
             return 0
         }
         val peerType = prev.peerType ?: "user"
@@ -824,11 +860,42 @@ object TelegramLiveService {
         }
     }
 
+    private suspend fun syncLinkedChatsFromServer(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser) {
+        val remote = model.api.fetchTelegramSyncedLinks() ?: return
+        val local = TelegramLocalLinks.all(model.repo)
+        val res = ExternalImporters.reconcileTelegramLinks(local, remote, model.vaults, model.index.byId.values, "user${user.id}")
+        if (res.changed) {
+            val next = res.next.toMutableMap()
+            if (res.adoptedChatIds.isNotEmpty()) {
+                val dialogs = runCatching { c.getDialogs(model.scope, user.id) }.getOrNull().orEmpty().associateBy { it.chat.id }
+                for (cid in res.adoptedChatIds) {
+                    val cur = next[cid] ?: continue
+                    val dlg = dialogs[cid] ?: continue
+                    next[cid] = cur.copy(accessHash = dlg.accessHash, peerType = dlg.peerType, chatType = dlg.chat.type)
+                }
+            }
+            TelegramLocalLinks.replaceAll(model.repo, next)
+            publishScrollStates(model.repo)
+        }
+        for (link in res.pushToServer) {
+            val vault = model.vault(link.vaultId)
+            model.api.upsertTelegramSyncedLink(
+                chatId = link.chatId,
+                peerId = link.chatId.toLongOrNull() ?: 0L,
+                vaultId = link.vaultId,
+                name = vault?.name ?: "Telegram chat",
+                mode = link.mode,
+                since = link.since,
+            )
+        }
+    }
+
     private fun startFollowing(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser) {
         followJob?.cancel()
         updateJob?.cancel()
         fillFilesJob?.cancel()
         writeBackJob?.cancel()
+        leaseJob?.cancel()
         updateCh.close()
         val ch = Channel<TlObject>(Channel.UNLIMITED)
         updateCh = ch
@@ -870,15 +937,30 @@ object TelegramLiveService {
             }
         }
 
-        // 1. Catch-up sync on open for all linked chats (paginated)
+        // 0b. Multi-device upload coordinator lease (desktop preempts mobile; offline falls back to leader)
+        leaseJob = model.scope.launch {
+            val devId = deviceId(model.repo)
+            activeDeviceId = devId
+            while (isActive) {
+                val res = model.api.claimTelegramUploadLease(devId, "mobile_app")
+                val nextLeader = res?.isLeader ?: true
+                val promoted = !isUploadLeader && nextLeader
+                isUploadLeader = nextLeader
+                if (promoted) wakeFiles()
+                delay(TG_LEASE_HEARTBEAT_MS)
+            }
+        }
+
+        // 1. Sync linked chat registry across devices, then catch-up sync on open for all linked chats
         followJob = model.scope.launch {
             publishScrollStates(model.repo)
             updateComing(model.repo) {} // populate comingCounts
+            runCatching { syncLinkedChatsFromServer(model, c, user) }
             catchUpLinkedChats(model, c, user)
             syncDialogsPresence(model, c, user)
         }
 
-        // 2. Background coming-media downloader (4 concurrent workers, on-screen first)
+        // 2. Background coming-media downloader (4 concurrent workers, on-screen first; defers to higher-priority desktop)
         fillFilesJob = model.scope.launch {
             val busy = mutableSetOf<String>()
             val busyLock = Mutex()
@@ -886,6 +968,14 @@ object TelegramLiveService {
                 repeat(TelegramFileOrder.DOWNLOADS_AT_ONCE) {
                     launch {
                         while (isActive) {
+                            if (!isUploadLeader) {
+                                try {
+                                    withTimeoutOrNull(TG_LEADER_WAIT_MS) { wakeFilesCh.receive() }
+                                } catch (_: CancellationException) {
+                                    break
+                                }
+                                continue
+                            }
                             val stored = comingLock.withLock { readComing(model.repo) }
                             val queues = stored.mapValues { (cid, e) ->
                                 ComingChatQueue(cid, e.peerType, e.peerId, e.accessHash, e.name, e.vaultId, e.ids)
@@ -910,6 +1000,13 @@ object TelegramLiveService {
                                 val vault = entry?.let { model.vault(it.vaultId) }?.takeIf { isWritableVault(model, it) }
                                 val ctx = appContext
                                 if (entry != null && vault != null && ctx != null) {
+                                    val existingCard = model.index.byId[TelegramImport.cardId(vault.id, pick.chatId, msgId)]
+                                    if (existingCard != null && !existingCard.deleted && existingCard.telegram?.coming == null && existingCard.media != null) {
+                                        updateComing(model.repo) { map ->
+                                            map[pick.chatId]?.let { cur -> map[pick.chatId] = cur.copy(ids = cur.ids.filterNot { it == msgId }) }
+                                        }
+                                        continue
+                                    }
                                     val page = c.getMessages(model.scope, entry.peerType, entry.peerId, entry.accessHash, listOf(msgId.toInt()))
                                     val tlMsg = page.messages.firstOrNull { it.int("id")?.toLong() == msgId }
                                     if (tlMsg != null) {
@@ -1015,7 +1112,7 @@ object TelegramLiveService {
                 model, c, user,
                 TelegramChat(cid, vault.name, chatTypeOf(vault, link), emptyList()),
                 link.peerType ?: if (isChat) "chat" else "user", pid, link.accessHash ?: 0L, vault,
-                listOf(msgObj), peerNames, later = false, auto = true,
+                listOf(msgObj), peerNames, later = !isUploadLeader, auto = true,
             )
             if (msgId.toLong() > (link.newestId ?: 0L)) {
                 TelegramLocalLinks.put(model.repo, link.copy(newestId = msgId.toLong()))
@@ -1049,7 +1146,7 @@ object TelegramLiveService {
                         model, c, user,
                         TelegramChat(cid, vault.name, chatTypeOf(vault, link), emptyList()),
                         link.peerType ?: "user", pid, link.accessHash ?: 0L, vault,
-                        listOf(m), peers, later = false, auto = true,
+                        listOf(m), peers, later = !isUploadLeader, auto = true,
                     )
                     val mid = m.int("id")?.toLong() ?: 0L
                     if (mid > (link.newestId ?: 0L)) {
@@ -2241,7 +2338,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                             }
                                             TextButton(onClick = {
                                                 model.scope.launch {
-                                                    TelegramLocalLinks.unlinkHere(model.repo, c.chat.id)
+                                                    TelegramLocalLinks.unlink(model, c.chat.id)
                                                     linked = TelegramLocalLinks.all(model.repo)
                                                 }
                                             }) { Text("Unlink", fontSize = 12.sp) }

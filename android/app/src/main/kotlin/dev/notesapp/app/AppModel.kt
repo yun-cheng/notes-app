@@ -407,7 +407,7 @@ class AppModel(private val context: Context, val site: String) {
     /** Whether a vault is a 1-on-1 chat (no sender names over entries, pinned bar, or chat list). */
     fun isOneOnOne(vault: Vault): Boolean {
         if (!vault.isChatSpace || vault.isSavedMessages) return false
-        if (vault.chat?.telegram?.personal != null) return vault.isOneOnOne(0)
+        if (vault.chat?.telegram?.personal != null || vault.chat?.whatsapp?.personal != null) return vault.isOneOnOne(0)
         return vault.isOneOnOne(otherAuthorCount(vault.id))
     }
 

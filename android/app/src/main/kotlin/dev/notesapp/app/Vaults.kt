@@ -1090,7 +1090,7 @@ private fun TelegramSpaceSection(vault: Vault) {
         if (currentLink != null) {
             FormButton("Unlink", enabled = !busy) {
                 model.scope.launch {
-                    TelegramLocalLinks.unlinkHere(model.repo, chat)
+                    TelegramLocalLinks.unlink(model, chat)
                     model.say("Unlinked. What’s here stays.")
                 }
             }
@@ -1160,7 +1160,7 @@ private fun DeleteSpaceSection(vault: Vault, onDeleted: () -> Unit) {
                 return@launch
             }
             model.repo.dropPendingVaultOps(vault.id)
-            if (telegram != null) TelegramLocalLinks.unlinkHere(model.repo, telegram)
+            if (telegram != null) TelegramLocalLinks.unlink(model, telegram)
             DeviceUnlock.turnOff(context, model.accountId, vault.id)
             onDeleted()
             model.say(

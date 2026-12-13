@@ -898,4 +898,261 @@ class ServerApi(
         val r = send("/account/delete", "POST", jobj("email" to j(email)))
         if (r.status !in 200..299) throw Exception(errorOf(r) ?: "The account couldn't be deleted. Try again.")
     }
+
+    // Multi-device Telegram & generalized integration coordinator (upload lease + synced links)
+
+    suspend fun claimTelegramUploadLease(deviceId: String, platform: String = "mobile_app"): SyncLeaseStatus? =
+        runCatching {
+            json(
+                SyncLeaseStatus.serializer(),
+                "/telegram/lease",
+                "POST",
+                jobj("deviceId" to j(deviceId), "platform" to j(platform)),
+            )
+        }.getOrNull()
+
+    suspend fun releaseTelegramUploadLease(deviceId: String) {
+        runCatching { send("/telegram/lease" + query(listOf("deviceId" to deviceId)), "DELETE") }
+    }
+
+    suspend fun fetchTelegramSyncedLinks(): List<SyncedTelegramLink>? =
+        runCatching { json(SyncedTelegramLinksResponse.serializer(), "/telegram/links").links }.getOrNull()
+
+    suspend fun upsertTelegramSyncedLink(chatId: String, peerId: Long, vaultId: String, name: String, mode: String, since: Long) {
+        runCatching {
+            send(
+                "/telegram/links/${part(chatId)}",
+                "PUT",
+                jobj("peerId" to j(peerId), "vaultId" to j(vaultId), "name" to j(name), "mode" to j(mode), "since" to j(since)),
+            )
+        }
+    }
+
+    suspend fun deleteTelegramSyncedLink(chatId: String) {
+        runCatching { send("/telegram/links/${part(chatId)}", "DELETE") }
+    }
+
+    suspend fun claimIntegrationSyncLease(provider: String, deviceId: String, platform: String = "mobile_app"): SyncLeaseStatus? =
+        runCatching {
+            json(
+                SyncLeaseStatus.serializer(),
+                "/integrations/${part(provider)}/lease",
+                "POST",
+                jobj("deviceId" to j(deviceId), "platform" to j(platform)),
+            )
+        }.getOrNull()
+
+    suspend fun releaseIntegrationSyncLease(provider: String, deviceId: String) {
+        runCatching { send("/integrations/${part(provider)}/lease" + query(listOf("deviceId" to deviceId)), "DELETE") }
+    }
+
+    suspend fun fetchIntegrationSyncedLinks(provider: String): List<SyncedIntegrationLink>? =
+        runCatching { json(SyncedIntegrationLinksResponse.serializer(), "/integrations/${part(provider)}/links").links }.getOrNull()
+
+    suspend fun upsertIntegrationSyncedLink(
+        provider: String,
+        sourceId: String,
+        sourceType: String,
+        title: String,
+        vaultId: String,
+        lastSyncedAt: Long,
+    ) {
+        runCatching {
+            send(
+                "/integrations/${part(provider)}/links/${part(sourceId)}",
+                "PUT",
+                jobj("sourceType" to j(sourceType), "title" to j(title), "vaultId" to j(vaultId), "lastSyncedAt" to j(lastSyncedAt)),
+            )
+        }
+    }
+
+    suspend fun deleteIntegrationSyncedLink(provider: String, sourceId: String) {
+        runCatching { send("/integrations/${part(provider)}/links/${part(sourceId)}", "DELETE") }
+    }
+
+    // Notion API sync
+
+    suspend fun notionStatus(): NotionStatus = json(NotionStatus.serializer(), "/integrations/notion/status")
+
+    suspend fun connectNotionToken(token: String): NotionConnectResult {
+        val r = send("/integrations/notion/connect", "POST", jobj("token" to j(token)))
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not connect Notion.")
+        return json.decodeFromString(NotionConnectResult.serializer(), r.body.decodeToString())
+    }
+
+    suspend fun startNotionOAuthUrl(): String {
+        val r = send("/integrations/notion/oauth/start", "POST", jobj())
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Notion OAuth is not available.")
+        return parseJson(r.body.decodeToString())["url"].str ?: throw Exception("Missing OAuth URL.")
+    }
+
+    suspend fun disconnectNotion() {
+        ok(send("/integrations/notion", "DELETE"))
+    }
+
+    suspend fun searchNotion(queryText: String = ""): List<NotionSearchItem> {
+        val path = if (queryText.isBlank()) "/integrations/notion/search" else "/integrations/notion/search" + query(listOf("q" to queryText))
+        val r = send(path)
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Notion search failed.")
+        return json.decodeFromString(NotionSearchResponse.serializer(), r.body.decodeToString()).items
+    }
+
+    suspend fun pullNotionTarget(
+        targetId: String,
+        targetType: String,
+        since: Long? = null,
+        startCursor: String? = null,
+    ): NotionPullResponse {
+        val fields = mutableMapOf<String, JsonElement>("targetId" to j(targetId), "targetType" to j(targetType))
+        if (since != null && since > 0L) fields["since"] = j(since)
+        if (!startCursor.isNullOrBlank()) fields["startCursor"] = j(startCursor)
+        val r = send("/integrations/notion/pull", "POST", JsonObject(fields))
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not pull from Notion.")
+        return json.decodeFromString(NotionPullResponse.serializer(), r.body.decodeToString())
+    }
+
+    suspend fun downloadNotionMedia(url: String): ByteArray? {
+        val r = runCatching { send("/integrations/notion/media", "POST", jobj("url" to j(url))) }.getOrNull() ?: return null
+        return if (r.status in 200..299 && r.body.isNotEmpty()) r.body else null
+    }
+
+    // Google Photos Picker API
+
+    suspend fun googlePhotosStatus(): GooglePhotosStatus = json(GooglePhotosStatus.serializer(), "/integrations/google-photos/status")
+
+    suspend fun startGooglePhotosConnectUrl(): String {
+        val r = send("/integrations/google-photos/connect", "POST", jobj())
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Google Photos is not configured on this server.")
+        return parseJson(r.body.decodeToString())["url"].str ?: throw Exception("Missing Google Photos connect URL.")
+    }
+
+    suspend fun disconnectGooglePhotos() {
+        ok(send("/integrations/google-photos", "DELETE"))
+    }
+
+    suspend fun createGooglePhotosSession(): GooglePhotosPickerSession {
+        val r = send("/integrations/google-photos/session", "POST", jobj())
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not start Google Photos picker.")
+        return json.decodeFromString(GooglePhotosPickerSession.serializer(), r.body.decodeToString())
+    }
+
+    suspend fun pollGooglePhotosSession(sessionId: String, pageToken: String? = null): GooglePhotosPollResponse {
+        val qs = if (pageToken.isNullOrBlank()) "" else query(listOf("pageToken" to pageToken))
+        val r = send("/integrations/google-photos/session/${part(sessionId)}$qs")
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Google Photos picker session ended.")
+        return json.decodeFromString(GooglePhotosPollResponse.serializer(), r.body.decodeToString())
+    }
+
+    suspend fun closeGooglePhotosSession(sessionId: String) {
+        runCatching { send("/integrations/google-photos/session/${part(sessionId)}", "DELETE") }
+    }
+
+    suspend fun downloadGooglePickedMedia(baseUrl: String, type: String): ByteArray? {
+        val r = runCatching {
+            send("/integrations/google-photos/download", "POST", jobj("baseUrl" to j(baseUrl), "type" to j(type)))
+        }.getOrNull() ?: return null
+        return if (r.status in 200..299 && r.body.isNotEmpty()) r.body else null
+    }
 }
+
+@Serializable
+data class SyncLeaseStatus(
+    val isLeader: Boolean,
+    val leaderDeviceId: String,
+    val leaderPlatform: String,
+    val leaderPriority: Int,
+    val expiresAt: Long,
+    val ttlMs: Long,
+)
+
+@Serializable
+data class SyncedTelegramLink(
+    val chatId: String,
+    val peerId: Long,
+    val vaultId: String,
+    val name: String,
+    val mode: String = "all",
+    val since: Long = 0L,
+    val deleted: Boolean = false,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class SyncedTelegramLinksResponse(val links: List<SyncedTelegramLink> = emptyList())
+
+@Serializable
+data class SyncedIntegrationLink(
+    val provider: String,
+    val sourceId: String,
+    val sourceType: String,
+    val title: String,
+    val vaultId: String,
+    val lastSyncedAt: Long = 0L,
+    val deleted: Boolean = false,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class SyncedIntegrationLinksResponse(val links: List<SyncedIntegrationLink> = emptyList())
+
+@Serializable
+data class NotionStatus(val connected: Boolean, val workspaceName: String? = null, val oauthEnabled: Boolean = false)
+
+@Serializable
+data class NotionConnectResult(val connected: Boolean, val workspaceName: String)
+
+@Serializable
+data class NotionSearchItem(
+    val id: String,
+    val type: String,
+    val title: String,
+    val url: String = "",
+    val editedAt: Long = 0L,
+    val icon: String? = null,
+)
+
+@Serializable
+data class NotionSearchResponse(val items: List<NotionSearchItem> = emptyList())
+
+@Serializable
+data class PulledNotionPage(
+    val id: String,
+    val title: String,
+    val url: String = "",
+    val createdAt: Long = 0L,
+    val editedAt: Long = 0L,
+    val tags: List<String> = emptyList(),
+    val blocks: List<JsonObject> = emptyList(),
+)
+
+@Serializable
+data class NotionPullResponse(
+    val pages: List<PulledNotionPage> = emptyList(),
+    val hasMore: Boolean = false,
+    val nextCursor: String? = null,
+)
+
+@Serializable
+data class GooglePhotosStatus(val connected: Boolean, val email: String? = null, val configured: Boolean = false)
+
+@Serializable
+data class GooglePhotosPickerSession(val id: String, val pickerUri: String, val pollingIntervalMs: Long = 3000L)
+
+@Serializable
+data class GooglePickedMediaItem(
+    val id: String,
+    val baseUrl: String,
+    val mimeType: String = "image/jpeg",
+    val filename: String = "",
+    val createTime: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val type: String = "PHOTO",
+)
+
+@Serializable
+data class GooglePhotosPollResponse(
+    val ready: Boolean = false,
+    val items: List<GooglePickedMediaItem> = emptyList(),
+    val nextPageToken: String? = null,
+)

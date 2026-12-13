@@ -889,7 +889,7 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
           : 'Start video call with invite link';
 
   return (
-    <>
+    <span className={active ? 'space-call-btns space-call-btns--active' : 'space-call-btns'}>
       <button
         type="button"
         className={`icon-btn${inThisCall ? ' is-on' : ''}`}
@@ -910,7 +910,7 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
       >
         <Icon name="video" size={18} />
       </button>
-    </>
+    </span>
   );
 }
 

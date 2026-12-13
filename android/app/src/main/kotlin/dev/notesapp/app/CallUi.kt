@@ -105,7 +105,7 @@ private data class StagePeer(
 
 /** Requests `RECORD_AUDIO` (and `CAMERA` for video calls) before running a call start/join/answer action. */
 @Composable
-private fun rememberCallPermissionRunner(): (wantVideo: Boolean, action: () -> Unit) -> Unit {
+internal fun rememberCallPermissionRunner(): (wantVideo: Boolean, action: () -> Unit) -> Unit {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {

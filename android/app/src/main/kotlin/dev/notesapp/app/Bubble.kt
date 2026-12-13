@@ -106,10 +106,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -196,8 +198,16 @@ private fun Modifier.bubbleLook(
 private fun Modifier.onRightClick(key: Any, run: () -> Unit) = pointerInput(key) {
     awaitPointerEventScope {
         while (true) {
-            val e = awaitPointerEvent()
-            if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) run()
+            val e = awaitPointerEvent(PointerEventPass.Initial)
+            if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) {
+                e.changes.forEach { it.consume() }
+                run()
+                while (true) {
+                    val next = awaitPointerEvent(PointerEventPass.Initial)
+                    next.changes.forEach { it.consume() }
+                    if (next.type == PointerEventType.Release || next.changes.none { it.pressed }) break
+                }
+            }
         }
     }
 }
@@ -279,6 +289,7 @@ fun BubbleView(
     Box(Modifier.widthIn(max = maxWidth)) {
         Column(
             Modifier
+                .testTag("journal-bubble")
                 .bubbleLook(card, mine, picked, highlighted, grouped, groupedNext)
                 .onRightClick(card.id) { menu = true }
                 // A long press picks, as on the web on a phone; the menu's actions are in the open entry and the picking bar.

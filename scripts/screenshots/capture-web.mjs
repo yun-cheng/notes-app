@@ -36,11 +36,25 @@ const VIEWPORTS = [
 const THEMES = ['light', 'dark'];
 
 async function settle(page, extraMs = 450) {
-  await page.waitForFunction(() => document.querySelectorAll('.boot').length === 0, { timeout: 15_000 }).catch(() => {});
+  // Wait for React to actually mount `<main>` (empty `#root` at domcontentloaded has 0 `.boot` nodes too!)
+  // and for any boot splash to disappear before taking a screenshot.
+  await page
+    .waitForFunction(
+      () => {
+        if (document.querySelectorAll('.boot').length > 0) return false;
+        const main = document.querySelector('#root main');
+        return !!main && (main.textContent?.trim().length ?? 0) > 0;
+      },
+      { timeout: 20_000 },
+    )
+    .catch(() => {});
   await page.evaluate(() => document.fonts?.ready).catch(() => {});
   await page
     .waitForFunction(
-      () => Array.from(document.images).every((img) => img.complete),
+      () =>
+        Array.from(document.images)
+          .filter((img) => img.offsetParent !== null)
+          .every((img) => img.complete && img.naturalWidth > 0),
       { timeout: 8_000 },
     )
     .catch(() => {});
@@ -195,6 +209,7 @@ async function main() {
           ['settings-notifications', '/settings/notifications', 600, null, true],
           ['settings-appearance', '/settings/appearance', 600, null, true],
           ['settings-writing', '/settings/writing', 600, null, true],
+          ['settings-stickers', '/settings/stickers', 600, null, true],
           ['settings-privacy', '/settings/privacy', 800, null, true],
           ['settings-data', '/settings/data', 800, null, true],
           ['settings-feedback', '/feedback', 600, null, true],
@@ -224,6 +239,57 @@ async function main() {
           null,
           false,
         );
+
+        // Feature / interaction screenshots (menus, pickers, active search results).
+        await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+        await page.waitForSelector('.bubble', { state: 'visible', timeout: 15_000 });
+        await settle(page, 600);
+
+        // 1. Entry context menu (right-click a visible bubble in the lower half of the stream).
+        const visibleBubbles = page.locator('.bubble');
+        const bubbleCount = await visibleBubbles.count();
+        const targetBubble = visibleBubbles.nth(Math.max(0, bubbleCount - 2));
+        await targetBubble.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+        await targetBubble.click({ button: 'right' });
+        await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: join(variantDir, 'feature-context-menu.png'), animations: 'disabled' });
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(250);
+
+        // 2. Space menu (⋯) showing phone Call actions + Archive/Trash/History/Space settings.
+        await page.locator('button[aria-label^="More in "]').first().click();
+        await page.waitForSelector('.pick-menu, .pick-sheet', { state: 'visible', timeout: 10_000 });
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: join(variantDir, 'feature-space-menu.png'), animations: 'disabled' });
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(250);
+
+        // 3. Emoji & Stickers picker tray above the composer.
+        await page.locator('button[aria-label="Emoji & stickers"]').first().click();
+        await page.waitForSelector('.sticker-picker, .emoji-picker', { state: 'visible', timeout: 10_000 });
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(variantDir, 'feature-sticker-picker.png'), animations: 'disabled' });
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(250);
+
+        // 4. Composer Add (+) menu.
+        await page.locator('.composer button[aria-label="Add"]').first().click();
+        await page.waitForSelector('.style-menu, .pick-sheet, [role="menu"]', { state: 'visible', timeout: 10_000 });
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: join(variantDir, 'feature-composer-add.png'), animations: 'disabled' });
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(200);
+
+        // 5. Search results with category filter chips & Archived toggle.
+        await page.goto(`${baseURL}/search`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+        await page.waitForSelector('.search-box__input', { state: 'visible', timeout: 15_000 });
+        await settle(page, 350);
+        await page.locator('.search-box__input').fill('plan');
+        await page.waitForSelector('.search-filters', { state: 'visible', timeout: 10_000 });
+        await page.waitForTimeout(350);
+        await page.screenshot({ path: join(variantDir, 'feature-search-results.png'), animations: 'disabled' });
 
         await ctx.close();
       }

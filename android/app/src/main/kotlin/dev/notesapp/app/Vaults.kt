@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -1409,6 +1410,8 @@ private val SPACE_ICON_PICKS = listOf("🏡", "💼", "✈️", "📚", "🎉", 
 @Composable
 private fun SpaceIconPicker(current: String?, onPick: (String?) -> Unit) {
     var custom by remember(current) { mutableStateOf(current.orEmpty()) }
+    var editingCustom by remember(current) { mutableStateOf(false) }
+    val hasCustom = !current.isNullOrBlank() && current !in SPACE_ICON_PICKS
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Space icon", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.muted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1424,15 +1427,39 @@ private fun SpaceIconPicker(current: String?, onPick: (String?) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) { Text(emoji, fontSize = 17.sp) }
             }
+            if (hasCustom) {
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Theme.accentSoft)
+                        .border(1.dp, Theme.accent, CircleShape)
+                        .clickable { onPick(null) },
+                    contentAlignment = Alignment.Center,
+                ) { Text(current!!, fontSize = 17.sp) }
+            }
+            Box(
+                Modifier
+                    .heightIn(min = 34.dp)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(if (editingCustom) Theme.accentSoft else Theme.sunken)
+                    .border(1.dp, if (editingCustom) Theme.accent else Theme.line, RoundedCornerShape(17.dp))
+                    .clickable { editingCustom = !editingCustom }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text("+ Custom", fontSize = 13.sp, color = if (editingCustom) Theme.accent else Theme.text) }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f)) { FormField(custom, { custom = it.take(12) }, "Custom emoji") }
-            TextButton(
-                onClick = { onPick(custom.trim().ifEmpty { null }) },
-                enabled = custom.trim() != current.orEmpty(),
-            ) { Text("Set") }
-            if (!current.isNullOrBlank()) {
-                TextButton(onClick = { onPick(null) }) { Text("Clear") }
+        if (editingCustom) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { FormField(custom, { custom = it.take(12) }, "Custom emoji") }
+                TextButton(
+                    onClick = {
+                        onPick(custom.trim().ifEmpty { null })
+                        editingCustom = false
+                    },
+                    enabled = custom.trim() != current.orEmpty(),
+                ) { Text("Set") }
+                TextButton(onClick = { custom = current.orEmpty(); editingCustom = false }) { Text("Cancel") }
             }
         }
     }
@@ -1444,6 +1471,7 @@ private fun VaultInviteLinksSection(vault: Vault) {
     val model = LocalModel.current
     val context = LocalContext.current
     var links by remember(vault.id) { mutableStateOf<List<dev.notesapp.core.VaultInviteLink>>(emptyList()) }
+    var creating by remember(vault.id) { mutableStateOf(false) }
     var role by remember(vault.id) { mutableStateOf("editor") }
     var expiresDays by remember(vault.id) { mutableStateOf<Int?>(7) }
     var maxUses by remember(vault.id) { mutableStateOf<Int?>(null) }
@@ -1458,35 +1486,45 @@ private fun VaultInviteLinksSection(vault: Vault) {
     val useOptions = listOf(null to "Unlimited", 1 to "1 use", 5 to "5 uses", 25 to "25 uses")
 
     FormSection("Invite links", "Anyone with an active link can join this space${if (vault.isEncrypted) " (encrypted spaces still require a PIN and your approval)" else ""}.") {
-        ChoiceRow("Link role", if (role == "editor") "Can edit" else "Can view") { close ->
-            MenuCheck("Can edit", role == "editor") { role = "editor"; close() }
-            MenuCheck("Can view", role == "viewer") { role = "viewer"; close() }
-        }
-        ChoiceRow("Expires", expiryOptions.firstOrNull { it.first == expiresDays }?.second ?: "Never") { close ->
-            for ((days, label) in expiryOptions) MenuCheck(label, expiresDays == days) { expiresDays = days; close() }
-        }
-        ChoiceRow("Max uses", useOptions.firstOrNull { it.first == maxUses }?.second ?: "Unlimited") { close ->
-            for ((uses, label) in useOptions) MenuCheck(label, maxUses == uses) { maxUses = uses; close() }
-        }
-        if (!vault.isEncrypted) {
-            SwitchRow("Allow joining anonymously", allowAnonymous) { allowAnonymous = it }
-            FormText("Anonymous members pick a per-space alias (e.g. Blue Otter) so their real name, email, and avatar stay hidden.")
-        }
-        FormButton(if (busy) "Creating link…" else "Create invite link", enabled = !busy) {
-            busy = true
-            model.scope.launch {
-                try {
-                    val res = model.api.createVaultInviteLink(vault.id, role, expiresDays, maxUses, allowAnonymous && !vault.isEncrypted)
-                    links = res.links
-                    val url = model.api.joinLink(res.link.token)
-                    copyToClipboard(context, url, "Invite link")
-                    model.say("Invite link created and copied")
-                } catch (_: Exception) {
-                    model.say("Couldn't create invite link.")
-                } finally {
-                    busy = false
-                }
+        if (creating) {
+            ChoiceRow("Link role", if (role == "editor") "Can edit" else "Can view") { close ->
+                MenuCheck("Can edit", role == "editor") { role = "editor"; close() }
+                MenuCheck("Can view", role == "viewer") { role = "viewer"; close() }
             }
+            ChoiceRow("Expires", expiryOptions.firstOrNull { it.first == expiresDays }?.second ?: "Never") { close ->
+                for ((days, label) in expiryOptions) MenuCheck(label, expiresDays == days) { expiresDays = days; close() }
+            }
+            ChoiceRow("Max uses", useOptions.firstOrNull { it.first == maxUses }?.second ?: "Unlimited") { close ->
+                for ((uses, label) in useOptions) MenuCheck(label, maxUses == uses) { maxUses = uses; close() }
+            }
+            if (!vault.isEncrypted) {
+                SwitchRow("Allow joining anonymously", allowAnonymous) { allowAnonymous = it }
+                FormText("Anonymous members pick a per-space alias (e.g. Blue Otter) so their real name, email, and avatar stay hidden.")
+            }
+            FormActions(
+                confirm = if (busy) "Creating…" else "Create link",
+                enabled = !busy,
+                onCancel = { creating = false },
+                onConfirm = {
+                    busy = true
+                    model.scope.launch {
+                        try {
+                            val res = model.api.createVaultInviteLink(vault.id, role, expiresDays, maxUses, allowAnonymous && !vault.isEncrypted)
+                            links = res.links
+                            creating = false
+                            val url = model.api.joinLink(res.link.token)
+                            copyToClipboard(context, url, "Invite link")
+                            model.say("Invite link created and copied")
+                        } catch (_: Exception) {
+                            model.say("Couldn't create invite link.")
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            )
+        } else {
+            FormButton("Create invite link") { creating = true }
         }
         for (link in links) {
             FormDivider()

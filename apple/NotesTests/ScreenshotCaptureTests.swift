@@ -14,6 +14,11 @@ private enum CaptureMode: Equatable {
     case main
     case signIn
     case macSearchOverlay
+    case searchResultsOverlay(String)
+    case contextMenuOverlay(String)
+    case spaceMenuOverlay(String, Bool)
+    case stickerPickerOverlay(String)
+    case composerAddOverlay
 }
 
 @MainActor
@@ -75,6 +80,31 @@ final class ScreenshotCaptureTests: XCTestCase {
             #endif
         }
 
+        private func spaceMenuItems(includeCalls: Bool) -> [FilterPickItem] {
+            var items: [FilterPickItem] = []
+            if includeCalls {
+                items.append(FilterPickItem(id: "call-voice", label: "Voice call", icon: "phone", headingId: "calls", headingTitle: "Call", checked: false) {})
+                items.append(FilterPickItem(id: "call-video", label: "Video call", icon: "video", headingId: "calls", headingTitle: "Call", checked: false) {})
+            }
+            let spaceHeadingId = includeCalls ? "space" : nil
+            let spaceHeadingTitle = includeCalls ? "Space" : nil
+            items.append(contentsOf: [
+                FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
+                FilterPickItem(id: "trash", label: "Trash", icon: "trash", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
+                FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
+                FilterPickItem(id: "settings", label: "Space settings", icon: "slider.horizontal.3", headingId: "settings", headingTitle: "Settings", checked: false) {},
+            ])
+            return items
+        }
+
+        private let composerAddItems: [FilterPickItem] = [
+            FilterPickItem(id: "todo", label: "Todo", icon: "checkmark.circle", checked: false) {},
+            FilterPickItem(id: "photo", label: "Photo or video", icon: "photo", checked: false) {},
+            FilterPickItem(id: "file", label: "Attach a file", icon: "paperclip", checked: false) {},
+            FilterPickItem(id: "location", label: "Current location", icon: "mappin.and.ellipse", checked: false) {},
+            FilterPickItem(id: "map", label: "Choose on map", icon: "map", checked: false) {},
+        ]
+
         var body: some View {
             ZStack {
                 switch host.mode {
@@ -98,6 +128,113 @@ final class ScreenshotCaptureTests: XCTestCase {
                                             .stroke(Theme.line, lineWidth: 1)
                                     )
                                     .shadow(color: Color.black.opacity(0.25), radius: 28, y: 12)
+                            }
+                        }
+                case .searchResultsOverlay(let query):
+                    #if os(macOS)
+                    mainContent
+                        .overlay {
+                            ZStack {
+                                Color.black.opacity(0.32)
+                                    .ignoresSafeArea()
+                                CommandPalette(initialQuery: query)
+                                    .frame(width: 580, height: 540)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.25), radius: 28, y: 12)
+                            }
+                        }
+                    #else
+                    CommandPalette(initialQuery: query)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.bg)
+                    #endif
+                case .contextMenuOverlay(let cardId):
+                    mainContent
+                        .overlay {
+                            ZStack {
+                                Color.black.opacity(0.26)
+                                    .ignoresSafeArea()
+                                if let card = model.index.byId[cardId] ?? model.cards.first(where: { $0.id == cardId }) {
+                                    List {
+                                        EntryMenu(card: card, picked: false, onPick: {})
+                                    }
+                                    #if os(iOS)
+                                    .listStyle(.insetGrouped)
+                                    #else
+                                    .listStyle(.sidebar)
+                                    #endif
+                                    .scrollContentBackground(.hidden)
+                                    .background(Theme.surface)
+                                    .frame(maxWidth: 320, maxHeight: 540)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.22), radius: 24, y: 10)
+                                    .padding(20)
+                                }
+                            }
+                        }
+                case .spaceMenuOverlay(let vaultId, let includeCalls):
+                    mainContent
+                        .overlay(alignment: .topTrailing) {
+                            ZStack(alignment: .topTrailing) {
+                                Color.black.opacity(0.24)
+                                    .ignoresSafeArea()
+                                if let vault = model.vault(vaultId) {
+                                    PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: spaceMenuItems(includeCalls: includeCalls), close: {})
+                                        .frame(width: 260, height: includeCalls ? 380 : 280)
+                                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .stroke(Theme.line, lineWidth: 1)
+                                        )
+                                        .shadow(color: Color.black.opacity(0.22), radius: 22, y: 10)
+                                        .padding(.top, 56)
+                                        .padding(.trailing, 16)
+                                }
+                            }
+                        }
+                case .stickerPickerOverlay(let vaultId):
+                    mainContent
+                        .overlay(alignment: .bottomTrailing) {
+                            ZStack(alignment: .bottomTrailing) {
+                                Color.black.opacity(0.16)
+                                    .ignoresSafeArea()
+                                EmojiStickersTray(
+                                    vaultId: vaultId,
+                                    onPickEmoji: { _ in },
+                                    onPickSavedSticker: { _ in },
+                                    onPickTelegramSticker: { _ in },
+                                    onOpenMaker: {},
+                                    onOrganize: { _ in },
+                                    onClose: {}
+                                )
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 64)
+                            }
+                        }
+                case .composerAddOverlay:
+                    mainContent
+                        .overlay(alignment: .bottomLeading) {
+                            ZStack(alignment: .bottomLeading) {
+                                Color.black.opacity(0.18)
+                                    .ignoresSafeArea()
+                                PickMenuContent(title: "Add to entry", searchNoun: nil, emptyText: nil, items: composerAddItems, close: {})
+                                    .frame(width: 240, height: 270)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.22), radius: 22, y: 10)
+                                    .padding(.leading, 16)
+                                    .padding(.bottom, 66)
                             }
                         }
                 }
@@ -287,6 +424,9 @@ final class ScreenshotCaptureTests: XCTestCase {
             CaptureStep("settings-writing", settleMs: 700, fullPage: true, settingsRoute: .writing) {
                 go(.settings, .writing)
             },
+            CaptureStep("settings-stickers", settleMs: 700, fullPage: true, settingsRoute: .stickers) {
+                go(.settings, .stickers)
+            },
             CaptureStep("settings-privacy", settleMs: 800, fullPage: true, settingsRoute: .privacy) {
                 go(.settings, .privacy)
             },
@@ -295,6 +435,27 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
             CaptureStep("settings-feedback", settleMs: 700, fullPage: true, settingsRoute: .feedback) {
                 go(.settings, .feedback)
+            },
+            CaptureStep("feature-context-menu", settleMs: 700) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .contextMenuOverlay(prepared.sampleNoteId)
+            },
+            CaptureStep("feature-space-menu", settleMs: 600) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                let isPhoneVariant = variantPrefix.contains("iphone")
+                hostState.mode = .spaceMenuOverlay(prepared.personalVaultId, isPhoneVariant)
+            },
+            CaptureStep("feature-sticker-picker", settleMs: 700) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .stickerPickerOverlay(prepared.personalVaultId)
+            },
+            CaptureStep("feature-composer-add", settleMs: 600) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .composerAddOverlay
+            },
+            CaptureStep("feature-search-results", settleMs: 700) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .searchResultsOverlay("plan")
             },
             CaptureStep("locked-space", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.lockedVaultId)), nil)

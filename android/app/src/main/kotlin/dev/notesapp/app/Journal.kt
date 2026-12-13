@@ -358,8 +358,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
                 Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
             }
-            if (openReadableVault != null && !filter.archived && !filter.template) {
-                SpaceCallButtons(openReadableVault)
+            val canCall = openReadableVault != null && !filter.archived && !filter.template && !model.viewOnly
+            val hasActiveCall = openReadableVault != null && model.calls.activeCallForVault(openReadableVault.id) != null
+            if (canCall && (!compact || hasActiveCall)) {
+                SpaceCallButtons(openReadableVault!!)
             }
             if (liveSharedVault != null) {
                 val silenced = liveSharedVault.notify?.isMuted() == true
@@ -378,7 +380,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
             if (inSpaceId != null) {
-                SpaceMenuButton(inSpaceId, here = if (filter.archived) SpacePlace.Archive else null)
+                SpaceMenuButton(
+                    inSpaceId,
+                    here = if (filter.archived) SpacePlace.Archive else null,
+                    includeCalls = compact && canCall && !hasActiveCall,
+                )
             }
         }
         if (locked == null) {

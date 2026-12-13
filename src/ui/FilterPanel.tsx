@@ -42,6 +42,7 @@ import {
   type When,
 } from '../domain/stream';
 import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
+import { useCalls } from '../state/CallContext';
 import { markVaultSeen, markVaultUnread, unreadBySpace, useVaultSeen } from './vaultSeen';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { LONG_PRESS_MS } from './selection';
@@ -861,6 +862,8 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
  */
 export function SpaceMenu({ vault }: { vault: Vault }) {
   const navigate = useNavigate();
+  const { locked } = useCards();
+  const { startCall, joinCall, activeCallForVault, currentCall, setMinimized, busy } = useCalls();
   const { pathname, state } = useLocation();
   const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
   // Where in the space this is: one of its places is ticked.
@@ -881,6 +884,23 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     // owner's call). Only once the menu's own back entry is off, or the replacing would take the space's place.
     afterClosing(() => void navigate(to, { state: { fromSpace: here ? fromSpace : true }, replace: !!here }));
   };
+  const canCall = sheet && !here && !locked.has(vault.id) && !vault.withheld;
+  const activeCall = canCall ? activeCallForVault(vault.id) : undefined;
+  const inThisCall = !!activeCall && currentCall?.id === activeCall.id;
+  const inOtherCall = !!currentCall && !inThisCall;
+  const startOrJoin = (kind: 'voice' | 'video') => {
+    close();
+    if (inThisCall) {
+      setMinimized(false);
+      return;
+    }
+    if (activeCall) {
+      void joinCall(activeCall.id, kind === 'video');
+      return;
+    }
+    const shared = (vault.members ?? 1) > 1;
+    void startCall(vault.id, kind, shared ? undefined : { invite: true, postInviteToChat: !!vault.chat?.telegram });
+  };
   const onKeys = (e: KeyboardEvent<HTMLElement>) => {
     const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.pick-menu__list button')];
     const at = rows.indexOf(document.activeElement as HTMLElement);
@@ -899,6 +919,18 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
   );
   const body = (
     <>
+      {canCall && (
+        <span className="style-menu__group pick-menu__list">
+          <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={() => startOrJoin('voice')}>
+            <Icon name="phone" size={14} />
+            <span className="pick-menu__name">{inThisCall ? 'Return to call' : activeCall ? 'Join voice call' : 'Voice call'}</span>
+          </button>
+          <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={() => startOrJoin('video')}>
+            <Icon name="video" size={14} />
+            <span className="pick-menu__name">{inThisCall ? 'Return to call' : activeCall ? 'Join video call' : 'Video call'}</span>
+          </button>
+        </span>
+      )}
       <span className="style-menu__group pick-menu__list">
         {row('archive', 'archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }))}
         {row('trash', 'trash', 'Trash', trashPath({ vaultId: vault.id }))}

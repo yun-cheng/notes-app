@@ -12,10 +12,20 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.rightClick
+import android.view.View
+import android.view.WindowManager
 import kotlin.math.roundToInt
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
@@ -320,6 +330,7 @@ private object AndroidScreenshotFixtures {
             CaptureStep("settings-notifications", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Notifications) },
             CaptureStep("settings-appearance", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Appearance) },
             CaptureStep("settings-writing", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Writing) },
+            CaptureStep("settings-stickers", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Stickers) },
             CaptureStep("settings-privacy", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Privacy) },
             CaptureStep("settings-data", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Data) },
             CaptureStep("settings-feedback", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Feedback) },
@@ -362,7 +373,86 @@ private object AndroidScreenshotFixtures {
             savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "entry-sheet.png"))
             composeRule.runOnIdle { model.openEntry = null }
             composeRule.waitForIdle()
+
+            // Feature / interaction captures (menus, pickers, active search results).
+            captureFeatures(composeRule, model, mainVault, variantDir, if (target.liveDemo) 4 else 2)
         }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun captureFeatures(
+        composeRule: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>,
+        model: AppModel,
+        mainVault: String,
+        variantDir: File,
+        settleTicks: Int,
+    ) {
+        fun resetToJournal() {
+            // Bounce through an empty page first so JournalView's local remember states (open menus/sheets/pickers) reset cleanly.
+            composeRule.runOnIdle {
+                model.toast = null
+                model.addingAccount = false
+                model.openEntry = null
+                model.settingsRoute = null
+                model.page = Page.Vaults
+            }
+            pumpAndSettle(composeRule, 1)
+            composeRule.runOnIdle {
+                model.page = Page.Journal(StreamFilter(vaultId = mainVault))
+            }
+            pumpAndSettle(composeRule, settleTicks)
+        }
+
+        // 1. Entry context menu (right-click a text/todo bubble near its top-left so photos aren't opened).
+        resetToJournal()
+        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+        if (bubbles.isNotEmpty()) {
+            val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
+                .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+            pumpAndSettle(composeRule, 2)
+        }
+        savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-context-menu.png"))
+
+        // 2. Space menu (⋯) sheet.
+        resetToJournal()
+        val personalName = model.vault(mainVault)?.name ?: "Personal"
+        runCatching {
+            composeRule.onNodeWithContentDescription("More in $personalName", useUnmergedTree = true).performClick()
+            pumpAndSettle(composeRule, 2)
+        }
+        savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-space-menu.png"))
+
+        // 3. Emoji & Stickers picker tray above the composer.
+        resetToJournal()
+        runCatching {
+            composeRule.onNodeWithContentDescription("Emoji & stickers", useUnmergedTree = true).performClick()
+            pumpAndSettle(composeRule, 2)
+        }
+        savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-sticker-picker.png"))
+
+        // 4. Composer Add (+) menu.
+        resetToJournal()
+        runCatching {
+            composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
+            pumpAndSettle(composeRule, 2)
+        }
+        savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-composer-add.png"))
+
+        // 5. Search results with category filter chips & Archived toggle.
+        composeRule.runOnIdle {
+            model.toast = null
+            model.addingAccount = false
+            model.openEntry = null
+            model.settingsRoute = null
+            model.page = Page.Search
+        }
+        pumpAndSettle(composeRule, 2)
+        runCatching {
+            composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
+            pumpAndSettle(composeRule, 2)
+        }
+        savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "feature-search-results.png"))
     }
 
     private val verticalScrollMatcher = SemanticsMatcher("verticalScrollable") { node ->
@@ -491,9 +581,32 @@ private object AndroidScreenshotFixtures {
             val canvas = Canvas(bitmap)
             root.draw(canvas)
             if (includeDialog) {
+                val drawn = mutableSetOf<View>(root)
+                // Draw any Popup / DropdownMenu / Dialog root views registered with WindowManagerGlobal.
+                runCatching {
+                    val wmgClass = Class.forName("android.view.WindowManagerGlobal")
+                    val instance = wmgClass.getMethod("getInstance").invoke(null)
+                    val viewsField = wmgClass.getDeclaredField("mViews").apply { isAccessible = true }
+                    @Suppress("UNCHECKED_CAST")
+                    val views = (viewsField.get(instance) as? List<View>).orEmpty()
+                    val rootLoc = IntArray(2).also { root.getLocationOnScreen(it) }
+                    for (v in views) {
+                        if (v in drawn || v.visibility != View.VISIBLE || v.width <= 0 || v.height <= 0) continue
+                        drawn.add(v)
+                        val loc = IntArray(2).also { v.getLocationOnScreen(it) }
+                        val lp = v.layoutParams as? WindowManager.LayoutParams
+                        val dx = (loc[0] - rootLoc[0]).takeIf { it != 0 || lp == null } ?: (lp?.x ?: 0)
+                        val dy = (loc[1] - rootLoc[1]).takeIf { it != 0 || lp == null } ?: (lp?.y ?: 0)
+                        canvas.save()
+                        canvas.translate(dx.toFloat(), dy.toFloat())
+                        v.draw(canvas)
+                        canvas.restore()
+                    }
+                }
                 val dialog = ShadowDialog.getLatestDialog()
-                if (dialog != null && dialog.isShowing) {
-                    dialog.window?.decorView?.draw(canvas)
+                val dialogView = dialog?.window?.decorView
+                if (dialog != null && dialog.isShowing && dialogView != null && dialogView !in drawn) {
+                    dialogView.draw(canvas)
                 }
             }
         }

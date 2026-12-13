@@ -55,7 +55,7 @@ final class CallRingtonePlayer {
             while !Task.isCancelled {
                 guard let self, let node = self.player, let eng = self.engine, eng.isRunning else { break }
                 node.stop()
-                node.scheduleBuffer(buffer, at: nil, options: [])
+                node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
                 node.play()
                 try? await Task.sleep(for: period)
             }

@@ -1,5 +1,6 @@
 package dev.notesapp.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,7 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
 import kotlin.math.max
@@ -342,7 +343,7 @@ class CallEventStream(
             var ended = false
             var conn: HttpURLConnection? = null
             try {
-                val url = URL(buildUrl(lastSignalId))
+                val url = URI(buildUrl(lastSignalId)).toURL()
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     if (!bearerToken.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $bearerToken")
@@ -352,7 +353,8 @@ class CallEventStream(
                 }
                 open = conn
                 if (!ctx.isActive) break
-                if (conn.responseCode == 200) {
+                val code = conn.responseCode
+                if (code == 200) {
                     BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                         var currentEvent = ""
                         while (ctx.isActive) {
@@ -383,9 +385,11 @@ class CallEventStream(
                             }
                         }
                     }
-                } else if (conn.responseCode in listOf(401, 403, 404, 410)) {
+                } else if (code in FATAL_HTTP_CODES) {
                     break
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Reconnect with gentle backoff unless stopped.
             } finally {
@@ -400,6 +404,8 @@ class CallEventStream(
     }
 
     companion object {
+        private val FATAL_HTTP_CODES = setOf(401, 403, 404, 410)
+
         fun forMember(
             site: String,
             token: String,

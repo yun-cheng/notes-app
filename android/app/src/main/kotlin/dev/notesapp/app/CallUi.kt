@@ -75,8 +75,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import dev.notesapp.core.CallSession
 import dev.notesapp.core.Calls
 import dev.notesapp.core.Card
+import dev.notesapp.core.PublicCallSession
 import dev.notesapp.core.SpacePresence
 import dev.notesapp.core.Vault
 import kotlinx.coroutines.delay
@@ -91,6 +93,15 @@ private val CallGreen = Color(0xFF22C55E)
 private val CallRed = Color(0xFFEF4444)
 private val CallStageBg = Color(0xFF0F1115)
 private val CallTileBg = Color(0xFF1A1E26)
+
+private data class StagePeer(
+    val peerId: String,
+    val name: String,
+    val picture: String?,
+    val muted: Boolean,
+    val video: Boolean,
+    val isMe: Boolean,
+)
 
 /** Requests `RECORD_AUDIO` (and `CAMERA` for video calls) before running a call start/join/answer action. */
 @Composable
@@ -329,9 +340,10 @@ fun CallOverlayHost() {
         )
     }
 
-    if (calls.guestToken != null && calls.guestCall == null) {
+    val pendingGuestToken = calls.guestToken
+    if (pendingGuestToken != null && calls.guestCall == null) {
         GuestCallLobbyDialog(
-            token = calls.guestToken!!,
+            token = pendingGuestToken,
             lobby = calls.guestLobby,
             loading = calls.guestLoading,
             busy = calls.busy,
@@ -351,7 +363,6 @@ fun CallOverlayHost() {
     val callState = memberCall?.state ?: pubCall?.state ?: "active"
     val myPeer = calls.myPeerId
 
-    data class StagePeer(val peerId: String, val name: String, val picture: String?, val muted: Boolean, val video: Boolean, val isMe: Boolean)
     val stagePeers = remember(memberCall, pubCall, myPeer, calls.media.muted, calls.media.video) {
         if (memberCall != null) {
             memberCall.participants.filter { it.state == "joined" }.map { p ->
@@ -611,7 +622,7 @@ private fun CallVideoSurface(track: VideoTrack, eglContext: EglBase.Context, mir
 
 @Composable
 private fun IncomingCallBanner(
-    incoming: dev.notesapp.core.CallSession,
+    incoming: CallSession,
     onDecline: () -> Unit,
     onAnswerAudio: () -> Unit,
     onAnswerVideo: () -> Unit,
@@ -667,7 +678,7 @@ private fun IncomingCallBanner(
 @Composable
 private fun GuestCallLobbyDialog(
     token: String,
-    lobby: dev.notesapp.core.PublicCallSession?,
+    lobby: PublicCallSession?,
     loading: Boolean,
     busy: Boolean,
     defaultName: String,

@@ -17,6 +17,7 @@ import dev.notesapp.core.IceServerEntry
 import dev.notesapp.core.PublicCallSession
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,9 +69,6 @@ class CallController(private val model: AppModel, private val context: Context) 
                     c.participants.none { it.userId == me && (it.state == "joined" || it.state == "declined") }
             }
         }
-
-    val inviteLink: String?
-        get() = currentCall?.inviteToken?.takeIf { it.isNotBlank() }?.let { model.api.callInviteLink(it) }
 
     fun activeCallForVault(vaultId: String): CallSession? =
         activeCalls.firstOrNull { it.vaultId == vaultId }
@@ -177,6 +175,8 @@ class CallController(private val model: AppModel, private val context: Context) 
                 }
                 attachMemberSession(session, wantVideo = kind == "video")
                 refreshActive()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 teardownMedia()
                 currentCall = null
@@ -199,6 +199,8 @@ class CallController(private val model: AppModel, private val context: Context) 
                 val session = model.api.joinCall(callId, peerId, video = withVideo)
                 attachMemberSession(session, wantVideo = withVideo)
                 refreshActive()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 teardownMedia()
                 currentCall = null
@@ -249,6 +251,8 @@ class CallController(private val model: AppModel, private val context: Context) 
                 val url = model.api.callInviteLink(tok)
                 copyToClipboard("Call invite link", url)
                 model.say("Call invite link copied")
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 model.say("Could not create invite link.")
             }
@@ -344,6 +348,8 @@ class CallController(private val model: AppModel, private val context: Context) 
                 val (session, ice) = model.api.publicCall(token)
                 guestIceServers = ice
                 guestLobby = session
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 guestToken = null
                 model.say(e.message ?: "This call link has expired or ended.")
@@ -372,6 +378,8 @@ class CallController(private val model: AppModel, private val context: Context) 
                 val session = model.api.joinPublicCall(tok, cleanName, peerId, video = withVideo)
                 guestLobby = null
                 attachGuestSession(tok, session, wantVideo = withVideo)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 teardownMedia()
                 guestCall = null

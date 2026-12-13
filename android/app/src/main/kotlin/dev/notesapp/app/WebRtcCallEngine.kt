@@ -236,7 +236,7 @@ class WebRtcCallEngine(
     /** Synchronizes active peer connections with the server's joined participants list. */
     fun syncParticipants(joinedPeerIds: Set<String>) {
         if (destroyed) return
-        val remotes = joinedPeerIds.filter { it != myPeerId }.toSet()
+        val remotes = joinedPeerIds - myPeerId
         for (remoteId in remotes) {
             if (!peers.containsKey(remoteId)) createPeer(remoteId)
         }

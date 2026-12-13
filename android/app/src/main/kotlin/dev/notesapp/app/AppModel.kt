@@ -9,8 +9,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import dev.notesapp.core.Account
+import dev.notesapp.core.Aliases
 import dev.notesapp.core.Board
 import dev.notesapp.core.Card
+import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.CardIndex
 import dev.notesapp.core.CardReply
 import dev.notesapp.core.CardSearch
@@ -18,6 +20,7 @@ import dev.notesapp.core.CardType
 import dev.notesapp.core.Doc
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Entry
+import dev.notesapp.core.FavoriteSticker
 import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.Repository
 import dev.notesapp.core.SaveContext
@@ -28,8 +31,12 @@ import dev.notesapp.core.ServerApi
 import dev.notesapp.core.SessionInfo
 import dev.notesapp.core.SharedCard
 import dev.notesapp.core.SharedInto
+import dev.notesapp.core.StickerCollection
+import dev.notesapp.core.StickerFile
+import dev.notesapp.core.Stickers
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.SyncEngine
+import dev.notesapp.core.TelegramMediaOut
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultSeen
 import dev.notesapp.core.bool
@@ -59,6 +66,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 private const val VISION_FLUSH_INTERVAL_NS = 5_000_000_000L
@@ -297,8 +306,8 @@ class AppModel(private val context: Context, val site: String) {
     fun unreadCount(vault: Vault): Int = unreadCounts()[vault.id] ?: 0
     var accounts by mutableStateOf<List<Account>>(emptyList()); private set
     /** Cross-device synced sticker favorites, collections, search labels, and Telegram sticker scope. */
-    var favoriteStickers by mutableStateOf<List<dev.notesapp.core.FavoriteSticker>>(emptyList()); private set
-    var stickerCollections by mutableStateOf<List<dev.notesapp.core.StickerCollection>>(emptyList()); private set
+    var favoriteStickers by mutableStateOf<List<FavoriteSticker>>(emptyList()); private set
+    var stickerCollections by mutableStateOf<List<StickerCollection>>(emptyList()); private set
     var stickerLabels by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var tgStickersEverywhere by mutableStateOf(false); private set
     /** Voice, video, and group call controller (shared spaces, Telegram invite calls, and `/call/:token` guest links). */
@@ -413,9 +422,9 @@ class AppModel(private val context: Context, val site: String) {
         }
     }
 
-    fun authorFor(vaultId: String?): dev.notesapp.core.CardAuthor? {
-        val base = account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }
-        return dev.notesapp.core.Aliases.authorForVault(base, vaultId?.let(::vault))
+    fun authorFor(vaultId: String?): CardAuthor? {
+        val base = account?.let { CardAuthor(it.id, it.name, it.picture) }
+        return Aliases.authorForVault(base, vaultId?.let(::vault))
     }
 
     /** Pins or unpins an entry; in a shared space, pinning writes a centered "You pinned “…”" line in the same undo group. */
@@ -783,15 +792,15 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     private suspend fun loadStickerMeta() {
-        val localFavs = dev.notesapp.core.Stickers.parseFavorites(repo.metaString(dev.notesapp.core.Stickers.FAVORITES_KEY)?.let(::parseJson))
-        val localCols = dev.notesapp.core.Stickers.parseCollections(repo.metaString(dev.notesapp.core.Stickers.COLLECTIONS_KEY)?.let(::parseJson))
-        val localLabels = dev.notesapp.core.Stickers.parseLabels(repo.metaString(dev.notesapp.core.Stickers.LABELS_KEY)?.let(::parseJson))
-        val localTgAll = repo.metaString(dev.notesapp.core.Stickers.TG_EVERYWHERE_KEY) == "true"
+        val localFavs = Stickers.parseFavorites(repo.metaString(Stickers.FAVORITES_KEY)?.let(::parseJson))
+        val localCols = Stickers.parseCollections(repo.metaString(Stickers.COLLECTIONS_KEY)?.let(::parseJson))
+        val localLabels = Stickers.parseLabels(repo.metaString(Stickers.LABELS_KEY)?.let(::parseJson))
+        val localTgAll = repo.metaString(Stickers.TG_EVERYWHERE_KEY) == "true"
 
         val remote = Drafts.list("stickers")
-        val favs = remote["favorites"]?.let { dev.notesapp.core.Stickers.parseFavorites(it) } ?: localFavs
-        val cols = remote["collections"]?.let { dev.notesapp.core.Stickers.parseCollections(it) } ?: localCols
-        val labels = remote["labels"]?.let { dev.notesapp.core.Stickers.parseLabels(it) } ?: localLabels
+        val favs = remote["favorites"]?.let(Stickers::parseFavorites) ?: localFavs
+        val cols = remote["collections"]?.let(Stickers::parseCollections) ?: localCols
+        val labels = remote["labels"]?.let(Stickers::parseLabels) ?: localLabels
         val tgAll = remote["tgEverywhere"]?.let { it.bool == true } ?: localTgAll
 
         favoriteStickers = favs
@@ -801,71 +810,71 @@ class AppModel(private val context: Context, val site: String) {
 
         // Only seed remote sync after at least one server fetch so cold-start local state never clobbers newer remote stickers.
         if (Drafts.hasFetched()) {
-            if ("favorites" !in remote && favs.isNotEmpty()) Drafts.set("stickers", "favorites", json.encodeToJsonElement(dev.notesapp.core.Stickers.favoritesSer, favs))
-            if ("collections" !in remote && cols.isNotEmpty()) Drafts.set("stickers", "collections", json.encodeToJsonElement(dev.notesapp.core.Stickers.collectionsSer, cols))
-            if ("labels" !in remote && labels.isNotEmpty()) Drafts.set("stickers", "labels", json.encodeToJsonElement(dev.notesapp.core.Stickers.labelsSer, labels))
+            if ("favorites" !in remote && favs.isNotEmpty()) Drafts.set("stickers", "favorites", json.encodeToJsonElement(Stickers.favoritesSer, favs))
+            if ("collections" !in remote && cols.isNotEmpty()) Drafts.set("stickers", "collections", json.encodeToJsonElement(Stickers.collectionsSer, cols))
+            if ("labels" !in remote && labels.isNotEmpty()) Drafts.set("stickers", "labels", json.encodeToJsonElement(Stickers.labelsSer, labels))
             if ("tgEverywhere" !in remote && tgAll) Drafts.set("stickers", "tgEverywhere", j(true))
         }
     }
 
-    private fun applyRemoteStickerMeta(key: String, raw: kotlinx.serialization.json.JsonElement?) {
+    private fun applyRemoteStickerMeta(key: String, raw: JsonElement?) {
         if (raw == null) return
         scope.launch {
             when (key) {
                 "favorites" -> {
-                    val next = dev.notesapp.core.Stickers.parseFavorites(raw)
+                    val next = Stickers.parseFavorites(raw)
                     favoriteStickers = next
-                    repo.setMetaString(dev.notesapp.core.Stickers.FAVORITES_KEY, json.encodeToString(dev.notesapp.core.Stickers.favoritesSer, next))
+                    repo.setMetaString(Stickers.FAVORITES_KEY, json.encodeToString(Stickers.favoritesSer, next))
                 }
                 "collections" -> {
-                    val next = dev.notesapp.core.Stickers.parseCollections(raw)
+                    val next = Stickers.parseCollections(raw)
                     stickerCollections = next
-                    repo.setMetaString(dev.notesapp.core.Stickers.COLLECTIONS_KEY, json.encodeToString(dev.notesapp.core.Stickers.collectionsSer, next))
+                    repo.setMetaString(Stickers.COLLECTIONS_KEY, json.encodeToString(Stickers.collectionsSer, next))
                 }
                 "labels" -> {
-                    val next = dev.notesapp.core.Stickers.parseLabels(raw)
+                    val next = Stickers.parseLabels(raw)
                     stickerLabels = next
-                    repo.setMetaString(dev.notesapp.core.Stickers.LABELS_KEY, json.encodeToString(dev.notesapp.core.Stickers.labelsSer, next))
+                    repo.setMetaString(Stickers.LABELS_KEY, json.encodeToString(Stickers.labelsSer, next))
                 }
                 "tgEverywhere" -> {
                     val next = raw.bool == true
                     tgStickersEverywhere = next
-                    repo.setMetaString(dev.notesapp.core.Stickers.TG_EVERYWHERE_KEY, if (next) "true" else "false")
+                    repo.setMetaString(Stickers.TG_EVERYWHERE_KEY, if (next) "true" else "false")
                 }
             }
         }
     }
 
-    fun saveFavoriteStickers(list: List<dev.notesapp.core.FavoriteSticker>) {
+    fun saveFavoriteStickers(list: List<FavoriteSticker>) {
         favoriteStickers = list
-        val el = json.encodeToJsonElement(dev.notesapp.core.Stickers.favoritesSer, list)
+        val el = json.encodeToJsonElement(Stickers.favoritesSer, list)
         Drafts.set("stickers", "favorites", el)
-        scope.launch { repo.setMetaString(dev.notesapp.core.Stickers.FAVORITES_KEY, el.toString()) }
+        scope.launch { repo.setMetaString(Stickers.FAVORITES_KEY, el.toString()) }
     }
 
-    fun saveStickerCollections(list: List<dev.notesapp.core.StickerCollection>) {
+    fun saveStickerCollections(list: List<StickerCollection>) {
         stickerCollections = list
-        val el = json.encodeToJsonElement(dev.notesapp.core.Stickers.collectionsSer, list)
+        val el = json.encodeToJsonElement(Stickers.collectionsSer, list)
         Drafts.set("stickers", "collections", el)
-        scope.launch { repo.setMetaString(dev.notesapp.core.Stickers.COLLECTIONS_KEY, el.toString()) }
+        scope.launch { repo.setMetaString(Stickers.COLLECTIONS_KEY, el.toString()) }
     }
 
     fun saveStickerLabels(labels: Map<String, String>) {
         stickerLabels = labels
-        val el = json.encodeToJsonElement(dev.notesapp.core.Stickers.labelsSer, labels)
+        val el = json.encodeToJsonElement(Stickers.labelsSer, labels)
         Drafts.set("stickers", "labels", el)
-        scope.launch { repo.setMetaString(dev.notesapp.core.Stickers.LABELS_KEY, el.toString()) }
+        scope.launch { repo.setMetaString(Stickers.LABELS_KEY, el.toString()) }
     }
 
     fun saveTgStickersEverywhere(enabled: Boolean) {
         tgStickersEverywhere = enabled
         Drafts.set("stickers", "tgEverywhere", j(enabled))
-        scope.launch { repo.setMetaString(dev.notesapp.core.Stickers.TG_EVERYWHERE_KEY, if (enabled) "true" else "false") }
+        scope.launch { repo.setMetaString(Stickers.TG_EVERYWHERE_KEY, if (enabled) "true" else "false") }
     }
 
     /** Sends a saved/recent sticker as a pure sticker entry into `filter`'s target space. */
     fun sendSticker(
-        sticker: dev.notesapp.core.FavoriteSticker,
+        sticker: FavoriteSticker,
         filter: StreamFilter,
         replyTo: CardReply? = null,
         onDone: () -> Unit = {},
@@ -879,7 +888,7 @@ class AppModel(private val context: Context, val site: String) {
                     return@launch
                 }
                 val isVid = sticker.isVideo == true
-                val node: kotlinx.serialization.json.JsonElement = if (isVid) {
+                val node: JsonElement = if (isVid) {
                     var extra = jobj("look" to j("sticker"))
                     sticker.emoji?.let { extra = extra.with("emoji", j(it)) }
                     sticker.sourceId?.let { extra = extra.with("stickerKey", j(it)) }
@@ -889,10 +898,10 @@ class AppModel(private val context: Context, val site: String) {
                     val base = Attachments.addPhoto(
                         raw, targetVaultId, this@AppModel,
                         keepOriginal = false,
-                        motionVideo = motionBytes?.let { it to dev.notesapp.core.StickerFile.MIME },
+                        motionVideo = motionBytes?.let { it to StickerFile.MIME },
                     )
-                    val obj = base as kotlinx.serialization.json.JsonObject
-                    var attrs = obj["attrs"] as kotlinx.serialization.json.JsonObject
+                    val obj = base as JsonObject
+                    var attrs = obj["attrs"] as JsonObject
                     attrs = attrs.with("look", j("sticker"))
                     sticker.emoji?.let { attrs = attrs.with("emoji", j(it)) }
                     (sticker.sourceId ?: sticker.id).let { attrs = attrs.with("stickerKey", j(it)) }
@@ -1586,9 +1595,10 @@ class AppModel(private val context: Context, val site: String) {
             try {
                 for (id in ids) repo.setDeleted(id, true, group)
                 val tgItems = if (!keepInTelegram && TelegramLiveService.currentUser != null) {
-                    targets
-                        .filter { dev.notesapp.core.TelegramMediaOut.canDeleteInTelegram(it, vault(it.vaultId), accountId) }
-                        .map { it.id to it.telegram!!.chat }
+                    targets.mapNotNull { c ->
+                        val tg = c.telegram ?: return@mapNotNull null
+                        if (TelegramMediaOut.canDeleteInTelegram(c, vault(c.vaultId), accountId)) c.id to tg.chat else null
+                    }
                 } else emptyList()
                 val tgQueued = if (tgItems.isNotEmpty()) TelegramLiveService.askToDeleteInTelegram(this@AppModel, tgItems) else emptyList()
                 if (tgQueued.isNotEmpty()) {

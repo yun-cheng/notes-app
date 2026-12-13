@@ -215,11 +215,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             kotlinx.coroutines.delay(2_500L)
         }
     }
-    val tgPresence = if (isTgOpen) openReadableVault?.id?.let { TelegramLiveService.presenceByVault[it] } else null
+    val openReadableId = openReadableVault?.id
+    val tgPresence = if (isTgOpen) openReadableId?.let { TelegramLiveService.presenceByVault[it] } else null
     val trackRead = openReadableVault != null && ((openReadableVault.members ?: 1) > 1 || (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages))
     // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
-    val unreadScopeKey = if (trackRead && !filter.isNarrowed && filter.sort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
-        "${model.accountId}:${openReadableVault!!.id}"
+    val unreadScopeKey = if (trackRead && openReadableId != null && !filter.isNarrowed && filter.sort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
+        "${model.accountId}:$openReadableId"
     } else null
     var unreadSnapKey by remember { mutableStateOf<String?>(null) }
     var unreadSnapVisit by remember { mutableIntStateOf(0) }

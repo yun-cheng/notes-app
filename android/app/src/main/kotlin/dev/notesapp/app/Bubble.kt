@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import dev.notesapp.core.Aliases
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.CardReply
@@ -127,7 +128,11 @@ import dev.notesapp.core.CodeHighlight
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.SaveResult
+import dev.notesapp.core.SpaceMemberItem
+import dev.notesapp.core.SpacePresence
+import dev.notesapp.core.SpacePresenceResponse
 import dev.notesapp.core.StreamFilter
+import dev.notesapp.core.TelegramChatPresence
 import dev.notesapp.core.TimeKey
 import dev.notesapp.core.commonReactions
 import dev.notesapp.core.isOverdue
@@ -139,11 +144,11 @@ import androidx.compose.foundation.layout.widthIn
 /** Set in a 1-on-1 chat (DM / 2-person space) where sender names are omitted over entries. */
 val LocalOneOnOne = androidx.compose.runtime.compositionLocalOf { false }
 /** Live presence, typing, and read-receipt state for the currently open shared space. */
-val LocalSpacePresence = androidx.compose.runtime.compositionLocalOf<dev.notesapp.core.SpacePresenceResponse?> { null }
+val LocalSpacePresence = androidx.compose.runtime.compositionLocalOf<SpacePresenceResponse?> { null }
 /** Live presence and read-receipt state for the currently open linked Telegram chat. */
-val LocalTelegramPresence = androidx.compose.runtime.compositionLocalOf<dev.notesapp.core.TelegramChatPresence?> { null }
+val LocalTelegramPresence = androidx.compose.runtime.compositionLocalOf<TelegramChatPresence?> { null }
 /** Map of lowercased `@handle` -> space member for inline `@mention` highlighting in bubbles. */
-val LocalSpaceMembers = androidx.compose.runtime.compositionLocalOf<Map<String, dev.notesapp.core.SpaceMemberItem>> { emptyMap() }
+val LocalSpaceMembers = androidx.compose.runtime.compositionLocalOf<Map<String, SpaceMemberItem>> { emptyMap() }
 
 private fun bubbleCornerShape(mine: Boolean, grouped: Boolean, groupedNext: Boolean) = RoundedCornerShape(
     topStart = if (!mine && grouped) 6.dp else 16.dp,
@@ -642,9 +647,9 @@ fun MediaBatchBubbleView(
 @Composable
 private fun SenderHeader(author: CardAuthor) {
     val pic = author.picture
-    val isImg = dev.notesapp.core.SpacePresence.isImageAvatar(pic)
+    val isImg = SpacePresence.isImageAvatar(pic)
     val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, pic) {
-        value = if (isImg) WebImages.load(pic!!) else null
+        value = if (pic != null && isImg) WebImages.load(pic) else null
     }
     val tint = Theme.sender(author.id)
     Row(
@@ -875,7 +880,7 @@ private fun fold(parts: List<Doc.PreviewPart>, lines: Int): List<Doc.PreviewPart
 private fun attributed(
     text: String, revealed: Boolean, sunken: Color, muted: Color, accent: Color,
     shown: Set<Int> = emptySet(), from: Int = 0,
-    mentions: Map<String, dev.notesapp.core.SpaceMemberItem> = emptyMap(),
+    mentions: Map<String, SpaceMemberItem> = emptyMap(),
     mentionColors: Map<String, Color> = emptyMap(),
     accentSoft: Color = Color.Transparent,
     toggle: ((Int) -> Unit)? = null,
@@ -890,7 +895,7 @@ private fun attributed(
             return
         }
         var cursor = 0
-        for (m in dev.notesapp.core.Aliases.MENTION_TOKEN.findAll(piece)) {
+        for (m in Aliases.MENTION_TOKEN.findAll(piece)) {
             val handle = m.groupValues[2].lowercase()
             val member = mentions[handle] ?: continue
             val atStart = m.range.first + m.groupValues[1].length

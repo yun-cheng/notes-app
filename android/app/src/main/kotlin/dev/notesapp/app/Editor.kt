@@ -1,6 +1,7 @@
 package dev.notesapp.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +18,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatListNumbered
@@ -182,7 +185,13 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
                     save(joined)
                 }) else null)
             } else {
-                TextStretch(pageOf(part.blocks), editable, { doc -> texts[part.key] = doc; save(page()) }, Modifier, onTools, if (parts.size == 1) placeholder else "", minHeight = if (part == parts.last()) 80.dp else 0.dp)
+                TextStretch(
+                    pageOf(part.blocks), editable, { doc -> texts[part.key] = doc; save(page()) }, Modifier, onTools,
+                    if (parts.size == 1) placeholder else "",
+                    minHeight = if (part == parts.last()) 80.dp else 0.dp,
+                    cardId = card.id,
+                    vaultId = card.vaultId,
+                )
             }
         }
     }
@@ -229,7 +238,17 @@ private fun InlineAttachment(node: JsonElement, card: Card, media: List<Doc.Medi
  * stretch last typed in.
  */
 @Composable
-private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> Unit, modifier: Modifier = Modifier, onTools: ((@Composable () -> Unit)?) -> Unit = {}, placeholder: String = "", minHeight: androidx.compose.ui.unit.Dp = 200.dp) {
+private fun TextStretch(
+    content: JsonElement,
+    editable: Boolean,
+    onSave: (JsonElement) -> Unit,
+    modifier: Modifier = Modifier,
+    onTools: ((@Composable () -> Unit)?) -> Unit = {},
+    placeholder: String = "",
+    minHeight: androidx.compose.ui.unit.Dp = 200.dp,
+    cardId: String? = null,
+    vaultId: String? = null,
+) {
     val model = LocalModel.current
     val start = remember { DocText.from(content, model.index.titleOf) }
     var rich by remember { mutableStateOf(start.text) }
@@ -402,7 +421,13 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
     LaunchedEffect(showHidden) { onTools(tools) }
     val transformed = remember(rich, colors) { TransformedText(styled(rich, colors), OffsetMapping.Identity) }
     val visual = remember(transformed) { VisualTransformation { transformed } }
-    Column(modifier) {
+    val wiki = remember(value.text, value.selection) {
+        if (value.selection.collapsed) activeWikiLinkQuery(value.text, value.selection.start) else null
+    }
+    val wikiOptions = remember(wiki?.query, model.index, cardId) {
+        wiki?.let { cardLinkSuggestions(model, it.query, excludeId = cardId) }.orEmpty()
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         BasicTextField(
             value, ::changed, Modifier.fillMaxWidth().heightIn(min = minHeight).onFocusChanged { if (it.isFocused) onTools(tools) },
             decorationBox = { inner -> Box { if (value.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Theme.muted.copy(alpha = 0.7f), fontSize = Theme.entrySp(17f)); inner() } },
@@ -410,6 +435,41 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
             cursorBrush = SolidColor(Theme.accent),
             visualTransformation = visual,
         )
+        if (wiki != null && wikiOptions.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).padding(bottom = 4.dp),
+            ) {
+                Text("Link to entry", Modifier.padding(start = 10.dp, top = 6.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                for (opt in wikiOptions) {
+                    val (label, hint, icon) = when (opt) {
+                        is CardLinkOption.Existing -> Triple(opt.title, if (opt.isTodo) "Todo" else "Note", if (opt.isTodo) Icons.Outlined.CheckBox else Icons.Outlined.Description)
+                        is CardLinkOption.Create -> Triple("Create “${opt.title}”", "new note", Icons.Outlined.Add)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            val (targetId, targetTitle) = when (opt) {
+                                is CardLinkOption.Existing -> opt.id to opt.title
+                                is CardLinkOption.Create -> {
+                                    val newId = java.util.UUID.randomUUID().toString()
+                                    model.perform { it.createNote(id = newId, title = opt.title, content = dev.notesapp.core.Doc.fromText(opt.title), vaultId = vaultId) }
+                                    newId to opt.title
+                                }
+                            }
+                            val linkStyles = List(targetTitle.length) { TextStyle(card = targetId) } + listOf(null)
+                            val replacement = RichText("$targetTitle ", linkStyles)
+                            val next = rich.replace(wiki.start, wiki.end, replacement)
+                            set(next, TextRange(wiki.start + replacement.text.length))
+                        }.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(icon, null, Modifier.size(18.dp), tint = Theme.muted)
+                        Text(label, Modifier.weight(1f), color = Theme.text, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text(hint, fontSize = 12.sp, color = Theme.muted)
+                    }
+                }
+            }
+        }
         pasted?.takeIf { it.styles.size > 1 }?.let { offer ->
             PasteChoiceChip(offer.style, offer.styles, ::repaste) { pasted = null }
         }

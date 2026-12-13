@@ -203,3 +203,69 @@ fun PasteChoiceChip(style: PasteStyle, styles: List<PasteStyle>, pick: (PasteSty
         Icon(Icons.Outlined.Close, "Dismiss", Modifier.size(16.dp).clickable(onClick = dismiss), tint = Theme.muted)
     }
 }
+
+/** How copied entries go on the clipboard, matching Settings -> Writing -> Copy as and web's `clipboardChoice.ts`. */
+enum class CopyStyle(val key: String, val label: String, val words: String) {
+    rich("rich", "Rich text", "as rich text"),
+    markdown("markdown", "Markdown", "as Markdown"),
+    plain("plain", "Plain text", "as plain text");
+
+    companion object {
+        fun of(key: String) = entries.firstOrNull { it.key == key } ?: rich
+        val chosen get() = of(Settings.copyStyle)
+    }
+}
+
+/** Post-copy offer allowing the user to re-copy the same entry/entries in another format. */
+data class CopyOffer(
+    val id: Long = System.nanoTime(),
+    val label: String,
+    val count: Int,
+    val style: CopyStyle,
+    val markdown: String,
+    val plain: String,
+    val html: String,
+)
+
+/** Whether copying in rich/Markdown vs plain text produces distinct output (plain words alone need no switcher chip). */
+internal fun hasCopyFormatChoice(markdown: String, plain: String): Boolean =
+    markdown.trim() != plain.trim()
+
+/** Writes formatted, Markdown, or plain text to the Android clipboard. */
+internal fun writeEntryClip(context: Context, label: String, style: CopyStyle, markdown: String, plain: String, html: String) {
+    val clip = when (style) {
+        CopyStyle.plain -> ClipData.newPlainText(label, plain)
+        CopyStyle.markdown -> ClipData.newPlainText(label, markdown)
+        CopyStyle.rich -> ClipData.newHtmlText(label, markdown, html)
+    }
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+}
+
+/** Compact chip shown right after copying formatted entries offering the other two copy styles. */
+@Composable
+fun CopyChoiceChip(offer: CopyOffer, pick: (CopyStyle) -> Unit, dismiss: () -> Unit) {
+    val prefix = if (offer.count > 1) "Copied ${offer.count}" else "Copied"
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("$prefix ${offer.style.words}", fontSize = 13.sp, color = Theme.muted)
+        for (other in CopyStyle.entries) {
+            if (other == offer.style) continue
+            Text(
+                other.label,
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Theme.surface)
+                    .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
+                    .clickable { pick(other) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = Theme.text,
+            )
+        }
+        Icon(Icons.Outlined.Close, "Dismiss", Modifier.size(16.dp).clickable(onClick = dismiss), tint = Theme.muted)
+    }
+}

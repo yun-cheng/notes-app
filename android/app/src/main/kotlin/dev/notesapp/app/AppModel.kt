@@ -683,6 +683,7 @@ class AppModel(private val context: Context, val site: String) {
     }
     var syncStatus by mutableStateOf(SyncEngine.Status()); private set
     var toast by mutableStateOf<Toast?>(null)
+    var copyOffer by mutableStateOf<CopyOffer?>(null)
     var uploads by mutableStateOf(UploadState())
 
     /** Settings is to open at Your data. */
@@ -751,6 +752,8 @@ class AppModel(private val context: Context, val site: String) {
     var addingAccount by mutableStateOf(false)
     /** Text shared into the app from another, for the journal box. */
     var sharedText by mutableStateOf<String?>(null)
+    /** Photos, videos, or files shared into the app via ACTION_SEND / ACTION_SEND_MULTIPLE. */
+    var sharedUris by mutableStateOf<List<android.net.Uri>>(emptyList())
     /** Invite link token opened via deep link or "Join via invite link", showing the join preview dialog. */
     var pendingJoinToken by mutableStateOf<String?>(null)
     /** Goes up when the browser comes back from connecting Google Drive, so Settings asks again. */
@@ -991,6 +994,9 @@ class AppModel(private val context: Context, val site: String) {
         panel = null
         replyingTo = null
         lastSaved = null
+        sharedText = null
+        sharedUris = emptyList()
+        copyOffer = null
         trail = emptyList()
         Drafts.onRemoteChange = null
         vaultSeen = emptyMap()
@@ -1537,7 +1543,10 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** Shows a toast, with Undo when `undoable`, which takes back the last action. */
-    fun say(message: String, undoable: Boolean = false) { toast = Toast(message, undoable) }
+    fun say(message: String, undoable: Boolean = false) {
+        copyOffer = null
+        toast = Toast(message, undoable)
+    }
 
     fun undo() = perform { if (it.undo() == 0) say("Nothing to undo") }
     fun redo() = perform { if (it.redo() == 0) say("Nothing to redo") }

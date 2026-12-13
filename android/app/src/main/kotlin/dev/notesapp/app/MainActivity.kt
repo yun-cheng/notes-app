@@ -2,10 +2,12 @@ package dev.notesapp.app
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.view.KeyEvent
 import android.view.MotionEvent
+import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -47,7 +49,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         FeedbackButton.start(this)
-        handle(intent)
+        if (savedInstanceState == null) handle(intent)
         setContent {
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model) { Root() }
@@ -131,12 +133,16 @@ class MainActivity : FragmentActivity() {
         if (model.loaded) model.scope.launchSync(model)
     }
 
-    /** A reminder opens its todo; a chat notification opens its shared vault; text shared from another app goes into the journal box; Google Drive's answer is said. */
+    /** A reminder opens its todo; a chat notification opens its shared vault; shared text/media/files go into the journal box; Google Drive's answer is said. */
     private fun handle(intent: Intent?) {
         intent ?: return
         intent.getStringExtra("cardId")?.let { model.openEntry = it }
         intent.getStringExtra("vaultId")?.let { model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = it)) }
-        if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT)?.let { model.sharedText = it }
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { model.sharedText = it }
+            val uris = extractSharedUris(intent)
+            if (uris.isNotEmpty()) model.sharedUris = uris
+        }
         val data = intent.data
         if (data?.scheme == BuildConfig.APP_SCHEME && data.host == "drive") {
             model.say(driveResult(data.getQueryParameter("result")))
@@ -169,6 +175,26 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+}
+
+/** Collects shared content URIs from `ACTION_SEND` / `ACTION_SEND_MULTIPLE` (EXTRA_STREAM or ClipData), preserving order. */
+internal fun extractSharedUris(intent: Intent): List<Uri> {
+    val out = LinkedHashSet<Uri>()
+    when (intent.action) {
+        Intent.ACTION_SEND -> {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(out::add)
+        }
+        Intent.ACTION_SEND_MULTIPLE -> {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.forEach { if (it != null) out.add(it) }
+        }
+    }
+    if (out.isEmpty()) {
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) clip.getItemAt(i)?.uri?.let(out::add)
+        }
+    }
+    return out.toList()
 }
 
 private fun kotlinx.coroutines.CoroutineScope.launchSync(model: AppModel) = launch {

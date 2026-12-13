@@ -37,6 +37,9 @@ object Doc {
     const val CODE_CLOSE = ""
     const val HIDE_OPEN = ""
     const val HIDE_CLOSE = ""
+    const val CARD_OPEN = "\uE005"
+    const val CARD_SEP = "\uE006"
+    const val CARD_CLOSE = "\uE007"
     const val HIDDEN_MASK = "•••"
 
     enum class Hidden { show, mark, mask }
@@ -152,8 +155,14 @@ object Doc {
         return !hasContent(node)
     }
 
-    /** A block's text on one line, with card links as their titles. */
-    fun inlineText(node: JsonElement, titleOf: TitleOf? = null, markCode: Boolean = false, hidden: Hidden = Hidden.show): String {
+    /** A block's text on one line, with card links as their titles (optionally marked with `CARD_OPEN..CARD_SEP..CARD_CLOSE`). */
+    fun inlineText(
+        node: JsonElement,
+        titleOf: TitleOf? = null,
+        markCode: Boolean = false,
+        hidden: Hidden = Hidden.show,
+        markCards: Boolean = false,
+    ): String {
         when (type(node)) {
             "text" -> {
                 val text = node["text"].str ?: ""
@@ -164,16 +173,71 @@ object Doc {
             }
             "hardBreak" -> return "\n"
             "cardLink" -> {
+                val id = node["attrs"]["id"].str ?: ""
                 val label = node["attrs"]["label"].str ?: ""
-                return titleOf?.title(node["attrs"]["id"].str ?: "", label) ?: label
+                val shown = titleOf?.title(id, label) ?: label
+                return if (markCards && id.isNotEmpty()) CARD_OPEN + id + CARD_SEP + shown + CARD_CLOSE else shown
             }
         }
-        val text = node["content"].arr.orEmpty().joinToString("") { inlineText(it, titleOf, markCode, hidden) }
+        val text = node["content"].arr.orEmpty().joinToString("") { inlineText(it, titleOf, markCode, hidden, markCards) }
         return when (hidden) {
             Hidden.mark -> text.replace(HIDE_CLOSE + HIDE_OPEN, "")
             Hidden.mask -> text.replace(HIDDEN_MASK + HIDDEN_MASK, HIDDEN_MASK)
             Hidden.show -> text
         }
+    }
+
+    private val wikiLinkPattern = Regex("""\[\[([^\[\]\n]+)]]""")
+
+    /** Replaces `[[Title]]` spans in non-code text nodes with ProseMirror `cardLink` nodes when `resolve(title)` matches. */
+    fun resolveCardLinks(doc: JsonElement, resolve: (String) -> Pair<String, String>?): JsonElement {
+        fun visit(node: JsonElement): JsonElement {
+            val t = type(node)
+            if (t == "codeBlock") return node
+            val children = node["content"].arr ?: return node
+            var changed = false
+            val out = mutableListOf<JsonElement>()
+            for (child in children) {
+                if (type(child) == "text" && "code" !in marks(child)) {
+                    val raw = child["text"].str ?: ""
+                    val matches = wikiLinkPattern.findAll(raw).toList()
+                    if (matches.isEmpty()) {
+                        out.add(child)
+                        continue
+                    }
+                    val marksEl = (child as? JsonObject)?.get("marks")
+                    var cursor = 0
+                    var replacedAny = false
+                    for (m in matches) {
+                        val hit = resolve(m.groupValues[1].trim()) ?: continue
+                        if (m.range.first > cursor) {
+                            var txt = jobj("type" to j("text"), "text" to j(raw.substring(cursor, m.range.first)))
+                            if (marksEl != null) txt = txt.with("marks", marksEl)
+                            out.add(txt)
+                        }
+                        out.add(jobj("type" to j("cardLink"), "attrs" to jobj("id" to j(hit.first), "label" to j(hit.second))))
+                        cursor = m.range.last + 1
+                        replacedAny = true
+                    }
+                    if (!replacedAny) {
+                        out.add(child)
+                    } else {
+                        changed = true
+                        if (cursor < raw.length) {
+                            var txt = jobj("type" to j("text"), "text" to j(raw.substring(cursor)))
+                            if (marksEl != null) txt = txt.with("marks", marksEl)
+                            out.add(txt)
+                        }
+                    }
+                } else {
+                    val next = visit(child)
+                    if (next !== child) changed = true
+                    out.add(next)
+                }
+            }
+            return if (changed && node is JsonObject) node.with("content", jarr(out)) else node
+        }
+        return visit(doc)
     }
 
     /** A run of a document's text: lines of plain text, or a code block, kept as typed. */
@@ -183,7 +247,14 @@ object Doc {
     }
 
     /** A document as runs of text lines, with list markers, and code blocks between them; trailing empty lines go. */
-    fun previewParts(content: JsonElement, titleOf: TitleOf? = null, full: Boolean = false, markCode: Boolean = false, hidden: Hidden = Hidden.show): List<PreviewPart> {
+    fun previewParts(
+        content: JsonElement,
+        titleOf: TitleOf? = null,
+        full: Boolean = false,
+        markCode: Boolean = false,
+        hidden: Hidden = Hidden.show,
+        markCards: Boolean = false,
+    ): List<PreviewPart> {
         val parts = mutableListOf<PreviewPart>()
         var currentLines: MutableList<String>? = null
         fun line(text: String) {
@@ -230,7 +301,7 @@ object Doc {
                     currentLines = null
                     parts.add(PreviewPart.Code(inlineText(node).trimEnd('\n'), language, prefix))
                 }
-                else -> (prefix + inlineText(node, titleOf, markCode, hidden)).split("\n").forEach(::line)
+                else -> (prefix + inlineText(node, titleOf, markCode, hidden, markCards)).split("\n").forEach(::line)
             }
         }
         block(content, "")

@@ -538,6 +538,10 @@ object MediaPatch {
 }
 
 /** Normalized crop rectangle (`0..1`) in post-rotate, post-flip photo space, matching `photoEdit.ts`. */
+/** Handle dragged in the interactive Photo Editor crop frame. */
+enum class CropHandle { move, nw, ne, sw, se }
+
+/** Non-destructive photo crop rectangle, normalized to `[0, 1]`. */
 data class PhotoCrop(val x: Double, val y: Double, val w: Double, val h: Double) {
     fun normalized(): PhotoCrop? {
         if (!x.isFinite() || !y.isFinite() || !w.isFinite() || !h.isFinite()) return null
@@ -552,9 +556,68 @@ data class PhotoCrop(val x: Double, val y: Double, val w: Double, val h: Double)
 
     val json: JsonObject get() = jobj("x" to j(x), "y" to j(y), "w" to j(w), "h" to j(h))
 
+    /**
+     * Applies an interactive drag delta (`dx`, `dy` normalized to `[0, 1]` of the oriented image box) on a corner
+     * handle or inside the crop frame (`move`), optionally preserving `lockedAspect` (matching web `PhotoEditor.tsx`).
+     */
+    fun drag(
+        handle: CropHandle,
+        dx: Double,
+        dy: Double,
+        orientedAspect: Double,
+        lockedAspect: Double? = null,
+    ): PhotoCrop {
+        val safeAspect = if (orientedAspect.isFinite() && orientedAspect > 0.0) orientedAspect else 1.0
+        val lock = lockedAspect?.takeIf { it.isFinite() && it > 0.0 }
+        if (handle == CropHandle.move) {
+            return PhotoCrop(
+                x = (x + dx).coerceIn(0.0, 1.0 - w),
+                y = (y + dy).coerceIn(0.0, 1.0 - h),
+                w = w,
+                h = h,
+            )
+        }
+        var left = x
+        var right = x + w
+        var top = y
+        var bottom = y + h
+        if (handle == CropHandle.nw || handle == CropHandle.sw) left = (x + dx).coerceIn(0.0, right - DRAG_MIN_CROP)
+        if (handle == CropHandle.ne || handle == CropHandle.se) right = (x + w + dx).coerceIn(left + DRAG_MIN_CROP, 1.0)
+        if (handle == CropHandle.nw || handle == CropHandle.ne) top = (y + dy).coerceIn(0.0, bottom - DRAG_MIN_CROP)
+        if (handle == CropHandle.sw || handle == CropHandle.se) bottom = (y + h + dy).coerceIn(top + DRAG_MIN_CROP, 1.0)
+
+        var nw = right - left
+        var nh = bottom - top
+        if (lock != null) {
+            val desiredH = (nw * safeAspect) / lock
+            if (handle == CropHandle.nw || handle == CropHandle.ne) {
+                nh = desiredH.coerceIn(DRAG_MIN_CROP, bottom)
+                nw = (nh * lock) / safeAspect
+                top = bottom - nh
+                if (handle == CropHandle.nw) left = right - nw
+            } else {
+                nh = desiredH.coerceIn(DRAG_MIN_CROP, 1.0 - top)
+                nw = (nh * lock) / safeAspect
+                if (handle == CropHandle.sw) left = right - nw
+            }
+            if (left < 0.0) {
+                left = 0.0
+                nw = minOf(nw, right)
+                nh = (nw * safeAspect) / lock
+                if (handle == CropHandle.nw) top = bottom - nh
+            } else if (left + nw > 1.0) {
+                nw = 1.0 - left
+                nh = (nw * safeAspect) / lock
+                if (handle == CropHandle.ne) top = bottom - nh
+            }
+        }
+        return PhotoCrop(left, top, nw, nh)
+    }
+
     companion object {
         val FULL = PhotoCrop(0.0, 0.0, 1.0, 1.0)
         private const val MIN_CROP = 0.05
+        private const val DRAG_MIN_CROP = 0.08
 
         fun forAspect(imageAspect: Double, targetAspect: Double): PhotoCrop {
             if (!imageAspect.isFinite() || !targetAspect.isFinite() || imageAspect <= 0 || targetAspect <= 0) return FULL

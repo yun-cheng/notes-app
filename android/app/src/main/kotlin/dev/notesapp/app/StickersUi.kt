@@ -121,9 +121,14 @@ private object StickerThumbCache {
     fun put(id: String, bmp: ImageBitmap) { cache.put(id, bmp) }
 }
 
+enum class StickerCaptionPos(val label: String) {
+    Bottom("Bottom"),
+    Top("Top"),
+}
+
 /**
  * Renders a 512×512 transparent sticker PNG on-device from `source`:
- * supports corner flood-fill background cutout, rounded/circle masks, die-cut white border, and bottom caption.
+ * supports corner flood-fill background cutout, rounded/circle masks, die-cut white border, and top/bottom caption.
  */
 internal fun renderStickerBitmap(
     source: Bitmap,
@@ -131,6 +136,7 @@ internal fun renderStickerBitmap(
     tolerance: Int = 36,
     whiteBorder: Boolean = true,
     caption: String = "",
+    captionPos: StickerCaptionPos = StickerCaptionPos.Bottom,
 ): Bitmap {
     val size = 512
     val pad = if (whiteBorder) 20 else 8
@@ -249,7 +255,7 @@ internal fun renderStickerBitmap(
             strokeWidth = 9f
             strokeJoin = Paint.Join.ROUND
         }
-        val y = size - 32f
+        val y = if (captionPos == StickerCaptionPos.Top) 60f else size - 32f
         canvas.drawText(cleanCap, size / 2f, y, strokePaint)
         canvas.drawText(cleanCap, size / 2f, y, textPaint)
     }
@@ -270,6 +276,7 @@ fun StickerMakerDialog(
     var tolerance by remember { mutableFloatStateOf(36f) }
     var whiteBorder by remember { mutableStateOf(true) }
     var caption by remember { mutableStateOf("") }
+    var captionPos by remember { mutableStateOf(StickerCaptionPos.Bottom) }
     var emoji by remember { mutableStateOf("") }
     var label by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -298,11 +305,11 @@ fun StickerMakerDialog(
         }
     }
 
-    val previewBmp by produceState<Bitmap?>(null, sourceBmp, mode, tolerance, whiteBorder, caption) {
+    val previewBmp by produceState<Bitmap?>(null, sourceBmp, mode, tolerance, whiteBorder, caption, captionPos) {
         val src = sourceBmp ?: run { value = null; return@produceState }
         if (value != null) delay(60L)
         val rendered = withContext(Dispatchers.Default) {
-            if (src.isRecycled) null else renderStickerBitmap(src, mode, tolerance.toInt(), whiteBorder, caption)
+            if (src.isRecycled) null else renderStickerBitmap(src, mode, tolerance.toInt(), whiteBorder, caption, captionPos)
         }
         value = rendered
     }
@@ -358,13 +365,18 @@ fun StickerMakerDialog(
                     Text("White die-cut outline", Modifier.weight(1f), fontSize = 14.sp, color = Theme.text)
                     Switch(checked = whiteBorder, onCheckedChange = { whiteBorder = it })
                 }
-                OutlinedTextField(
-                    value = caption,
-                    onValueChange = { caption = it.take(32) },
-                    label = { Text("Caption (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = caption,
+                        onValueChange = { caption = it.take(32) },
+                        label = { Text("Caption (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = { captionPos = if (captionPos == StickerCaptionPos.Bottom) StickerCaptionPos.Top else StickerCaptionPos.Bottom },
+                    ) { Text(captionPos.label) }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = emoji,

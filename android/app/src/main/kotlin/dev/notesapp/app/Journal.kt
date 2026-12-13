@@ -213,7 +213,18 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             return@LaunchedEffect
         }
         while (true) {
-            runCatching { model.api.spacePresence(vid) }.onSuccess { spacePresence = it }
+            try {
+                spacePresence = model.api.spacePresence(vid)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: dev.notesapp.core.ApiError.Status) {
+                if (e.code == 403 || e.code == 404) {
+                    spacePresence = null
+                    break
+                }
+            } catch (_: Throwable) {
+                // Transient offline/network error — retry on the next tick.
+            }
             kotlinx.coroutines.delay(2_500L)
         }
     }

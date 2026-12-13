@@ -11,17 +11,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -82,16 +85,21 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Download
@@ -494,6 +502,10 @@ fun PhotoMenu(id: String, card: Card, close: () -> Unit) {
             model.toggleMediaFavorite(liveCard.id, id, !isFav)
         })
     }
+    DropdownMenuItem(text = { Text("Copy photo") }, onClick = {
+        close()
+        model.scope.launch { copyPhotoToClipboard(context, id, facts, model) }
+    })
     DropdownMenuItem(text = { Text("Share photo") }, onClick = {
         close()
         val targetId = PhotoMeta.displayPhotoId(id, facts)
@@ -513,6 +525,30 @@ fun PhotoMenu(id: String, card: Card, close: () -> Unit) {
             close()
             model.trash(listOf(liveCard.id))
         })
+    }
+}
+
+/** Copies a photo (edited copy when present) to the Android system clipboard as a FileProvider content URI. */
+internal suspend fun copyPhotoToClipboard(
+    context: android.content.Context,
+    id: String,
+    facts: dev.notesapp.core.PhotoFacts?,
+    model: AppModel,
+) {
+    val targetId = PhotoMeta.displayPhotoId(id, facts)
+    val file = Attachments.fileFor(targetId, "photo.jpg", model)
+    if (file == null) {
+        model.say("This photo hasn't been uploaded from its device yet.")
+        return
+    }
+    runCatching {
+        val uri = Attachments.uriFor(context, file)
+        val clip = android.content.ClipData.newUri(context.contentResolver, "Photo", uri)
+        context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(clip)
+    }.onSuccess {
+        model.say("Copied the photo")
+    }.onFailure {
+        model.say("Couldn't copy the photo here.")
     }
 }
 
@@ -1165,25 +1201,33 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                Button(
-                    onClick = {
-                        model.scope.launch {
-                            val fallbackName = if (media is Doc.Media.Video) media.file.name else "Photo-${media.id.take(8)}.jpg"
-                            val fallbackMime = if (media is Doc.Media.Video) (media.file.mime ?: "video/mp4") else "image/jpeg"
-                            saveMediaAttachment(context, media.id, liveFacts, fallbackName, fallbackMime, model)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        when {
-                            liveFacts?.original != null -> "Download original"
-                            isVideo -> "Download video"
-                            else -> "Download photo"
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!isVideo) {
+                        OutlinedButton(
+                            onClick = { model.scope.launch { copyPhotoToClipboard(context, media.id, liveFacts, model) } },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Copy photo") }
+                    }
+                    Button(
+                        onClick = {
+                            model.scope.launch {
+                                val fallbackName = if (media is Doc.Media.Video) media.file.name else "Photo-${media.id.take(8)}.jpg"
+                                val fallbackMime = if (media is Doc.Media.Video) (media.file.mime ?: "video/mp4") else "image/jpeg"
+                                saveMediaAttachment(context, media.id, liveFacts, fallbackName, fallbackMime, model)
+                            }
                         },
-                    )
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            when {
+                                liveFacts?.original != null -> "Download original"
+                                isVideo -> "Download video"
+                                else -> "Download photo"
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1468,9 +1512,30 @@ suspend fun addStaged(context: android.content.Context, draft: StagedMediaDraft,
  * The photo or video at `uri`, to stage; null for anything else. One picked stays readable while the app runs. With
  * `copy`, for one pasted or from the keyboard, which may not, it's kept in the app's cache, for a day at most.
  */
+/** Resolves a content URI's MIME type, falling back to the filename/URI extension when ContentResolver returns null or octet-stream. */
+internal fun resolveUriMime(context: android.content.Context, uri: android.net.Uri, displayName: String? = null): String {
+    val resolver = context.contentResolver
+    val direct = resolver.getType(uri)?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+    if (direct != null) return direct
+    val candidate = displayName ?: runCatching {
+        resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment
+    val ext = candidate?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= 8 }
+    if (ext != null) {
+        android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+    }
+    return resolver.getType(uri) ?: "application/octet-stream"
+}
+
+/** Whether a MIME type is a raster photo or video handled by the visual Send Media sheet. */
+internal fun isVisualMediaMime(mime: String): Boolean =
+    mime.startsWith("video/") || (mime.startsWith("image/") && mime != "image/svg+xml")
+
 suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri, caption: String = "", copy: Boolean = false): StagedMediaDraft? {
     val resolver = context.contentResolver
-    val mime = resolver.getType(uri) ?: return null
+    val mime = resolveUriMime(context, uri)
     val isVideo = mime.startsWith("video/")
     val isImage = mime.startsWith("image/") && mime != "image/svg+xml"
     if (!isVideo && !isImage) return null
@@ -1675,7 +1740,7 @@ fun MediaSendSheet(
     }
 }
 
-/** Non-destructive Photo Editor dialog on Android: rotate 90°, flip, crop presets, brightness/contrast/saturation/warmth, compare original, Reset, Revert, Save. */
+/** Non-destructive Photo Editor dialog on Android: rotate 90°, flip, interactive free-form & aspect-locked crop, brightness/contrast/saturation/warmth, compare original, Reset, Revert, Save. */
 @Composable
 private fun PhotoEditorDialog(
     photoId: String,
@@ -1686,12 +1751,25 @@ private fun PhotoEditorDialog(
     val model = LocalModel.current
     val scope = rememberCoroutineScope()
     var edit by remember(photoId) { mutableStateOf(facts?.edit ?: dev.notesapp.core.PhotoEdit()) }
+    var aspectId by remember(photoId) { mutableStateOf("free") }
     var sourceData by remember(photoId) { mutableStateOf<ByteArray?>(null) }
     var sourceBitmap by remember(photoId) { mutableStateOf<Bitmap?>(null) }
     var previewBitmap by remember(photoId) { mutableStateOf<Bitmap?>(null) }
     var sourceAspect by remember(photoId) { mutableStateOf(1.0) }
     var comparingOriginal by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+
+    val orientedAspect = if (edit.rotate == 90 || edit.rotate == 270) 1.0 / maxOf(0.01, sourceAspect) else sourceAspect
+    val aspectPresets = listOf(
+        Triple("free", "Free", null),
+        Triple("original", "Original", orientedAspect),
+        Triple("1:1", "1:1", 1.0),
+        Triple("4:3", "4:3", 4.0 / 3.0),
+        Triple("3:2", "3:2", 3.0 / 2.0),
+        Triple("16:9", "16:9", 16.0 / 9.0),
+        Triple("3:4", "3:4", 3.0 / 4.0),
+    )
+    val lockedAspect = aspectPresets.firstOrNull { it.first == aspectId }?.third
 
     LaunchedEffect(photoId) {
         val raw = (facts?.original?.id?.let { Attachments.data(it, model) }) ?: Attachments.data(photoId, model)
@@ -1703,15 +1781,19 @@ private fun PhotoEditorDialog(
         }
     }
 
-    LaunchedEffect(sourceData, edit) {
+    // Preview renders without crop so the interactive crop frame overlays the full oriented image at 60fps.
+    val uncroppedEdit = remember(edit.rotate, edit.flipH, edit.brightness, edit.contrast, edit.saturation, edit.warmth) {
+        edit.copy(crop = null)
+    }
+    LaunchedEffect(sourceData, uncroppedEdit) {
         val raw = sourceData ?: return@LaunchedEffect
-        if (edit.isEmpty) {
+        if (uncroppedEdit.isEmpty) {
             previewBitmap = sourceBitmap
             return@LaunchedEffect
         }
         kotlinx.coroutines.delay(80)
         val rendered = withContext(Dispatchers.Default) {
-            Attachments.renderEditedPhoto(raw, edit, maxEdge = 900)?.first
+            Attachments.renderEditedPhoto(raw, uncroppedEdit, maxEdge = 900)?.first
         }
         if (rendered != null) {
             previewBitmap = withContext(Dispatchers.Default) {
@@ -1719,8 +1801,6 @@ private fun PhotoEditorDialog(
             }
         }
     }
-
-    val aspectPresets = listOf("Full" to null, "1:1" to 1.0, "4:3" to (4.0 / 3.0), "3:2" to (3.0 / 2.0), "16:9" to (16.0 / 9.0), "3:4" to (3.0 / 4.0))
 
     Dialog(
         onDismissRequest = { if (!saving) dismiss() },
@@ -1733,7 +1813,7 @@ private fun PhotoEditorDialog(
                 if (facts?.edit != null) {
                     TextButton(onClick = { model.revertPhotoEdit(card.id, photoId); dismiss() }, enabled = !saving) { Text("Revert") }
                 }
-                TextButton(onClick = { edit = dev.notesapp.core.PhotoEdit() }, enabled = !edit.isEmpty && !saving) { Text("Reset") }
+                TextButton(onClick = { edit = dev.notesapp.core.PhotoEdit(); aspectId = "free" }, enabled = !edit.isEmpty && !saving) { Text("Reset") }
                 Button(
                     onClick = {
                         val raw = sourceData ?: return@Button
@@ -1762,10 +1842,122 @@ private fun PhotoEditorDialog(
             }
             HorizontalDivider(color = Theme.line)
 
-            Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).background(Color.Black.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
                 val bmp = if (comparingOriginal) sourceBitmap else (previewBitmap ?: sourceBitmap)
-                if (bmp != null) Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize().padding(12.dp), contentScale = ContentScale.Fit)
-                else CircularProgressIndicator(color = Color.White)
+                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                    val density = LocalDensity.current
+                    val padPx = with(density) { 16.dp.toPx() }
+                    val boxW = with(density) { maxWidth.toPx() }
+                    val boxH = with(density) { maxHeight.toPx() }
+                    val availW = (boxW - padPx * 2f).coerceAtLeast(1f)
+                    val availH = (boxH - padPx * 2f).coerceAtLeast(1f)
+                    val imgAspect = bmp.width.toFloat() / bmp.height.toFloat()
+                    val fitW = if (availW / availH > imgAspect) availH * imgAspect else availW
+                    val fitH = fitW / imgAspect
+                    val imgLeft = (boxW - fitW) / 2f
+                    val imgTop = (boxH - fitH) / 2f
+
+                    Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
+
+                    if (!comparingOriginal) {
+                        val activeCrop = edit.crop ?: dev.notesapp.core.PhotoCrop.FULL
+                        val latestCrop by rememberUpdatedState(activeCrop)
+                        val latestOriented by rememberUpdatedState(orientedAspect)
+                        val latestLocked by rememberUpdatedState(lockedAspect)
+                        val touchSlopPx = with(density) { 30.dp.toPx() }
+                        val handleLenPx = with(density) { 18.dp.toPx() }
+                        val handleStrokePx = with(density) { 3.5.dp.toPx() }
+                        val borderStrokePx = with(density) { 1.5.dp.toPx() }
+                        val gridStrokePx = with(density) { 0.8.dp.toPx() }
+
+                        Canvas(
+                            Modifier
+                                .fillMaxSize()
+                                .pointerInput(imgLeft, imgTop, fitW, fitH) {
+                                    var activeHandle: dev.notesapp.core.CropHandle? = null
+                                    var startCrop = dev.notesapp.core.PhotoCrop.FULL
+                                    var accumX = 0f
+                                    var accumY = 0f
+                                    detectDragGestures(
+                                        onDragStart = { pos ->
+                                            val c = latestCrop
+                                            val l = imgLeft + (c.x * fitW).toFloat()
+                                            val t = imgTop + (c.y * fitH).toFloat()
+                                            val r = imgLeft + ((c.x + c.w) * fitW).toFloat()
+                                            val b = imgTop + ((c.y + c.h) * fitH).toFloat()
+                                            val corners = listOf(
+                                                dev.notesapp.core.CropHandle.nw to Offset(l, t),
+                                                dev.notesapp.core.CropHandle.ne to Offset(r, t),
+                                                dev.notesapp.core.CropHandle.sw to Offset(l, b),
+                                                dev.notesapp.core.CropHandle.se to Offset(r, b),
+                                            )
+                                            val nearCorner = corners
+                                                .map { (h, pt) -> h to (pos - pt).getDistance() }
+                                                .filter { it.second <= touchSlopPx }
+                                                .minByOrNull { it.second }
+                                                ?.first
+                                            activeHandle = nearCorner ?: if (pos.x in l..r && pos.y in t..b) dev.notesapp.core.CropHandle.move else null
+                                            startCrop = c
+                                            accumX = 0f
+                                            accumY = 0f
+                                        },
+                                        onDragEnd = { activeHandle = null },
+                                        onDragCancel = { activeHandle = null },
+                                        onDrag = { change, dragAmount ->
+                                            val h = activeHandle ?: return@detectDragGestures
+                                            change.consume()
+                                            accumX += dragAmount.x
+                                            accumY += dragAmount.y
+                                            val next = startCrop.drag(
+                                                handle = h,
+                                                dx = (accumX / fitW).toDouble(),
+                                                dy = (accumY / fitH).toDouble(),
+                                                orientedAspect = latestOriented,
+                                                lockedAspect = latestLocked,
+                                            ).normalized()
+                                            edit = edit.copy(crop = next)
+                                        },
+                                    )
+                                },
+                        ) {
+                            val l = imgLeft + (activeCrop.x * fitW).toFloat()
+                            val t = imgTop + (activeCrop.y * fitH).toFloat()
+                            val w = (activeCrop.w * fitW).toFloat()
+                            val h = (activeCrop.h * fitH).toFloat()
+                            val r = l + w
+                            val b = t + h
+                            val scrim = Color.Black.copy(alpha = 0.56f)
+                            // Four scrim strips around the crop rectangle (clamped to the image bounds).
+                            if (t > imgTop) drawRect(scrim, Offset(imgLeft, imgTop), Size(fitW, t - imgTop))
+                            if (b < imgTop + fitH) drawRect(scrim, Offset(imgLeft, b), Size(fitW, imgTop + fitH - b))
+                            if (l > imgLeft) drawRect(scrim, Offset(imgLeft, t), Size(l - imgLeft, h))
+                            if (r < imgLeft + fitW) drawRect(scrim, Offset(r, t), Size(imgLeft + fitW - r, h))
+
+                            // Rule-of-thirds gridlines inside the crop rectangle.
+                            val gridColor = Color.White.copy(alpha = 0.35f)
+                            for (k in 1..2) {
+                                val gx = l + w * k / 3f
+                                val gy = t + h * k / 3f
+                                drawLine(gridColor, Offset(gx, t), Offset(gx, b), strokeWidth = gridStrokePx)
+                                drawLine(gridColor, Offset(l, gy), Offset(r, gy), strokeWidth = gridStrokePx)
+                            }
+                            // Crisp outer border.
+                            drawRect(Color.White, Offset(l, t), Size(w, h), style = Stroke(width = borderStrokePx))
+                            // Bold L-shaped corner handles.
+                            val arm = minOf(handleLenPx, w / 3f, h / 3f)
+                            drawLine(Color.White, Offset(l, t), Offset(l + arm, t), strokeWidth = handleStrokePx)
+                            drawLine(Color.White, Offset(l, t), Offset(l, t + arm), strokeWidth = handleStrokePx)
+                            drawLine(Color.White, Offset(r, t), Offset(r - arm, t), strokeWidth = handleStrokePx)
+                            drawLine(Color.White, Offset(r, t), Offset(r, t + arm), strokeWidth = handleStrokePx)
+                            drawLine(Color.White, Offset(l, b), Offset(l + arm, b), strokeWidth = handleStrokePx)
+                            drawLine(Color.White, Offset(l, b), Offset(l, b - arm), strokeWidth = handleStrokePx)
+                            drawLine(Color.White, Offset(r, b), Offset(r - arm, b), strokeWidth = handleStrokePx)
+                            drawLine(Color.White, Offset(r, b), Offset(r, b - arm), strokeWidth = handleStrokePx)
+                        }
+                    }
+                } else {
+                    CircularProgressIndicator(color = Color.White)
+                }
                 if (comparingOriginal) {
                     Text(
                         "Original", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
@@ -1780,10 +1972,10 @@ private fun PhotoEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, -90)) }) {
+                    OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, -90), crop = null); aspectId = "free" }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
                     }
-                    OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, 90)) }) {
+                    OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, 90), crop = null); aspectId = "free" }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
                     }
                     OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
@@ -1803,14 +1995,38 @@ private fun PhotoEditorDialog(
 
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                    for ((label, ratio) in aspectPresets) {
-                        OutlinedButton(onClick = {
-                            if (ratio == null) edit = edit.copy(crop = null)
-                            else {
-                                val oriented = if (edit.rotate == 90 || edit.rotate == 270) 1.0 / maxOf(0.01, sourceAspect) else sourceAspect
-                                edit = edit.copy(crop = dev.notesapp.core.PhotoCrop.forAspect(oriented, ratio).normalized())
-                            }
-                        }) { Text(label, fontSize = 12.sp) }
+                    if (edit.crop != null) {
+                        Text(
+                            "Full",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Theme.text,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Theme.sunken)
+                                .clickable { edit = edit.copy(crop = null); aspectId = "free" }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    for ((id, label, ratio) in aspectPresets) {
+                        val active = aspectId == id
+                        Text(
+                            label,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (active) Theme.accent else Theme.text,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) Theme.accentSoft else Theme.sunken)
+                                .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(50))
+                                .clickable {
+                                    aspectId = id
+                                    if (ratio != null) {
+                                        edit = edit.copy(crop = dev.notesapp.core.PhotoCrop.forAspect(orientedAspect, ratio).normalized())
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
                     }
                 }
 

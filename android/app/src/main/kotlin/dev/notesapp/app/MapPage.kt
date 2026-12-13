@@ -194,10 +194,20 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
     var town by remember { mutableStateOf<Town?>(null) }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var semanticHits by remember { mutableStateOf<Set<String>>(emptySet()) }
     var unloaded by remember { mutableStateOf(false) }
     var datesFrom by remember { mutableStateOf<String?>(null) }
     var viewing by remember { mutableStateOf<Pair<List<Pair<Doc.Media, Card>>, String>?>(null) }
     val inSpace = if (!filter.across) filter.vaultId else null
+    LaunchedEffect(query, inSpace) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            semanticHits = emptySet()
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(300)
+        semanticHits = model.searchSemanticPhotos(trimmed, inSpace)
+    }
     // Only the Map across spaces is opened at a place.
     val asked = model.mapFocus.takeIf { inSpace == null }
     val first = remember { asked }
@@ -211,7 +221,16 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
         if (asked !== first) send(MapGo(asked.place, MapFocus.ZOOM))
     }
     val q = query.trim()
-    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.textSearchFor(q).map { it.card.id }.toSet() }
+    val peopleData = PhotoPeopleStore.data
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText, peopleData, semanticHits) {
+        val ids = model.searchFor(q).mapTo(HashSet()) { it.card.id }
+        if (semanticHits.isNotEmpty()) {
+            for ((card, photoIds) in model.readyPhotoText?.holders.orEmpty()) {
+                if (photoIds.any { it in semanticHits }) ids.add(card.id)
+            }
+        }
+        ids
+    }
     val scoped = model.scoped(filter)
     val clusters = remember(model.index, model.today, model.sharedInto, scoped, show, hits, model.photoPlaces) { MapClusters(mapPoints(model, scoped, show, hits)) }
     val points = clusters.points

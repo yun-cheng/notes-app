@@ -869,7 +869,7 @@ fun TodoCheck(card: Card) {
 private fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = false, memo: String? = null) {
     val model = LocalModel.current
     // `memo` names the card version and page shown, a cheaper key than the document; links show under the index's titles.
-    val parts = remember(memo ?: doc, model.shown) { Doc.previewParts(doc, model.shown.titleOf, markCode = true, hidden = Doc.Hidden.mark) }
+    val parts = remember(memo ?: doc, model.shown) { Doc.previewParts(doc, model.shown.titleOf, markCode = true, hidden = Doc.Hidden.mark, markCards = true) }
     val limited = remember(parts, folded) { if (folded) fold(parts, 6) else parts }
     val sunken = Theme.sunken
     val muted = Theme.muted
@@ -887,8 +887,18 @@ private fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boole
                     val text = remember(part) { part.lines.joinToString("\n") }
                     val from = start
                     start += remember(text) { text.count { it.toString() == Doc.HIDE_OPEN } }
-                    val styled = remember(text, revealed, sunken, muted, accent, accentSoft, shown, from, mentions) {
-                        attributed(text, revealed, sunken, muted, accent, shown, from, mentions, mentionColors, accentSoft) { n -> shown = if (n in shown) shown - n else shown + n }
+                    val styled = remember(text, revealed, sunken, muted, accent, accentSoft, shown, from, mentions, model.shown) {
+                        attributed(
+                            text, revealed, sunken, muted, accent, shown, from, mentions, mentionColors, accentSoft,
+                            onCardLink = { id ->
+                                val target = model.shown.byId[id]
+                                if (target != null && !target.deleted && id !in model.shown.lockedCards) model.openEntry = id
+                            },
+                            isDeadCard = { id ->
+                                val target = model.shown.byId[id]
+                                target == null || target.deleted || id in model.shown.lockedCards
+                            },
+                        ) { n -> shown = if (n in shown) shown - n else shown + n }
                     }
                     val covered = styled.getStringAnnotations("hidden-cover", 0, styled.length)
                     SelectionContainer {
@@ -933,6 +943,8 @@ private fun attributed(
     mentions: Map<String, SpaceMemberItem> = emptyMap(),
     mentionColors: Map<String, Color> = emptyMap(),
     accentSoft: Color = Color.Transparent,
+    onCardLink: ((String) -> Unit)? = null,
+    isDeadCard: ((String) -> Boolean)? = null,
     toggle: ((Int) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var inCode = false
@@ -993,13 +1005,39 @@ private fun attributed(
         }
         run.clear()
     }
-    for (ch in text) {
-        when (ch.toString()) {
-            Doc.CODE_OPEN -> { flush(); inCode = true }
-            Doc.CODE_CLOSE -> { flush(); inCode = false }
-            Doc.HIDE_OPEN -> { flush(); inHidden = true; hiddenAt++ }
-            Doc.HIDE_CLOSE -> { flush(); inHidden = false }
-            else -> run.append(ch)
+    var i = 0
+    while (i < text.length) {
+        when (text[i].toString()) {
+            Doc.CODE_OPEN -> { flush(); inCode = true; i++ }
+            Doc.CODE_CLOSE -> { flush(); inCode = false; i++ }
+            Doc.HIDE_OPEN -> { flush(); inHidden = true; hiddenAt++; i++ }
+            Doc.HIDE_CLOSE -> { flush(); inHidden = false; i++ }
+            Doc.CARD_OPEN -> {
+                val sep = text.indexOf(Doc.CARD_SEP, i + 1)
+                val close = if (sep > 0) text.indexOf(Doc.CARD_CLOSE, sep + 1) else -1
+                if (sep > 0 && close > sep) {
+                    flush()
+                    val cardId = text.substring(i + 1, sep)
+                    val label = text.substring(sep + 1, close)
+                    val dead = isDeadCard?.invoke(cardId) == true
+                    if (dead || onCardLink == null) {
+                        withStyle(SpanStyle(color = muted, background = sunken)) { append(label) }
+                    } else {
+                        withLink(
+                            LinkAnnotation.Clickable(
+                                "card:$cardId",
+                                TextLinkStyles(SpanStyle(color = accent, fontWeight = FontWeight.Medium, background = accentSoft)),
+                                linkInteractionListener = { onCardLink(cardId) },
+                            ),
+                        ) { append(label) }
+                    }
+                    i = close + 1
+                } else {
+                    run.append(text[i])
+                    i++
+                }
+            }
+            else -> { run.append(text[i]); i++ }
         }
     }
     flush()

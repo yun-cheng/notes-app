@@ -822,11 +822,11 @@ fun rememberAttachmentPickers(vaultId: String, add: (JsonElement) -> Unit): Pick
             val added = mutableListOf<JsonElement>()
             for (uri in uris) try {
                 val resolver = context.contentResolver
-                val mime = resolver.getType(uri) ?: "application/octet-stream"
                 val name = resolver.query(uri, null, null, null, null)?.use { c ->
                     val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (i >= 0 && c.moveToFirst()) c.getString(i) else null
                 } ?: "File"
+                val mime = resolveUriMime(context, uri, name)
                 // Too big is said before reading it all into memory.
                 val size = resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null }
                 val limit = if (mime.startsWith("video/")) Attachments.MAX_VIDEO_BYTES else Attachments.MAX_FILE_BYTES

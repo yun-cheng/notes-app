@@ -770,18 +770,10 @@ private fun ReplyQuoteDialog(
 
 /**
  * An entry as the device's copy style says, as on the web: rich text (formatted for apps like Gmail, with the
- * Markdown as its plain text, so it pastes back whole), Markdown, or just its words.
+ * Markdown as its plain text, so it pastes back whole), Markdown, or just its words. Entries with formatting show
+ * a post-copy chip to switch styles; plain words alone just copy with a toast.
  */
-private fun copyEntry(context: Context, model: AppModel, card: Card) {
-    val markdown = Markdown.entries(listOf(card), model.index)
-    val clip = when (Settings.copyStyle) {
-        "plain" -> ClipData.newPlainText("Entry", Markdown.words(card, model.index))
-        "markdown" -> ClipData.newPlainText("Entry", markdown)
-        else -> ClipData.newHtmlText("Entry", markdown, markdownHtml(markdown))
-    }
-    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
-    model.say("Copied")
-}
+private fun copyEntry(context: Context, model: AppModel, card: Card) = copyEntries(context, model, listOf(card))
 
 /** Copies the direct `/journal/<id>` link to an entry with clear access-scope feedback. */
 private fun copyEntryLink(context: Context, model: AppModel, card: Card) {
@@ -797,16 +789,22 @@ private fun copyEntryLink(context: Context, model: AppModel, card: Card) {
     model.say(scopeMsg)
 }
 
-/** Several entries at once, oldest first, as the device's copy style says. */
+/** Several entries at once, oldest first, as the device's copy style says, offering a format-switch chip when formatted. */
 fun copyEntries(context: Context, model: AppModel, cards: List<Card>) {
+    if (cards.isEmpty()) return
+    val label = if (cards.size == 1) "Entry" else "Entries"
     val markdown = Markdown.entries(cards, model.index)
-    val clip = when (Settings.copyStyle) {
-        "plain" -> ClipData.newPlainText("Entries", cards.joinToString("\n\n") { Markdown.words(it, model.index) })
-        "markdown" -> ClipData.newPlainText("Entries", markdown)
-        else -> ClipData.newHtmlText("Entries", markdown, markdownHtml(markdown))
+    val plain = cards.joinToString("\n\n") { Markdown.words(it, model.index) }
+    val html = markdownHtml(markdown)
+    if (!hasCopyFormatChoice(markdown, plain)) {
+        writeEntryClip(context, label, CopyStyle.plain, markdown, plain, html)
+        model.say(if (cards.size == 1) "Copied" else "Copied ${cards.size}")
+        return
     }
-    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
-    model.say("Copied ${cards.size}")
+    val style = CopyStyle.chosen
+    writeEntryClip(context, label, style, markdown, plain, html)
+    model.toast = null
+    model.copyOffer = CopyOffer(label = label, count = cards.size, style = style, markdown = markdown, plain = plain, html = html)
 }
 
 /** Markdown as simple HTML, for apps that paste formatted text: bold, italics, links and lines. */

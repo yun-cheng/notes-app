@@ -144,6 +144,15 @@ fun Root() {
         UpdateQuestion()
         CallOverlayHost()
         if (model.phase == AppModel.Phase.signedIn && !model.addingAccount) {
+            LaunchedEffect(model.sharedText, model.sharedUris, model.loaded) {
+                if (!model.loaded) return@LaunchedEffect
+                if (model.sharedText == null && model.sharedUris.isEmpty()) return@LaunchedEffect
+                val cur = model.page
+                if (cur !is Page.Journal || cur.filter.mixesSpaces) {
+                    val target = model.quickNotesVault?.id ?: model.homeSpace
+                    if (target != null) model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = target))
+                }
+            }
             FeedbackHost()
             model.pendingJoinToken?.let { tok ->
                 JoinInviteDialog(initialToken = tok, onDismiss = { model.pendingJoinToken = null })
@@ -1032,24 +1041,44 @@ fun SpaceAvatar(
     }
 }
 
-/** A short message at the foot of the screen, with Undo when it can be taken back. */
+/** A short message at the foot of the screen, with Undo when it can be taken back, or a post-copy format switcher chip. */
 @Composable
 private fun ToastView(modifier: Modifier = Modifier) {
     val model = LocalModel.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val toast = model.toast
+    val copyOffer = model.copyOffer
     LaunchedEffect(toast?.id) {
         if (toast == null) return@LaunchedEffect
         delay(if (toast.settings) 7000 else 5000)
         if (model.toast?.id == toast.id) model.toast = null
     }
-    AnimatedVisibility(toast != null, modifier.padding(bottom = 96.dp), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-        val t = toast ?: return@AnimatedVisibility
-        Surface(Modifier.padding(horizontal = 16.dp), shape = RoundedCornerShape(22.dp), color = Theme.raised, shadowElevation = 8.dp) {
-            Row(Modifier.padding(horizontal = 18.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(t.message, Modifier.weight(1f, fill = false), color = Theme.text)
-                if (t.settings) Text("Settings", Modifier.clickable { model.toast = null; model.openYourData = true; model.page = Page.Settings }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
-                t.action?.let { (name, run) -> Text(name, Modifier.clickable { model.toast = null; run() }, color = Theme.accent, fontWeight = FontWeight.SemiBold) }
-                if (t.undo) Text("Undo", Modifier.clickable { model.toast = null; t.onUndo?.invoke() ?: model.undo() }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
+    LaunchedEffect(copyOffer?.id) {
+        if (copyOffer == null) return@LaunchedEffect
+        delay(10_000)
+        if (model.copyOffer?.id == copyOffer.id) model.copyOffer = null
+    }
+    val visible = toast != null || copyOffer != null
+    AnimatedVisibility(visible, modifier.padding(bottom = 96.dp), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+        if (toast != null) {
+            Surface(Modifier.padding(horizontal = 16.dp), shape = RoundedCornerShape(22.dp), color = Theme.raised, shadowElevation = 8.dp) {
+                Row(Modifier.padding(horizontal = 18.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(toast.message, Modifier.weight(1f, fill = false), color = Theme.text)
+                    if (toast.settings) Text("Settings", Modifier.clickable { model.toast = null; model.openYourData = true; model.page = Page.Settings }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
+                    toast.action?.let { (name, run) -> Text(name, Modifier.clickable { model.toast = null; run() }, color = Theme.accent, fontWeight = FontWeight.SemiBold) }
+                    if (toast.undo) Text("Undo", Modifier.clickable { model.toast = null; toast.onUndo?.invoke() ?: model.undo() }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else if (copyOffer != null) {
+            Surface(Modifier.padding(horizontal = 16.dp), shape = RoundedCornerShape(22.dp), color = Theme.raised, shadowElevation = 8.dp) {
+                CopyChoiceChip(
+                    offer = copyOffer,
+                    pick = { nextStyle ->
+                        writeEntryClip(context, copyOffer.label, nextStyle, copyOffer.markdown, copyOffer.plain, copyOffer.html)
+                        model.copyOffer = copyOffer.copy(id = System.nanoTime(), style = nextStyle)
+                    },
+                    dismiss = { model.copyOffer = null },
+                )
             }
         }
     }

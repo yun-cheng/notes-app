@@ -48,6 +48,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocationOn
@@ -69,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -154,6 +156,7 @@ fun JournalBox(
     var unlock by remember { mutableStateOf<Vault?>(null) }
     var focused by remember { mutableStateOf(false) }
     val attached = remember(targetVault, draftKey) { mutableStateListOf<JsonElement>() }
+    val linkedEntries = remember(draftKey) { mutableStateMapOf<String, Pair<String, String>>() }
     val focus = remember { FocusRequester() }
     val context = LocalContext.current
     var stagedMedia by remember(targetVault, draftKey) { mutableStateOf<List<StagedMediaDraft>>(emptyList()) }
@@ -254,6 +257,7 @@ fun JournalBox(
         if (expectedText == null || textState.text.toString() == expectedText) {
             previousText = start
             pastedBox = null
+            linkedEntries.clear()
             setText(start)
             Drafts.set("journal", draftKey, null)
         }
@@ -334,7 +338,33 @@ fun JournalBox(
 
     LaunchedEffect(model.focusBox) { if (model.focusBox > 0) runCatching { focus.requestFocus() } }
     LaunchedEffect(model.replyingTo?.card?.id, model.replyingTo?.quote) { if (model.replyingTo != null) runCatching { focus.requestFocus() } }
-    LaunchedEffect(model.sharedText) {
+    LaunchedEffect(model.sharedText, model.sharedUris) {
+        val uris = model.sharedUris
+        if (uris.isNotEmpty()) {
+            model.sharedUris = emptyList()
+            val (visuals, files) = withContext(Dispatchers.IO) {
+                uris.partition { isVisualMediaMime(resolveUriMime(context, it)) }
+            }
+            val sharedCaption = model.sharedText?.trim()?.takeIf { it.isNotEmpty() }
+            val sheetCap = when {
+                files.isNotEmpty() -> null
+                sharedCaption != null -> {
+                    if ("#" in sharedCaption || "@" in sharedCaption || TodoLines.startsTodo(sharedCaption)) null
+                    else Drafts.doc(sharedCaption)?.let { MediaEntry.extractShortCaption(it) }
+                }
+                else -> shortCaptionForSheet()
+            }
+            if (visuals.isNotEmpty() && files.isEmpty() && (stagedMedia.isNotEmpty() || sheetCap != null)) {
+                if (sharedCaption != null && sheetCap != null) model.sharedText = null
+                val raw = visuals.mapIndexedNotNull { i, uri ->
+                    readVisualUri(context, uri, if (stagedMedia.isEmpty() && i == 0) (sheetCap ?: "") else "", copy = true)
+                }
+                val added = pairStagedDrafts(raw)
+                if (added.isNotEmpty()) stagedMedia = stagedMedia + added
+            } else {
+                pickers.addUris(uris)
+            }
+        }
         model.sharedText?.let { shared ->
             model.sharedText = null
             val url = Doc.standaloneImageUrl(shared)
@@ -434,6 +464,17 @@ fun JournalBox(
                 entries.dropLast(1) + last.copy(content = Doc.of(words + added))
             }
         }
+        if (entries.isNotEmpty()) {
+            val byTitle = model.index.live
+                .filter { it.isEntry && !it.archived && !it.template }
+                .associate { it.displayTitle.lowercase() to (it.id to it.displayTitle) }
+            entries = entries.map { e ->
+                e.copy(content = Doc.resolveCardLinks(e.content) { name ->
+                    val key = name.lowercase()
+                    linkedEntries[key] ?: byTitle[key]
+                })
+            }
+        }
         if (entries.isEmpty() && loc != null) {
             entries = listOf(
                 if (boxAlone) Entry(Entry.Kind.todo, title = loc.displayName, content = Doc.empty, tags = emptyList())
@@ -470,9 +511,52 @@ fun JournalBox(
             unlock?.let { UnlockView(it, Modifier.heightIn(max = 300.dp)) }
             // What's typed after a / that starts the last line, while the menu of things to add is open.
             val slash = text.substringAfterLast('\n').removePrefix(TodoLines.BOX).takeIf { it.startsWith("/") && ' ' !in it }?.drop(1)
+            // `[[query` being typed at the cursor (or end of text) to link another entry.
+            val wiki = if (slash == null) activeWikiLinkQuery(text, textState.selection.end.coerceIn(0, text.length)) else null
+            val wikiOptions = remember(wiki?.query, model.index) {
+                wiki?.let { cardLinkSuggestions(model, it.query) }.orEmpty()
+            }
+            if (wiki != null && wikiOptions.isNotEmpty()) {
+                val items = wikiOptions.map { opt ->
+                    when (opt) {
+                        is CardLinkOption.Existing -> TypeaheadItem(
+                            id = "card:${opt.id}",
+                            label = opt.title,
+                            hint = if (opt.isTodo) "Todo" else "Note",
+                            icon = if (opt.isTodo) Icons.Outlined.CheckBox else Icons.Outlined.Description,
+                            insert = "[[${opt.title}]] ",
+                        )
+                        is CardLinkOption.Create -> TypeaheadItem(
+                            id = "create:${opt.title}",
+                            label = "Create “${opt.title}”",
+                            hint = "new note",
+                            icon = Icons.Outlined.Add,
+                            insert = "[[${opt.title}]] ",
+                        )
+                    }
+                }
+                TypeaheadMenu("Link to entry", items) { pickedItem ->
+                    val opt = wikiOptions.firstOrNull {
+                        (it is CardLinkOption.Existing && "card:${it.id}" == pickedItem.id) ||
+                            (it is CardLinkOption.Create && "create:${it.title}" == pickedItem.id)
+                    } ?: return@TypeaheadMenu
+                    val (targetId, targetTitle) = when (opt) {
+                        is CardLinkOption.Existing -> opt.id to opt.title
+                        is CardLinkOption.Create -> {
+                            val newId = java.util.UUID.randomUUID().toString()
+                            model.perform { it.createNote(id = newId, title = opt.title, content = Doc.fromText(opt.title), vaultId = targetVault) }
+                            newId to opt.title
+                        }
+                    }
+                    linkedEntries[targetTitle.lowercase()] = targetId to targetTitle
+                    val next = text.substring(0, wiki.start) + "[[$targetTitle]] " + text.substring(wiki.end)
+                    setText(next)
+                    Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
+                }
+            }
             // The `#`, `@`, or `:shortcode` word being typed at the end, for tags, mentions/dates, or emoji.
             val word = text.substringAfterLast(' ').substringAfterLast('\n').takeIf {
-                slash == null && (it.startsWith("#") || it.startsWith("@") || (it.startsWith(":") && it.length >= 3 && !it.endsWith(":")))
+                slash == null && wiki == null && (it.startsWith("#") || it.startsWith("@") || (it.startsWith(":") && it.length >= 3 && !it.endsWith(":")))
             }
             val suggestions = word?.let { typeahead(model, it.first(), it.drop(1), targetVault, members) }.orEmpty()
             if (word != null && suggestions.isNotEmpty()) {
@@ -912,6 +996,47 @@ fun stack(model: AppModel, cards: List<Card>) {
         model.openStacks = model.openStacks + target.id
     }
     model.say("Stacked ${ids.size}", undoable = true)
+}
+
+/** An active `[[query` span at the cursor on the current line, not closed by `]]` and not inside a code fence. */
+internal data class WikiLinkQuery(val start: Int, val end: Int, val query: String)
+
+internal fun activeWikiLinkQuery(text: String, cursor: Int): WikiLinkQuery? {
+    val at = cursor.coerceIn(0, text.length)
+    val before = text.substring(0, at)
+    val fences = before.split('\n').count { it.startsWith("```") }
+    if (fences % 2 == 1) return null
+    val lineStart = before.lastIndexOf('\n') + 1
+    val open = before.lastIndexOf("[[")
+    if (open < lineStart) return null
+    val inside = before.substring(open + 2)
+    if ("]]" in inside || '[' in inside || ']' in inside) return null
+    return WikiLinkQuery(start = open, end = at, query = inside)
+}
+
+internal sealed class CardLinkOption {
+    data class Existing(val id: String, val title: String, val isTodo: Boolean) : CardLinkOption()
+    data class Create(val title: String) : CardLinkOption()
+}
+
+internal fun cardLinkSuggestions(model: AppModel, query: String, excludeId: String? = null): List<CardLinkOption> {
+    val q = query.trim().lowercase()
+    val candidates = model.index.live
+        .filter { it.isEntry && !it.archived && !it.template && it.id != excludeId }
+        .map { it to it.displayTitle }
+        .filter { (_, title) -> title.isNotBlank() && (q.isEmpty() || title.lowercase().contains(q)) }
+        .sortedWith(compareBy<Pair<Card, String>>({ !it.second.lowercase().startsWith(q) }, { -it.first.updatedAt }))
+        .take(6)
+    val out = mutableListOf<CardLinkOption>()
+    for ((card, title) in candidates) {
+        out.add(CardLinkOption.Existing(card.id, title, card.type == CardType.todo))
+    }
+    val trimmed = query.trim()
+    val exact = trimmed.isNotEmpty() && candidates.any { it.second.equals(trimmed, ignoreCase = true) }
+    if (trimmed.isNotEmpty() && !exact) {
+        out.add(CardLinkOption.Create(trimmed))
+    }
+    return out
 }
 
 /** One choice in a menu that opens while a `#` or `@` word is typed: what it says, a hint, and what it puts in place of the word. */

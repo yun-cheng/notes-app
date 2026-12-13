@@ -44,6 +44,7 @@ object Settings {
         photoStacks = prefs.getBoolean("photoStacks", true)
         // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
         photoSearch = prefs.getBoolean("photoScan", false)
+        telemetryEnabled = prefs.getBoolean("telemetryEnabled", true)
         unstackedPhotoStacks = prefs.getStringSet("unstackedPhotoStacks", null)?.toSet() ?: emptySet()
         photoStackTopPicks = prefs.getString("photoStackTopPicks", null)?.let { raw ->
             runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
@@ -182,6 +183,9 @@ object Settings {
         private set
     var photoSearch by mutableStateOf(false)
         private set
+    /** Whether anonymous usage counts and scrubbed crash reports are shared on this device. */
+    var telemetryEnabled by mutableStateOf(true)
+        private set
     var unstackedPhotoStacks by mutableStateOf<Set<String>>(emptySet())
         private set
     var photoStackTopPicks by mutableStateOf<Map<String, String>>(emptyMap())
@@ -195,6 +199,11 @@ object Settings {
     fun photoSearchAs(on: Boolean) {
         photoSearch = on
         prefs?.edit()?.putBoolean("photoScan", on)?.apply()
+    }
+
+    fun telemetryEnabledAs(on: Boolean) {
+        telemetryEnabled = on
+        prefs?.edit()?.putBoolean("telemetryEnabled", on)?.apply()
     }
 
     fun unstackPhotoStack(key: String) {

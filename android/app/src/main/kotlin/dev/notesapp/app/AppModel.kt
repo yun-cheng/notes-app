@@ -208,6 +208,44 @@ class AppModel(private val context: Context, val site: String) {
 
     var phase by mutableStateOf(Phase.loading); private set
     var account by mutableStateOf<Account?>(null); private set
+    /** Privacy-first product analytics & crash reporting (first-party + optional PostHog/Sentry). */
+    val telemetry: dev.notesapp.core.TelemetryClient = dev.notesapp.core.TelemetryClient(
+        appVersion = BuildConfig.VERSION_NAME,
+        enabled = { Settings.telemetryEnabled },
+        sendEvents = { p, evs -> if (account != null) api.sendTelemetryEvents(p, evs) },
+        sendError = { p, ver, route, name, msg -> if (account != null) api.sendTelemetryError(p, ver, route, name, msg) },
+    )
+    private var telemetryConfigured = false
+
+    fun trackEvent(event: String, route: String? = null) {
+        telemetry.track(event, route)
+        if (telemetry.pendingCount() >= 10) flushTelemetry()
+    }
+
+    fun trackPage(p: Page) {
+        val route = when (p) {
+            is Page.Journal -> if (p.filter.vaultId != null) "/vault/:id" else "/journal"
+            is Page.Trash -> "/trash"
+            is Page.History -> "/history"
+            is Page.Calendar -> "/calendar"
+            is Page.Timeline -> "/timeline"
+            is Page.Map -> "/map"
+            is Page.Photos -> "/photos"
+            is Page.Links -> "/links"
+            is Page.Files -> "/files"
+            is Page.SpaceSettings -> "/vault/:id"
+            Page.Tags -> "/tags"
+            Page.Vaults -> "/vaults"
+            Page.Settings -> "/settings"
+            Page.Search -> "/search"
+        }
+        trackEvent("page_viewed", route)
+    }
+
+    fun flushTelemetry() {
+        if (account == null) return
+        scope.launch(Dispatchers.IO) { telemetry.flush() }
+    }
     /** Last-seen entry watermark + optional manual unread flag per space, synced privately across devices via Drafts. */
     var vaultSeen by mutableStateOf<Map<String, SeenEntry>>(emptyMap()); private set
 
@@ -1115,6 +1153,18 @@ class AppModel(private val context: Context, val site: String) {
         if (engine.status.value.state != SyncEngine.State.signedOut && liveActiveState) liveClient.start()
         startOnlinePolling()
         calls.startPolling()
+        scope.launch(Dispatchers.IO) {
+            if (!telemetryConfigured) {
+                runCatching { api.telemetryConfig() }.onSuccess { cfg ->
+                    telemetry.configure(cfg)
+                    telemetryConfigured = true
+                }
+            }
+            Feedback.consumeCrashForTelemetry()?.let { crashed ->
+                val lastRoute = crashed.trail.lastOrNull { it.kind == "page" }?.what ?: "/other"
+                telemetry.reportSavedCrash(crashed.error, crashed.version, lastRoute)
+            }
+        }
     }
 
     /**
@@ -1979,7 +2029,9 @@ class AppModel(private val context: Context, val site: String) {
             runCatching { readCurrentLocation(context) }.getOrNull()?.let { loc -> stamped = stamped.copy(location = loc) }
         }
         return try {
-            repo.save(entries, stamped, saveContext)
+            val res = repo.save(entries, stamped, saveContext)
+            if (res is SaveResult.Saved && entries.isNotEmpty()) trackEvent("entry_created")
+            res
         } catch (e: Exception) {
             say("Couldn't save: ${e.message}")
             SaveResult.Nothing

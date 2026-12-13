@@ -130,6 +130,7 @@ class MainActivity : FragmentActivity() {
         super.onStop()
         ownScreen = false
         model.setLiveActive(false)
+        model.flushTelemetry()
         // The screen going off locks them too.
         if (!(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) model.lockAll()
     }

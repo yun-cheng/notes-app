@@ -118,7 +118,10 @@ object Feedback {
     /** True when it went, false when it's kept to send later. Throws when the server turned it down. */
     suspend fun send(context: Context, model: AppModel, report: NewReport): Boolean {
         val went = Reports.sendOrKeep(report, waiting(context, model.accountId)) { model.api.sendReport(it) }
-        if (went) changed++
+        if (went) {
+            changed++
+            model.trackEvent("report_submitted")
+        }
         return went
     }
 
@@ -141,6 +144,16 @@ object Feedback {
             }
             before?.uncaughtException(thread, error)
         }
+    }
+
+    @Volatile private var crashAutoReportedAt: Long = 0L
+
+    /** Returns the saved crash from the last run once so telemetry can auto-report it after sign-in. */
+    fun consumeCrashForTelemetry(): Crash? {
+        val c = crash ?: return null
+        if (c.at == crashAutoReportedAt) return null
+        crashAutoReportedAt = c.at
+        return c
     }
 
     fun doneWithCrash() { crash = null }

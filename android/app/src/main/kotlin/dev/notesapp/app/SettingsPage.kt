@@ -736,6 +736,15 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                     }
                 }
             }
+            FormSection(
+                "Anonymous usage & crash reports",
+                "Counts screens visited, features used, and scrubbed crash errors on this device so we can fix bugs and improve the app. Never includes your notes, titles, search words, space names, or personal data.",
+            ) {
+                SwitchRow("Share anonymous diagnostics", Settings.telemetryEnabled) { on ->
+                    Settings.telemetryEnabledAs(on)
+                    if (!on) model.telemetry.clearPending()
+                }
+            }
             FormSection("Hidden spaces", "A hidden space stays out of the app until its PIN is entered.") {
                 OpenRow("Open a hidden space", Icons.Outlined.Lock) { openHidden = true }
             }

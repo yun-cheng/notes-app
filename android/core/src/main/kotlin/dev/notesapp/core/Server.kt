@@ -407,6 +407,46 @@ class ServerApi(
     /** The web app's Google client ID: a sign-in on the device names it, so the server accepts the token it gets. */
     suspend fun googleClientId(): String = obj("/config")["googleClientId"].str.orEmpty()
 
+    /** Optional public analytics & crash-reporting endpoints configured on the server (`/api/config`). */
+    suspend fun telemetryConfig(): TelemetryConfig {
+        val o = obj("/config")
+        return TelemetryConfig(
+            posthogKey = o["posthogKey"].str,
+            posthogHost = o["posthogHost"].str ?: "https://us.i.posthog.com",
+            sentryDsn = o["sentryDsn"].str,
+        )
+    }
+
+    /** Sends a batch of allowlisted anonymous product events (`POST /api/telemetry/events`). */
+    suspend fun sendTelemetryEvents(platform: String, events: List<TelemetryEvent>) {
+        if (events.isEmpty()) return
+        val items = events.map { ev ->
+            jobj(
+                "event" to j(ev.event),
+                "route" to ev.route?.let { j(it) },
+                "count" to j(ev.count),
+            )
+        }
+        ok(send("/telemetry/events", "POST", jobj("platform" to j(platform), "events" to JsonArray(items))))
+    }
+
+    /** Sends a scrubbed client crash/error rollup (`POST /api/telemetry/errors`). */
+    suspend fun sendTelemetryError(platform: String, appVersion: String, route: String, errorName: String, message: String) {
+        ok(
+            send(
+                "/telemetry/errors",
+                "POST",
+                jobj(
+                    "platform" to j(platform),
+                    "appVersion" to j(appVersion),
+                    "route" to j(route),
+                    "errorName" to j(errorName),
+                    "message" to j(message),
+                ),
+            ),
+        )
+    }
+
     /** Trades the ID token from the device's own Google account picker for this device's session. */
     suspend fun signInWithGoogle(idToken: String): Claim.SignedIn {
         val info = json(SessionInfo.serializer(), "/auth/google", "POST", jobj("credential" to j(idToken), "token" to j(true)))

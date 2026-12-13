@@ -258,7 +258,10 @@ fun FeedbackHost() {
     val model = LocalModel.current
     val context = LocalContext.current
     val asked = Feedback.asked
-    LaunchedEffect(model.page) { Trail.note("page", plainPage(model.page)) }
+    LaunchedEffect(model.page) {
+        Trail.note("page", plainPage(model.page))
+        model.trackPage(model.page)
+    }
     LaunchedEffect(model.openEntry) { model.openEntry?.let { Trail.note("page", "Open entry ${Trail.short(it)}") } }
     LaunchedEffect(model.panel) { model.panel?.let { Trail.note("page", "Entry’s ${it.javaClass.simpleName} panel") } }
     // Each sync that worked means there's a connection for what waits.

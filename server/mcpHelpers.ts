@@ -16,6 +16,7 @@ import { ToolError, type Json } from './mcpRpc';
 import type { AiCaller } from './oauth';
 import { pushRecords } from './sync';
 import type { AiBinding } from './translate';
+import type { WebFetch } from './unfurl';
 import { getVault } from './vaults';
 
 export interface ScopeVault {
@@ -54,6 +55,8 @@ export interface Writer {
   ai?: AiBinding;
   /** Optional Google Drive config for reading non-encrypted text attachments. */
   drive?: DriveConfig | null;
+  /** Optional public web fetcher for clipping web pages (`clip_url`). */
+  webFetch?: WebFetch;
 }
 
 export interface Tool {

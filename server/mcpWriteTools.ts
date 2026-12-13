@@ -12,6 +12,7 @@ import { PUSH_LIMIT } from '../src/sync/protocol';
 import { inEncryptedVault } from './access';
 import { notifyVaultMembers } from './live';
 import { ToolError } from './mcpRpc';
+import { clipWebUrl, isPublicWebUrl } from './unfurl';
 import {
   appendDoc,
   bool,
@@ -823,6 +824,179 @@ export const WRITE_TOOLS: Tool[] = [
       await save(w, toSave);
       const updated = toSave.find((c) => c.id === existing.id) as NoteCard;
       return `Updated stack "${displayTitle(updated)}" (${updated.stack?.length ?? 0} ${(updated.stack?.length ?? 0) === 1 ? 'card' : 'cards'}).`;
+    },
+  },
+  {
+    name: 'clip_url',
+    title: 'Clip a web page into a note',
+    description:
+      'Fetches a public web URL, extracts its title, preview card, and readable Markdown body, and saves it as a Note card in the chosen space. Ideal for saving articles, bookmarks, or references.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Public http:// or https:// web URL to clip' },
+        title: { type: 'string', description: 'Optional override title (defaults to the page title)' },
+        note: { type: 'string', description: 'Optional personal note or summary placed above the clipped article' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Tag names to apply; missing tags are created in the target space' },
+        vault: { type: 'string', description: 'Space name or ID (from list_vaults). Defaults to the main space.' },
+        full_article: { type: 'boolean', description: 'Include the readable article body (default true). Pass false to save just the link preview & note.' },
+      },
+      required: ['url'],
+    },
+    run: async (args, w) => {
+      const vault = writableVault(w.scope, str(args, 'vault', { optional: true }));
+      const rawUrl = (str(args, 'url', { max: 2048 }) ?? '').trim();
+      if (!isPublicWebUrl(rawUrl)) throw new ToolError('Only public http:// or https:// web URLs can be clipped.');
+      const customTitle = str(args, 'title', { optional: true, max: 300 })?.trim();
+      const userNote = str(args, 'note', { optional: true, max: 20_000 })?.trim();
+      const includeBody = bool(args, 'full_article') ?? true;
+
+      const fetcher = w.webFetch ?? ((input: string, init: RequestInit) => fetch(input, init));
+      let clipped;
+      try {
+        clipped = await clipWebUrl(rawUrl, fetcher);
+      } catch {
+        throw new ToolError('That webpage could not be reached right now.');
+      }
+      if (!clipped) throw new ToolError('Could not read a webpage at that URL.');
+
+      const title = customTitle || clipped.title || new URL(rawUrl).hostname;
+      const safeSite = (clipped.site || new URL(clipped.url).hostname).replace(/[\[\]]/g, '');
+      const safeUrl = clipped.url.replace(/\(/g, '%28').replace(/\)/g, '%29');
+
+      // Only the user's own note resolves [[card links]]; untrusted webpage content never auto-links private notes.
+      const userDoc = userNote ? fromMarkdown(userNote, resolver(w.scope)) : null;
+      const clipParts: string[] = [`[${safeSite}](${safeUrl})`];
+      if (clipped.description && !includeBody) clipParts.push(`> ${clipped.description}`);
+      if (includeBody && clipped.markdown) clipParts.push(clipped.markdown);
+      const clipDoc = fromMarkdown(clipParts.join('\n\n'));
+      const content = userDoc ? appendDoc(userDoc, clipDoc) : clipDoc;
+
+      const created: Card[] = [];
+      const extraTagIds = tagIds(w, names(args, 'tags') ?? [], vault, created);
+
+      const note: NoteCard = {
+        id: crypto.randomUUID(),
+        vaultId: vault.id,
+        type: 'note',
+        title,
+        content,
+        tags: extraTagIds,
+        createdAt: w.now(),
+        updatedAt: 0,
+        deleted: false,
+        seq: 0,
+      };
+      await save(w, [...created, note]);
+      return `Clipped "${displayTitle(note)}" (id: ${note.id}) in ${vault.name}.`;
+    },
+  },
+  {
+    name: 'batch_create_cards',
+    title: 'Create multiple notes or todos at once',
+    description:
+      'Creates up to 25 notes and/or todos in one atomic batch. Useful for importing bookmarks, reading lists, spreadsheets, or structured task lists.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: { type: 'string', description: 'Space name or ID (from list_vaults). Defaults to the main space.' },
+        cards: {
+          type: 'array',
+          maxItems: 25,
+          items: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['note', 'todo'], description: 'Defaults to "note"' },
+              title: { type: 'string' },
+              markdown: { type: 'string' },
+              tags: { type: 'array', items: { type: 'string' } },
+              due: dateSchema,
+              start: dateSchema,
+              time: timeSchema,
+              repeat: repeatSchema,
+              waiting: { type: 'boolean' },
+              color: colorSchema,
+            },
+          },
+        },
+      },
+      required: ['cards'],
+    },
+    run: async (args, w) => {
+      const vault = writableVault(w.scope, str(args, 'vault', { optional: true }));
+      const rawItems = (args as Record<string, unknown>)?.cards;
+      if (!Array.isArray(rawItems) || rawItems.length === 0) throw new ToolError('Give a non-empty "cards" array.');
+      if (rawItems.length > 25) throw new ToolError('At most 25 cards can be created per batch.');
+
+      const createdTags: Card[] = [];
+      const toSave: Card[] = [];
+      let ts = w.now();
+      for (let i = 0; i < rawItems.length; i++) {
+        const item = rawItems[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new ToolError(`cards[${i}] must be an object.`);
+        const rec = item as Record<string, unknown>;
+        const kind = enumArg(rec, 'type', ['note', 'todo'] as const, 'note');
+        const title = str(rec, 'title', { optional: true, max: 300 })?.trim() ?? '';
+        const markdown = str(rec, 'markdown', { optional: true, max: 100_000 }) ?? '';
+        if (!title && !markdown.trim()) throw new ToolError(`cards[${i}] needs at least a "title" or "markdown".`);
+        const color = colorArg(rec, 'color');
+        const itemTagIds = tagIds(w, names(rec, 'tags') ?? [], vault, createdTags);
+        const content = fromMarkdown(markdown, resolver(w.scope));
+        const createdAt = ts++;
+
+        if (kind === 'todo') {
+          const dueTime = time(rec, 'time');
+          const repeats = repeat(rec, 'repeat');
+          const due = date(rec, 'due', true) ?? (dueTime || repeats ? serverToday(w) : null);
+          const start = date(rec, 'start', true);
+          const waiting = bool(rec, 'waiting');
+          if (start && (!due || start > due)) throw new ToolError(`cards[${i}]: start date must be on or before due date.`);
+          const todo: TodoCard = {
+            id: crypto.randomUUID(),
+            vaultId: vault.id,
+            type: 'todo',
+            title: title || 'Untitled todo',
+            content,
+            tags: itemTagIds,
+            status: 'open',
+            due,
+            ...(due && dueTime ? { dueTime } : {}),
+            ...(start ? { start } : {}),
+            ...(due && repeats ? { repeat: repeats } : {}),
+            ...(waiting ? { waiting: true } : {}),
+            ...(color ? { color } : {}),
+            completedAt: null,
+            createdAt,
+            updatedAt: 0,
+            deleted: false,
+            seq: 0,
+          };
+          toSave.push(todo);
+        } else {
+          const note: NoteCard = {
+            id: crypto.randomUUID(),
+            vaultId: vault.id,
+            type: 'note',
+            title,
+            content,
+            tags: itemTagIds,
+            ...(color ? { color } : {}),
+            createdAt,
+            updatedAt: 0,
+            deleted: false,
+            seq: 0,
+          };
+          toSave.push(note);
+        }
+      }
+
+      if (createdTags.length + toSave.length > PUSH_LIMIT) {
+        throw new ToolError(`Batch creates ${createdTags.length + toSave.length} records (cards + new tags), exceeding the limit of ${PUSH_LIMIT} per call.`);
+      }
+      await save(w, [...createdTags, ...toSave]);
+      return `Created ${toSave.length} ${toSave.length === 1 ? 'card' : 'cards'} in ${vault.name}: ${toSave.map((c) => `${displayTitle(c)} (${c.id})`).join(', ')}.`;
     },
   },
 ];

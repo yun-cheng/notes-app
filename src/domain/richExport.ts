@@ -1,0 +1,316 @@
+import { strToU8, zipSync } from 'fflate';
+import { heldBy } from './attachments';
+import { todosToIcs } from './calendarExport';
+import { linkTitle, resolveTags, type CardIndex } from './cardIndex';
+import { cardPages, displayTitle } from './content';
+import { toMarkdown } from './markdown';
+import { repeatWord } from './repeat';
+import { isStack, stackEntries, stacksOf } from './stacks';
+import type { Card, JSONNode } from './types';
+
+export { todosToIcs };
+
+const FOLDER = { note: 'notes', todo: 'todos', tag: 'tags' } as const;
+
+const MIME_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'image/heic': 'heic',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
+  'audio/webm': 'webm',
+  'audio/mp4': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/ogg': 'ogg',
+  'application/pdf': 'pdf',
+  'text/plain': 'txt',
+};
+
+function safeName(title: string, fallback = 'Untitled'): string {
+  const name = title.replace(/[/\\:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
+  return name.slice(0, 80).trim() || fallback;
+}
+
+function assetFilename(id: string, givenName: string | null, mime: string, used: Set<string>): string {
+  const rawBase = givenName?.trim() ? safeName(givenName, id.slice(0, 12)) : id.slice(0, 16);
+  const dot = rawBase.lastIndexOf('.');
+  let stem = dot > 0 ? rawBase.slice(0, dot) : rawBase;
+  let ext = dot > 0 ? rawBase.slice(dot + 1).replace(/[^a-zA-Z0-9]/g, '').toLowerCase() : '';
+  if (!ext) ext = MIME_EXT[mime.split(';')[0].trim().toLowerCase()] ?? 'bin';
+  if (!stem) stem = id.slice(0, 12);
+  let candidate = `${stem}.${ext}`;
+  for (let n = 2; used.has(candidate.toLowerCase()); n++) candidate = `${stem}-${n}.${ext}`;
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function renderCardMarkdown(index: CardIndex, card: Card, assetMap: Map<string, string>): string {
+  const titleOf = (id: string, fallback: string) => linkTitle(index, id, fallback);
+  const front = [`id: ${card.id}`, `type: ${card.type}`, `title: ${JSON.stringify(card.title)}`];
+  if (card.template) front.push('template: true');
+  if (card.type === 'todo') {
+    front.push(`status: ${card.status}`);
+    if (card.start) front.push(`start: ${card.start}`);
+    if (card.due) front.push(`due: ${card.due}`);
+    if (card.due && card.dueTime) front.push(`time: "${card.dueTime}"`);
+    if (card.due && card.repeat) front.push(`repeat: ${repeatWord(card.repeat)}`);
+  }
+  const tags = resolveTags(index, card.tags);
+  if (tags.length) front.push(`tags: [${tags.map((t) => JSON.stringify(t.title)).join(', ')}]`);
+  front.push(`created: ${new Date(card.createdAt).toISOString()}`, `updated: ${new Date(card.updatedAt).toISOString()}`);
+
+  const pages = cardPages(card)
+    .map((page, i) => `\n\n## Page ${i + 2}\n\n${toMarkdown(page, titleOf)}`)
+    .join('');
+  const entries = isStack(card) ? stackEntries(card, index.byId, stacksOf(index)) : [];
+  const stacked = entries.length
+    ? `\n\n## In this stack\n\n${entries.map((e, i) => `${i + 1}. [[${titleOf(e.id, displayTitle(e))}]]`).join('\n')}`
+    : '';
+  let body = toMarkdown(card.content, titleOf) + pages + stacked;
+
+  if (assetMap.size > 0) {
+    body = body.replace(/\(attachment:([^)]+)\)/g, (match, id: string) => {
+      const file = assetMap.get(id);
+      if (!file) return match;
+      const encoded = encodeURIComponent(file).replace(/\(/g, '%28').replace(/\)/g, '%29');
+      return `(../assets/${encoded})`;
+    });
+  }
+
+  return `---\n${front.join('\n')}\n---\n\n# ${card.title || displayTitle(card)}\n\n${body}\n`;
+}
+
+/**
+ * Exports a chosen set of cards (single card, single space, or full account) as a Markdown + Media `.zip` bundle
+ * with all reachable photos/files packed into `assets/` and relative Markdown links rewritten.
+ */
+export async function buildMarkdownMediaZip(
+  index: CardIndex,
+  cards: Card[],
+  loadBlob?: (id: string) => Promise<Blob | null>,
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ zipBytes: Uint8Array; cardCount: number; assetCount: number }> {
+  const live = cards.filter((c) => !c.deleted);
+  const wantedAssets = new Map<string, string | null>();
+  for (const card of live) {
+    for (const ref of heldBy(card)) {
+      if (!wantedAssets.has(ref.id)) wantedAssets.set(ref.id, ref.name);
+    }
+  }
+
+  const zipEntries: Record<string, Uint8Array> = {};
+  const assetMap = new Map<string, string>();
+  const usedAssets = new Set<string>();
+
+  if (loadBlob && wantedAssets.size > 0) {
+    let done = 0;
+    const total = wantedAssets.size;
+    for (const [id, name] of wantedAssets) {
+      try {
+        const blob = await loadBlob(id);
+        if (blob && blob.size > 0) {
+          const file = assetFilename(id, name, blob.type || 'application/octet-stream', usedAssets);
+          zipEntries[`assets/${file}`] = new Uint8Array(await blob.arrayBuffer());
+          assetMap.set(id, file);
+        }
+      } catch {
+        // Skip unreadable attachment without aborting export.
+      }
+      done++;
+      onProgress?.(done, total);
+    }
+  }
+
+  const usedPaths = new Set<string>();
+  for (const card of live) {
+    const base = safeName(card.title || displayTitle(card));
+    let path = `${FOLDER[card.type]}/${base}.md`;
+    for (let n = 2; usedPaths.has(path.toLowerCase()); n++) path = `${FOLDER[card.type]}/${base} (${n}).md`;
+    usedPaths.add(path.toLowerCase());
+    zipEntries[path] = strToU8(renderCardMarkdown(index, card, assetMap));
+  }
+
+  return {
+    zipBytes: zipSync(zipEntries, { level: 0 }),
+    cardCount: live.length,
+    assetCount: assetMap.size,
+  };
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeHref(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return /^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed) ? trimmed : null;
+}
+
+function renderInlineHtml(nodes: JSONNode[] | undefined, titleOf: (id: string, fallback: string) => string): string {
+  return (nodes ?? [])
+    .map((n) => {
+      if (n.type === 'hardBreak') return '<br/>';
+      if (n.type === 'cardLink') {
+        return `<span class="chip">${escapeHtml(titleOf(String(n.attrs?.id ?? ''), String(n.attrs?.label ?? '')))}</span>`;
+      }
+      if (n.type !== 'text') return '';
+      let html = escapeHtml(n.text ?? '');
+      for (const mark of n.marks ?? []) {
+        if (mark.type === 'code') html = `<code>${html}</code>`;
+        else if (mark.type === 'bold') html = `<strong>${html}</strong>`;
+        else if (mark.type === 'italic') html = `<em>${html}</em>`;
+        else if (mark.type === 'strike') html = `<del>${html}</del>`;
+        else if (mark.type === 'link') {
+          const href = safeHref(mark.attrs?.href);
+          if (href) html = `<a href="${escapeHtml(href)}">${html}</a>`;
+        }
+      }
+      return html;
+    })
+    .join('');
+}
+
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:jpeg|png|gif|webp|avif|bmp);base64,[A-Za-z0-9+/=]+$/i;
+
+function renderBlockHtml(
+  node: JSONNode,
+  titleOf: (id: string, fallback: string) => string,
+  imageDataUrls: Map<string, string>,
+): string {
+  switch (node.type) {
+    case 'paragraph': {
+      const inner = renderInlineHtml(node.content, titleOf);
+      return inner ? `<p>${inner}</p>` : '';
+    }
+    case 'heading': {
+      const rawLvl = Number(node.attrs?.level ?? 2);
+      const lvl = Number.isFinite(rawLvl) ? Math.min(6, Math.max(1, Math.trunc(rawLvl))) : 2;
+      return `<h${lvl}>${renderInlineHtml(node.content, titleOf)}</h${lvl}>`;
+    }
+    case 'bulletList':
+      return `<ul>${(node.content ?? []).map((li) => `<li>${renderBlocksHtml(li.content, titleOf, imageDataUrls)}</li>`).join('')}</ul>`;
+    case 'orderedList':
+      return `<ol>${(node.content ?? []).map((li) => `<li>${renderBlocksHtml(li.content, titleOf, imageDataUrls)}</li>`).join('')}</ol>`;
+    case 'taskList':
+      return `<ul class="tasks">${(node.content ?? [])
+        .map((li) => {
+          const checked = li.attrs?.checked === true;
+          return `<li><span>${checked ? '☑' : '☐'}</span> ${renderBlocksHtml(li.content, titleOf, imageDataUrls)}</li>`;
+        })
+        .join('')}</ul>`;
+    case 'blockquote':
+      return `<blockquote>${renderBlocksHtml(node.content, titleOf, imageDataUrls)}</blockquote>`;
+    case 'codeBlock': {
+      const code = (node.content ?? []).map((t) => t.text ?? '').join('');
+      return `<pre><code>${escapeHtml(code)}</code></pre>`;
+    }
+    case 'photo': {
+      const id = String(node.attrs?.id ?? '');
+      const alt = escapeHtml(String(node.attrs?.alt || 'Photo'));
+      const dataUrl = imageDataUrls.get(id);
+      const safeDataUrl = dataUrl && SAFE_RASTER_DATA_URL_RE.test(dataUrl) ? escapeHtml(dataUrl) : null;
+      return safeDataUrl ? `<figure><img src="${safeDataUrl}" alt="${alt}" /></figure>` : `<p class="muted">[Photo: ${alt}]</p>`;
+    }
+    case 'file': {
+      const name = escapeHtml(String(node.attrs?.name || 'Attachment'));
+      const transcript = typeof node.attrs?.transcript === 'string' ? node.attrs.transcript.trim() : '';
+      return `<p class="muted">📎 ${name}</p>${transcript ? `<blockquote>${escapeHtml(transcript)}</blockquote>` : ''}`;
+    }
+    case 'horizontalRule':
+      return '<hr/>';
+    default:
+      return renderInlineHtml(node.content, titleOf);
+  }
+}
+
+function renderBlocksHtml(
+  nodes: JSONNode[] | undefined,
+  titleOf: (id: string, fallback: string) => string,
+  imageDataUrls: Map<string, string>,
+): string {
+  return (nodes ?? []).map((n) => renderBlockHtml(n, titleOf, imageDataUrls)).filter(Boolean).join('\n');
+}
+
+/** Renders one or more cards into a clean, self-contained HTML document ready for archival or Print-to-PDF. */
+export function cardsToPrintableHtml(
+  index: CardIndex,
+  cards: Card[],
+  opts?: { title?: string; imageDataUrls?: Map<string, string> },
+): string {
+  const docTitle = opts?.title?.trim() || 'Notes Export';
+  const imageDataUrls = opts?.imageDataUrls ?? new Map<string, string>();
+  const titleOf = (id: string, fallback: string) => linkTitle(index, id, fallback);
+  const live = cards.filter((c) => !c.deleted && c.type !== 'tag');
+
+  const sections = live.map((card) => {
+    const tags = resolveTags(index, card.tags);
+    const metaParts: string[] = [];
+    if (card.type === 'todo') {
+      metaParts.push(card.status === 'done' ? 'Done' : 'Todo');
+      if (card.due) metaParts.push(`Due ${card.due}${card.dueTime ? ` ${card.dueTime}` : ''}`);
+    }
+    metaParts.push(new Date(card.createdAt).toLocaleDateString());
+    const tagChips = tags.map((t) => `<span class="tag">#${escapeHtml(t.title)}</span>`).join(' ');
+    const pagesHtml = [card.content, ...cardPages(card)]
+      .map((p, i) => `${i > 0 ? `<div class="page-sep">Page ${i + 1}</div>` : ''}${renderBlocksHtml(p.content, titleOf, imageDataUrls)}`)
+      .join('\n');
+
+    return `<article class="entry">
+      <header>
+        <h2>${escapeHtml(card.title || displayTitle(card))}</h2>
+        <div class="meta">${escapeHtml(metaParts.join(' · '))} ${tagChips}</div>
+      </header>
+      <div class="body">${pagesHtml}</div>
+    </article>`;
+  });
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(docTitle)}</title>
+<style>
+  :root { color-scheme: light; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1c1b18; background: #fff; max-width: 760px; margin: 0 auto; padding: 32px 24px; line-height: 1.6; }
+  h1 { font-size: 1.75rem; margin: 0 0 8px; }
+  .subtitle { color: #6b675f; font-size: 0.9rem; margin-bottom: 28px; }
+  .entry { border-top: 1px solid #e6e2d8; padding: 20px 0; break-inside: avoid; }
+  .entry h2 { font-size: 1.25rem; margin: 0 0 6px; }
+  .meta { color: #6b675f; font-size: 0.85rem; margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tag, .chip { background: #f3efe6; color: #4a463f; padding: 1px 8px; border-radius: 999px; font-size: 0.8rem; }
+  .body img { max-width: 100%; border-radius: 8px; margin: 8px 0; }
+  blockquote { border-left: 3px solid #d4cfc4; margin: 12px 0; padding: 4px 14px; color: #4a463f; }
+  pre { background: #f6f4ef; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.88rem; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .tasks { list-style: none; padding-left: 4px; }
+  .muted { color: #7a766d; font-size: 0.9rem; }
+  .page-sep { margin: 16px 0 8px; font-size: 0.8rem; font-weight: 600; color: #7a766d; text-transform: uppercase; letter-spacing: 0.04em; }
+  @media print { body { padding: 0; } .entry { border-top-color: #ddd; } }
+</style>
+</head>
+<body>
+  <h1>${escapeHtml(docTitle)}</h1>
+  <div class="subtitle">Exported ${escapeHtml(new Date().toLocaleString())} · ${live.length} ${live.length === 1 ? 'entry' : 'entries'}</div>
+  ${sections.join('\n')}
+</body>
+</html>`;
+}
+
+/** Builds a safe 1-click browser bookmarklet that opens `/capture` with the active page URL, title, and highlighted selection. */
+export function makeWebClipperBookmarklet(origin: string): string {
+  const trimmed = origin.trim().replace(/\/+$/, '');
+  const cleanOrigin = /^https?:\/\//i.test(trimmed) ? trimmed : 'https://notes.example.com';
+  const code = `(()=>{const u=location.href,t=document.title,raw=window.getSelection?.()?.toString()||'';let s=encodeURIComponent(raw.slice(0,2000));if(s.length>3500)s=encodeURIComponent(raw.slice(0,800));window.open(${JSON.stringify(cleanOrigin + '/capture')} + '?url=' + encodeURIComponent(u) + '&title=' + encodeURIComponent(t) + (s ? '&text=' + s : ''), '_blank', 'noopener');})()`;
+  return `javascript:${encodeURIComponent(code)}`;
+}

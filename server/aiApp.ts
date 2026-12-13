@@ -9,6 +9,7 @@ import { handleMcp } from './mcp';
 import { driveConfig } from './photos';
 import { isOwner } from './reports';
 import { handleReportsMcp } from './reportsMcp';
+import type { WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import {
   checkClient,
@@ -92,7 +93,13 @@ async function readParams(c: Context): Promise<Record<string, string>> {
 }
 
 /** Routes an AI app calls without a session: registration, tokens, and MCP itself. */
-export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: SendPush, googleFetch: GoogleFetch = (input, init) => fetch(input, init)) {
+export function aiPublicRoutes(
+  app: Hono<AppEnv>,
+  now: () => number,
+  sendPush?: SendPush,
+  googleFetch: GoogleFetch = (input, init) => fetch(input, init),
+  webFetch: WebFetch = (input, init) => fetch(input, init),
+) {
   app.use('/oauth/register', openCors);
   app.use('/oauth/token', openCors);
   app.use('/mcp', openCors);
@@ -186,7 +193,7 @@ export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: 
       throw err;
     }
   };
-  app.all('/mcp', mcp('notes', (c, caller, message) => handleMcp(c.env.DB, caller, message, now, { ai: c.env.AI, drive: driveConfig(c, googleFetch) })));
+  app.all('/mcp', mcp('notes', (c, caller, message) => handleMcp(c.env.DB, caller, message, now, { ai: c.env.AI, drive: driveConfig(c, googleFetch), webFetch })));
   app.all('/mcp/reports', mcp('reports', (c, caller, message) => handleReportsMcp({ env: c.env, caller, now, send: sendPush }, message)));
 }
 

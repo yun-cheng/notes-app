@@ -156,7 +156,15 @@ class MainActivity : FragmentActivity() {
         intent.getStringExtra("cardId")?.let { model.openEntry = it }
         intent.getStringExtra("vaultId")?.let { model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = it)) }
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
-            intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { model.sharedText = it }
+            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            val combined = when {
+                subject.isNotEmpty() && text.isNotEmpty() && !text.contains(subject) -> "$subject\n$text"
+                text.isNotEmpty() -> text
+                subject.isNotEmpty() -> subject
+                else -> ""
+            }
+            if (combined.isNotEmpty()) model.sharedText = combined
             val uris = extractSharedUris(intent)
             if (uris.isNotEmpty()) model.sharedUris = uris
         }
@@ -188,6 +196,32 @@ class MainActivity : FragmentActivity() {
                         model.openEntry = entryId
                         intent.data = null
                     }
+                } else if (data.scheme == BuildConfig.APP_SCHEME && data.host == "capture") {
+                    val capTitle = data.getQueryParameter("title")?.trim().orEmpty()
+                    val capUrl = data.getQueryParameter("url")?.trim().orEmpty()
+                    val capText = data.getQueryParameter("text")?.trim().orEmpty()
+                    val capVault = data.getQueryParameter("vault")?.trim().orEmpty()
+                    val todoRaw = data.getQueryParameter("todo")?.trim().orEmpty()
+                    val isTodo = todoRaw == "1" || todoRaw.equals("true", ignoreCase = true) ||
+                        data.getQueryParameter("type").equals("todo", ignoreCase = true)
+                    if (capVault.isNotEmpty()) {
+                        // Only match visible, unlocked, writable vaults so external URLs cannot probe hidden spaces.
+                        val matched = model.vaults.firstOrNull {
+                            !it.isWithheld && !it.hidden && it.id !in model.lockedVaults && it.canPost &&
+                                (it.id == capVault || it.name.equals(capVault, ignoreCase = true))
+                        }
+                        if (matched != null) model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = matched.id))
+                    }
+                    val pieces = buildList {
+                        if (capTitle.isNotEmpty()) add(capTitle)
+                        if (capUrl.isNotEmpty() && !capText.contains(capUrl)) add(capUrl)
+                        if (capText.isNotEmpty()) add(capText)
+                    }
+                    if (pieces.isNotEmpty()) {
+                        val combined = pieces.joinToString("\n")
+                        model.sharedText = if (isTodo && !combined.startsWith("[ ] ")) "[ ] $combined" else combined
+                    }
+                    intent.data = null
                 }
             }
         }

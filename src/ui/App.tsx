@@ -29,6 +29,7 @@ import { note, plainPage } from '../state/trail';
 import { trackEvent } from '../state/telemetry';
 import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
+import { useDriveAutoBackup } from './useDriveAutoBackup';
 import { CallProvider, useCalls } from '../state/CallContext';
 
 const CallOverlay = lazy(() => import('./CallOverlay'));
@@ -64,6 +65,7 @@ const FeedbackPage = lazy(() => import('./pages/feedback').then((m) => ({ defaul
 const ReportPage = lazy(() => import('./pages/feedback').then((m) => ({ default: m.ReportPage })));
 const AdminHealthPage = lazy(() => import('./pages/admin').then((m) => ({ default: m.AdminHealthPage })));
 const JoinPage = lazy(() => import('./pages/join').then((m) => ({ default: m.JoinPage })));
+const CapturePage = lazy(() => import('./CapturePage').then((m) => ({ default: m.CapturePage })));
 
 /** How often an open app looks for a new version of itself. */
 const UPDATE_EVERY_MS = 30 * 60 * 1000;
@@ -112,6 +114,7 @@ function Layout() {
   useTelegramLive();
   useNotionAutoSync();
   useCalendarAutoSync();
+  useDriveAutoBackup();
   useTabTitle();
   const toast = useToast();
   const [commands, setCommands] = useState(false);
@@ -335,6 +338,7 @@ function SignedInApp() {
             <Route path="folders" element={<FoldersPage />} />
             <Route path="folders/:id" element={<FolderPage />} />
             <Route path="search" element={<SearchPage />} />
+            <Route path="capture" element={<CapturePage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="settings/:group" element={<SettingsGroupPage />} />
             <Route path="feedback" element={<FeedbackPage />} />

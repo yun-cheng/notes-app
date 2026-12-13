@@ -43,6 +43,7 @@ import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
 import { reportRoutes } from './reports';
 import { callPublicRoutes, callRoutes } from './calls';
+import { captureExportPublicRoutes, captureExportSessionRoutes } from './captureExport';
 import { imageRoutes, unfurlRoutes, type WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import { settingsLogRoutes } from './settingsLog';
@@ -210,11 +211,12 @@ export function createApp({
   app.get('/auth/accounts', async (c) => c.json<SignedInAccounts>({ accounts: (await browserSessions(c)).map((s) => s.user) }));
 
   // AI apps authenticate with their own bearer tokens, not the session cookie.
-  aiPublicRoutes(app, now, sendPush, googleFetch);
+  aiPublicRoutes(app, now, sendPush, googleFetch, webFetch);
   drivePublicRoutes(app, googleFetch, now);
   notionPublicRoutes(app, googleFetch, now);
   googlePhotosPublicRoutes(app, googleFetch, now);
   googleCalendarPublicRoutes(app, googleFetch, now);
+  captureExportPublicRoutes(app, now);
   publicRoutes(app, googleFetch, now);
   callPublicRoutes(app, now, webFetch);
   inviteLinkPublicRoutes(app, now);
@@ -280,6 +282,7 @@ export function createApp({
   notionSessionRoutes(app, googleFetch, now);
   googlePhotosSessionRoutes(app, googleFetch, now);
   googleCalendarSessionRoutes(app, googleFetch, now);
+  captureExportSessionRoutes(app, googleFetch, now);
   integrationSyncSessionRoutes(app, now);
   telegramSyncSessionRoutes(app, now);
   presenceRoutes(app, now);

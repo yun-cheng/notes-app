@@ -4,7 +4,7 @@ import { TELEGRAM_LEASE_TTL_MS, type TelegramDevicePlatform, type TelegramLeaseR
 
 /**
  * Generalized multi-device sync coordinator routes for connected integrations (Notion, Telegram, Google Photos,
- * Google Calendar, and `.ics` feeds; extensible to any future live provider):
+ * Google Calendar, `.ics` feeds, and automatic Google Drive backups):
  * 1. Priority sync/upload lease (`POST/DELETE /api/integrations/:provider/lease`):
  *    mac_desktop (30) > web_desktop (20) > mobile_app (10) > web_mobile (5), 60s TTL, automatic failover.
  * 2. Synced linked sources (`GET/PUT/DELETE /api/integrations/:provider/links`):
@@ -13,7 +13,7 @@ import { TELEGRAM_LEASE_TTL_MS, type TelegramDevicePlatform, type TelegramLeaseR
 
 export const INTEGRATION_LEASE_TTL_MS = TELEGRAM_LEASE_TTL_MS;
 
-const ALLOWED_PROVIDERS = new Set(['notion', 'telegram', 'google_photos', 'google_calendar', 'ics']);
+const ALLOWED_PROVIDERS = new Set(['notion', 'telegram', 'google_photos', 'google_calendar', 'ics', 'drive_backup']);
 const PLATFORM_PRIORITY: Record<TelegramDevicePlatform, number> = {
   mac_desktop: 30,
   web_desktop: 20,

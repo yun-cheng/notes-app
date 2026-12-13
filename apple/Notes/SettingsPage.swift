@@ -911,6 +911,8 @@ private struct SettingsDataPage: View {
     @State private var connectingNotion = false
     @State private var connectingCalendar = false
     @State private var pickingGooglePhotos = false
+    @State private var exportingRich = false
+    @State private var capturingQuick = false
     @State private var confirmTelegramSignOut = false
     @State private var drive: DriveStorageStatus?
     @State private var offline = false
@@ -936,19 +938,30 @@ private struct SettingsDataPage: View {
             Section {
                 #if os(macOS)
                 HStack {
-                    Button("Download backup") { exportBackup() }.buttonStyle(.borderedProminent)
+                    Button("Rich export & calendar feed…") { exportingRich = true }.buttonStyle(.borderedProminent)
+                    Button("Download backup") { exportBackup() }.buttonStyle(.bordered)
                     Button("Restore from backup") { restoring = true }.buttonStyle(.bordered)
-                    Button("Export as Markdown") { exportMarkdown() }.buttonStyle(.bordered)
+                    Button("Quick Markdown") { exportMarkdown() }.buttonStyle(.bordered)
                 }
                 #else
-                Button("Download backup") { exportBackup() }.fontWeight(.semibold)
+                Button("Rich export, calendar feed & Drive backup…") { exportingRich = true }.fontWeight(.semibold)
+                Button("Download backup") { exportBackup() }
                 Button("Restore from backup") { restoring = true }
-                Button("Export as Markdown") { exportMarkdown() }
+                Button("Quick Markdown export") { exportMarkdown() }
                 #endif
             } header: {
-                Text("Backup")
+                Text("Backup & export")
             } footer: {
                 Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
+            }
+            Section {
+                HStack(spacing: 10) {
+                    Button("Open Quick Capture…") { capturingQuick = true }.buttonStyle(.bordered)
+                }
+            } header: {
+                Text("Quick capture & Shortcuts")
+            } footer: {
+                Text("Use Siri or Apple Shortcuts (“Save to Notes”), the macOS menu bar icon, or notesapp://capture links to save notes, todos, and web links from anywhere.")
             }
             Section {
                 if model.telegram.isConnected {
@@ -1065,6 +1078,12 @@ private struct SettingsDataPage: View {
         .sheet(isPresented: $pickingGooglePhotos) {
             GooglePhotosPickerSheet()
         }
+        .sheet(isPresented: $exportingRich) {
+            ExportSheet()
+        }
+        .sheet(isPresented: $capturingQuick) {
+            QuickCaptureSheet(payload: QuickCapturePayload())
+        }
         .confirmationDialog("Sign out of Telegram?", isPresented: $confirmTelegramSignOut) {
             Button("Sign out of Telegram", role: .destructive) {
                 Task { await model.telegram.signOut() }
@@ -1145,7 +1164,11 @@ private struct SettingsDataPage: View {
 
 /// A file to save, for the system's save panel.
 struct ExportFile: FileDocument {
-    static let readableContentTypes: [UTType] = [.json, .zip]
+    static let readableContentTypes: [UTType] = {
+        var types: [UTType] = [.json, .zip, .html, .plainText]
+        if let ics = UTType(filenameExtension: "ics"), !types.contains(ics) { types.append(ics) }
+        return types
+    }()
     var data: Data
     var type: UTType
     var name: String

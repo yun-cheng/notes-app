@@ -1143,14 +1143,17 @@ private fun SettingsDataPage(back: () -> Unit) {
     var connectingNotion by remember { mutableStateOf(false) }
     var connectingCalendar by remember { mutableStateOf(false) }
     var pickingGooglePhotos by remember { mutableStateOf(false) }
+    var exportingRich by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Your data", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-            FormSection("Backup", "Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.") {
+            FormSection("Backup & export", "Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.") {
+                FormButton("Rich export, calendar feed & Drive backup…") { exportingRich = true }
+                FormDivider()
                 FormButton("Download backup", onClick = ::exportBackup)
                 FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
-                FormButton("Export as Markdown", onClick = ::exportMarkdown)
+                FormButton("Quick Markdown export", onClick = ::exportMarkdown)
             }
             FormSection("Connect & sync", "Keep chats, pages, and photos synced directly from your other accounts. Linked chats and Notion sources stay in sync across all your devices.") {
                 val tgUser = TelegramLiveService.currentUser
@@ -1235,6 +1238,7 @@ private fun SettingsDataPage(back: () -> Unit) {
     if (connectingNotion) NotionConnectDialog { connectingNotion = false }
     if (connectingCalendar) CalendarConnectDialog { connectingCalendar = false }
     if (pickingGooglePhotos) GooglePhotosPickerDialog { pickingGooglePhotos = false }
+    if (exportingRich) ExportDialog(onClose = { exportingRich = false })
 }
 
 @Composable

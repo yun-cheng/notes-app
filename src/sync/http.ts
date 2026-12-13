@@ -909,6 +909,86 @@ export async function fetchIcsFeed(url: string): Promise<string> {
   return body.ics;
 }
 
+// ------------------------------------------------------------------
+// Web Clipper, Outgoing Calendar Feed, and Google Drive Auto-Backup
+// ------------------------------------------------------------------
+
+export interface ClippedArticleResponse extends LinkPreview {
+  markdown: string;
+}
+
+export async function clipWebUrl(url: string): Promise<ClippedArticleResponse> {
+  const res = await rawRequest('/clip-url', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const body = (await res.json().catch(() => ({}))) as Partial<ClippedArticleResponse> & { error?: string };
+  if (!res.ok || typeof body.markdown !== 'string') {
+    throw new SyncHttpError(res.status, body.error ?? 'Could not clip that webpage.');
+  }
+  return body as ClippedArticleResponse;
+}
+
+export interface CalendarFeedStatus {
+  enabled: boolean;
+  url: string | null;
+  vaultId: string | null;
+}
+
+export async function fetchCalendarFeedStatus(): Promise<CalendarFeedStatus> {
+  return request<CalendarFeedStatus>('/export/calendar-feed/status');
+}
+
+export async function enableCalendarFeed(opts?: { vaultId?: string | null; rotate?: boolean }): Promise<CalendarFeedStatus> {
+  const res = await rawRequest('/export/calendar-feed/enable', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts ?? {}),
+  });
+  const body = (await res.json().catch(() => ({}))) as Partial<CalendarFeedStatus> & { error?: string };
+  if (!res.ok) throw new SyncHttpError(res.status, body.error ?? 'Could not enable calendar feed.');
+  return body as CalendarFeedStatus;
+}
+
+export async function disableCalendarFeed(): Promise<void> {
+  const res = await rawRequest('/export/calendar-feed', { method: 'DELETE' });
+  if (!res.ok) throw new SyncHttpError(res.status, `HTTP ${res.status}`);
+}
+
+export interface DriveBackupStatus {
+  driveConnected: boolean;
+  lastBackupAt: number | null;
+  filename: string | null;
+  bytes: number | null;
+  fileId: string | null;
+}
+
+export async function fetchDriveBackupStatus(): Promise<DriveBackupStatus> {
+  return request<DriveBackupStatus>('/drive/backup/status');
+}
+
+export async function uploadDriveBackup(
+  json: string,
+  filename?: string,
+): Promise<{ ok: true; fileId: string; filename: string; bytes: number; lastBackupAt: number }> {
+  const res = await rawRequest('/drive/backup', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ json, ...(filename ? { filename } : {}) }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: true;
+    fileId?: string;
+    filename?: string;
+    bytes?: number;
+    lastBackupAt?: number;
+    error?: string;
+  };
+  if (!res.ok || !body.ok) throw new SyncHttpError(res.status, body.error ?? 'Could not upload backup to Google Drive.');
+  return body as { ok: true; fileId: string; filename: string; bytes: number; lastBackupAt: number };
+}
+
 /** Owner-only aggregate app, server, and MCP health summary (`GET /api/admin/health`). */
 export async function fetchAdminHealth(days = 7, platform?: string | null): Promise<import('./protocol').AdminHealthResponse> {
   const qs = new URLSearchParams({ days: String(days) });

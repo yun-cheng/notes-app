@@ -159,12 +159,23 @@ public enum Aliases {
         case join(token: String)
         case entry(id: String)
         case callInvite(token: String)
+        case capture(title: String?, text: String?, url: String?, vault: String?, todo: Bool)
     }
 
-    /// Parses `/join/<token>`, `/journal/<id>`, `/call/<token>`, or `notesapp://...` equivalents.
+    /// Parses `/join/<token>`, `/journal/<id>`, `/call/<token>`, `/capture?...`, or `notesapp://...` equivalents.
     public static func parseDeepLink(_ url: URL) -> DeepLink? {
         let host = (url.host() ?? "").lowercased()
         let comps = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        if host == "capture" || comps.first?.lowercased() == "capture" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func q(_ name: String) -> String? {
+                let v = items.first(where: { $0.name.lowercased() == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (v?.isEmpty == false) ? v : nil
+            }
+            let todoRaw = q("todo")?.lowercased() ?? ""
+            let isTodo = todoRaw == "1" || todoRaw == "true" || q("type")?.lowercased() == "todo"
+            return .capture(title: q("title"), text: q("text"), url: q("url"), vault: q("vault"), todo: isTodo)
+        }
         if host == "join", let tok = comps.first, !tok.isEmpty {
             return .join(token: tok)
         }

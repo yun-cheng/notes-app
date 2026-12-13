@@ -36,6 +36,13 @@ struct NotesApp: App {
         .commands {
             NotesCommands(model: model)
         }
+        MenuBarExtra("Quick Capture", systemImage: "square.and.pencil") {
+            QuickCaptureView(compact: true)
+                .environment(model)
+                .preferredColorScheme(DisplayPrefs.shared.colorScheme)
+                .frame(width: 360, height: 420)
+        }
+        .menuBarExtraStyle(.window)
         #else
         WindowGroup {
             WindowHost(model: model, request: WindowRequest(isPrimary: true))
@@ -110,6 +117,7 @@ private struct WindowHost: View {
             }
             #endif
             .task {
+                AppModel.sharedCaptureModel = model
                 model.startAppServicesIfNeeded {
                     DisplayPrefs.shared.applyMacAppearance()
                     #if os(macOS)
@@ -146,7 +154,14 @@ private struct WindowHost: View {
                         }
                         window.openEntry = id
                     }
+                case .capture(let title, let text, let url, let vault, let todo):
+                    window.pendingCapture = QuickCapturePayload(title: title, text: text, url: url, vault: vault, todo: todo)
                 }
+            }
+            .sheet(item: $window.pendingCapture) { payload in
+                QuickCaptureSheet(payload: payload)
+                    .id(payload.id)
+                    .environment(model)
             }
     }
 }

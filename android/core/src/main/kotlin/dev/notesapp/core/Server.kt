@@ -1173,6 +1173,40 @@ class ServerApi(
         if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not load calendar feed.")
         return parseJson(r.body.decodeToString())["ics"].str ?: throw Exception("Invalid calendar feed response.")
     }
+
+    // Web Clipper, Outgoing Calendar Feed & Google Drive Backup
+
+    suspend fun clipWebUrl(url: String): ClippedArticle {
+        val r = send("/clip-url", "POST", jobj("url" to j(url)))
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not clip that webpage.")
+        return json.decodeFromString(ClippedArticle.serializer(), r.body.decodeToString())
+    }
+
+    suspend fun calendarFeedStatus(): CalendarFeedStatus =
+        json(CalendarFeedStatus.serializer(), "/export/calendar-feed/status")
+
+    suspend fun enableCalendarFeed(vaultId: String? = null, rotate: Boolean = false): CalendarFeedStatus {
+        var body = jobj("rotate" to j(rotate))
+        if (!vaultId.isNullOrBlank()) body = body.with("vaultId", j(vaultId))
+        val r = send("/export/calendar-feed/enable", "POST", body)
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not enable calendar feed.")
+        return json.decodeFromString(CalendarFeedStatus.serializer(), r.body.decodeToString())
+    }
+
+    suspend fun disableCalendarFeed() {
+        ok(send("/export/calendar-feed", "DELETE"))
+    }
+
+    suspend fun driveBackupStatus(): DriveBackupStatus =
+        json(DriveBackupStatus.serializer(), "/drive/backup/status")
+
+    suspend fun uploadDriveBackup(backupJson: String, filename: String? = null): DriveBackupUploadResult {
+        var body = jobj("json" to j(backupJson))
+        if (!filename.isNullOrBlank()) body = body.with("filename", j(filename))
+        val r = send("/drive/backup", "POST", body)
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not upload backup to Google Drive.")
+        return json.decodeFromString(DriveBackupUploadResult.serializer(), r.body.decodeToString())
+    }
 }
 
 @Serializable
@@ -1301,3 +1335,38 @@ data class GoogleCalendarsResponse(val calendars: List<GoogleCalendarInfo> = emp
 
 @Serializable
 data class GoogleCalendarPullResponse(val events: List<CalendarImport.Event> = emptyList())
+
+@Serializable
+data class ClippedArticle(
+    val url: String,
+    val title: String? = null,
+    val description: String? = null,
+    val image: String? = null,
+    val site: String? = null,
+    val markdown: String = "",
+)
+
+@Serializable
+data class CalendarFeedStatus(
+    val enabled: Boolean = false,
+    val url: String? = null,
+    val vaultId: String? = null,
+)
+
+@Serializable
+data class DriveBackupStatus(
+    val driveConnected: Boolean = false,
+    val lastBackupAt: Long? = null,
+    val filename: String? = null,
+    val bytes: Long? = null,
+    val fileId: String? = null,
+)
+
+@Serializable
+data class DriveBackupUploadResult(
+    val ok: Boolean = true,
+    val fileId: String = "",
+    val filename: String = "",
+    val bytes: Long = 0L,
+    val lastBackupAt: Long = 0L,
+)

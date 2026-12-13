@@ -50,6 +50,7 @@
                 <data android:scheme="${appScheme}" android:host="join" />
                 <data android:scheme="${appScheme}" android:host="journal" />
                 <data android:scheme="${appScheme}" android:host="call" />
+                <data android:scheme="${appScheme}" android:host="capture" />
             </intent-filter>
             <!-- Text, photos, videos, and files shared from another app go into the journal box / Send Media sheet. -->
             <intent-filter>

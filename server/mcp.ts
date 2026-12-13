@@ -10,6 +10,7 @@ import { SETTINGS_TOOLS } from './mcpSettingsTools';
 import { WRITE_TOOLS } from './mcpWriteTools';
 import type { AiCaller } from './oauth';
 import type { AiBinding } from './translate';
+import type { WebFetch } from './unfurl';
 
 /**
  * The notes' MCP server (server/mcpRpc.ts answers the messages).
@@ -32,6 +33,7 @@ export const TOOLS: Tool[] = [...READ_TOOLS, ...WRITE_TOOLS, ...SETTINGS_TOOLS];
 export interface McpRuntime {
   ai?: AiBinding;
   drive?: DriveConfig | null;
+  webFetch?: WebFetch;
 }
 
 export const handleMcp = (db: Database, caller: AiCaller, message: unknown, now: () => number, runtime: McpRuntime = {}): Promise<Json | null> =>
@@ -40,10 +42,10 @@ export const handleMcp = (db: Database, caller: AiCaller, message: unknown, now:
       name: 'notes-app',
       instructions: INSTRUCTIONS,
       tools: TOOLS,
-      hints: (t) => (t.write ? { readOnlyHint: false, destructiveHint: !!t.destructive, openWorldHint: false } : { readOnlyHint: true, openWorldHint: false }),
+      hints: (t) => (t.write ? { readOnlyHint: false, destructiveHint: !!t.destructive, openWorldHint: t.name === 'clip_url' } : { readOnlyHint: true, openWorldHint: false }),
       call: async (tool, args) => {
         const scope = await loadScopeForTool(db, caller.user.id, tool, args);
-        return [{ type: 'text', text: await tool.run(args, { scope, db, caller, now, ai: runtime.ai, drive: runtime.drive }) }];
+        return [{ type: 'text', text: await tool.run(args, { scope, db, caller, now, ai: runtime.ai, drive: runtime.drive, webFetch: runtime.webFetch }) }];
       },
       prompts: PROMPTS,
       getPrompt,

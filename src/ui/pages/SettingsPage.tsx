@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import { count } from '../../domain/plural';
 import { formatClock } from '../../domain/dates';
 import { makeBackup, markdownFiles, parseBackup, zipMarkdown } from '../../domain/backup';
+import { makeWebClipperBookmarklet } from '../../domain/richExport';
 import { isDemoAccount } from '../../auth/account';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards, useSyncStatus, useToday } from '../../state/CardsContext';
@@ -31,6 +32,7 @@ const GooglePhotosPicker = lazy(() => import('../GooglePhotosPicker').then((m) =
 const NotesImport = lazy(() => import('../NotesImport').then((m) => ({ default: m.NotesImport })));
 const NotionConnect = lazy(() => import('../NotionConnect').then((m) => ({ default: m.NotionConnect })));
 const CalendarConnect = lazy(() => import('../CalendarConnect').then((m) => ({ default: m.CalendarConnect })));
+const ExportDialog = lazy(() => import('../ExportDialog').then((m) => ({ default: m.ExportDialog })));
 const PhotoLibraryImport = lazy(() => import('../PhotoLibraryImport').then((m) => ({ default: m.PhotoLibraryImport })));
 const StickersSettingsSection = lazy(() => import('../StickersSettingsSection').then((m) => ({ default: m.StickersSettingsSection })));
 const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ default: m.TelegramConnect })));
@@ -524,6 +526,7 @@ function DeleteSettings() {
 
 type DataModal =
   | null
+  | 'export-dialog'
   | 'telegram-connect'
   | 'notion-connect'
   | 'calendar-connect'
@@ -572,7 +575,15 @@ function DataSettings() {
   const [persisted, setPersisted] = useState<boolean | null>(null);
   const [modal, setModal] = useState<DataModal>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const clipperRef = useRef<HTMLAnchorElement>(null);
   const exportMarkdown = useExportMarkdown();
+
+  useEffect(() => {
+    // React 19 sanitizes `javascript:` in JSX `href`; set directly on the DOM anchor so drag-to-bookmarks works.
+    if (clipperRef.current) {
+      clipperRef.current.setAttribute('href', makeWebClipperBookmarklet(window.location.origin));
+    }
+  }, []);
 
   useEffect(() => {
     void navigator.storage?.persisted?.().then(setPersisted);
@@ -647,19 +658,55 @@ function DataSettings() {
           {persisted === false && 'This browser may clear your notes if storage runs low. Installing the app makes that less likely, and a backup protects you either way.'}
         </p>
       </Section>
-      <Section title="Backup">
+      <Section title="Backup & export">
         <p className="prose-note">Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.</p>
         <div className="button-row">
-          <button type="button" className="btn btn--primary" onClick={() => void exportBackup()}>
+          <button type="button" className="btn btn--primary" onClick={() => setModal('export-dialog')}>
+            Rich export & calendar feed…
+          </button>
+          <button type="button" className="btn" onClick={() => void exportBackup()}>
             Download backup
           </button>
           <button type="button" className="btn" onClick={() => fileInput.current?.click()}>
             Restore from backup
           </button>
           <button type="button" className="btn" onClick={exportMarkdown}>
-            Export as Markdown
+            Quick Markdown
           </button>
           <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => void restore(e)} />
+        </div>
+      </Section>
+      <Section title="Quick capture & Web Clipper">
+        <p className="prose-note">
+          Drag “Clip to Notes” to your browser’s bookmarks bar to clip any webpage or highlighted quote in one click. Installed PWAs also appear in your device’s Share menu.
+        </p>
+        <div className="button-row">
+          <a
+            ref={clipperRef}
+            className="btn btn--primary"
+            href="/capture"
+            onClick={(e) => {
+              e.preventDefault();
+              toast('Drag this button onto your bookmarks bar to install the Web Clipper.');
+            }}
+          >
+            Clip to Notes
+          </a>
+          <Link className="btn" to="/capture">
+            Open Quick Capture
+          </Link>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText('notesapp://capture?title=Quick+Note&text=Hello&url=')
+                .then(() => toast('Copied app deep-link template for Shortcuts & Raycast'))
+                .catch(() => toast('Could not access clipboard.'));
+            }}
+          >
+            Copy Shortcuts deep-link
+          </button>
         </div>
       </Section>
       <Section title="Connect & sync">
@@ -723,6 +770,7 @@ function DataSettings() {
       <PhotosSection />
       {modal && (
         <Suspense fallback={null}>
+          {modal === 'export-dialog' && <ExportDialog onClose={() => setModal(null)} />}
           {modal === 'telegram-connect' && <TelegramConnect onClose={() => setModal(null)} />}
           {modal === 'notion-connect' && <NotionConnect onClose={() => setModal(null)} />}
           {modal === 'calendar-connect' && <CalendarConnect onClose={() => setModal(null)} />}

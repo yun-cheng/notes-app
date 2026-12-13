@@ -122,6 +122,7 @@ final class WindowState: Identifiable {
     var joinInviteToken: String?
     var showJoinSheet = false
     var callInviteToken: String?
+    var pendingCapture: QuickCapturePayload?
     var settingsRoute: SettingsPage.Route?
     var focusBox = 0
     var replyingTo: ReplyTarget?
@@ -210,6 +211,7 @@ final class WindowState: Identifiable {
         mapFocus = nil
         pendingPhotosPersonId = nil
         pendingPhotosQuery = nil
+        pendingCapture = nil
     }
 
     private func defaultPage(for model: AppModel) -> Page {

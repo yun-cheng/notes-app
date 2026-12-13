@@ -34,7 +34,7 @@ export function isPublicWebUrl(raw: string): boolean {
   if (!host.includes('.') && !host.includes(':')) return false;
   if (host === 'localhost' || /\.(localhost|local|internal|lan|home|arpa)$/.test(host)) return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !PRIVATE_V4.some((r) => r.test(host));
-  if (host.includes(':')) return !/^(::|::1|fc|fd|fe[89ab]|ff|::ffff:|64:ff9b:|100:|2001:db8:)/.test(host);
+  if (host.includes(':')) return !/^(::|::1|fc|fd|fe[89ab]|ff|::ffff:|64:ff9b:|100:|2001:db8:|2001:0?0?0?0?:|2002:)/.test(host);
   return true;
 }
 
@@ -100,13 +100,16 @@ async function readUpTo(res: Response, limit: number): Promise<{ bytes: Uint8Arr
     }
   }
   await reader.cancel().catch(() => undefined);
-  const bytes = new Uint8Array(size);
+  const capped = Math.min(size, limit);
+  const bytes = new Uint8Array(capped);
   let at = 0;
   for (const c of chunks) {
-    bytes.set(c, at);
-    at += c.byteLength;
+    if (at >= capped) break;
+    const slice = at + c.byteLength > capped ? c.subarray(0, capped - at) : c;
+    bytes.set(slice, at);
+    at += slice.byteLength;
   }
-  return { bytes: bytes.subarray(0, limit), more };
+  return { bytes, more };
 }
 
 /**
@@ -153,11 +156,151 @@ async function fetchPage(url: string, fetcher: WebFetch): Promise<{ html: string
 /** The Workers cache, when there is one. Tests and some local setups have none. */
 const edgeCache = (): Cache | null => (typeof caches !== 'undefined' && 'default' in caches ? (caches as unknown as { default: Cache }).default : null);
 
+const MAX_CLIP_BYTES = 512 * 1024;
+const MAX_CLIP_MARKDOWN = 30_000;
+
+export interface ClippedArticle extends LinkPreview {
+  markdown: string;
+}
+
+function resolveHref(raw: string, baseUrl: string): string | null {
+  try {
+    const resolved = new URL(decode(raw.trim()), baseUrl).href;
+    return /^https?:\/\//i.test(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts readable Markdown from an HTML document, preferring `<article>` / `<main>` and stripping boilerplate. */
+export function htmlToReadableMarkdown(html: string, pageUrl: string): string {
+  const articleMatch = /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(html);
+  const mainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(html);
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html);
+  const pickedArticle = !!(articleMatch && articleMatch[1].length > 200);
+  let src =
+    (pickedArticle ? articleMatch![1] : null) ??
+    (mainMatch && mainMatch[1].length > 200 ? mainMatch[1] : null) ??
+    bodyMatch?.[1] ??
+    html;
+
+  // Strip non-content boilerplate blocks (including unclosed trailing <script>/<style> and spaced closing tags).
+  // Keep <header> when inside <article> so article titles/bylines are preserved.
+  const stripTags = pickedArticle
+    ? 'script|style|noscript|svg|template|nav|footer|aside|form|button|iframe'
+    : 'script|style|noscript|svg|template|nav|footer|aside|header|form|button|iframe';
+  src = src
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(new RegExp(`<(${stripTags})\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'gi'), '\n')
+    .replace(/<(script|style|noscript|svg|iframe)\b[^>]*\/?>/gi, '');
+
+  // Stash <pre> code blocks behind placeholders so subsequent tag-stripping and whitespace collapsing preserve code verbatim.
+  const codeBlocks: string[] = [];
+  src = src.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre\s*>/gi, (_, inner: string) => {
+    const code = decode(inner.replace(/<[^>]+>/g, '')).replace(/^\n+|\n+$/g, '');
+    if (!code) return '\n';
+    const token = `\u0000CODEBLOCK_${codeBlocks.length}\u0000`;
+    codeBlocks.push(`\n\n\`\`\`\n${code}\n\`\`\`\n\n`);
+    return token;
+  });
+
+  // Inline links & formatting (single-pass decode happens once at the end to avoid double-decoding).
+  src = src
+    .replace(/<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([^<]{0,500}(?:<(?!\/a\b)[^>]*>[^<]{0,500})*)<\/a\s*>/gi, (_, a, b, c, inner: string) => {
+      const href = resolveHref(a ?? b ?? c ?? '', pageUrl);
+      const label = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().replace(/[\[\]]/g, '');
+      if (!label) return '';
+      if (!href) return label;
+      const safeUrl = href.replace(/\(/g, '%28').replace(/\)/g, '%29');
+      return `[${label}](${safeUrl})`;
+    })
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, (_, __, inner: string) => {
+      const t = inner.replace(/<[^>]+>/g, '').trim();
+      return t ? `**${t}**` : '';
+    })
+    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, (_, __, inner: string) => {
+      const t = inner.replace(/<[^>]+>/g, '').trim();
+      return t ? `*${t}*` : '';
+    })
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code\s*>/gi, (_, inner: string) => {
+      const t = inner.replace(/<[^>]+>/g, '').trim();
+      return t ? `\`${t}\`` : '';
+    });
+
+  // Block structure: headings, blockquotes, list items, paragraphs, line breaks.
+  src = src
+    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi, (_, lvl: string, inner: string) => {
+      const text = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      return text ? `\n\n${'#'.repeat(Number(lvl))} ${text}\n\n` : '\n';
+    })
+    .replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote\s*>/gi, (_, inner: string) => {
+      const text = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      return text ? `\n\n> ${text}\n\n` : '\n';
+    })
+    .replace(/<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi, (_, inner: string) => {
+      const text = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      return text ? `\n- ${text}` : '';
+    })
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|section|tr|h[1-6]|ul|ol|figure|figcaption)\s*>/gi, '\n\n')
+    .replace(/<[^>]+>/g, ' ');
+
+  let cleaned = decode(src)
+    .replace(/\r\n|\r/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  // Restore stashed <pre> blocks verbatim after whitespace normalization.
+  if (codeBlocks.length > 0) {
+    cleaned = cleaned.replace(/\u0000CODEBLOCK_(\d+)\u0000/g, (_, idx: string) => codeBlocks[Number(idx)] ?? '');
+    cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  if (cleaned.length <= MAX_CLIP_MARKDOWN) return cleaned;
+  return `${cleaned.slice(0, MAX_CLIP_MARKDOWN).trimEnd()}\n\n…`;
+}
+
+/** Fetches a public webpage and returns its Open Graph preview plus readable Markdown body. */
+export async function clipWebUrl(url: string, fetcher: WebFetch): Promise<ClippedArticle | null> {
+  if (!isPublicWebUrl(url)) return null;
+  const page = await fetchPublic(url, fetcher, 'text/html,application/xhtml+xml,text/plain;q=0.8', /(?:html|text\/plain)/i, 8_000);
+  if (!page) return null;
+  const { bytes } = await readUpTo(page.res, MAX_CLIP_BYTES);
+  const raw = new TextDecoder().decode(bytes);
+  const ct = page.res.headers.get('content-type') ?? '';
+  if (/text\/plain/i.test(ct) && !/html/i.test(ct)) {
+    return {
+      url: page.url,
+      title: new URL(page.url).hostname,
+      markdown: raw.trim().slice(0, MAX_CLIP_MARKDOWN),
+    };
+  }
+  const preview = parsePreview(raw, page.url);
+  const markdown = htmlToReadableMarkdown(raw, page.url);
+  return { ...preview, url: page.url, markdown };
+}
+
 /**
  * `POST /unfurl {url}` returns what a link's page says about itself, for a preview card. The address goes in the
  * body, not the query string, so it stays out of request logs. Pages that can't be read give just the address.
  */
 export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
+  app.post('/clip-url', async (c) => {
+    const body = await c.req.json<{ url?: unknown }>().catch(() => null);
+    const url = typeof body?.url === 'string' ? body.url.trim() : '';
+    if (!isPublicWebUrl(url)) return c.json({ error: 'That address can’t be clipped.' }, 400);
+    try {
+      const clipped = await clipWebUrl(url, fetcher);
+      if (!clipped) return c.json({ error: 'Could not read that webpage.' }, 422);
+      return c.json(clipped);
+    } catch {
+      return c.json({ error: 'That webpage couldn’t be reached right now.' }, 502);
+    }
+  });
+
   app.post('/unfurl', async (c) => {
     const body = await c.req.json<{ url?: unknown }>().catch(() => null);
     const url = typeof body?.url === 'string' ? body.url.trim() : '';

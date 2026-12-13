@@ -147,6 +147,51 @@ public struct GoogleCalendarInfo: Codable, Sendable, Equatable, Identifiable {
     public let accessRole: String?
 }
 
+public struct ClippedArticle: Codable, Sendable, Equatable {
+    public let url: String
+    public let title: String?
+    public let description: String?
+    public let image: String?
+    public let site: String?
+    public let markdown: String
+}
+
+public struct CalendarFeedStatus: Codable, Sendable, Equatable {
+    public let enabled: Bool
+    public let url: String?
+    public let vaultId: String?
+
+    public init(enabled: Bool, url: String? = nil, vaultId: String? = nil) {
+        self.enabled = enabled
+        self.url = url
+        self.vaultId = vaultId
+    }
+}
+
+public struct DriveBackupStatus: Codable, Sendable, Equatable {
+    public let driveConnected: Bool
+    public let lastBackupAt: Int64?
+    public let filename: String?
+    public let bytes: Int64?
+    public let fileId: String?
+
+    public init(driveConnected: Bool, lastBackupAt: Int64? = nil, filename: String? = nil, bytes: Int64? = nil, fileId: String? = nil) {
+        self.driveConnected = driveConnected
+        self.lastBackupAt = lastBackupAt
+        self.filename = filename
+        self.bytes = bytes
+        self.fileId = fileId
+    }
+}
+
+public struct DriveBackupUploadResult: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let fileId: String
+    public let filename: String
+    public let bytes: Int64
+    public let lastBackupAt: Int64
+}
+
 public struct IntegrationAPIError: LocalizedError, Sendable {
     public let message: String
     public init(message: String) { self.message = message }
@@ -381,5 +426,41 @@ public extension ServerAPI {
         let (data, status) = try await send("/integrations/ics/fetch", method: "POST", body: Body(url: url))
         guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not load calendar feed.") }
         return try JSONDecoder().decode(Resp.self, from: data).ics
+    }
+
+    // MARK: Web Clipper, Outgoing Calendar Feed & Google Drive Backup
+
+    func clipWebUrl(url: String) async throws -> ClippedArticle {
+        struct Body: Encodable { let url: String }
+        let (data, status) = try await send("/clip-url", method: "POST", body: Body(url: url))
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not clip that webpage.") }
+        return try JSONDecoder().decode(ClippedArticle.self, from: data)
+    }
+
+    func calendarFeedStatus() async throws -> CalendarFeedStatus {
+        try await json(CalendarFeedStatus.self, "/export/calendar-feed/status")
+    }
+
+    func enableCalendarFeed(vaultId: String? = nil, rotate: Bool = false) async throws -> CalendarFeedStatus {
+        struct Body: Encodable { let vaultId: String?; let rotate: Bool }
+        let (data, status) = try await send("/export/calendar-feed/enable", method: "POST", body: Body(vaultId: vaultId, rotate: rotate))
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not enable calendar feed.") }
+        return try JSONDecoder().decode(CalendarFeedStatus.self, from: data)
+    }
+
+    func disableCalendarFeed() async throws {
+        let (data, status) = try await send("/export/calendar-feed", method: "DELETE")
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not disable calendar feed.") }
+    }
+
+    func driveBackupStatus() async throws -> DriveBackupStatus {
+        try await json(DriveBackupStatus.self, "/drive/backup/status")
+    }
+
+    func uploadDriveBackup(jsonText: String, filename: String? = nil) async throws -> DriveBackupUploadResult {
+        struct Body: Encodable { let json: String; let filename: String? }
+        let (data, status) = try await send("/drive/backup", method: "POST", body: Body(json: jsonText, filename: filename))
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not upload backup to Google Drive.") }
+        return try JSONDecoder().decode(DriveBackupUploadResult.self, from: data)
     }
 }

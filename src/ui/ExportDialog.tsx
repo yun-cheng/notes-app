@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { makeBackup } from '../domain/backup';
+import { cardPages, photoIds } from '../domain/content';
+import { buildMarkdownMediaZip, cardsToPrintableHtml, todosToIcs } from '../domain/richExport';
+import { useCards, useToday } from '../state/CardsContext';
+import {
+  disableCalendarFeed,
+  enableCalendarFeed,
+  fetchCalendarFeedStatus,
+  fetchDriveBackupStatus,
+  uploadDriveBackup,
+  type CalendarFeedStatus,
+  type DriveBackupStatus,
+} from '../sync/http';
+import { useBackToClose } from './backStack';
+import { Icon } from './Icon';
+import { useToast } from './Toast';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { isDriveAutoBackupEnabled, setDriveAutoBackupEnabled } from './useDriveAutoBackup';
+
+const SAFE_RASTER_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
+
+function downloadBytes(data: BlobPart, filename: string, mime: string) {
+  const url = URL.createObjectURL(new Blob([data], { type: mime }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Prints a self-contained HTML document via a sandboxed hidden iframe (no popups, no same-origin script execution). */
+function printHtmlInSandbox(html: string, onFallback: () => void) {
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('sandbox', 'allow-modals');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.srcdoc = html;
+  const cleanup = () => iframe.remove();
+  iframe.onload = () => {
+    try {
+      const win = iframe.contentWindow;
+      if (!win) {
+        cleanup();
+        onFallback();
+        return;
+      }
+      win.addEventListener('afterprint', cleanup, { once: true });
+      win.focus();
+      win.print();
+      setTimeout(cleanup, 60_000);
+    } catch {
+      cleanup();
+      onFallback();
+    }
+  };
+  document.body.appendChild(iframe);
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('Read failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export function ExportDialog({
+  onClose,
+  initialVaultId,
+  singleCardId,
+}: {
+  onClose: () => void;
+  initialVaultId?: string;
+  singleCardId?: string;
+}) {
+  const { index, repo, photos, vaults, locked, accountId } = useCards();
+  const today = useToday();
+  const toast = useToast();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  const unlockedVaults = useMemo(() => vaults.filter((v) => !v.withheld && !locked.has(v.id)), [vaults, locked]);
+  const [scope, setScope] = useState<string>(singleCardId ? `card:${singleCardId}` : initialVaultId ?? 'all');
+  const [includeDoneIcs, setIncludeDoneIcs] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [feed, setFeed] = useState<CalendarFeedStatus | null>(null);
+  const [feedVaultId, setFeedVaultId] = useState<string>('');
+  const [driveStatus, setDriveStatus] = useState<DriveBackupStatus | null>(null);
+  const [autoBackup, setAutoBackup] = useState(() => isDriveAutoBackupEnabled(accountId));
+
+  const closeSafe = useCallback(() => {
+    if (!busy) onClose();
+  }, [busy, onClose]);
+  useBackToClose(closeSafe);
+  useDialogFocus(dialogRef);
+  const backdrop = useBackdropClose(closeSafe);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      fetchCalendarFeedStatus().catch(() => null),
+      fetchDriveBackupStatus().catch(() => null),
+    ]).then(([f, d]) => {
+      if (!active) return;
+      if (f) {
+        setFeed(f);
+        setFeedVaultId(f.vaultId ?? '');
+      }
+      if (d) setDriveStatus(d);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const scopedCards = useMemo(() => {
+    if (scope.startsWith('card:')) {
+      const id = scope.slice(5);
+      const card = index.byId.get(id);
+      return card ? [card] : [];
+    }
+    if (scope === 'all') return index.live;
+    return index.live.filter((c) => c.vaultId === scope);
+  }, [index, scope]);
+
+  const scopeLabel = useMemo(() => {
+    if (scope.startsWith('card:')) {
+      const c = index.byId.get(scope.slice(5));
+      return c?.title || 'Entry';
+    }
+    if (scope === 'all') return 'All spaces';
+    return vaults.find((v) => v.id === scope)?.name ?? 'Space';
+  }, [index, scope, vaults]);
+
+  const safeSlug = scopeLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'notes';
+
+  const handleExportMarkdownMedia = async () => {
+    setBusy('md-zip');
+    setProgress(null);
+    setError(null);
+    try {
+      const res = await buildMarkdownMediaZip(
+        index,
+        scopedCards,
+        (id) => photos.blob(id),
+        (done, total) => setProgress(`Bundling media ${done}/${total}…`),
+      );
+      downloadBytes(res.zipBytes as BlobPart, `${safeSlug}-markdown-${today}.zip`, 'application/zip');
+      toast(`Exported ${res.cardCount} entries and ${res.assetCount} media files`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed.');
+    } finally {
+      setBusy(null);
+      setProgress(null);
+    }
+  };
+
+  const handleExportHtml = async (printNow: boolean) => {
+    setBusy(printNow ? 'print' : 'html');
+    setProgress(null);
+    setError(null);
+    try {
+      const imgMap = new Map<string, string>();
+      const uniquePhotoIds: string[] = [];
+      const seenPhotos = new Set<string>();
+      for (const card of scopedCards) {
+        for (const page of [card.content, ...cardPages(card)]) {
+          for (const id of photoIds(page)) {
+            if (!seenPhotos.has(id)) {
+              seenPhotos.add(id);
+              uniquePhotoIds.push(id);
+            }
+          }
+        }
+      }
+      const capped = uniquePhotoIds.slice(0, 60);
+      let done = 0;
+      for (const id of capped) {
+        const blob = await photos.blob(id).catch(() => null);
+        const mime = (blob?.type ?? '').split(';')[0].trim().toLowerCase();
+        if (blob && SAFE_RASTER_MIMES.has(mime) && blob.size <= 4 * 1024 * 1024) {
+          imgMap.set(id, await blobToDataUrl(blob));
+        }
+        done++;
+        if (capped.length > 5) setProgress(`Embedding images ${done}/${capped.length}…`);
+      }
+      const html = cardsToPrintableHtml(index, scopedCards, { title: scopeLabel, imageDataUrls: imgMap });
+      if (printNow) {
+        printHtmlInSandbox(html, () => {
+          downloadBytes(html, `${safeSlug}-${today}.html`, 'text/html;charset=utf-8');
+          toast('Downloaded HTML — open it to Print / Save as PDF.');
+        });
+      } else {
+        downloadBytes(html, `${safeSlug}-${today}.html`, 'text/html;charset=utf-8');
+        toast(`Exported ${scopeLabel} as HTML`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'HTML export failed.');
+    } finally {
+      setBusy(null);
+      setProgress(null);
+    }
+  };
+
+  const handleExportIcs = () => {
+    const ics = todosToIcs(scopedCards, { calendarName: scopeLabel, includeDone: includeDoneIcs });
+    downloadBytes(ics, `${safeSlug}-todos-${today}.ics`, 'text/calendar;charset=utf-8');
+    toast(`Exported todos calendar (.ics)`);
+  };
+
+  const handleToggleFeed = async (rotate = false) => {
+    setBusy('feed');
+    setError(null);
+    try {
+      const next = await enableCalendarFeed({ vaultId: feedVaultId || null, rotate });
+      setFeed(next);
+      toast(rotate ? 'Calendar link rotated' : 'Live calendar feed enabled');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update calendar feed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDisableFeed = async () => {
+    setBusy('feed');
+    setError(null);
+    try {
+      await disableCalendarFeed();
+      setFeed({ enabled: false, url: null, vaultId: null });
+      toast('Live calendar feed disabled');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not disable calendar feed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleBackupToDrive = async () => {
+    setBusy('drive-backup');
+    setError(null);
+    try {
+      // Never upload E2E-encrypted or PIN-locked spaces in plaintext to Google Drive.
+      const excluded = new Set(locked);
+      for (const v of vaults) {
+        if (v.encryption || v.lock === 'pin') excluded.add(v.id);
+      }
+      const { vaults: expVaults, cards } = await repo.exportAll(excluded);
+      const json = JSON.stringify(makeBackup(expVaults, cards), null, 1);
+      const res = await uploadDriveBackup(json, `notes-backup-${today}.json`);
+      setDriveStatus({
+        driveConnected: true,
+        lastBackupAt: res.lastBackupAt,
+        filename: res.filename,
+        bytes: res.bytes,
+        fileId: res.fileId,
+      });
+      toast(`Backed up ${cards.length} cards (${formatBytes(res.bytes)}) to Google Drive`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not back up to Google Drive.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const unencryptedVaults = useMemo(
+    () => vaults.filter((v) => !v.withheld && v.lock === 'none' && !v.encryption),
+    [vaults],
+  );
+
+  return createPortal(
+    <div className="dialog-backdrop" {...backdrop}>
+      <div ref={dialogRef} className="dialog" role="dialog" aria-modal="true" aria-label="Rich export & backup" style={{ maxWidth: 560 }}>
+        <div className="dialog__head">
+          <h2>Rich export & calendar feed</h2>
+          <button type="button" className="icon-btn" aria-label="Close" disabled={busy !== null} onClick={closeSafe}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+
+        <div className="vault-gap">
+          {error && <p className="form-error">{error}</p>}
+          {progress && <p className="prose-note">{progress}</p>}
+
+          <label className="field">
+            <span className="field__label">What to export</span>
+            <select value={scope} onChange={(e) => setScope(e.target.value)} disabled={busy !== null}>
+              {singleCardId && <option value={`card:${singleCardId}`}>This entry only</option>}
+              <option value="all">All unlocked spaces ({index.live.length} cards)</option>
+              {unlockedVaults.map((v) => (
+                <option key={v.id} value={v.id}>
+                  Space: {v.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="stack" style={{ gap: '0.5rem' }}>
+            <strong style={{ fontSize: '0.9rem' }}>Export files</strong>
+            <div className="button-row">
+              <button type="button" className="btn btn--primary" disabled={busy !== null || !scopedCards.length} onClick={() => void handleExportMarkdownMedia()}>
+                {busy === 'md-zip' ? 'Exporting…' : 'Markdown + Media (.zip)'}
+              </button>
+              <button type="button" className="btn" disabled={busy !== null || !scopedCards.length} onClick={() => void handleExportHtml(true)}>
+                {busy === 'print' ? 'Preparing…' : 'Print / Save PDF'}
+              </button>
+              <button type="button" className="btn" disabled={busy !== null || !scopedCards.length} onClick={() => void handleExportHtml(false)}>
+                {busy === 'html' ? 'Exporting…' : 'HTML file'}
+              </button>
+            </div>
+            <div className="button-row" style={{ alignItems: 'center' }}>
+              <button type="button" className="btn" disabled={busy !== null || !scopedCards.length} onClick={handleExportIcs}>
+                Download Todos (.ics)
+              </button>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
+                <input type="checkbox" checked={includeDoneIcs} onChange={(e) => setIncludeDoneIcs(e.target.checked)} />
+                Include completed todos
+              </label>
+            </div>
+          </div>
+
+          <hr style={{ border: 0, borderTop: '1px solid var(--line)', margin: '0.25rem 0' }} />
+
+          <div className="stack" style={{ gap: '0.5rem' }}>
+            <strong style={{ fontSize: '0.9rem' }}>Live calendar subscription (Apple / Google Calendar)</strong>
+            <p className="prose-note">
+              Subscribe to your open dated todos from any calendar app via a private read-only .ics URL. Encrypted spaces are never included.
+            </p>
+            <label className="field">
+              <span className="field__label">Spaces included in feed</span>
+              <select value={feedVaultId} onChange={(e) => setFeedVaultId(e.target.value)} disabled={busy !== null}>
+                <option value="">All non-encrypted spaces</option>
+                {unencryptedVaults.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} only
+                  </option>
+                ))}
+              </select>
+            </label>
+            {feed?.enabled && feed.url ? (
+              <div className="stack" style={{ gap: '0.4rem' }}>
+                <input type="text" readOnly value={feed.url} onFocus={(e) => e.target.select()} />
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    onClick={() => {
+                      void navigator.clipboard
+                        .writeText(feed.url!)
+                        .then(() => toast('Calendar subscription URL copied'))
+                        .catch(() => toast('Could not copy URL — select and copy it manually.'));
+                    }}
+                  >
+                    Copy feed URL
+                  </button>
+                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleToggleFeed(false)}>
+                    Update scope
+                  </button>
+                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleToggleFeed(true)}>
+                    Rotate link
+                  </button>
+                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleDisableFeed()}>
+                    Disable
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="button-row">
+                <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleToggleFeed(false)}>
+                  {busy === 'feed' ? 'Enabling…' : 'Enable live .ics feed'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <hr style={{ border: 0, borderTop: '1px solid var(--line)', margin: '0.25rem 0' }} />
+
+          <div className="stack" style={{ gap: '0.5rem' }}>
+            <div className="row-between">
+              <strong style={{ fontSize: '0.9rem' }}>Automatic Google Drive backup</strong>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
+                <input
+                  type="checkbox"
+                  checked={autoBackup}
+                  onChange={(e) => {
+                    setAutoBackup(e.target.checked);
+                    setDriveAutoBackupEnabled(accountId, e.target.checked);
+                  }}
+                />
+                Auto-backup daily on desktop
+              </label>
+            </div>
+            <p className="prose-note">
+              {driveStatus?.driveConnected
+                ? driveStatus.lastBackupAt
+                  ? `Last backed up ${new Date(driveStatus.lastBackupAt).toLocaleString()}${driveStatus.bytes ? ` (${formatBytes(driveStatus.bytes)})` : ''}. Private/encrypted spaces stay local-only.`
+                  : 'Google Drive is connected. No backup snapshot uploaded yet. Private/encrypted spaces stay local-only.'
+                : 'Connect Google Drive in Settings → Your data to enable cloud backup snapshots.'}
+            </p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn"
+                disabled={busy !== null || !driveStatus?.driveConnected}
+                onClick={() => void handleBackupToDrive()}
+              >
+                {busy === 'drive-backup' ? 'Uploading…' : 'Back up to Google Drive now'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

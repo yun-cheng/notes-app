@@ -9,6 +9,8 @@ import UIKit
 @MainActor
 @Observable
 final class AppModel {
+    @MainActor static weak var sharedCaptureModel: AppModel?
+
     enum Phase { case loading, signedOut, signedIn }
 
     private(set) var phase: Phase = .loading
@@ -21,6 +23,7 @@ final class AppModel {
             telegram.load(accountId: account?.id ?? "", model: self)
             notionAutoSync.load(accountId: account?.id ?? "", model: self)
             calendarAutoSync.load(accountId: account?.id ?? "", model: self)
+            driveAutoBackup.load(accountId: account?.id ?? "", model: self)
         }
     }
     /// Per-space read state (`at` timestamp + optional manual `unread` flag), synced privately across devices via `Drafts` (`kind: "seen"`).
@@ -375,6 +378,7 @@ final class AppModel {
     let telegram = TelegramLiveService()
     let notionAutoSync = NotionAutoSyncService()
     let calendarAutoSync = CalendarAutoSyncService()
+    let driveAutoBackup = DriveAutoBackupService()
     /// Live presence, read receipts, typing indicators, and chat privacy settings for shared spaces.
     let presence = PresenceService()
     /// Synced favorite stickers, custom sticker collections, search labels, and Telegram sticker scope.
@@ -785,6 +789,7 @@ final class AppModel {
         // `-page vaults` at launch opens on that page, for testing.
         if let key = UserDefaults.standard.string(forKey: "page"), let named = Page.destinations.first(where: { $0.key == key }) { launchPage = named.page }
         repo = try! Repository(path: ":memory:")
+        AppModel.sharedCaptureModel = self
         Task { await start() }
     }
 
@@ -830,6 +835,7 @@ final class AppModel {
     private func open(account: Account, token: String) async {
         notionAutoSync.stop()
         calendarAutoSync.stop()
+        driveAutoBackup.stop()
         if let old = live { await old.stop(); live = nil }
         sync = nil
         Drafts.shared.detach()
@@ -1088,6 +1094,7 @@ final class AppModel {
         guard let leaving = account else { return }
         notionAutoSync.stop()
         calendarAutoSync.stop()
+        driveAutoBackup.stop()
         let token = Keychain.token(for: leaving.id)
         Keychain.clear(for: leaving.id)
         accounts.removeAll { $0.id == leaving.id }

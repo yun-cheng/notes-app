@@ -28,8 +28,13 @@ const sha = arg('--sha', '');
 const ref = arg('--ref', '');
 const label = arg('--label', '');
 const screensArg = arg('--screens', '');
+const videosArg = arg('--videos', '');
 const carryForward = process.argv.includes('--carry-forward');
 const maxSnapshots = Math.max(1, Number(arg('--max-snapshots', '30')) || 30);
+const maxVideoSnapshots = Math.max(1, Number(arg('--max-video-snapshots', '5')) || 5);
+
+const isMediaFile = (f) => f.endsWith('.png') || f.endsWith('.mp4') || f.endsWith('.webm');
+const isVideoFile = (f) => f.endsWith('.mp4') || f.endsWith('.webm');
 
 const snapshotsRoot = join(siteDir, 'snapshots');
 mkdirSync(snapshotsRoot, { recursive: true });
@@ -54,25 +59,29 @@ if (addDir) {
   rmSync(dest, { recursive: true, force: true });
   mkdirSync(dest, { recursive: true });
 
-  const copyVariantPngs = (fromRoot) => {
+  const copyVariantMedia = (fromRoot) => {
     if (!fromRoot || !existsSync(fromRoot)) return;
     for (const entry of readdirSync(fromRoot)) {
       const full = join(fromRoot, entry);
       if (!statSync(full).isDirectory()) continue;
-      const pngs = readdirSync(full).filter((f) => f.endsWith('.png'));
-      if (pngs.length === 0) continue;
+      const items = readdirSync(full).filter(isMediaFile);
+      if (items.length === 0) continue;
       const vDest = join(dest, entry);
       mkdirSync(vDest, { recursive: true });
-      for (const png of pngs) {
-        cpSync(join(full, png), join(vDest, png));
+      for (const f of items) {
+        cpSync(join(full, f), join(vDest, f));
       }
     }
   };
 
-  if (prevId) copyVariantPngs(join(snapshotsRoot, prevId));
-  copyVariantPngs(src);
+  if (prevId) copyVariantMedia(join(snapshotsRoot, prevId));
+  copyVariantMedia(src);
 
   const capturedScreens = screensArg
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const capturedVideos = videosArg
     .split(/[,\s]+/)
     .map((s) => s.trim())
     .filter(Boolean);
@@ -87,6 +96,7 @@ if (addDir) {
         ref,
         label,
         ...(capturedScreens.length > 0 ? { screens: capturedScreens } : {}),
+        ...(capturedVideos.length > 0 ? { videos: capturedVideos } : {}),
       },
       null,
       2,
@@ -107,19 +117,41 @@ if (snapshotDirs.length > maxSnapshots) {
   snapshotDirs = snapshotDirs.slice(0, maxSnapshots);
 }
 
+// Keep video clips only on the newest N snapshots so the orphan branch stays lean.
+for (const oldId of snapshotDirs.slice(maxVideoSnapshots)) {
+  const oldDir = join(snapshotsRoot, oldId);
+  for (const variant of readdirSync(oldDir)) {
+    const vDir = join(oldDir, variant);
+    if (!statSync(vDir).isDirectory()) continue;
+    for (const f of readdirSync(vDir)) {
+      if (isVideoFile(f)) rmSync(join(vDir, f), { force: true });
+    }
+  }
+}
+
 const snapshots = snapshotDirs.map((id) => {
   const dir = join(snapshotsRoot, id);
   const metaPath = join(dir, 'meta.json');
   const meta = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, 'utf8')) : { id, timestamp: '' };
   const files = {};
+  const videoFiles = {};
   for (const variant of readdirSync(dir).sort()) {
     const vDir = join(dir, variant);
     if (!statSync(vDir).isDirectory()) continue;
-    const screens = readdirSync(vDir)
+    const entries = readdirSync(vDir);
+    const screens = entries
       .filter((f) => f.endsWith('.png'))
       .map((f) => f.slice(0, -4))
       .sort();
     if (screens.length > 0) files[variant] = screens;
+    const vids = entries
+      .filter(isVideoFile)
+      .sort()
+      .map((f) => {
+        const dot = f.lastIndexOf('.');
+        return { id: f.slice(0, dot), ext: f.slice(dot + 1) };
+      });
+    if (vids.length > 0) videoFiles[variant] = vids;
   }
   return {
     id,
@@ -128,6 +160,7 @@ const snapshots = snapshotDirs.map((id) => {
     ref: meta.ref || '',
     label: meta.label || '',
     files,
+    videoFiles,
   };
 });
 
@@ -163,6 +196,7 @@ for (const snap of snapshots) {
 const manifest = {
   generatedAt: new Date().toISOString(),
   screens: catalog.screens,
+  videos: catalog.videos || [],
   variants,
   snapshots,
 };
@@ -213,6 +247,10 @@ const html = `<!doctype html>
     .screen-head h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
     .screen-head span { font-size: 12px; color: var(--muted); }
     .tag-fullpage { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+    .tag-video { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent); color: #fff; }
+    .video-wrap { background: #000; display: flex; align-items: center; justify-content: center; }
+    .video-wrap video { display: block; width: 100%; max-height: 540px; object-fit: contain; }
+    .sync-btn { font-size: 12px; padding: 4px 10px; border-radius: 999px; }
     .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; padding: 16px; align-items: start; }
     .cards.wide { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); }
     .card { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); display: flex; flex-direction: column; }
@@ -395,7 +433,11 @@ const html = `<!doctype html>
 
     function renderGroupBar() {
       const bar = document.getElementById('groupBar');
-      const groups = ['all', ...Array.from(new Set(manifest.screens.map((s) => s.group)))];
+      const snap = manifest.snapshots.find((s) => s.id === state.snapA);
+      const hasVideos = snap && snap.videoFiles && Object.values(snap.videoFiles).some((arr) => arr && arr.length > 0);
+      const screenGroups = Array.from(new Set(manifest.screens.map((s) => s.group)));
+      const videoGroups = hasVideos ? Array.from(new Set((manifest.videos || []).map((v) => v.group || 'Flows'))) : [];
+      const groups = ['all', ...screenGroups, ...videoGroups.filter((g) => !screenGroups.includes(g))];
       bar.innerHTML = '<span class="filter-label">Section</span>';
       for (const g of groups) {
         const btn = document.createElement('button');
@@ -488,8 +530,17 @@ const html = `<!doctype html>
         return true;
       });
 
+      const visibleVideos = (manifest.videos || []).filter((flow) => {
+        const g = flow.group || 'Flows';
+        if (state.group !== 'all' && g !== state.group) return false;
+        if (state.query && !(flow.title.toLowerCase().includes(state.query) || flow.id.includes(state.query) || g.toLowerCase().includes(state.query))) return false;
+        return variants.some((v) => ((snapA.videoFiles && snapA.videoFiles[v.id]) || []).some((f) => f.id === flow.id));
+      });
+
       document.getElementById('summaryBadge').textContent =
-        visibleScreens.length + ' screens · ' + variants.length + ' variant' + (variants.length === 1 ? '' : 's');
+        visibleScreens.length + ' screens' +
+        (visibleVideos.length ? ' · ' + visibleVideos.length + ' videos' : '') +
+        ' · ' + variants.length + ' variant' + (variants.length === 1 ? '' : 's');
 
       if (variants.length === 0) {
         root.innerHTML = '<div class="empty">No variants match the active Size / Platform / Device filters.</div>';
@@ -497,6 +548,66 @@ const html = `<!doctype html>
       }
 
       const wideCards = state.formFactor === 'desktop';
+
+      for (const flow of visibleVideos) {
+        const flowVariants = variants.filter((v) => ((snapA.videoFiles && snapA.videoFiles[v.id]) || []).some((f) => f.id === flow.id));
+        if (flowVariants.length === 0) continue;
+        const sec = document.createElement('section');
+        sec.className = 'screen-section';
+        const head = document.createElement('div');
+        head.className = 'screen-head';
+        head.innerHTML = '<h2>' + flow.title + '<span class="tag-video">Video</span></h2>';
+        const right = document.createElement('div');
+        right.style.cssText = 'display:flex;align-items:center;gap:10px;';
+        const syncBtn = document.createElement('button');
+        syncBtn.className = 'sync-btn';
+        syncBtn.textContent = '▶ Play all in sync';
+        const metaSpan = document.createElement('span');
+        metaSpan.textContent = (flow.group || 'Flows') + ' · ' + flow.id;
+        right.appendChild(syncBtn);
+        right.appendChild(metaSpan);
+        head.appendChild(right);
+        sec.appendChild(head);
+
+        const grid = document.createElement('div');
+        grid.className = 'cards' + (wideCards ? ' wide' : '');
+        const videoEls = [];
+        for (const v of flowVariants) {
+          const entry = (snapA.videoFiles[v.id] || []).find((f) => f.id === flow.id);
+          if (!entry) continue;
+          const card = document.createElement('div');
+          card.className = 'card';
+          card.innerHTML = '<div class="card-meta"><strong>' + v.label + '</strong><small>' + v.size + '</small></div>';
+          const wrap = document.createElement('div');
+          wrap.className = 'video-wrap';
+          const vid = document.createElement('video');
+          vid.controls = true;
+          vid.loop = true;
+          vid.muted = true;
+          vid.playsInline = true;
+          vid.preload = 'metadata';
+          vid.src = 'snapshots/' + snapA.id + '/' + v.id + '/' + entry.id + '.' + entry.ext;
+          videoEls.push(vid);
+          wrap.appendChild(vid);
+          card.appendChild(wrap);
+          grid.appendChild(card);
+        }
+        let playingAll = false;
+        syncBtn.onclick = () => {
+          playingAll = !playingAll;
+          syncBtn.textContent = playingAll ? '⏸ Pause all' : '▶ Play all in sync';
+          for (const el of videoEls) {
+            if (playingAll) {
+              el.currentTime = 0;
+              el.play().catch(() => {});
+            } else {
+              el.pause();
+            }
+          }
+        };
+        sec.appendChild(grid);
+        root.appendChild(sec);
+      }
 
       for (const scr of visibleScreens) {
         const sec = document.createElement('section');

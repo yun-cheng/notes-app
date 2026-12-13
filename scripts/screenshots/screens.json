@@ -29,12 +29,24 @@
     { "id": "settings-data", "title": "Settings · Your Data", "group": "Settings", "fullPage": true },
     { "id": "settings-feedback", "title": "Settings · Help & Feedback", "group": "Settings", "fullPage": true },
     { "id": "feature-context-menu", "title": "Entry Context Menu", "group": "Features" },
+    { "id": "feature-context-menu-more", "title": "Entry Context Menu · More", "group": "Features" },
     { "id": "feature-space-menu", "title": "Space Menu (⋯)", "group": "Features" },
+    { "id": "feature-multi-select", "title": "Multi-Select Bar", "group": "Features" },
+    { "id": "feature-reply-composer", "title": "Reply Composer Strip", "group": "Features" },
+    { "id": "feature-date-picker", "title": "Date Filter Picker", "group": "Features" },
+    { "id": "feature-due-date-picker", "title": "Todo Due Date Picker", "group": "Features" },
+    { "id": "feature-media-viewer", "title": "Media Viewer", "group": "Features" },
     { "id": "feature-sticker-picker", "title": "Emoji & Stickers Picker", "group": "Features" },
     { "id": "feature-composer-add", "title": "Composer Add Menu (+)", "group": "Features" },
     { "id": "feature-search-results", "title": "Search Results & Filters", "group": "Features" },
     { "id": "locked-space", "title": "Locked Space", "group": "Security" },
     { "id": "sign-in", "title": "Sign In", "group": "Account" }
+  ],
+  "videos": [
+    { "id": "flow-context-menu", "title": "Context Menu → More…", "group": "Flows", "description": "Opens a note context menu, drills into More…, and navigates back." },
+    { "id": "flow-compose-send", "title": "Compose & Send Note", "group": "Flows", "description": "Types a new note in the composer and sends it into the journal." },
+    { "id": "flow-search-filter", "title": "Search & Filter Chips", "group": "Flows", "description": "Searches for \"plan\" and toggles across category filter chips." },
+    { "id": "flow-multi-select", "title": "Multi-Select & Archive", "group": "Flows", "description": "Selects multiple entries to show the batch bar, archives, and undoes." }
   ],
   "variants": [
     { "id": "web-desktop-light", "platform": "web", "formFactor": "desktop", "label": "Web Desktop", "size": "1440×900", "theme": "light" },

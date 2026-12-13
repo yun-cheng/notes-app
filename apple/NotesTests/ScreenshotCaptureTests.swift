@@ -16,7 +16,11 @@ private enum CaptureMode: Equatable {
     case macSearchOverlay
     case searchResultsOverlay(String)
     case contextMenuOverlay(String)
+    case contextMenuMoreOverlay(String)
     case spaceMenuOverlay(String, Bool)
+    case multiSelectOverlay([String])
+    case datePickerOverlay(String)
+    case dueDatePickerOverlay(String)
     case stickerPickerOverlay(String)
     case composerAddOverlay
 }
@@ -96,6 +100,17 @@ final class ScreenshotCaptureTests: XCTestCase {
             ])
             return items
         }
+
+        private let contextMenuMoreItems: [FilterPickItem] = [
+            FilterPickItem(id: "retype", label: "Make it a todo", icon: "checkmark.square", headingId: "org", headingTitle: "Organize", checked: false) {},
+            FilterPickItem(id: "spaces", label: "Spaces…", icon: "tray.2", headingId: "org", headingTitle: "Organize", checked: false) {},
+            FilterPickItem(id: "location", label: "Add location…", icon: "mappin.and.ellipse", headingId: "org", headingTitle: "Organize", checked: false) {},
+            FilterPickItem(id: "translate", label: "Translate", icon: "translate", headingId: "tools", headingTitle: "Share & tools", checked: false) {},
+            FilterPickItem(id: "share", label: "Share…", icon: "square.and.arrow.up", headingId: "tools", headingTitle: "Share & tools", checked: false) {},
+            FilterPickItem(id: "copy-link", label: "Copy link", icon: "link", headingId: "tools", headingTitle: "Share & tools", checked: false) {},
+            FilterPickItem(id: "template", label: "Save as template", icon: "doc.on.doc", headingId: "tools", headingTitle: "Share & tools", checked: false) {},
+            FilterPickItem(id: "view-only", label: "View only", icon: "eye", headingId: "tools", headingTitle: "Share & tools", checked: false) {},
+        ]
 
         private let composerAddItems: [FilterPickItem] = [
             FilterPickItem(id: "todo", label: "Todo", icon: "checkmark.circle", checked: false) {},
@@ -180,6 +195,23 @@ final class ScreenshotCaptureTests: XCTestCase {
                                 }
                             }
                         }
+                case .contextMenuMoreOverlay:
+                    mainContent
+                        .overlay {
+                            ZStack {
+                                Color.black.opacity(0.26)
+                                    .ignoresSafeArea()
+                                PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: contextMenuMoreItems, close: {})
+                                    .frame(width: 280, height: 460)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.22), radius: 24, y: 10)
+                                    .padding(20)
+                            }
+                        }
                 case .spaceMenuOverlay(let vaultId, let includeCalls):
                     mainContent
                         .overlay(alignment: .topTrailing) {
@@ -198,6 +230,47 @@ final class ScreenshotCaptureTests: XCTestCase {
                                         .padding(.top, 56)
                                         .padding(.trailing, 16)
                                 }
+                            }
+                        }
+                case .multiSelectOverlay(let ids):
+                    mainContent
+                        .overlay(alignment: .bottom) {
+                            BatchBar(picked: .constant(Set(ids)), all: ids)
+                                .background(Theme.surface)
+                                .shadow(color: Color.black.opacity(0.18), radius: 14, y: -4)
+                        }
+                case .datePickerOverlay(let vaultId):
+                    mainContent
+                        .overlay {
+                            ZStack {
+                                Color.black.opacity(0.26)
+                                    .ignoresSafeArea()
+                                DatesDialog(filter: .constant(StreamFilter(vaultId: vaultId)))
+                                    .frame(maxWidth: 420, maxHeight: 540)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.24), radius: 26, y: 10)
+                                    .padding(16)
+                            }
+                        }
+                case .dueDatePickerOverlay(let cardId):
+                    mainContent
+                        .overlay {
+                            ZStack {
+                                Color.black.opacity(0.26)
+                                    .ignoresSafeArea()
+                                EntryPanelView(panel: .due(cardId))
+                                    .frame(maxWidth: 420, maxHeight: 520)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.24), radius: 26, y: 10)
+                                    .padding(16)
                             }
                         }
                 case .stickerPickerOverlay(let vaultId):
@@ -339,6 +412,8 @@ final class ScreenshotCaptureTests: XCTestCase {
             hostState.mode = .main
             windowState.showPalette = false
             windowState.openEntry = nil
+            windowState.viewer = nil
+            windowState.replyingTo = nil
             m.addingAccount = false
             windowState.settingsRoute = sRoute
             windowState.page = page
@@ -440,10 +515,41 @@ final class ScreenshotCaptureTests: XCTestCase {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 hostState.mode = .contextMenuOverlay(prepared.sampleNoteId)
             },
+            CaptureStep("feature-context-menu-more", settleMs: 600) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .contextMenuMoreOverlay(prepared.sampleNoteId)
+            },
             CaptureStep("feature-space-menu", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 let isPhoneVariant = variantPrefix.contains("iphone")
                 hostState.mode = .spaceMenuOverlay(prepared.personalVaultId, isPhoneVariant)
+            },
+            CaptureStep("feature-multi-select", settleMs: 600) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                let pickIds = m.cards.filter { $0.vaultId == prepared.personalVaultId && !$0.deleted && !$0.archived && $0.isEntry }.prefix(2).map { $0.id }
+                hostState.mode = .multiSelectOverlay(pickIds.isEmpty ? [prepared.sampleNoteId] : pickIds)
+            },
+            CaptureStep("feature-reply-composer", settleMs: 650) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                if let sample = m.card(prepared.sampleNoteId) ?? m.cards.first(where: { $0.vaultId == prepared.personalVaultId && !$0.deleted && $0.isEntry }) {
+                    windowState.startReply(to: sample)
+                }
+            },
+            CaptureStep("feature-date-picker", settleMs: 650) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .datePickerOverlay(prepared.personalVaultId)
+            },
+            CaptureStep("feature-due-date-picker", settleMs: 650) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                let todoId = m.cards.first(where: { $0.type == .todo && !$0.deleted && !$0.archived })?.id ?? prepared.sampleNoteId
+                hostState.mode = .dueDatePickerOverlay(todoId)
+            },
+            CaptureStep("feature-media-viewer", settleMs: 900) {
+                go(.photos(), nil)
+                let photoCard = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty })
+                if let card = photoCard, let firstMedia = Doc.media(card.content).first {
+                    windowState.viewer = ViewerRequest(media: [firstMedia], start: firstMedia.id, vaultId: card.vaultId)
+                }
             },
             CaptureStep("feature-sticker-picker", settleMs: 700) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
@@ -541,6 +647,98 @@ final class ScreenshotCaptureTests: XCTestCase {
         }
 
         XCTAssertEqual(totalWritten, activeSteps.count * 2, "Expected all requested Light + Dark Apple screenshots")
+    }
+
+    /// Drives a single interactive flow for CI video capture (`xcrun simctl io booted recordVideo`).
+    /// Guarded by `NOTES_VIDEO_FLOW` so normal `NotesTests` and screenshot runs skip it.
+    func testCaptureVideoFlows() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let flowId = (env["NOTES_VIDEO_FLOW"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        try XCTSkipIf(flowId.isEmpty, "Skipping video flow unless NOTES_VIDEO_FLOW is set")
+
+        let demoURLString = (env["NOTES_DEMO_SERVER_URL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        previousTheme = DisplayPrefs.shared.theme
+        let prepared = try await prepareModel(demoURLString: demoURLString)
+        let m = prepared.model
+        self.model = m
+        self.fakeServer = prepared.fakeServer
+        self.signedInAccountId = prepared.accountId
+
+        let windowState = WindowState(
+            initialPage: .journal(StreamFilter(vaultId: prepared.personalVaultId)),
+            persistsTabs: false
+        )
+        windowState.sidebarHidden = false
+        windowState.attach(to: m)
+        defer { windowState.detach() }
+
+        let hostState = CaptureHostState()
+        DisplayPrefs.shared.theme = "light"
+        hostState.colorScheme = .light
+
+        let hostView = CaptureRootView(model: m, window: windowState, host: hostState)
+        let screenCapture = try mountHost(view: hostView)
+        defer { screenCapture.tearDown() }
+        screenCapture.applyTheme("light")
+
+        let goJournal: @MainActor () -> Void = {
+            hostState.mode = .main
+            windowState.showPalette = false
+            windowState.openEntry = nil
+            windowState.viewer = nil
+            windowState.replyingTo = nil
+            windowState.settingsRoute = nil
+            windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId))
+        }
+
+        goJournal()
+        await pumpRunLoop(milliseconds: 900)
+
+        switch flowId {
+        case "flow-context-menu":
+            hostState.mode = .contextMenuOverlay(prepared.sampleNoteId)
+            await pumpRunLoop(milliseconds: 1_200)
+            hostState.mode = .contextMenuMoreOverlay(prepared.sampleNoteId)
+            await pumpRunLoop(milliseconds: 1_300)
+            hostState.mode = .contextMenuOverlay(prepared.sampleNoteId)
+            await pumpRunLoop(milliseconds: 900)
+            hostState.mode = .main
+            await pumpRunLoop(milliseconds: 600)
+
+        case "flow-compose-send":
+            let draft = "Quick weekend packing checklist"
+            await pumpRunLoop(milliseconds: 600)
+            m.perform { repo in
+                _ = try await repo.createNote(title: draft, content: Doc.empty, vaultId: prepared.personalVaultId)
+            }
+            await pumpRunLoop(milliseconds: 1_400)
+
+        case "flow-search-filter":
+            hostState.mode = .searchResultsOverlay("")
+            await pumpRunLoop(milliseconds: 700)
+            hostState.mode = .searchResultsOverlay("pl")
+            await pumpRunLoop(milliseconds: 500)
+            hostState.mode = .searchResultsOverlay("plan")
+            await pumpRunLoop(milliseconds: 1_400)
+            hostState.mode = .main
+            await pumpRunLoop(milliseconds: 500)
+
+        case "flow-multi-select":
+            let ids = m.cards.filter { $0.vaultId == prepared.personalVaultId && !$0.deleted && !$0.archived && $0.isEntry }.prefix(2).map { $0.id }
+            let first = ids.first ?? prepared.sampleNoteId
+            hostState.mode = .multiSelectOverlay([first])
+            await pumpRunLoop(milliseconds: 900)
+            hostState.mode = .multiSelectOverlay(ids.isEmpty ? [first] : ids)
+            await pumpRunLoop(milliseconds: 1_200)
+            m.archive([first], true)
+            hostState.mode = .main
+            await pumpRunLoop(milliseconds: 1_100)
+            m.archive([first], false)
+            await pumpRunLoop(milliseconds: 900)
+
+        default:
+            XCTFail("Unknown NOTES_VIDEO_FLOW: \(flowId)")
+        }
     }
 
     // MARK: - Model preparation

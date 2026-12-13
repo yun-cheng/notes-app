@@ -652,7 +652,7 @@ struct CommandPalette: View {
         return labelHits + otherHits
     }
 
-    private func destinationKeywords(_ key: String) -> String {
+    private static func destinationKeywords(_ key: String) -> String {
         switch key {
         case "journal": "home all everything"
         case "today": "due open tasks"
@@ -674,22 +674,7 @@ struct CommandPalette: View {
         }
     }
 
-    private func containsIcon(_ has: StreamFilter.Contains) -> String {
-        switch has {
-        case .link: "link"
-        case .photo: "photo"
-        case .video: "video"
-        case .audio: "waveform"
-        case .file: "doc"
-        case .checklist: "checklist"
-        case .code: "chevron.left.forwardslash.chevron.right"
-        case .entry: "arrow.triangle.branch"
-        case .location: "mappin.and.ellipse"
-        case .hidden: "eye.slash"
-        }
-    }
-
-    private func containsKeywords(_ has: StreamFilter.Contains) -> String {
+    private static func containsKeywords(_ has: StreamFilter.Contains) -> String {
         switch has {
         case .link: "contains holds url web"
         case .photo: "contains holds pictures images"
@@ -704,7 +689,8 @@ struct CommandPalette: View {
         }
     }
 
-    private func currentFilter() -> StreamFilter {
+    /// The filter of the page the palette was opened over, which filter, sort and board commands build on.
+    private var currentFilter: StreamFilter {
         switch window.page {
         case .journal(let f), .trash(let f), .history(let f), .calendar(let f), .timeline(let f),
              .map(let f), .photos(let f), .links(let f), .files(let f):
@@ -731,7 +717,7 @@ struct CommandPalette: View {
     }
 
     private func journalAction(_ mutate: @escaping (inout StreamFilter) -> Void) -> () -> Void {
-        let base = currentFilter()
+        let base = currentFilter
         let home = model.homeSpace
         return {
             window.page = .journal(Self.journalFilter(from: base, homeSpace: home, mutate: mutate))
@@ -759,7 +745,7 @@ struct CommandPalette: View {
     }
 
     private var commands: [Command] {
-        let current = currentFilter()
+        let current = currentFilter
         return writeCommands()
             + destinationCommands()
             + viewCommands(current: current)
@@ -790,7 +776,7 @@ struct CommandPalette: View {
 
     private func destinationCommands() -> [Command] {
         Page.destinations.map { d in
-            Command(id: "go-\(d.key)", group: "Go to", label: d.title, icon: d.icon, keywords: destinationKeywords(d.key)) {
+            Command(id: "go-\(d.key)", group: "Go to", label: d.title, icon: d.icon, keywords: Self.destinationKeywords(d.key)) {
                 window.page = d.page
             }
         }
@@ -893,8 +879,8 @@ struct CommandPalette: View {
             let name = (StreamLabels.contains[has] ?? has.rawValue).lowercased()
             list.append(Command(
                 id: "has-\(has.rawValue)", group: "Filter", label: "Show entries \(name)",
-                icon: containsIcon(has),
-                keywords: containsKeywords(has),
+                icon: has.icon,
+                keywords: Self.containsKeywords(has),
                 featured: false, run: narrow { $0.has = has }
             ))
         }
@@ -925,10 +911,10 @@ struct CommandPalette: View {
     }
 
     private func sortCommands() -> [Command] {
-        var list = StreamFilter.Sort.labels.map { sort, title in
+        var list = StreamFilter.Sort.labels.enumerated().map { i, entry in
             Command(
-                id: "sort-\(title)", group: "Sort", label: "Sort: \(title.lowercased())",
-                icon: "arrow.up.arrow.down", keywords: "order", featured: false, run: order(sort)
+                id: "sort-\(i)", group: "Sort", label: "Sort: \(entry.1.lowercased())",
+                icon: "arrow.up.arrow.down", keywords: "order", featured: false, run: order(entry.0)
             )
         }
         for g in model.index.tagGroups.groups where g.ordered && !g.members.isEmpty {
@@ -942,12 +928,13 @@ struct CommandPalette: View {
 
     private func displayCommands() -> [Command] {
         var list: [Command] = []
-        for (raw, label) in [("card", "cards"), ("compact", "one line"), ("off", "off")] {
+        let linkLabels: [LinkStyle: String] = [.card: "cards", .compact: "one line", .off: "off"]
+        for style in LinkStyle.allCases {
             list.append(Command(
-                id: "links-\(raw)", group: "Display", label: "Link previews: \(label)",
+                id: "links-\(style.rawValue)", group: "Display", label: "Link previews: \(linkLabels[style] ?? style.rawValue)",
                 icon: "link", keywords: "url web card preview style", featured: false
             ) {
-                UserDefaults.standard.set(raw, forKey: "linkStyle")
+                UserDefaults.standard.set(style.rawValue, forKey: "linkStyle")
             })
         }
         for (raw, label) in [("large", "large"), ("thumbs", "thumbnails"), ("off", "off")] {

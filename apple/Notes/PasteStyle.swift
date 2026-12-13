@@ -42,9 +42,7 @@ struct CopyOffer: Equatable {
     let style: CopyStyle
     let reapply: @MainActor (CopyStyle) -> Void
 
-    static func == (a: CopyOffer, b: CopyOffer) -> Bool {
-        a.id == b.id && a.cardId == b.cardId && a.style == b.style
-    }
+    static func == (a: CopyOffer, b: CopyOffer) -> Bool { a.id == b.id }
 }
 
 /// Shared "Copy as" menu options (used in `ToastView` and macOS `CopyCorner`).

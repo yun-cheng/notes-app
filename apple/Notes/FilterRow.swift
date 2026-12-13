@@ -179,7 +179,7 @@ struct FilterRow<Lead: View, End: View>: View {
         let items: [FilterPickItem] = [
             FilterPickItem(id: "any", label: "Anything", checked: filter.has == nil) { filter.has = nil }
         ] + StreamFilter.Contains.allCases.map { c in
-            FilterPickItem(id: c.rawValue, label: StreamLabels.containsChoice[c] ?? c.rawValue, icon: containsIcon(c), checked: filter.has == c) {
+            FilterPickItem(id: c.rawValue, label: StreamLabels.containsChoice[c] ?? c.rawValue, icon: c.icon, checked: filter.has == c) {
                 filter.has = c
             }
         }
@@ -355,9 +355,12 @@ struct FilterRow<Lead: View, End: View>: View {
         case .done: "checkmark.circle"
         }
     }
+}
 
-    private func containsIcon(_ c: StreamFilter.Contains) -> String {
-        switch c {
+extension StreamFilter.Contains {
+    /// Its icon, in the filter row's Contains menu and the command palette.
+    var icon: String {
+        switch self {
         case .link: "link"
         case .photo: "photo"
         case .video: "video"

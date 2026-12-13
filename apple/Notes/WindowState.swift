@@ -94,6 +94,14 @@ final class WindowState: Identifiable {
         return ids.contains(card.vaultId) || (model.sharedInto[card.id]?.contains(where: ids.contains) ?? false)
     }
 
+    /// The unlocked spaces whose recognized people Photos and the Map search: the space picked, else the folder's.
+    func peopleVaultIds(for filter: StreamFilter, in model: AppModel) -> Set<String> {
+        let readable = model.readableVaultIds
+        if let vaultId = filter.vaultId { return readable.contains(vaultId) ? [vaultId] : [] }
+        if let scope = folderScope(in: model) { return scope.ids.intersection(readable) }
+        return readable
+    }
+
     func scoped(_ filter: StreamFilter, in model: AppModel) -> StreamFilter {
         guard filter.vaultId == nil, let ids = folderScope(in: model)?.ids else { return filter }
         var copy = filter

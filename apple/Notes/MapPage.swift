@@ -138,7 +138,8 @@ final class MapShelf {
             if hits.contains(point.cardId) { return true }
             switch point.kind {
             case .photo: return photoHits.contains(point.id)
-            case .entry: return show != .photos
+            // Only cards with a matching photo got this far: their written-at pin stays with it.
+            case .entry: return true
             }
         }
     }
@@ -258,17 +259,6 @@ struct MapPage: View {
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
     private var keep: String { "\(model.accountId)|\(filter.vaultId ?? "")|\(filter.across)" }
 
-    private func allowedPeopleVaultIds() -> Set<String> {
-        let unlockedVaults = model.readableVaultIds
-        if let vid = filter.vaultId {
-            return unlockedVaults.contains(vid) ? [vid] : []
-        }
-        if let scope = window.folderScope(in: model) {
-            return scope.ids.intersection(unlockedVaults)
-        }
-        return unlockedVaults
-    }
-
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         // Asked here too, as what they find may be ready only later, and the page is drawn again then.
@@ -278,7 +268,7 @@ struct MapPage: View {
         let queryPersonPhotoIds: Set<String> = q.isEmpty
             ? []
             : PhotoPeople.photosMatchingPersonQuery(
-                in: model.people.visiblePeople(allowed: allowedPeopleVaultIds(), includeHidden: true),
+                in: model.people.visiblePeople(allowed: window.peopleVaultIds(for: filter, in: model), includeHidden: true),
                 query: q
             )
         let _ = shelf.update(MapShelf.Key(

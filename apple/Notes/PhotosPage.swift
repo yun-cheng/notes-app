@@ -402,19 +402,8 @@ struct PhotosPage: View {
         var hasAny: Bool { !visible.isEmpty || !hidden.isEmpty }
     }
 
-    private func allowedPeopleVaultIds() -> Set<String> {
-        let unlockedVaults = model.readableVaultIds
-        if let vid = filter.vaultId {
-            return unlockedVaults.contains(vid) ? [vid] : []
-        }
-        if let scope = window.folderScope(in: model) {
-            return scope.ids.intersection(unlockedVaults)
-        }
-        return unlockedVaults
-    }
-
     private func peopleContext(query: String) -> PeopleContext {
-        let allPeople = model.people.visiblePeople(allowed: allowedPeopleVaultIds(), includeHidden: true)
+        let allPeople = model.people.visiblePeople(allowed: window.peopleVaultIds(for: filter, in: model), includeHidden: true)
         let visible = allPeople.filter { !$0.hidden }
         let hidden = allPeople.filter(\.hidden)
         let selectedPhotoIds: Set<String>

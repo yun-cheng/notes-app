@@ -646,8 +646,9 @@ enum Clipboard {
     @MainActor
     static func copyEntries(_ cards: [Card], model: AppModel, style: CopyStyle? = nil, announce: Bool = true) {
         guard !cards.isEmpty else { return }
+        let words = { cards.map { Markdown.words($0, index: model.index) }.joined(separator: "\n\n") }
         if style == nil && isPlainText(cards) {
-            copy(cards.map { Markdown.words($0, index: model.index) }.joined(separator: "\n\n"))
+            copy(words())
             model.setCopyOffer(nil)
             if announce {
                 model.say(cards.count == 1 ? "Copied" : "Copied \(cards.count) entries")
@@ -655,11 +656,10 @@ enum Clipboard {
             return
         }
         let chosen = style ?? CopyStyle.chosen
-        let markdown = Markdown.entries(cards, index: model.index)
         switch chosen {
-        case .plain: copy(cards.map { Markdown.words($0, index: model.index) }.joined(separator: "\n\n"))
-        case .markdown: copy(markdown)
-        case .rich: copyRich(markdown)
+        case .plain: copy(words())
+        case .markdown: copy(Markdown.entries(cards, index: model.index))
+        case .rich: copyRich(Markdown.entries(cards, index: model.index))
         }
         guard announce else {
             model.setCopyOffer(nil)
@@ -692,13 +692,17 @@ enum Clipboard {
             let isExternalLink = linkURL.map { $0.scheme != "notes-hidden" && $0.scheme != "notes-hidden-covered" } ?? false
             let traits = (attrs[.font] as? NSFont)?.fontDescriptor.symbolicTraits ?? []
             let isStrike = (attrs[.strikethroughStyle] as? Int ?? 0) != 0
+            var markers: [String] = []
             if traits.contains(.monoSpace) {
-                chunk = "`\(chunk)`"
-                formatted = true
+                markers = ["`"]
             } else {
-                if isStrike { chunk = "~~\(chunk)~~"; formatted = true }
-                if traits.contains(.italic) { chunk = "*\(chunk)*"; formatted = true }
-                if traits.contains(.bold) { chunk = "**\(chunk)**"; formatted = true }
+                if traits.contains(.bold) { markers.append("**") }
+                if traits.contains(.italic) { markers.append("*") }
+                if isStrike { markers.append("~~") }
+            }
+            if !markers.isEmpty {
+                chunk = wrapped(chunk, in: markers.joined(), closing: markers.reversed().joined())
+                formatted = true
             }
             if isExternalLink {
                 if let href = linkURL?.absoluteString, href != chunk {
@@ -709,6 +713,14 @@ enum Clipboard {
             out += chunk
         }
         return formatted ? out : nil
+    }
+
+    /// Wraps `text` in Markdown markers around its words only, as `**bold **` isn't bold: leading and trailing
+    /// whitespace stays outside the markers.
+    private static func wrapped(_ text: String, in opening: String, closing: String) -> String {
+        let core = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !core.isEmpty, let range = text.range(of: core) else { return text }
+        return String(text[..<range.lowerBound]) + opening + core + closing + String(text[range.upperBound...])
     }
     #endif
 

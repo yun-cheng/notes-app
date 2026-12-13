@@ -216,7 +216,7 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
                 })
             }
             add(PaletteCommand("go-today", "Go to", "Today", icon = Icons.Outlined.Today, keywords = "due tasks todos") {
-                model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.dueToday, across = true))
+                model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true))
             })
             add(PaletteCommand("go-history", "Go to", "History", icon = Icons.Outlined.History, keywords = "changes activity log") {
                 model.page = Page.History()

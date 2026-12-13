@@ -209,8 +209,9 @@ object Attachments {
     private fun prepare(raw: ByteArray, rawPreview: RawPreview.Result? = null): Prepared? {
         if (rawPreview != null) {
             val bitmap = decodeScaled(rawPreview.jpeg, 2048, software = true) ?: return null
-            val oriented = if (rawPreview.orientation != null && !RawPreview.jpegHasOrientation(rawPreview.jpeg)) {
-                applyExifOrientation(bitmap, rawPreview.orientation)
+            val orient = rawPreview.orientation
+            val oriented = if (orient != null && !RawPreview.jpegHasOrientation(rawPreview.jpeg)) {
+                applyExifOrientation(bitmap, orient)
             } else bitmap
             return try {
                 Prepared(oriented.jpeg(85), "image/jpeg", oriented.width.toDouble(), oriented.height.toDouble())

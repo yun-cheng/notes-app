@@ -1131,6 +1131,7 @@ private fun SettingsDataPage(back: () -> Unit) {
     var importingWhatsApp by remember { mutableStateOf(false) }
     var importingNotes by remember { mutableStateOf(false) }
     var connectingNotion by remember { mutableStateOf(false) }
+    var connectingCalendar by remember { mutableStateOf(false) }
     var pickingGooglePhotos by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
@@ -1156,6 +1157,8 @@ private fun SettingsDataPage(back: () -> Unit) {
                 }
                 FormDivider()
                 FormButton("Connect Notion…") { connectingNotion = true }
+                FormDivider()
+                FormButton("Connect Calendar & .ics…") { connectingCalendar = true }
                 FormDivider()
                 FormButton("Pick from Google Photos…") { pickingGooglePhotos = true }
             }
@@ -1220,6 +1223,7 @@ private fun SettingsDataPage(back: () -> Unit) {
     if (importingWhatsApp) WhatsAppImportDialog { importingWhatsApp = false }
     if (importingNotes) NotesImportDialog { importingNotes = false }
     if (connectingNotion) NotionConnectDialog { connectingNotion = false }
+    if (connectingCalendar) CalendarConnectDialog { connectingCalendar = false }
     if (pickingGooglePhotos) GooglePhotosPickerDialog { pickingGooglePhotos = false }
 }
 

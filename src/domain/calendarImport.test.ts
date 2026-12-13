@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import {
+  calendarEventCardId,
+  calendarEventToDoc,
+  calendarSourceId,
+  parseIcsCalendar,
+  reconcileCalendarLinks,
+} from './calendarImport';
+import { plainText } from './content';
+
+describe('calendarImport (RFC 5545 .ics + deterministic IDs + link reconciliation)', () => {
+  it('parses folded lines, all-day multi-day events, timed events, cancelled events, and unescaping', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'X-WR-CALNAME:Team\\, Engineering',
+      'BEGIN:VEVENT',
+      'UID:evt-1@example.com',
+      'DTSTART;VALUE=DATE:20260701',
+      'DTEND;VALUE=DATE:20260704',
+      'SUMMARY:Summer Offsite',
+      'LOCATION:Kyoto\\, Japan',
+      'DESCRIPTION:Line one\\nLine two ',
+      ' continued here',
+      'URL:https://example.com/offsite',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:evt-2@example.com',
+      'DTSTART;TZID=America/Los_Angeles:20260705T093000',
+      'DTEND;TZID=America/Los_Angeles:20260705T101500',
+      'SUMMARY:Design Review',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:evt-3@example.com',
+      'STATUS:CANCELLED',
+      'DTSTART:20260706T120000',
+      'SUMMARY:Cancelled Meeting',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const parsed = parseIcsCalendar(ics);
+    expect(parsed.name).toBe('Team, Engineering');
+    expect(parsed.events).toHaveLength(3);
+    expect(parsed.events[0]).toMatchObject({
+      uid: 'evt-1@example.com',
+      summary: 'Summer Offsite',
+      startDate: '2026-07-01',
+      endDate: '2026-07-03',
+      allDay: true,
+      startTime: null,
+      location: 'Kyoto, Japan',
+      htmlLink: 'https://example.com/offsite',
+      cancelled: false,
+    });
+    expect(parsed.events[0].description).toContain('Line one\nLine two continued here');
+
+    expect(parsed.events[1]).toMatchObject({
+      uid: 'evt-2@example.com',
+      startDate: '2026-07-05',
+      startTime: '09:30',
+      endDate: '2026-07-05',
+      endTime: '10:15',
+      allDay: false,
+    });
+
+    expect(parsed.events[2].cancelled).toBe(true);
+
+    const doc = calendarEventToDoc(parsed.events[0]);
+    const text = plainText(doc);
+    expect(text).toContain('Kyoto, Japan');
+    expect(text).toContain('Line one');
+    expect(text).toContain('https://example.com/offsite');
+  });
+
+  it('produces stable cross-platform deterministic IDs and reconciles links across devices', async () => {
+    const sid1 = await calendarSourceId('gcal', 'ann@example.com');
+    const sid2 = await calendarSourceId('gcal', 'ann@example.com');
+    expect(sid1).toBe(sid2);
+    expect(sid1).toMatch(/^gcal:[0-9a-f]{20}$/);
+
+    const cid1 = await calendarEventCardId('v1', sid1, 'evt-1@example.com');
+    const cid2 = await calendarEventCardId('v1', sid1, 'evt-1@example.com');
+    const cid3 = await calendarEventCardId('v1', sid1, 'evt-2@example.com');
+    expect(cid1).toBe(cid2);
+    expect(cid1).not.toBe(cid3);
+    expect(cid1).toMatch(/^cal-[0-9a-f]{24}$/);
+
+    const res = reconcileCalendarLinks(
+      [
+        { id: 'gcal:local', provider: 'google_calendar', sourceKey: 'local@g', title: 'Local', vaultId: 'v1', lastSyncedAt: 100, updatedAt: 100 },
+        { id: 'gcal:del', provider: 'google_calendar', sourceKey: 'del@g', title: 'Old', vaultId: 'v1', lastSyncedAt: 100, updatedAt: 100 },
+      ],
+      [
+        { provider: 'google_calendar', sourceId: 'gcal:del', sourceType: 'calendar', title: 'Old', vaultId: 'v1', lastSyncedAt: 100, meta: { sourceKey: 'del@g' }, deleted: true, updatedAt: 200 },
+        { provider: 'ics', sourceId: 'ics:remote', sourceType: 'feed', title: 'Holidays', vaultId: 'v2', lastSyncedAt: 300, meta: { sourceKey: 'https://cal.example/h.ics' }, deleted: false, updatedAt: 300 },
+      ],
+    );
+    expect(res.changed).toBe(true);
+    expect(res.next.map((l) => l.id)).toEqual(['ics:remote', 'gcal:local']);
+    expect(res.pushToServer.map((l) => l.id)).toEqual(['gcal:local']);
+  });
+});

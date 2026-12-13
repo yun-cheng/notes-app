@@ -27,6 +27,7 @@ import { memberRoutes } from './members';
 import { inviteLinkPublicRoutes, inviteLinkSessionRoutes } from './inviteLinks';
 import { notionPublicRoutes, notionSessionRoutes } from './notion';
 import { googlePhotosPublicRoutes, googlePhotosSessionRoutes } from './googlePhotos';
+import { googleCalendarPublicRoutes, googleCalendarSessionRoutes } from './googleCalendar';
 import { integrationSyncSessionRoutes } from './integrationSync';
 import { telegramSyncSessionRoutes } from './telegramSync';
 import { presenceRoutes } from './presence';
@@ -213,6 +214,7 @@ export function createApp({
   drivePublicRoutes(app, googleFetch, now);
   notionPublicRoutes(app, googleFetch, now);
   googlePhotosPublicRoutes(app, googleFetch, now);
+  googleCalendarPublicRoutes(app, googleFetch, now);
   publicRoutes(app, googleFetch, now);
   callPublicRoutes(app, now, webFetch);
   inviteLinkPublicRoutes(app, now);
@@ -277,6 +279,7 @@ export function createApp({
   inviteLinkSessionRoutes(app, now);
   notionSessionRoutes(app, googleFetch, now);
   googlePhotosSessionRoutes(app, googleFetch, now);
+  googleCalendarSessionRoutes(app, googleFetch, now);
   integrationSyncSessionRoutes(app, now);
   telegramSyncSessionRoutes(app, now);
   presenceRoutes(app, now);

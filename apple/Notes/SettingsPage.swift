@@ -896,6 +896,7 @@ private struct SettingsDataPage: View {
     @State private var importingWhatsApp = false
     @State private var importingNotes = false
     @State private var connectingNotion = false
+    @State private var connectingCalendar = false
     @State private var pickingGooglePhotos = false
     @State private var confirmTelegramSignOut = false
     @State private var drive: DriveStorageStatus?
@@ -954,10 +955,12 @@ private struct SettingsDataPage: View {
                 #if os(macOS)
                 HStack(spacing: 10) {
                     Button("Connect Notion…") { connectingNotion = true }.buttonStyle(.bordered)
+                    Button("Connect Calendar & .ics…") { connectingCalendar = true }.buttonStyle(.bordered)
                     Button("Pick from Google Photos…") { pickingGooglePhotos = true }.buttonStyle(.bordered)
                 }
                 #else
                 Button("Connect Notion…") { connectingNotion = true }
+                Button("Connect Calendar & .ics…") { connectingCalendar = true }
                 Button("Pick from Google Photos…") { pickingGooglePhotos = true }
                 #endif
             } header: {
@@ -1042,6 +1045,9 @@ private struct SettingsDataPage: View {
         }
         .sheet(isPresented: $connectingNotion) {
             NotionConnectSheet()
+        }
+        .sheet(isPresented: $connectingCalendar) {
+            CalendarConnectSheet()
         }
         .sheet(isPresented: $pickingGooglePhotos) {
             GooglePhotosPickerSheet()

@@ -833,6 +833,79 @@ export async function deleteIntegrationSyncedLink(provider: string, sourceId: st
   }).catch(() => undefined);
 }
 
+// ------------------------------------------------------------------
+// Google Calendar & .ics Feed Sync
+// ------------------------------------------------------------------
+
+export interface GoogleCalendarStatus {
+  connected: boolean;
+  email: string | null;
+  configured: boolean;
+}
+
+export interface GoogleCalendarInfo {
+  id: string;
+  summary: string;
+  primary: boolean;
+  backgroundColor: string | null;
+  timeZone: string | null;
+  accessRole: string;
+}
+
+export async function fetchGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
+  const res = await rawRequest('/integrations/google-calendar/status');
+  if (!res.ok) throw new SyncHttpError(res.status, `HTTP ${res.status}`);
+  return (await res.json()) as GoogleCalendarStatus;
+}
+
+export async function startGoogleCalendarConnect(): Promise<string> {
+  const res = await rawRequest('/integrations/google-calendar/connect', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+  if (!res.ok || !body.url) throw new SyncHttpError(res.status, body.error ?? 'Could not connect Google Calendar.');
+  return body.url;
+}
+
+export async function disconnectGoogleCalendar(): Promise<void> {
+  const res = await rawRequest('/integrations/google-calendar', { method: 'DELETE' });
+  if (!res.ok) throw new SyncHttpError(res.status, `HTTP ${res.status}`);
+}
+
+export async function listGoogleCalendars(): Promise<GoogleCalendarInfo[]> {
+  const res = await rawRequest('/integrations/google-calendar/calendars');
+  const body = (await res.json().catch(() => ({}))) as { calendars?: GoogleCalendarInfo[]; error?: string };
+  if (!res.ok) throw new SyncHttpError(res.status, body.error ?? `HTTP ${res.status}`);
+  return body.calendars ?? [];
+}
+
+export async function pullGoogleCalendarEvents(
+  calendarId: string,
+  daysBack = 30,
+  daysAhead = 180,
+): Promise<import('../domain/calendarImport').CalendarEvent[]> {
+  const res = await rawRequest('/integrations/google-calendar/pull', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ calendarId, daysBack, daysAhead }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    events?: import('../domain/calendarImport').CalendarEvent[];
+    error?: string;
+  };
+  if (!res.ok) throw new SyncHttpError(res.status, body.error ?? `HTTP ${res.status}`);
+  return body.events ?? [];
+}
+
+export async function fetchIcsFeed(url: string): Promise<string> {
+  const res = await rawRequest('/integrations/ics/fetch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { ics?: string; error?: string };
+  if (!res.ok || typeof body.ics !== 'string') throw new SyncHttpError(res.status, body.error ?? `HTTP ${res.status}`);
+  return body.ics;
+}
+
 /** Owner-only aggregate app, server, and MCP health summary (`GET /api/admin/health`). */
 export async function fetchAdminHealth(days = 7): Promise<import('./protocol').AdminHealthResponse> {
   const res = await rawRequest(`/admin/health?days=${encodeURIComponent(String(days))}`);

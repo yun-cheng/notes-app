@@ -49,16 +49,18 @@ public struct SyncedIntegrationLink: Codable, Sendable, Equatable {
     public let title: String
     public let vaultId: String
     public let lastSyncedAt: Int64
+    public let meta: [String: JSONValue]?
     public let deleted: Bool
     public let updatedAt: Int64
 
-    public init(provider: String, sourceId: String, sourceType: String, title: String, vaultId: String, lastSyncedAt: Int64 = 0, deleted: Bool = false, updatedAt: Int64 = 0) {
+    public init(provider: String, sourceId: String, sourceType: String, title: String, vaultId: String, lastSyncedAt: Int64 = 0, meta: [String: JSONValue]? = nil, deleted: Bool = false, updatedAt: Int64 = 0) {
         self.provider = provider
         self.sourceId = sourceId
         self.sourceType = sourceType
         self.title = title
         self.vaultId = vaultId
         self.lastSyncedAt = lastSyncedAt
+        self.meta = meta
         self.deleted = deleted
         self.updatedAt = updatedAt
     }
@@ -127,6 +129,21 @@ public struct GooglePhotosPollResponse: Codable, Sendable, Equatable {
     public let ready: Bool
     public let items: [GooglePickedMediaItem]?
     public let nextPageToken: String?
+}
+
+public struct GoogleCalendarStatus: Codable, Sendable, Equatable {
+    public let connected: Bool
+    public let email: String?
+    public let configured: Bool
+}
+
+public struct GoogleCalendarInfo: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let summary: String
+    public let primary: Bool
+    public let backgroundColor: String?
+    public let timeZone: String?
+    public let accessRole: String?
 }
 
 public struct IntegrationAPIError: LocalizedError, Sendable {
@@ -198,12 +215,18 @@ public extension ServerAPI {
         return (try? await json(Resp.self, "/integrations/\(Self.part(provider))/links"))?.links
     }
 
-    func upsertIntegrationSyncedLink(provider: String, sourceId: String, sourceType: String, title: String, vaultId: String, lastSyncedAt: Int64) async {
-        struct Body: Encodable { let sourceType: String; let title: String; let vaultId: String; let lastSyncedAt: Int64 }
+    func upsertIntegrationSyncedLink(provider: String, sourceId: String, sourceType: String, title: String, vaultId: String, lastSyncedAt: Int64, meta: [String: JSONValue]? = nil) async {
+        struct Body: Encodable {
+            let sourceType: String
+            let title: String
+            let vaultId: String
+            let lastSyncedAt: Int64
+            let meta: [String: JSONValue]?
+        }
         _ = try? await send(
             "/integrations/\(Self.part(provider))/links/\(Self.part(sourceId))",
             method: "PUT",
-            body: Body(sourceType: sourceType, title: title, vaultId: vaultId, lastSyncedAt: lastSyncedAt)
+            body: Body(sourceType: sourceType, title: title, vaultId: vaultId, lastSyncedAt: lastSyncedAt, meta: meta)
         )
     }
 
@@ -314,5 +337,48 @@ public extension ServerAPI {
         guard let (data, status) = try? await send("/integrations/google-photos/download", method: "POST", body: Body(baseUrl: baseUrl, type: type)),
               (200..<300).contains(status), !data.isEmpty else { return nil }
         return data
+    }
+
+    // MARK: Google Calendar & .ics Feed Sync
+
+    func googleCalendarStatus() async throws -> GoogleCalendarStatus {
+        try await json(GoogleCalendarStatus.self, "/integrations/google-calendar/status")
+    }
+
+    func startGoogleCalendarConnectURL() async throws -> URL {
+        struct Resp: Decodable { let url: String }
+        let (data, status) = try await send("/integrations/google-calendar/connect", method: "POST", body: [String: String]())
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Google Calendar is not configured on this server.") }
+        let resp = try JSONDecoder().decode(Resp.self, from: data)
+        guard let url = URL(string: resp.url) else { throw IntegrationAPIError(message: "Invalid Google Calendar connect URL.") }
+        return url
+    }
+
+    func disconnectGoogleCalendar() async throws {
+        let (data, status) = try await send("/integrations/google-calendar", method: "DELETE")
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not disconnect Google Calendar.") }
+    }
+
+    func listGoogleCalendars() async throws -> [GoogleCalendarInfo] {
+        struct Resp: Decodable { let calendars: [GoogleCalendarInfo] }
+        let (data, status) = try await send("/integrations/google-calendar/calendars")
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not load Google Calendars.") }
+        return try JSONDecoder().decode(Resp.self, from: data).calendars
+    }
+
+    func pullGoogleCalendarEvents(calendarId: String, daysBack: Int = 30, daysAhead: Int = 180) async throws -> [CalendarImport.Event] {
+        struct Body: Encodable { let calendarId: String; let daysBack: Int; let daysAhead: Int }
+        struct Resp: Decodable { let events: [CalendarImport.Event] }
+        let (data, status) = try await send("/integrations/google-calendar/pull", method: "POST", body: Body(calendarId: calendarId, daysBack: daysBack, daysAhead: daysAhead))
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not pull Google Calendar events.") }
+        return try JSONDecoder().decode(Resp.self, from: data).events
+    }
+
+    func fetchIcsFeed(url: String) async throws -> String {
+        struct Body: Encodable { let url: String }
+        struct Resp: Decodable { let ics: String }
+        let (data, status) = try await send("/integrations/ics/fetch", method: "POST", body: Body(url: url))
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not load calendar feed.") }
+        return try JSONDecoder().decode(Resp.self, from: data).ics
     }
 }

@@ -1,0 +1,289 @@
+import { textToDoc } from './content';
+import type { JSONNode } from './types';
+
+/** Normalized calendar event shared across Google Calendar API pulls and RFC 5545 `.ics` parsing. */
+export interface CalendarEvent {
+  id: string;
+  uid: string;
+  summary: string;
+  description: string;
+  location: string | null;
+  htmlLink: string | null;
+  /** Local YYYY-MM-DD start date. */
+  startDate: string;
+  /** Optional HH:MM start time (null for all-day events). */
+  startTime: string | null;
+  /** Inclusive YYYY-MM-DD end date. */
+  endDate: string;
+  /** Optional HH:MM end time (null for all-day events). */
+  endTime: string | null;
+  allDay: boolean;
+  cancelled: boolean;
+  createdAt: number | null;
+  updatedAt: number | null;
+}
+
+export interface ParsedIcsCalendar {
+  name: string;
+  events: CalendarEvent[];
+}
+
+export interface LinkedCalendarSource {
+  /** URL-safe deterministic source ID (`gcal:<20 hex>` or `ics:<20 hex>`). */
+  id: string;
+  provider: 'google_calendar' | 'ics';
+  /** Google Calendar ID or normalized HTTPS `.ics` URL. */
+  sourceKey: string;
+  title: string;
+  vaultId: string;
+  lastSyncedAt: number;
+  updatedAt: number;
+}
+
+export interface RemoteCalendarLink {
+  provider: string;
+  sourceId: string;
+  sourceType: string;
+  title: string;
+  vaultId: string;
+  lastSyncedAt: number;
+  meta: Record<string, unknown> | null;
+  deleted: boolean;
+  updatedAt: number;
+}
+
+async function shaHex(input: string, bytes: number): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input)));
+  let hex = '';
+  for (let i = 0; i < bytes; i++) hex += digest[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+/** Deterministic URL-safe source ID (`gcal:<20 hex>` or `ics:<20 hex>`) matching Android & Apple byte-for-byte. */
+export async function calendarSourceId(kind: 'gcal' | 'ics', key: string): Promise<string> {
+  return `${kind}:${await shaHex(`${kind}:${key.trim()}`, 10)}`;
+}
+
+/** Deterministic card ID (`cal-<24 hex>`) matching Android & Apple byte-for-byte. */
+export async function calendarEventCardId(vaultId: string, sourceId: string, eventUid: string): Promise<string> {
+  return `cal-${await shaHex(`cal:${vaultId}\0${sourceId}\0${eventUid}`, 12)}`;
+}
+
+function unescapeIcsText(raw: string): string {
+  return raw
+    .replace(/\\n/gi, '\n')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return dateKey;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function parseIcsDateValue(
+  rawValue: string,
+  params: string,
+): { date: string; time: string | null; allDay: boolean } | null {
+  const v = rawValue.trim();
+  const isDateOnly = /VALUE=DATE(?:;|$)/i.test(params) || /^\d{8}$/.test(v);
+  if (isDateOnly) {
+    const m = /^(\d{4})(\d{2})(\d{2})/.exec(v);
+    if (!m) return null;
+    return { date: `${m[1]}-${m[2]}-${m[3]}`, time: null, allDay: true };
+  }
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$/i.exec(v);
+  if (!m) return null;
+  if (m[7]?.toUpperCase() === 'Z') {
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0)));
+    if (!Number.isFinite(d.getTime())) return null;
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return { date, time, allDay: false };
+  }
+  return {
+    date: `${m[1]}-${m[2]}-${m[3]}`,
+    time: `${m[4]}:${m[5]}`,
+    allDay: false,
+  };
+}
+
+/** Parses an RFC 5545 iCalendar (`.ics`) document into normalized `CalendarEvent` entries. */
+export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar'): ParsedIcsCalendar {
+  // RFC 5545 section 3.1: unfold CRLF/LF followed by a single space or tab.
+  const unfolded = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n[ \t]/g, '');
+  const lines = unfolded.split('\n');
+
+  let calName = fallbackName.replace(/\.ics$/i, '').trim() || 'Calendar';
+  const events: CalendarEvent[] = [];
+  let inEvent = false;
+  let props: Record<string, { params: string; value: string }> = {};
+
+  const flushEvent = () => {
+    const startProp = props.DTSTART;
+    const endProp = props.DTEND;
+    const status = (props.STATUS?.value ?? '').trim().toUpperCase();
+    const cancelled = status === 'CANCELLED';
+    const uidBase = (props.UID?.value ?? '').trim();
+    const recId = (props['RECURRENCE-ID']?.value ?? '').trim();
+    const summary = unescapeIcsText(props.SUMMARY?.value ?? '') || '(No title)';
+    const description = unescapeIcsText(props.DESCRIPTION?.value ?? '');
+    const location = unescapeIcsText(props.LOCATION?.value ?? '') || null;
+    const rawUrl = (props.URL?.value ?? '').trim();
+    const htmlLink = /^https?:\/\//i.test(rawUrl) ? rawUrl : null;
+
+    const startParsed = startProp ? parseIcsDateValue(startProp.value, startProp.params) : null;
+    if (!startParsed && !cancelled) return;
+
+    const startDate = startParsed?.date ?? '';
+    const startTime = startParsed?.time ?? null;
+    const allDay = startParsed?.allDay ?? false;
+    const endParsed = endProp ? parseIcsDateValue(endProp.value, endProp.params) : null;
+
+    let endDate = endParsed?.date ?? startDate;
+    if (allDay && endDate > startDate) endDate = shiftDateKey(endDate, -1);
+    const endTime = allDay ? null : (endParsed?.time ?? null);
+
+    const uid = uidBase ? (recId ? `${uidBase}#${recId}` : uidBase) : `${startDate}-${startTime ?? 'allday'}-${summary}-${events.length}`;
+    events.push({
+      id: uid,
+      uid,
+      summary,
+      description,
+      location,
+      htmlLink,
+      startDate,
+      startTime,
+      endDate: endDate || startDate,
+      endTime,
+      allDay,
+      cancelled,
+      createdAt: null,
+      updatedAt: null,
+    });
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.toUpperCase() === 'BEGIN:VEVENT') {
+      inEvent = true;
+      props = {};
+      continue;
+    }
+    if (trimmed.toUpperCase() === 'END:VEVENT') {
+      if (inEvent) flushEvent();
+      inEvent = false;
+      props = {};
+      continue;
+    }
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const lhs = line.slice(0, colon);
+    const value = line.slice(colon + 1);
+    const semi = lhs.indexOf(';');
+    const name = (semi >= 0 ? lhs.slice(0, semi) : lhs).trim().toUpperCase();
+    const params = semi >= 0 ? lhs.slice(semi + 1) : '';
+
+    if (!inEvent) {
+      if (name === 'X-WR-CALNAME') {
+        const parsedName = unescapeIcsText(value);
+        if (parsedName) calName = parsedName;
+      }
+      continue;
+    }
+    props[name] = { params, value };
+  }
+
+  return { name: calName, events };
+}
+
+/** Converts a calendar event's location, description, and link into a TipTap document body. */
+export function calendarEventToDoc(ev: CalendarEvent): JSONNode {
+  const blocks: JSONNode[] = [];
+  if (ev.location) {
+    blocks.push({ type: 'paragraph', content: [{ type: 'text', text: `📍 ${ev.location}` }] });
+  }
+  if (ev.description) {
+    const cleanDesc = ev.description.replace(/<[^>]+>/g, ' ').replace(/\s+\n/g, '\n').trim();
+    if (cleanDesc) {
+      const doc = textToDoc(cleanDesc);
+      if (Array.isArray(doc.content)) blocks.push(...doc.content);
+    }
+  }
+  if (ev.htmlLink && /^https?:\/\//i.test(ev.htmlLink)) {
+    blocks.push({
+      type: 'paragraph',
+      content: [{ type: 'text', text: ev.htmlLink, marks: [{ type: 'link', attrs: { href: ev.htmlLink } }] }],
+    });
+  }
+  return { type: 'doc', content: blocks.length ? blocks : [{ type: 'paragraph' }] };
+}
+
+/** Reconciles local linked calendar sources with server `/api/integrations/:provider/links` rows. */
+export function reconcileCalendarLinks(
+  local: LinkedCalendarSource[],
+  remote: RemoteCalendarLink[],
+): { next: LinkedCalendarSource[]; changed: boolean; pushToServer: LinkedCalendarSource[] } {
+  const byId = new Map<string, LinkedCalendarSource>();
+  for (const l of local) byId.set(l.id, l);
+  const remoteIds = new Set(remote.map((r) => r.sourceId));
+  let changed = false;
+
+  for (const r of remote) {
+    const cur = byId.get(r.sourceId);
+    if (r.deleted) {
+      if (cur && r.updatedAt > Math.max(cur.updatedAt, cur.lastSyncedAt)) {
+        byId.delete(r.sourceId);
+        changed = true;
+      }
+      continue;
+    }
+    const provider: 'google_calendar' | 'ics' = r.provider === 'ics' ? 'ics' : 'google_calendar';
+    const metaKey = typeof r.meta?.sourceKey === 'string' ? r.meta.sourceKey : '';
+    if (!cur) {
+      if (!metaKey) continue;
+      byId.set(r.sourceId, {
+        id: r.sourceId,
+        provider,
+        sourceKey: metaKey,
+        title: r.title,
+        vaultId: r.vaultId,
+        lastSyncedAt: r.lastSyncedAt,
+        updatedAt: r.updatedAt,
+      });
+      changed = true;
+    } else {
+      const mergedLast = Math.max(cur.lastSyncedAt, r.lastSyncedAt);
+      const mergedUpdated = Math.max(cur.updatedAt, r.updatedAt);
+      const nextTitle = r.updatedAt >= cur.updatedAt && r.title ? r.title : cur.title;
+      const nextVault = r.updatedAt >= cur.updatedAt && r.vaultId ? r.vaultId : cur.vaultId;
+      const nextKey = r.updatedAt >= cur.updatedAt && metaKey ? metaKey : cur.sourceKey;
+      if (
+        mergedLast !== cur.lastSyncedAt ||
+        mergedUpdated !== cur.updatedAt ||
+        nextTitle !== cur.title ||
+        nextVault !== cur.vaultId ||
+        nextKey !== cur.sourceKey
+      ) {
+        byId.set(r.sourceId, {
+          ...cur,
+          sourceKey: nextKey,
+          title: nextTitle,
+          vaultId: nextVault,
+          lastSyncedAt: mergedLast,
+          updatedAt: mergedUpdated,
+        });
+        changed = true;
+      }
+    }
+  }
+
+  const next = [...byId.values()].sort((a, b) => Math.max(b.updatedAt, b.lastSyncedAt) - Math.max(a.updatedAt, a.lastSyncedAt));
+  const pushToServer = next.filter((l) => !remoteIds.has(l.id));
+  return { next, changed, pushToServer };
+}

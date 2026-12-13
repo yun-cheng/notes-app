@@ -1,0 +1,381 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { calendarSourceId, parseIcsCalendar, type LinkedCalendarSource } from '../domain/calendarImport';
+import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import {
+  applyCalendarEvents,
+  isCalendarAutoSyncEnabled,
+  loadSyncedCalendarLinks,
+  makeLinkedCalendarSource,
+  saveSyncedCalendarLink,
+  setCalendarAutoSyncEnabled,
+  syncCalendarSource,
+  unlinkSyncedCalendarLink,
+} from '../integrations/calendarSync';
+import { useCards } from '../state/CardsContext';
+import {
+  disconnectGoogleCalendar,
+  fetchGoogleCalendarStatus,
+  listGoogleCalendars,
+  startGoogleCalendarConnect,
+  type GoogleCalendarInfo,
+  type GoogleCalendarStatus,
+} from '../sync/http';
+import { useBackToClose } from './backStack';
+import { Icon } from './Icon';
+import { useToast } from './Toast';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useAuthor } from './useSaveEntry';
+import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
+
+export function CalendarConnect({ onClose }: { onClose: () => void }) {
+  const { index, repo, engine, accountId, vaults, locked, sharedInto } = useCards();
+  const toast = useToast();
+  const author = useAuthor();
+  const viewOnly = useViewOnly();
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const writableVaults = useMemo(
+    () =>
+      vaults.filter(
+        (v) => !v.withheld && !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat),
+      ),
+    [vaults, locked],
+  );
+
+  const [tab, setTab] = useState<'gcal' | 'ics'>('gcal');
+  const [status, setStatus] = useState<GoogleCalendarStatus | null>(null);
+  const [calendars, setCalendars] = useState<GoogleCalendarInfo[]>([]);
+  const [links, setLinks] = useState<LinkedCalendarSource[]>([]);
+  const [destVaultId, setDestVaultId] = useState<string>(writableVaults[0]?.id ?? '');
+  const [icsUrl, setIcsUrl] = useState('');
+  const [icsName, setIcsName] = useState('');
+  const [autoSync, setAutoSync] = useState(() => isCalendarAutoSyncEnabled());
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeSafe = useCallback(() => {
+    if (!busyId) onClose();
+  }, [busyId, onClose]);
+  useBackToClose(closeSafe);
+  useDialogFocus(dialogRef);
+  const backdrop = useBackdropClose(closeSafe);
+
+  useEffect(() => {
+    if (!destVaultId && writableVaults[0]) setDestVaultId(writableVaults[0].id);
+  }, [destVaultId, writableVaults]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [st, syncedLinks] = await Promise.all([
+        fetchGoogleCalendarStatus(),
+        loadSyncedCalendarLinks(repo),
+      ]);
+      setStatus(st);
+      setLinks(syncedLinks);
+      if (st.connected) {
+        const cals = await listGoogleCalendars().catch(() => []);
+        setCalendars(cals);
+      } else {
+        setCalendars([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load calendar settings.');
+    } finally {
+      setLoading(false);
+    }
+  }, [repo]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const deps = useMemo(
+    () => ({
+      index,
+      repo,
+      sync: () => void engine.sync(),
+      accountId,
+      author,
+      sharedInto,
+    }),
+    [index, repo, engine, accountId, author, sharedInto],
+  );
+
+  const runSync = async (source: LinkedCalendarSource) => {
+    if (viewOnly) {
+      setError(VIEW_ONLY_NOTE);
+      return;
+    }
+    const vault = writableVaults.find((v) => v.id === source.vaultId);
+    if (!vault) {
+      setError('Unlock the destination space first.');
+      return;
+    }
+    setBusyId(source.id);
+    setError(null);
+    try {
+      const res = await syncCalendarSource(deps, vault, source, { tagWithCalendarName: true, auto: false });
+      if (res.nextLink) {
+        const nextLinks = await saveSyncedCalendarLink(repo, links, res.nextLink);
+        setLinks(nextLinks);
+      }
+      const parts: string[] = [];
+      if (res.addedCount) parts.push(`${res.addedCount} added`);
+      if (res.updatedCount) parts.push(`${res.updatedCount} updated`);
+      if (res.removedCount) parts.push(`${res.removedCount} cancelled`);
+      toast(parts.length ? `${source.title}: ${parts.join(', ')}` : `${source.title} is up to date`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Calendar sync failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConnectGoogle = async () => {
+    setError(null);
+    try {
+      const url = await startGoogleCalendarConnect();
+      window.location.href = url;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start Google Calendar sign-in.');
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    setError(null);
+    try {
+      await disconnectGoogleCalendar();
+      toast('Google Calendar disconnected');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not disconnect Google Calendar.');
+    }
+  };
+
+  const handleSubscribeIcs = async () => {
+    const raw = icsUrl.trim();
+    if (!raw || !destVaultId) return;
+    const normalizedUrl = raw.replace(/^webcal:\/\//i, 'https://');
+    const title = icsName.trim() || (() => {
+      try {
+        return new URL(normalizedUrl).hostname;
+      } catch {
+        return 'Calendar feed';
+      }
+    })();
+    const src = await makeLinkedCalendarSource('ics', normalizedUrl, title, destVaultId);
+    await runSync(src);
+    setIcsUrl('');
+    setIcsName('');
+  };
+
+  const handleImportIcsFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !destVaultId) return;
+    const vault = writableVaults.find((v) => v.id === destVaultId);
+    if (!vault) {
+      setError('Unlock the destination space first.');
+      return;
+    }
+    setBusyId('ics-file');
+    setError(null);
+    try {
+      const parsed = parseIcsCalendar(await file.text(), file.name);
+      if (!parsed.events.length) {
+        setError('No calendar events were found in that .ics file.');
+        return;
+      }
+      const sid = await calendarSourceId('ics', `file:${file.name}`);
+      const res = await applyCalendarEvents(deps, vault, sid, parsed.name, parsed.events, {
+        tagWithCalendarName: true,
+        auto: false,
+      });
+      toast(`Imported ${res.addedCount} added, ${res.updatedCount} updated from ${parsed.name}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read that .ics file.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return createPortal(
+    <div className="dialog-backdrop" {...backdrop}>
+      <div ref={dialogRef} className="dialog" role="dialog" aria-modal="true" aria-label="Google Calendar & .ics sync" style={{ maxWidth: 540 }}>
+        <div className="dialog__head">
+          <h2>Google Calendar & .ics sync</h2>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={closeSafe}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+        <div className="vault-gap">
+        <p className="prose-note">
+          Bring events from Google Calendar or any `.ics` / `webcal://` calendar straight into your Calendar, Timeline, and Today views. Linked calendars stay in sync across devices automatically on desktop.
+        </p>
+
+        {error && <p className="form-error">{error}</p>}
+
+        <div className="button-row">
+          <button type="button" className={tab === 'gcal' ? 'btn btn--primary' : 'btn'} onClick={() => setTab('gcal')}>
+            Google Calendar
+          </button>
+          <button type="button" className={tab === 'ics' ? 'btn btn--primary' : 'btn'} onClick={() => setTab('ics')}>
+            .ics Feed or File
+          </button>
+        </div>
+
+        <label className="field">
+          <span className="field__label">Sync into space</span>
+          <select value={destVaultId} onChange={(e) => setDestVaultId(e.target.value)} disabled={!writableVaults.length}>
+            {writableVaults.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {links.length > 0 && (
+          <div className="stack" style={{ gap: '0.5rem' }}>
+            <div className="row-between">
+              <strong style={{ fontSize: '0.9rem' }}>Synced calendars across your devices</strong>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
+                <input
+                  type="checkbox"
+                  checked={autoSync}
+                  onChange={(e) => {
+                    setAutoSync(e.target.checked);
+                    setCalendarAutoSyncEnabled(e.target.checked);
+                  }}
+                />
+                Auto-sync on desktop
+              </label>
+            </div>
+            {links.map((link) => {
+              const space = vaults.find((v) => v.id === link.vaultId)?.name ?? 'Space';
+              return (
+                <div key={link.id} className="row-between" style={{ padding: '0.5rem 0.75rem', borderRadius: 10, background: 'var(--sunken)' }}>
+                  <div>
+                    <div style={{ fontWeight: 500 }}>{link.title}</div>
+                    <div className="prose-note" style={{ fontSize: '0.8rem' }}>
+                      {link.provider === 'google_calendar' ? 'Google Calendar' : '.ics feed'} · {space}
+                    </div>
+                  </div>
+                  <div className="button-row">
+                    <button type="button" className="btn" disabled={busyId !== null} onClick={() => void runSync(link)}>
+                      {busyId === link.id ? 'Syncing…' : 'Sync'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busyId !== null}
+                      onClick={() => void unlinkSyncedCalendarLink(repo, links, link).then(setLinks)}
+                    >
+                      Unlink
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {tab === 'gcal' ? (
+          loading ? (
+            <p className="prose-note">Checking Google Calendar…</p>
+          ) : !status?.configured ? (
+            <p className="prose-note">Google Calendar isn’t configured on this server yet.</p>
+          ) : !status.connected ? (
+            <div className="button-row">
+              <button type="button" className="btn btn--primary" onClick={() => void handleConnectGoogle()}>
+                Connect Google Calendar
+              </button>
+            </div>
+          ) : (
+            <div className="stack" style={{ gap: '0.75rem' }}>
+              <div className="row-between">
+                <span>
+                  Connected{status.email ? ` as ${status.email}` : ''}
+                </span>
+                <button type="button" className="btn" onClick={() => void handleDisconnectGoogle()}>
+                  Disconnect
+                </button>
+              </div>
+              {calendars.length === 0 ? (
+                <p className="prose-note">No calendars found on this Google account.</p>
+              ) : (
+                <div className="stack" style={{ gap: '0.4rem' }}>
+                  {calendars.map((cal) => (
+                    <div key={cal.id} className="row-between" style={{ padding: '0.4rem 0' }}>
+                      <div>
+                        <div style={{ fontWeight: 500 }}>
+                          {cal.summary} {cal.primary ? '(Primary)' : ''}
+                        </div>
+                        <div className="prose-note" style={{ fontSize: '0.8rem' }}>
+                          {cal.timeZone ?? cal.id}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busyId !== null || !destVaultId}
+                        onClick={async () => {
+                          const src = await makeLinkedCalendarSource('google_calendar', cal.id, cal.summary, destVaultId);
+                          await runSync(src);
+                        }}
+                      >
+                        {busyId?.startsWith('gcal:') ? 'Syncing…' : 'Sync calendar'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        ) : (
+          <div className="stack" style={{ gap: '0.75rem' }}>
+            <label className="field">
+              <span className="field__label">Subscribe to a calendar URL (Apple iCloud, Outlook, Google public .ics, TripIt)</span>
+              <input
+                type="url"
+                placeholder="https://… or webcal://…"
+                value={icsUrl}
+                onChange={(e) => setIcsUrl(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span className="field__label">Calendar name (optional)</span>
+              <input type="text" placeholder="Work holidays" value={icsName} onChange={(e) => setIcsName(e.target.value)} />
+            </label>
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={!icsUrl.trim() || !destVaultId || busyId !== null}
+                onClick={() => void handleSubscribeIcs()}
+              >
+                {busyId?.startsWith('ics:') ? 'Syncing…' : 'Subscribe & sync'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={!destVaultId || busyId !== null}
+                onClick={() => fileRef.current?.click()}
+              >
+                {busyId === 'ics-file' ? 'Importing…' : 'Import local .ics file'}
+              </button>
+              <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden onChange={(e) => void handleImportIcsFile(e)} />
+            </div>
+          </div>
+        )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

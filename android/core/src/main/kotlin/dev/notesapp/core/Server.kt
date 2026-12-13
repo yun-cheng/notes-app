@@ -956,13 +956,17 @@ class ServerApi(
         title: String,
         vaultId: String,
         lastSyncedAt: Long,
+        meta: JsonObject? = null,
     ) {
         runCatching {
-            send(
-                "/integrations/${part(provider)}/links/${part(sourceId)}",
-                "PUT",
-                jobj("sourceType" to j(sourceType), "title" to j(title), "vaultId" to j(vaultId), "lastSyncedAt" to j(lastSyncedAt)),
+            val fields = mutableMapOf<String, JsonElement>(
+                "sourceType" to j(sourceType),
+                "title" to j(title),
+                "vaultId" to j(vaultId),
+                "lastSyncedAt" to j(lastSyncedAt),
             )
+            if (meta != null) fields["meta"] = meta
+            send("/integrations/${part(provider)}/links/${part(sourceId)}", "PUT", JsonObject(fields))
         }
     }
 
@@ -1053,6 +1057,42 @@ class ServerApi(
         }.getOrNull() ?: return null
         return if (r.status in 200..299 && r.body.isNotEmpty()) r.body else null
     }
+
+    // Google Calendar & .ics Feed Sync
+
+    suspend fun googleCalendarStatus(): GoogleCalendarStatus = json(GoogleCalendarStatus.serializer(), "/integrations/google-calendar/status")
+
+    suspend fun startGoogleCalendarConnectUrl(): String {
+        val r = send("/integrations/google-calendar/connect", "POST", jobj())
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Google Calendar is not configured on this server.")
+        return parseJson(r.body.decodeToString())["url"].str ?: throw Exception("Missing Google Calendar connect URL.")
+    }
+
+    suspend fun disconnectGoogleCalendar() {
+        ok(send("/integrations/google-calendar", "DELETE"))
+    }
+
+    suspend fun listGoogleCalendars(): List<GoogleCalendarInfo> {
+        val r = send("/integrations/google-calendar/calendars")
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not load Google Calendars.")
+        return json.decodeFromString(GoogleCalendarsResponse.serializer(), r.body.decodeToString()).calendars
+    }
+
+    suspend fun pullGoogleCalendarEvents(calendarId: String, daysBack: Int = 30, daysAhead: Int = 180): List<CalendarImport.Event> {
+        val r = send(
+            "/integrations/google-calendar/pull",
+            "POST",
+            jobj("calendarId" to j(calendarId), "daysBack" to j(daysBack), "daysAhead" to j(daysAhead)),
+        )
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not pull Google Calendar events.")
+        return json.decodeFromString(GoogleCalendarPullResponse.serializer(), r.body.decodeToString()).events
+    }
+
+    suspend fun fetchIcsFeed(url: String): String {
+        val r = send("/integrations/ics/fetch", "POST", jobj("url" to j(url)))
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not load calendar feed.")
+        return parseJson(r.body.decodeToString())["ics"].str ?: throw Exception("Invalid calendar feed response.")
+    }
 }
 
 @Serializable
@@ -1088,6 +1128,7 @@ data class SyncedIntegrationLink(
     val title: String,
     val vaultId: String,
     val lastSyncedAt: Long = 0L,
+    val meta: JsonObject? = null,
     val deleted: Boolean = false,
     val updatedAt: Long = 0L,
 )
@@ -1156,3 +1197,22 @@ data class GooglePhotosPollResponse(
     val items: List<GooglePickedMediaItem> = emptyList(),
     val nextPageToken: String? = null,
 )
+
+@Serializable
+data class GoogleCalendarStatus(val connected: Boolean, val email: String? = null, val configured: Boolean = false)
+
+@Serializable
+data class GoogleCalendarInfo(
+    val id: String,
+    val summary: String,
+    val primary: Boolean = false,
+    val backgroundColor: String? = null,
+    val timeZone: String? = null,
+    val accessRole: String = "reader",
+)
+
+@Serializable
+data class GoogleCalendarsResponse(val calendars: List<GoogleCalendarInfo> = emptyList())
+
+@Serializable
+data class GoogleCalendarPullResponse(val events: List<CalendarImport.Event> = emptyList())

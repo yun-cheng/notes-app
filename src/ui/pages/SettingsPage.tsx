@@ -30,6 +30,7 @@ import { useTelegramStatus } from '../../telegram/status';
 const GooglePhotosPicker = lazy(() => import('../GooglePhotosPicker').then((m) => ({ default: m.GooglePhotosPicker })));
 const NotesImport = lazy(() => import('../NotesImport').then((m) => ({ default: m.NotesImport })));
 const NotionConnect = lazy(() => import('../NotionConnect').then((m) => ({ default: m.NotionConnect })));
+const CalendarConnect = lazy(() => import('../CalendarConnect').then((m) => ({ default: m.CalendarConnect })));
 const PhotoLibraryImport = lazy(() => import('../PhotoLibraryImport').then((m) => ({ default: m.PhotoLibraryImport })));
 const StickersSettingsSection = lazy(() => import('../StickersSettingsSection').then((m) => ({ default: m.StickersSettingsSection })));
 const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ default: m.TelegramConnect })));
@@ -525,6 +526,7 @@ type DataModal =
   | null
   | 'telegram-connect'
   | 'notion-connect'
+  | 'calendar-connect'
   | 'google-photos'
   | 'whatsapp-import'
   | 'notes-import'
@@ -581,7 +583,8 @@ function DataSettings() {
     const params = new URLSearchParams(search);
     const notionParam = params.get('notion');
     const gphotosParam = params.get('gphotos');
-    if (!notionParam && !gphotosParam) return;
+    const gcalParam = params.get('gcal');
+    if (!notionParam && !gphotosParam && !gcalParam) return;
     if (notionParam === 'connected') {
       toast('Notion connected');
       setModal('notion-connect');
@@ -594,8 +597,15 @@ function DataSettings() {
     } else if (gphotosParam === 'error') {
       toast('Google Photos connection did not finish. Try again.');
     }
+    if (gcalParam === 'connected') {
+      toast('Google Calendar connected');
+      setModal('calendar-connect');
+    } else if (gcalParam === 'error') {
+      toast('Google Calendar connection did not finish. Try again.');
+    }
     params.delete('notion');
     params.delete('gphotos');
+    params.delete('gcal');
     const rest = params.toString();
     void navigate(`/settings/data${rest ? `?${rest}` : ''}`, { replace: true });
   }, [search, navigate, toast]);
@@ -668,6 +678,12 @@ function DataSettings() {
             onClick={() => setModal('notion-connect')}
           />
           <HubRow
+            icon="calendar"
+            title="Google Calendar & .ics"
+            about="Sync Google Calendar or subscribe to any .ics / webcal:// feed straight into Calendar, Timeline, and Today."
+            onClick={() => setModal('calendar-connect')}
+          />
+          <HubRow
             icon="image"
             title="Google Photos"
             about="Pick photos and videos directly from Google Photos with dates & GPS intact — no Takeout ZIP needed."
@@ -709,6 +725,7 @@ function DataSettings() {
         <Suspense fallback={null}>
           {modal === 'telegram-connect' && <TelegramConnect onClose={() => setModal(null)} />}
           {modal === 'notion-connect' && <NotionConnect onClose={() => setModal(null)} />}
+          {modal === 'calendar-connect' && <CalendarConnect onClose={() => setModal(null)} />}
           {modal === 'google-photos' && <GooglePhotosPicker onClose={() => setModal(null)} />}
           {modal === 'whatsapp-import' && <WhatsAppImport onClose={() => setModal(null)} />}
           {modal === 'notes-import' && <NotesImport onClose={() => setModal(null)} />}

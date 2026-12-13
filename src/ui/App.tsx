@@ -9,6 +9,7 @@ import { useCardsSelect, useSyncStatus } from '../state/CardsContext';
 import { useQuickNotes } from './quickNotes';
 import { useAutoArchive } from './autoArchive';
 import { useNotionAutoSync } from './useNotionAutoSync';
+import { useCalendarAutoSync } from './useCalendarAutoSync';
 import { useTelegramLive } from './useTelegramLive';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
@@ -110,6 +111,7 @@ function Layout() {
   useAutoArchive();
   useTelegramLive();
   useNotionAutoSync();
+  useCalendarAutoSync();
   useTabTitle();
   const toast = useToast();
   const [commands, setCommands] = useState(false);

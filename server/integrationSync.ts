@@ -13,7 +13,7 @@ import { TELEGRAM_LEASE_TTL_MS, type TelegramDevicePlatform, type TelegramLeaseR
 
 export const INTEGRATION_LEASE_TTL_MS = TELEGRAM_LEASE_TTL_MS;
 
-const ALLOWED_PROVIDERS = new Set(['notion', 'telegram', 'google_photos']);
+const ALLOWED_PROVIDERS = new Set(['notion', 'telegram', 'google_photos', 'google_calendar', 'ics']);
 const PLATFORM_PRIORITY: Record<TelegramDevicePlatform, number> = {
   mac_desktop: 30,
   web_desktop: 20,

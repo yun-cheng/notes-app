@@ -15,7 +15,8 @@ import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.Doc
 import dev.notesapp.core.IceServerEntry
 import dev.notesapp.core.PublicCallSession
-import dev.notesapp.core.j
+import dev.notesapp.core.Vault
+import dev.notesapp.core.joinedPeerIds
 import dev.notesapp.core.jobj
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +37,6 @@ class CallController(private val model: AppModel, private val context: Context) 
     var media by mutableStateOf(CallMediaSnapshot()); private set
     var minimized by mutableStateOf(false)
     var busy by mutableStateOf(false); private set
-    var error by mutableStateOf<String?>(null)
 
     /** Pending or joined guest invite call opened via `/call/:token` deep link. */
     var guestToken by mutableStateOf<String?>(null); private set
@@ -75,6 +75,10 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     private fun makePeerId(): String = "p-${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
+    /** Whether a call card or invite link can be written into `vault` on this device. */
+    private fun canPostIn(vault: Vault): Boolean =
+        vault.id !in model.lockedVaults && vault.role != "viewer" && !vault.isWithheld
+
     fun startPolling() {
         pollJob?.cancel()
         pollJob = model.scope.launch {
@@ -82,7 +86,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                 if (model.isLiveActive && model.phase == AppModel.Phase.signedIn) {
                     refreshActive()
                 }
-                delay(15_000L)
+                delay(ACTIVE_POLL_MS)
             }
         }
     }
@@ -122,19 +126,20 @@ class CallController(private val model: AppModel, private val context: Context) 
         stopRingtone()
         ringMode = mode
         ringJob = model.scope.launch(Dispatchers.Default) {
-            val periodMs = if (mode == "incoming") 2_200L else 3_200L
-            val vol = if (mode == "incoming") 55 else 25
+            val incoming = mode == "incoming"
+            val periodMs = if (incoming) INCOMING_RING_PERIOD_MS else OUTGOING_RING_PERIOD_MS
+            val volume = if (incoming) INCOMING_RING_VOLUME else OUTGOING_RING_VOLUME
             while (isActive) {
-                val tg = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, vol) }.getOrNull()
+                val tg = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, volume) }.getOrNull()
                 if (tg != null) {
                     try {
-                        runCatching { tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 500) }
-                        delay(550L)
+                        runCatching { tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, RING_TONE_MS.toInt()) }
+                        delay(RING_TONE_MS + 50L)
                     } finally {
                         runCatching { tg.release() }
                     }
                 }
-                delay(periodMs - 550L)
+                delay(periodMs - RING_TONE_MS - 50L)
             }
         }
     }
@@ -161,7 +166,6 @@ class CallController(private val model: AppModel, private val context: Context) 
     fun startCall(vaultId: String, kind: String, invite: Boolean = false, postInviteToChat: Boolean = false) {
         if (busy || currentCall != null || guestCall != null) return
         busy = true
-        error = null
         peerId = makePeerId()
         model.scope.launch {
             try {
@@ -180,9 +184,7 @@ class CallController(private val model: AppModel, private val context: Context) 
             } catch (e: Exception) {
                 teardownMedia()
                 currentCall = null
-                val msg = e.message ?: "Could not start the call."
-                error = msg
-                model.say(msg)
+                model.say(e.message ?: "Could not start the call.")
             } finally {
                 busy = false
             }
@@ -192,7 +194,6 @@ class CallController(private val model: AppModel, private val context: Context) 
     fun joinCall(callId: String, withVideo: Boolean) {
         if (busy || currentCall != null || guestCall != null) return
         busy = true
-        error = null
         peerId = makePeerId()
         model.scope.launch {
             try {
@@ -204,9 +205,7 @@ class CallController(private val model: AppModel, private val context: Context) 
             } catch (e: Exception) {
                 teardownMedia()
                 currentCall = null
-                val msg = e.message ?: "Could not join the call."
-                error = msg
-                model.say(msg)
+                model.say(e.message ?: "Could not join the call.")
                 refreshActive()
             } finally {
                 busy = false
@@ -266,11 +265,9 @@ class CallController(private val model: AppModel, private val context: Context) 
         val bearer = model.api.token ?: return
         currentCall = session
         minimized = false
-        error = null
         updateRingtone()
 
-        val iceServers = runCatching { model.api.callIceServers() }
-            .getOrDefault(listOf(IceServerEntry(j("stun:stun.cloudflare.com:3478"))))
+        val iceServers = runCatching { model.api.callIceServers() }.getOrDefault(Calls.DEFAULT_ICE_SERVERS)
         if (gen != sessionGen) return
 
         val rtc = WebRtcCallEngine(
@@ -297,7 +294,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         model.scope.launch {
             runCatching { model.api.updateCallMediaState(session.id, myPeer, muted = actualMuted, video = actualVideo, screen = false) }
         }
-        rtc.syncParticipants(session.participants.filter { it.state == "joined" }.map { it.peerId }.toSet())
+        rtc.syncParticipants(session.joinedPeerIds)
 
         val evStream = CallEventStream.forMember(
             site = model.api.site,
@@ -317,7 +314,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                         refreshActive()
                         return@launch
                     }
-                    rtc.syncParticipants(next.participants.filter { it.state == "joined" }.map { it.peerId }.toSet())
+                    rtc.syncParticipants(next.joinedPeerIds)
                 }
             },
             onSignal = { sig -> rtc.handleSignal(sig) },
@@ -327,7 +324,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
         heartbeatJob = model.scope.launch {
             while (isActive && gen == sessionGen) {
-                delay(12_000L)
+                delay(HEARTBEAT_MS)
                 runCatching { model.api.updateCallMediaState(session.id, myPeer) }
             }
         }
@@ -410,7 +407,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         guestCall = session
         minimized = false
 
-        val iceServers = guestIceServers.ifEmpty { listOf(IceServerEntry(j("stun:stun.cloudflare.com:3478"))) }
+        val iceServers = guestIceServers.ifEmpty { Calls.DEFAULT_ICE_SERVERS }
         val rtc = WebRtcCallEngine(
             context = context,
             scope = model.scope,
@@ -435,7 +432,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         model.scope.launch {
             runCatching { model.api.updatePublicCallState(token, myPeer, muted = actualMuted, video = actualVideo, screen = false) }
         }
-        rtc.syncParticipants(session.participants.filter { it.state == "joined" }.map { it.peerId }.toSet())
+        rtc.syncParticipants(session.joinedPeerIds)
 
         val evStream = CallEventStream.forGuest(
             site = model.api.site,
@@ -453,7 +450,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                         model.say("The call ended.")
                         return@launch
                     }
-                    rtc.syncParticipants(next.participants.filter { it.state == "joined" }.map { it.peerId }.toSet())
+                    rtc.syncParticipants(next.joinedPeerIds)
                 }
             },
             onSignal = { sig -> rtc.handleSignal(sig) },
@@ -463,7 +460,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
         heartbeatJob = model.scope.launch {
             while (isActive && gen == sessionGen) {
-                delay(12_000L)
+                delay(HEARTBEAT_MS)
                 runCatching { model.api.updatePublicCallState(token, myPeer) }
             }
         }
@@ -508,7 +505,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     private fun postInviteMessage(session: CallSession, url: String) {
         val vault = model.vault(session.vaultId) ?: return
-        if (vault.id in model.lockedVaults || vault.role == "viewer" || vault.isWithheld) return
+        if (!canPostIn(vault)) return
         val emoji = if (session.kind == "video") "📹" else "📞"
         val label = if (session.kind == "video") "video call" else "voice call"
         val text = "$emoji Join my $label: $url"
@@ -531,14 +528,15 @@ class CallController(private val model: AppModel, private val context: Context) 
         if (!loggedCallIds.add(session.id)) return
         model.scope.launch {
             val isCaller = session.createdBy == model.accountId
+            // The caller records the card at once; others wait a moment and sync, in case the caller already did.
             if (!isCaller) {
-                delay(1_200L)
+                delay(CALLEE_RECORD_DELAY_MS)
                 runCatching { model.sync?.sync() }
             }
             val cardId = Calls.callCardId(session.id)
             if (model.repo.isKept(cardId)) return@launch
             val vault = model.vault(session.vaultId) ?: return@launch
-            if (vault.id in model.lockedVaults || vault.role == "viewer" || vault.isWithheld) return@launch
+            if (!canPostIn(vault)) return@launch
             val info = Calls.buildCallInfo(session)
             val fallback = Calls.callPresentation(info, outgoing = false, callerName = session.creatorName).title
             val author = CardAuthor(session.createdBy, session.creatorName, session.creatorPicture)
@@ -569,5 +567,17 @@ class CallController(private val model: AppModel, private val context: Context) 
         guestCall = null
         guestLobby = null
         guestToken = null
+    }
+
+    private companion object {
+        // Matches Web's `CallContext.tsx` (`ACTIVE_POLL_MS`, `HEARTBEAT_MS`).
+        const val ACTIVE_POLL_MS = 15_000L
+        const val HEARTBEAT_MS = 12_000L
+        const val CALLEE_RECORD_DELAY_MS = 1_200L
+        const val RING_TONE_MS = 500L
+        const val INCOMING_RING_PERIOD_MS = 2_200L
+        const val OUTGOING_RING_PERIOD_MS = 3_200L
+        const val INCOMING_RING_VOLUME = 55
+        const val OUTGOING_RING_VOLUME = 25
     }
 }

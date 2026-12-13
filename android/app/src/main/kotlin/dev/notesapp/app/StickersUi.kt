@@ -100,6 +100,18 @@ enum class StickerCutoutMode(val label: String) {
     Original("Original"),
 }
 
+private enum class TrayTab(val title: String) { Emoji("Emoji"), Stickers("Stickers") }
+
+/** Which sticker list the tray shows: Favorites, Recent, or one custom collection. */
+private sealed interface StickerTab {
+    data object Favorites : StickerTab
+    data object Recent : StickerTab
+    data class Collection(val id: String) : StickerTab
+}
+
+private const val RECENT_EMOJI_KEY = "recent"
+private const val MAX_RECENT_EMOJI = 24
+
 /** Bounded in-memory thumbnail cache so switching sticker tabs or scrolling never re-decodes disk blobs. */
 private object StickerThumbCache {
     private val cache = object : android.util.LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
@@ -439,6 +451,20 @@ private fun StickerThumbTile(
     }
 }
 
+/** A wrapping grid of tappable emoji. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmojiGrid(emoji: List<String>, onPick: (String) -> Unit) {
+    FlowRow {
+        for (em in emoji) {
+            Box(
+                Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).clickable { onPick(em) },
+                contentAlignment = Alignment.Center,
+            ) { Text(em, fontSize = 22.sp) }
+        }
+    }
+}
+
 /**
  * Floating unified Emoji | Stickers composer tray shown directly above `JournalBox`, matching Web's `StickerPicker.tsx`.
  */
@@ -453,10 +479,10 @@ fun EmojiStickerTray(
     val model = LocalModel.current
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reactions", android.content.Context.MODE_PRIVATE) }
-    var topTab by remember { mutableStateOf("emoji") } // "emoji" | "stickers"
+    var trayTab by remember { mutableStateOf(TrayTab.Emoji) }
     var emojiQuery by remember { mutableStateOf("") }
     var stickerQuery by remember { mutableStateOf("") }
-    var stickerTab by remember { mutableStateOf("favorites") } // "favorites" | "recent" | "col:<id>"
+    var stickerTab by remember { mutableStateOf<StickerTab>(StickerTab.Favorites) }
     var making by remember { mutableStateOf(false) }
     var organizing by remember { mutableStateOf<FavoriteSticker?>(null) }
     var renamingCol by remember { mutableStateOf<StickerCollection?>(null) }
@@ -486,14 +512,14 @@ fun EmojiStickerTray(
     ) {
         // Top switcher: Emoji | Stickers + Make sticker + Close
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((id, title) in listOf("emoji" to "Emoji", "stickers" to "Stickers")) {
-                val active = topTab == id
+            for (tab in TrayTab.entries) {
+                val active = trayTab == tab
                 Text(
-                    title,
+                    tab.title,
                     Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(if (active) Theme.accent else Theme.sunken)
-                        .clickable { topTab = id }
+                        .clickable { trayTab = tab }
                         .padding(horizontal = 12.dp, vertical = 5.dp),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -501,7 +527,7 @@ fun EmojiStickerTray(
                 )
             }
             Spacer(Modifier.weight(1f))
-            if (topTab == "stickers") {
+            if (trayTab == TrayTab.Stickers) {
                 IconButton(onClick = { making = true }, Modifier.size(30.dp)) {
                     Icon(Icons.Outlined.Add, "Make a sticker", Modifier.size(18.dp), tint = Theme.accent)
                 }
@@ -511,8 +537,13 @@ fun EmojiStickerTray(
             }
         }
 
-        if (topTab == "emoji") {
-            val recentEmoji = remember { prefs.getString("recent", "").orEmpty().split(" ").filter { it.isNotEmpty() } }
+        if (trayTab == TrayTab.Emoji) {
+            val recentEmoji = remember { prefs.getString(RECENT_EMOJI_KEY, "").orEmpty().split(" ").filter { it.isNotEmpty() } }
+            fun pickEmoji(em: String) {
+                val next = (listOf(em) + recentEmoji.filter { it != em }).take(MAX_RECENT_EMOJI)
+                prefs.edit().putString(RECENT_EMOJI_KEY, next.joinToString(" ")).apply()
+                onPickEmoji(em)
+            }
             OutlinedTextField(
                 value = emojiQuery,
                 onValueChange = { emojiQuery = it },
@@ -527,38 +558,14 @@ fun EmojiStickerTray(
                     if (found.isEmpty()) {
                         item { Text("No matching emoji.", color = Theme.muted, fontSize = 13.sp, modifier = Modifier.padding(8.dp)) }
                     } else {
-                        item {
-                            FlowRow {
-                                for (em in found) {
-                                    Box(
-                                        Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).clickable {
-                                            prefs.edit().putString("recent", (listOf(em) + recentEmoji.filter { it != em }).take(24).joinToString(" ")).apply()
-                                            onPickEmoji(em)
-                                        },
-                                        contentAlignment = Alignment.Center,
-                                    ) { Text(em, fontSize = 22.sp) }
-                                }
-                            }
-                        }
+                        item { EmojiGrid(found, ::pickEmoji) }
                     }
                 } else {
                     val groups = (if (recentEmoji.isNotEmpty()) listOf("Recent" to recentEmoji) else emptyList()) +
                         EmojiData.groups.map { g -> g.name to g.emoji.map { it.char }.distinct() }
                     for ((name, list) in groups) {
                         item { Text(name, color = Theme.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)) }
-                        item {
-                            FlowRow {
-                                for (em in list) {
-                                    Box(
-                                        Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).clickable {
-                                            prefs.edit().putString("recent", (listOf(em) + recentEmoji.filter { it != em }).take(24).joinToString(" ")).apply()
-                                            onPickEmoji(em)
-                                        },
-                                        contentAlignment = Alignment.Center,
-                                    ) { Text(em, fontSize = 22.sp) }
-                                }
-                            }
-                        }
+                        item { EmojiGrid(list, ::pickEmoji) }
                     }
                 }
             }
@@ -573,31 +580,31 @@ fun EmojiStickerTray(
             // Sub-tab bar: Favorites, Recent, custom collections
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 @Composable
-                fun subChip(id: String, title: String) {
-                    val active = stickerTab == id && stickerQuery.isBlank()
+                fun subChip(tab: StickerTab, title: String) {
+                    val active = stickerTab == tab && stickerQuery.isBlank()
                     Text(
                         title,
                         Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (active) Theme.accentSoft else Theme.sunken)
                             .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                            .clickable { stickerQuery = ""; stickerTab = id }
+                            .clickable { stickerQuery = ""; stickerTab = tab }
                             .padding(horizontal = 10.dp, vertical = 3.dp),
                         fontSize = 12.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (active) Theme.accent else Theme.text,
                     )
                 }
-                subChip("favorites", "★ Favorites")
-                subChip("recent", "Recent")
+                subChip(StickerTab.Favorites, "★ Favorites")
+                subChip(StickerTab.Recent, "Recent")
                 for (col in collections) {
-                    subChip("col:${col.id}", col.name)
+                    subChip(StickerTab.Collection(col.id), col.name)
                 }
             }
 
-            val activeCol = if (stickerTab.startsWith("col:") && stickerQuery.isBlank()) {
-                collections.firstOrNull { it.id == stickerTab.removePrefix("col:") }
-            } else null
+            val activeCol = (stickerTab as? StickerTab.Collection)
+                ?.takeIf { stickerQuery.isBlank() }
+                ?.let { tab -> collections.firstOrNull { it.id == tab.id } }
 
             if (activeCol != null) {
                 val colIdx = model.stickerCollections.indexOfFirst { it.id == activeCol.id }
@@ -618,7 +625,7 @@ fun EmojiStickerTray(
                     }
                     IconButton(onClick = {
                         model.saveStickerCollections(Stickers.deleteCollection(model.stickerCollections, activeCol.id))
-                        stickerTab = "favorites"
+                        stickerTab = StickerTab.Favorites
                     }, Modifier.size(26.dp)) {
                         Icon(Icons.Outlined.Delete, "Delete collection", Modifier.size(15.dp), tint = Theme.alert)
                     }
@@ -638,10 +645,10 @@ fun EmojiStickerTray(
                     }
                     for (s in recents) all.putIfAbsent(s.id, s to "")
                     all.values.filter { (s, extra) -> Stickers.matchesQuery(s, q, labels[s.id], extra) }.map { it.first }
-                } else when {
-                    stickerTab == "recent" -> recents
-                    stickerTab.startsWith("col:") -> activeCol?.stickers.orEmpty()
-                    else -> favs
+                } else when (stickerTab) {
+                    StickerTab.Recent -> recents
+                    is StickerTab.Collection -> activeCol?.stickers.orEmpty()
+                    StickerTab.Favorites -> favs
                 }
             }
 
@@ -651,7 +658,7 @@ fun EmojiStickerTray(
                         Text(
                             when {
                                 q.isNotEmpty() -> "No stickers match “$q”."
-                                stickerTab == "recent" -> "Stickers you send will appear here."
+                                stickerTab == StickerTab.Recent -> "Stickers you send will appear here."
                                 activeCol != null -> "No stickers in ${activeCol.name} yet. Long-press any sticker to add it."
                                 else -> "No favorite stickers yet. Make one from a photo or star any sticker."
                             },
@@ -659,7 +666,7 @@ fun EmojiStickerTray(
                             color = Theme.muted,
                             textAlign = TextAlign.Center,
                         )
-                        if (q.isEmpty() && stickerTab == "favorites") {
+                        if (q.isEmpty() && stickerTab == StickerTab.Favorites) {
                             OutlinedButton(onClick = { making = true }) { Text("Make a sticker") }
                         }
                     }

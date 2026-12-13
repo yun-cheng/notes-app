@@ -75,19 +75,21 @@ class WebRtcCallEngine(
     private val sendSignal: suspend (toPeer: String, kind: String, payload: JsonElement) -> Unit,
     private val onChange: (CallMediaSnapshot) -> Unit,
 ) {
-    private data class PeerSlot(
+    /** One remote peer's connection and its negotiation state (mutable, so not a data class). */
+    private class PeerSlot(
         val peerId: String,
         val pc: PeerConnection,
         val polite: Boolean,
-        @Volatile var makingOffer: Boolean = false,
-        @Volatile var ignoreOffer: Boolean = false,
-        val pendingIce: MutableList<IceCandidate> = mutableListOf(),
-        var audioSender: RtpSender? = null,
-        var videoSender: RtpSender? = null,
-        var videoTransceiver: RtpTransceiver? = null,
-        @Volatile var remoteVideo: VideoTrack? = null,
-        @Volatile var connState: String = "new",
-    )
+    ) {
+        @Volatile var makingOffer: Boolean = false
+        @Volatile var ignoreOffer: Boolean = false
+        val pendingIce: MutableList<IceCandidate> = mutableListOf()
+        var audioSender: RtpSender? = null
+        var videoSender: RtpSender? = null
+        var videoTransceiver: RtpTransceiver? = null
+        @Volatile var remoteVideo: VideoTrack? = null
+        @Volatile var connState: String = "new"
+    }
 
     companion object {
         private val webrtcInitialized = AtomicBoolean(false)
@@ -260,7 +262,7 @@ class WebRtcCallEngine(
             out.add(b.createIceServer())
         }
         if (out.isEmpty()) {
-            out.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
+            out.add(PeerConnection.IceServer.builder(Calls.DEFAULT_STUN_URL).createIceServer())
         }
         return out
     }

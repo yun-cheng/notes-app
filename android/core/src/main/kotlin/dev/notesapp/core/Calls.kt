@@ -22,11 +22,10 @@ import java.security.MessageDigest
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/**
- * Structured call records, protocol DTOs, safety emoji verification, and SSE event stream
- * matching Web's `src/domain/calls.ts`, `src/calls/protocol.ts`, and `src/calls/api.ts`.
- */
+// Structured call records, protocol DTOs, safety emoji verification, and the call SSE stream, matching Web's
+// `src/domain/calls.ts`, `src/calls/protocol.ts`, and `src/calls/api.ts`.
 
+/** A call history record stored in `Card.call`, shared by live app calls and imported Telegram calls. */
 data class CallInfo(
     val kind: String, // "voice" | "video"
     val outcome: String, // "answered" | "missed" | "declined" | "cancelled" | "busy" | "started"
@@ -44,7 +43,7 @@ data class CallInfo(
             if (group) fields["group"] = j(true)
             if (duration != null && duration > 0) fields["duration"] = j(duration)
             callId?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["callId"] = j(it) }
-            participants?.takeIf { it.isNotEmpty() }?.let { fields["participants"] = jstrings(it.take(20)) }
+            participants?.takeIf { it.isNotEmpty() }?.let { fields["participants"] = jstrings(it.take(Calls.MAX_PARTICIPANTS)) }
             return JsonObject(fields)
         }
 }
@@ -143,6 +142,14 @@ data class IceServerEntry(
         }
 }
 
+/** Peer IDs of the participants currently in the call. */
+val CallSession.joinedPeerIds: Set<String>
+    get() = participants.filter { it.state == "joined" }.mapTo(HashSet()) { it.peerId }
+
+/** Peer IDs of the participants currently in the call. */
+val PublicCallSession.joinedPeerIds: Set<String>
+    get() = participants.filter { it.state == "joined" }.mapTo(HashSet()) { it.peerId }
+
 @Serializable internal data class CallIceResponse(val iceServers: List<IceServerEntry> = emptyList())
 @Serializable internal data class ActiveCallsResponse(val calls: List<CallSession> = emptyList())
 @Serializable internal data class CallSessionResponse(val call: CallSession)
@@ -152,6 +159,12 @@ data class IceServerEntry(
 @Serializable internal data class PublicCallSessionResponse(val call: PublicCallSession)
 
 object Calls {
+    const val MAX_PARTICIPANTS = 20
+    const val DEFAULT_STUN_URL = "stun:stun.cloudflare.com:3478"
+
+    /** Used when the server's TURN/STUN list can't be fetched. */
+    val DEFAULT_ICE_SERVERS = listOf(IceServerEntry(j(DEFAULT_STUN_URL)))
+
     private val VALID_OUTCOMES = setOf("answered", "missed", "declined", "cancelled", "busy", "started")
 
     /** 64 distinct emojis matching Web's `SAFETY_EMOJIS` byte-for-byte for cross-platform 4-emoji E2EE verification. */
@@ -177,7 +190,7 @@ object Calls {
         val callId = obj["callId"].str?.trim()?.takeIf { it.isNotEmpty() }
         val participants = obj["participants"].arr
             ?.mapNotNull { it.str?.trim()?.takeIf(String::isNotEmpty) }
-            ?.take(20)
+            ?.take(MAX_PARTICIPANTS)
             ?.takeIf { it.isNotEmpty() }
         return CallInfo(
             kind = kind,
@@ -226,7 +239,6 @@ object Calls {
             return CallPresentation(title, parts.joinToString(" · "), missed = false)
         }
 
-        val missed = !outgoing && (call.outcome == "missed" || call.outcome == "cancelled")
         return when (call.outcome) {
             "missed" -> CallPresentation(
                 title = if (outgoing) "Unanswered $kindWord" else "Missed $kindWord",
@@ -241,7 +253,7 @@ object Calls {
             "cancelled" -> CallPresentation(
                 title = if (outgoing) "Cancelled $kindWord" else "Missed $kindWord",
                 subtitle = if (outgoing) "Cancelled" else "Tap to call back",
-                missed = missed,
+                missed = !outgoing,
             )
             else -> CallPresentation(
                 title = if (outgoing) "Outgoing $kindWord" else "Incoming $kindWord",

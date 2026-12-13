@@ -136,17 +136,110 @@ export function AdminHealthPage() {
               </div>
             </div>
 
-            <div className={`admin-stat${data.errors.total24h > 0 ? ' admin-stat--alert' : ''}`}>
-              <div className="admin-stat__label">Server 5xx errors</div>
+            <div className="admin-stat">
+              <div className="admin-stat__label">Page views &amp; actions ({data.days}d)</div>
+              <div className="admin-stat__value">{data.analytics.pageViews.toLocaleString()}</div>
+              <div className="admin-stat__sub">
+                {data.analytics.featureActions.toLocaleString()} feature actions
+                {data.analytics.byPlatform.length > 0 && ` · ${data.analytics.byPlatform.map((p) => `${p.platform}: ${p.count}`).join(', ')}`}
+              </div>
+            </div>
+
+            <div className={`admin-stat${data.errors.total24h + data.clientErrors.total24h > 0 ? ' admin-stat--alert' : ''}`}>
+              <div className="admin-stat__label">Errors (server / client)</div>
               <div className="admin-stat__value">
-                {data.errors.total24h} <span className="admin-stat__unit">24h</span>
+                {data.errors.total24h} / {data.clientErrors.total24h} <span className="admin-stat__unit">24h</span>
               </div>
               <div className="admin-stat__sub">
-                {data.errors.totalWindow} in last {data.days}d ·{' '}
+                {data.errors.totalWindow} server · {data.clientErrors.totalWindow} client ({data.days}d) ·{' '}
                 <Link to="/feedback">{data.content.openReports} open reports</Link>
               </div>
             </div>
           </div>
+
+          <Section title={`Product analytics (last ${data.days} days)`}>
+            {data.analytics.pageViews === 0 && data.analytics.featureActions === 0 ? (
+              <p className="muted">No anonymous page views or feature actions recorded in the last {data.days} days.</p>
+            ) : (
+              <>
+                <div className="admin-bars" role="img" aria-label={`Daily page views and feature actions over the last ${data.days} days`}>
+                  {(() => {
+                    const max = Math.max(1, ...data.analytics.daily.map((d) => d.pageViews + d.actions));
+                    return data.analytics.daily.map((d) => {
+                      const total = d.pageViews + d.actions;
+                      const pct = Math.max(total > 0 ? 6 : 0, Math.round((total / max) * 100));
+                      return (
+                        <div key={d.day} className="admin-bars__col" title={`${d.day}: ${d.pageViews} views, ${d.actions} actions`}>
+                          <div className="admin-bars__track">
+                            <div className="admin-bars__fill" style={{ height: `${pct}%` }} />
+                          </div>
+                          {data.days <= 14 && <span className="admin-bars__day">{d.day.slice(5)}</span>}
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+
+                <div className="admin-split">
+                  <div>
+                    <h3 className="admin-subhead">Top pages</h3>
+                    {data.analytics.topPages.length === 0 ? (
+                      <p className="muted">No page views yet.</p>
+                    ) : (
+                      <div className="admin-table-wrap">
+                        <table className="admin-table">
+                          <thead>
+                            <tr>
+                              <th>Route</th>
+                              <th>Views</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {data.analytics.topPages.map((row) => (
+                              <tr key={row.route}>
+                                <td>
+                                  <code>{row.route}</code>
+                                </td>
+                                <td>{row.views.toLocaleString()}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <h3 className="admin-subhead">Feature usage</h3>
+                    {data.analytics.topFeatures.length === 0 ? (
+                      <p className="muted">No feature actions yet.</p>
+                    ) : (
+                      <div className="admin-table-wrap">
+                        <table className="admin-table">
+                          <thead>
+                            <tr>
+                              <th>Event</th>
+                              <th>Count</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {data.analytics.topFeatures.map((row) => (
+                              <tr key={row.event}>
+                                <td>
+                                  <code>{row.event}</code>
+                                </td>
+                                <td>{row.count.toLocaleString()}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </Section>
 
           <Section title={`MCP activity (last ${data.days} days)`}>
             {data.mcp.totalCalls === 0 ? (
@@ -260,6 +353,41 @@ export function AdminHealthPage() {
                         <td>
                           <code>{row.errorName}</code>
                         </td>
+                        <td>{row.count}</td>
+                        <td className="muted">{formatAgo(row.lastAt, data.generatedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Section>
+
+          <Section title={`Frontend crashes & errors (last ${data.days} days)`}>
+            {data.clientErrors.recent.length === 0 ? (
+              <p className="admin-ok">No frontend crashes or uncaught exceptions recorded in the last {data.days} days.</p>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Route</th>
+                      <th>Error</th>
+                      <th>Message</th>
+                      <th>Count</th>
+                      <th>Last seen</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.clientErrors.recent.map((row) => (
+                      <tr key={`${row.day}:${row.platform}:${row.route}:${row.errorName}:${row.messageKey}`}>
+                        <td>
+                          <span className="admin-badge">{row.platform}</span> <code>{row.route}</code>
+                        </td>
+                        <td className="admin-num--alert">
+                          <code>{row.errorName}</code>
+                        </td>
+                        <td>{row.messageKey}</td>
                         <td>{row.count}</td>
                         <td className="muted">{formatAgo(row.lastAt, data.generatedAt)}</td>
                       </tr>

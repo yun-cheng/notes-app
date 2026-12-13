@@ -25,6 +25,7 @@ import { CrashScreen } from './CrashScreen';
 import { ReportHost } from './ReportDialog';
 import { reportHere } from './reportHere';
 import { note, plainPage } from '../state/trail';
+import { trackEvent } from '../state/telemetry';
 import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
 import { CallProvider, useCalls } from '../state/CallContext';
@@ -254,7 +255,10 @@ function PageOrNotHere() {
 /** Keeps the pages opened, for a report to say what came before it. */
 function PageTrail() {
   const { pathname, search } = useLocation();
-  useEffect(() => note('page', plainPage(pathname, search)), [pathname, search]);
+  useEffect(() => {
+    note('page', plainPage(pathname, search));
+    trackEvent('page_viewed', pathname);
+  }, [pathname, search]);
   return null;
 }
 

@@ -20,6 +20,7 @@ import { Icon, type IconName } from '../Icon';
 import { NotHere } from '../NotHere';
 import { RemindersSection } from '../RemindersSection';
 import { useReportsSummary } from '../../state/reports';
+import { setTelemetryEnabled, useTelemetryEnabled } from '../../state/telemetry';
 import { useToast } from '../Toast';
 const AiAppsSection = lazy(() => import('./ai').then((m) => ({ default: m.AiAppsSection })));
 import { DriveStorageSection, PhotosSection } from './photosSettings';
@@ -447,11 +448,30 @@ function ChatPrivacySection() {
   );
 }
 
+function DiagnosticsSection() {
+  const enabled = useTelemetryEnabled();
+  return (
+    <Section title="Anonymous usage & crash reports">
+      <Choice
+        label="Share anonymous diagnostics"
+        options={{ on: 'On', off: 'Off' }}
+        value={enabled ? 'on' : 'off'}
+        onPick={(v) => setTelemetryEnabled(v === 'on')}
+      />
+      <p className="prose-note">
+        Counts pages visited, features used, and scrubbed crash errors on this device so we can fix bugs and improve the app. Never includes your
+        notes, titles, search words, space names, or personal data.
+      </p>
+    </Section>
+  );
+}
+
 function PrivacySettings() {
   return (
     <>
       <ChatPrivacySection />
       <PrivacyDeviceSection />
+      <DiagnosticsSection />
       <Section title="Hidden spaces">
         <p className="prose-note">A hidden space stays out of the app until its PIN is entered.</p>
         <div className="button-row">

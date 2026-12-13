@@ -37,6 +37,12 @@ export interface ConfigResponse {
   googleClientId: string;
   /** The Google client the Mac and iPhone apps sign in with; empty where the server has none. */
   googleAppleClientId?: string;
+  /** Optional public PostHog project API key (cookieless explicit events only, never autocapture or replay). */
+  posthogKey?: string;
+  /** Optional PostHog ingest host (defaults to https://us.i.posthog.com). */
+  posthogHost?: string;
+  /** Optional public Sentry DSN (errors-only crash reporting, no replay). */
+  sentryDsn?: string;
 }
 
 /** A record's `seq` on push is the last server version this device saw. */
@@ -382,7 +388,33 @@ export interface AdminServerErrorRow {
   lastAt: number;
 }
 
-/** Owner-only aggregate health, usage, MCP, and error summary (`GET /api/admin/health`). Metadata only, zero user content. */
+export interface AdminClientErrorRow {
+  day: string;
+  platform: string;
+  route: string;
+  errorName: string;
+  messageKey: string;
+  count: number;
+  lastAt: number;
+}
+
+export interface AdminEventCount {
+  event: string;
+  count: number;
+}
+
+export interface AdminPageCount {
+  route: string;
+  views: number;
+}
+
+export interface AdminAnalyticsDailyPoint {
+  day: string;
+  pageViews: number;
+  actions: number;
+}
+
+/** Owner-only aggregate health, usage, MCP, product analytics, and error summary (`GET /api/admin/health`). Metadata only, zero user content. */
 export interface AdminHealthResponse {
   generatedAt: number;
   days: number;
@@ -421,6 +453,19 @@ export interface AdminHealthResponse {
     byTool: AdminMcpToolStat[];
     byClient: AdminMcpClientStat[];
     daily: AdminMcpDailyPoint[];
+  };
+  analytics: {
+    pageViews: number;
+    featureActions: number;
+    topPages: AdminPageCount[];
+    topFeatures: AdminEventCount[];
+    byPlatform: { platform: string; count: number }[];
+    daily: AdminAnalyticsDailyPoint[];
+  };
+  clientErrors: {
+    total24h: number;
+    totalWindow: number;
+    recent: AdminClientErrorRow[];
   };
   errors: {
     total24h: number;

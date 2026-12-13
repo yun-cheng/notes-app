@@ -1,6 +1,7 @@
 import { Component, useState, type ReactNode } from 'react';
 import { REPORT_WORDS } from '../domain/reports';
 import { note, plainError, plainPage } from '../state/trail';
+import { reportClientError } from '../state/telemetry';
 import { sendReport } from '../sync/http';
 import { APP_VERSION, appPlatform, reportDetails } from './reportDetails';
 
@@ -12,6 +13,7 @@ export class CrashScreen extends Component<{ children: ReactNode }, { crashed: b
   }
   componentDidCatch(error: unknown) {
     note('error', `The page crashed at ${plainPage(location.pathname, location.search)}: ${plainError(error)}`);
+    reportClientError(error, location.pathname);
   }
   render() {
     return this.state.crashed ? <Crashed /> : this.props.children;

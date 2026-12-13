@@ -8,6 +8,7 @@ import { tagNamedIn } from '../domain/tagScope';
 import type { Card, CardAuthor, CardLocation, CardReply } from '../domain/types';
 import { useOptionalAccount } from '../auth/AuthContext';
 import { useToday, useServices } from '../state/CardsContext';
+import { trackEvent } from '../state/telemetry';
 import { useToast } from './Toast';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 import { placeForNewEntry, placeWanted } from './location';
@@ -162,6 +163,7 @@ export function useSaveEntries() {
     const stackTarget = opts.stackId ? index.byId.get(opts.stackId) : undefined;
     const stacking = stackTarget && isStack(stackTarget) ? repo.update(stackTarget.id, { stack: [...(stackTarget.stack ?? []), ...createdIds] }) : Promise.resolve();
     const [ids] = await Promise.all([Promise.all(making).then((cards) => cards.map((card) => card.id)), Promise.all(tagging), stacking]);
+    if (entries.length > 0) trackEvent('entry_created');
     return { saved: entries.length, ids, action };
   };
 

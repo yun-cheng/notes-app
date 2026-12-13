@@ -1,7 +1,18 @@
 import type { Context, Hono } from 'hono';
 import { routePath } from 'hono/route';
 import { DAY } from '../src/domain/dates';
-import type { AdminHealthResponse, AdminMcpClientStat, AdminMcpDailyPoint, AdminMcpToolStat, AdminServerErrorRow } from '../src/sync/protocol';
+import { normalizePlatform, normalizeTelemetryRoute, PRODUCT_EVENT_SET, scrubClientErrorMessage } from '../src/domain/telemetry';
+import type {
+  AdminAnalyticsDailyPoint,
+  AdminClientErrorRow,
+  AdminEventCount,
+  AdminHealthResponse,
+  AdminMcpClientStat,
+  AdminMcpDailyPoint,
+  AdminMcpToolStat,
+  AdminPageCount,
+  AdminServerErrorRow,
+} from '../src/sync/protocol';
 import type { AppEnv, Database } from './db';
 import { isOwner } from './reports';
 import { utcDay } from './translate';
@@ -180,6 +191,83 @@ export async function recordServerError(
     .run();
 }
 
+const MAX_EVENT_BATCH = 50;
+
+/** Records a batch of allowlisted anonymous product events into daily counters (zero user IDs or content). */
+export async function recordProductEvents(
+  db: Database,
+  platformRaw: unknown,
+  events: readonly { event?: unknown; route?: unknown; count?: unknown }[],
+  at: number,
+): Promise<number> {
+  const day = utcDay(at);
+  const platform = normalizePlatform(platformRaw);
+  const merged = new Map<string, { event: string; route: string; count: number }>();
+
+  for (const item of events.slice(0, MAX_EVENT_BATCH)) {
+    if (!item || typeof item.event !== 'string' || !PRODUCT_EVENT_SET.has(item.event)) continue;
+    const route = item.event === 'page_viewed' ? normalizeTelemetryRoute(item.route) : '';
+    const inc = typeof item.count === 'number' && Number.isFinite(item.count) ? Math.max(1, Math.min(50, Math.floor(item.count))) : 1;
+    const key = `${item.event}\0${route}`;
+    const existing = merged.get(key);
+    if (existing) existing.count = Math.min(200, existing.count + inc);
+    else merged.set(key, { event: item.event, route, count: inc });
+  }
+
+  if (merged.size === 0) return 0;
+  const statements = [...merged.values()].map((row) =>
+    db
+      .prepare(
+        `INSERT INTO product_events_daily (day, event, route, platform, count)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(day, event, route, platform) DO UPDATE SET
+           count = count + excluded.count`,
+      )
+      .bind(day, row.event, row.route, platform, row.count),
+  );
+  await db.batch(statements);
+  return merged.size;
+}
+
+/** Records a scrubbed frontend crash/error into Workers structured logs and daily D1 rollups (zero user IDs or PII). */
+export async function recordClientError(
+  db: Database,
+  entry: {
+    platform: unknown;
+    route: unknown;
+    errorName: unknown;
+    message: unknown;
+    at: number;
+  },
+): Promise<void> {
+  const day = utcDay(entry.at);
+  const platform = normalizePlatform(entry.platform);
+  const route = normalizeTelemetryRoute(entry.route);
+  const errorName = cleanToken(entry.errorName, 'Error', 64);
+  const messageKey = scrubClientErrorMessage(entry.message);
+
+  console.error(
+    JSON.stringify({
+      telemetry: 'client_error',
+      platform,
+      route,
+      error: errorName,
+      msg: messageKey,
+    }),
+  );
+
+  await db
+    .prepare(
+      `INSERT INTO client_errors_daily (day, platform, route, error_name, message_key, count, last_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?)
+       ON CONFLICT(day, platform, route, error_name, message_key) DO UPDATE SET
+         count = count + 1,
+         last_at = MAX(last_at, excluded.last_at)`,
+    )
+    .bind(day, platform, route, errorName, messageKey, entry.at)
+    .run();
+}
+
 /** Aggregates metadata-only usage, MCP telemetry, and error rollups for the Owner `/admin` dashboard. */
 export async function loadAdminHealth(db: Database, days: number, now: number): Promise<AdminHealthResponse> {
   const windowDays = Math.max(1, Math.min(90, Math.floor(days)));
@@ -205,6 +293,12 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
     mcpDailyRows,
     errorRecentRows,
     errorTotalsRow,
+    analyticsPageRows,
+    analyticsFeatureRows,
+    analyticsPlatformRows,
+    analyticsDailyRows,
+    clientErrorRecentRows,
+    clientErrorTotalsRow,
   ] = await Promise.all([
     db
       .prepare(
@@ -307,6 +401,71 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
       )
       .bind(since24h, sinceDay)
       .first<{ total24h: number; totalWindow: number }>(),
+    db
+      .prepare(
+        `SELECT route, SUM(count) AS views
+         FROM product_events_daily
+         WHERE day >= ? AND event = 'page_viewed' AND route != ''
+         GROUP BY route
+         ORDER BY views DESC, route ASC
+         LIMIT 15`,
+      )
+      .bind(sinceDay)
+      .all<{ route: string; views: number }>(),
+    db
+      .prepare(
+        `SELECT event, SUM(count) AS count
+         FROM product_events_daily
+         WHERE day >= ? AND event != 'page_viewed'
+         GROUP BY event
+         ORDER BY count DESC, event ASC
+         LIMIT 20`,
+      )
+      .bind(sinceDay)
+      .all<{ event: string; count: number }>(),
+    db
+      .prepare(
+        `SELECT platform, SUM(count) AS count
+         FROM product_events_daily
+         WHERE day >= ?
+         GROUP BY platform
+         ORDER BY count DESC, platform ASC`,
+      )
+      .bind(sinceDay)
+      .all<{ platform: string; count: number }>(),
+    db
+      .prepare(
+        `SELECT
+           day,
+           COALESCE(SUM(CASE WHEN event = 'page_viewed' THEN count ELSE 0 END), 0) AS pageViews,
+           COALESCE(SUM(CASE WHEN event != 'page_viewed' THEN count ELSE 0 END), 0) AS actions
+         FROM product_events_daily
+         WHERE day >= ?
+         GROUP BY day
+         ORDER BY day ASC`,
+      )
+      .bind(sinceDay)
+      .all<{ day: string; pageViews: number; actions: number }>(),
+    db
+      .prepare(
+        `SELECT day, platform, route, error_name, message_key, count, last_at
+         FROM client_errors_daily
+         WHERE day >= ?
+         ORDER BY last_at DESC
+         LIMIT 25`,
+      )
+      .bind(sinceDay)
+      .all<{ day: string; platform: string; route: string; error_name: string; message_key: string; count: number; last_at: number }>(),
+    db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN last_at >= ? THEN count ELSE 0 END), 0) AS total24h,
+           COALESCE(SUM(count), 0) AS totalWindow
+         FROM client_errors_daily
+         WHERE day >= ?`,
+      )
+      .bind(since24h, sinceDay)
+      .first<{ total24h: number; totalWindow: number }>(),
   ]);
 
   const byProvider = new Map(integrationRows.results.map((r) => [r.provider, r.n]));
@@ -357,6 +516,32 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
     lastAt: r.last_at,
   }));
 
+  let pageViews = 0;
+  let featureActions = 0;
+  const analyticsDailyMap = new Map(analyticsDailyRows.results.map((r) => [r.day, r]));
+  const analyticsDaily: AdminAnalyticsDailyPoint[] = [];
+  for (let i = windowDays - 1; i >= 0; i--) {
+    const day = utcDay(now - i * DAY);
+    const row = analyticsDailyMap.get(day);
+    const pv = row?.pageViews ?? 0;
+    const act = row?.actions ?? 0;
+    pageViews += pv;
+    featureActions += act;
+    analyticsDaily.push({ day, pageViews: pv, actions: act });
+  }
+
+  const topPages: AdminPageCount[] = analyticsPageRows.results.map((r) => ({ route: r.route, views: r.views }));
+  const topFeatures: AdminEventCount[] = analyticsFeatureRows.results.map((r) => ({ event: r.event, count: r.count }));
+  const recentClientErrors: AdminClientErrorRow[] = clientErrorRecentRows.results.map((r) => ({
+    day: r.day,
+    platform: r.platform,
+    route: r.route,
+    errorName: r.error_name,
+    messageKey: r.message_key,
+    count: r.count,
+    lastAt: r.last_at,
+  }));
+
   return {
     generatedAt: now,
     days: windowDays,
@@ -396,6 +581,19 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
       byClient,
       daily,
     },
+    analytics: {
+      pageViews,
+      featureActions,
+      topPages,
+      topFeatures,
+      byPlatform: analyticsPlatformRows.results,
+      daily: analyticsDaily,
+    },
+    clientErrors: {
+      total24h: clientErrorTotalsRow?.total24h ?? 0,
+      totalWindow: clientErrorTotalsRow?.totalWindow ?? 0,
+      recent: recentClientErrors,
+    },
     errors: {
       total24h: errorTotalsRow?.total24h ?? 0,
       totalWindow: errorTotalsRow?.totalWindow ?? 0,
@@ -404,8 +602,33 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
   };
 }
 
-/** Registers owner-only monitoring endpoints (`GET /api/admin/health`). */
+/** Registers authenticated telemetry ingest endpoints and the owner-only `/api/admin/health` dashboard API. */
 export function monitoringRoutes(app: Hono<AppEnv>, now: () => number) {
+  app.post('/telemetry/events', async (c) => {
+    const body = await c.req.json<{ platform?: unknown; events?: unknown }>().catch(() => null);
+    if (!body || !Array.isArray(body.events)) return c.json({ error: 'Invalid events' }, 400);
+    const accepted = await recordProductEvents(
+      c.env.DB,
+      body.platform,
+      body.events as { event?: unknown; route?: unknown; count?: unknown }[],
+      now(),
+    );
+    return c.json({ ok: true as const, accepted });
+  });
+
+  app.post('/telemetry/errors', async (c) => {
+    const body = await c.req.json<{ platform?: unknown; route?: unknown; errorName?: unknown; message?: unknown }>().catch(() => null);
+    if (!body) return c.json({ error: 'Invalid error report' }, 400);
+    await recordClientError(c.env.DB, {
+      platform: body.platform,
+      route: body.route,
+      errorName: body.errorName,
+      message: body.message,
+      at: now(),
+    });
+    return c.json({ ok: true as const });
+  });
+
   app.get('/admin/health', async (c) => {
     if (!isOwner(c.env, c.get('user'))) {
       return c.json({ error: 'Only the owner of this app can view monitoring health' }, 403);

@@ -114,6 +114,13 @@ Telegram live sync runs directly in the browser/device against Telegram's server
   ```
   Then approve it in the browser via `/mcp`.
 
+### 6. Monitoring, Product Analytics & Crash Reporting
+- **Built-in (zero external keys):** Cloudflare Workers Observability (`wrangler.jsonc`) captures per-route CPU/traces and structured JSON logs; `/admin` (linked under **Settings → Monitoring & health** for `OWNER_EMAILS` accounts) displays DAU/WAU/MAU, MCP tool telemetry, anonymous page views & feature usage, server 5xx rollups, and scrubbed frontend crashes (90-day retention).
+- **Optional PostHog (cookieless explicit events only):** Set `POSTHOG_KEY` (and optionally `POSTHOG_HOST`, defaulting to `https://us.i.posthog.com`) in Cloudflare Worker variables. Never uses autocapture or session replay.
+- **Optional Sentry (errors-only, no replay):** Set `SENTRY_DSN` in Cloudflare Worker variables to forward scrubbed frontend crashes via Sentry's lightweight Envelope API.
+- **Optional Cloudflare Web Analytics:** Enable directly in the Cloudflare Dashboard for cookieless page views and Core Web Vitals.
+- Users can opt out of anonymous usage & crash reporting anytime under **Settings → Privacy and security**.
+
 ---
 
 ## Deployment (Cloudflare Workers + D1)

@@ -38,6 +38,11 @@ export interface Bindings {
   /** Optional Notion OAuth credentials (personal integration tokens work without these). */
   NOTION_CLIENT_ID?: string;
   NOTION_CLIENT_SECRET?: string;
+  /** Optional public PostHog project API key and host for cookieless explicit-event product analytics. */
+  POSTHOG_KEY?: string;
+  POSTHOG_HOST?: string;
+  /** Optional public Sentry DSN for errors-only frontend crash reporting (no session replay). */
+  SENTRY_DSN?: string;
 }
 
 /** Hono's environment for every route: D1 and settings, plus the signed-in user once known. */

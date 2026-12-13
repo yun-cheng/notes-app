@@ -132,4 +132,77 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
       errSpy.mockRestore();
     }
   });
+
+  it('ingests allowlisted anonymous product events & scrubbed client errors without storing unknown events or PII', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const startAt = Date.UTC(2026, 11, 13, 12, 0, 0);
+      const t = setup({ owner: 'ann@example.com', startAt });
+      const ann = await t.signIn('ann');
+
+      // Mix valid allowlisted events with a disallowed event and a route containing a secret UUID.
+      const evRes = await t.call(
+        '/api/telemetry/events',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            platform: 'pwa',
+            events: [
+              { event: 'page_viewed', route: '/vault/550e8400-e29b-41d4-a716-446655440000?q=secret', count: 2 },
+              { event: 'entry_created', count: 3 },
+              { event: 'not_allowed_event', route: '/hack', count: 99 },
+            ],
+          }),
+        },
+        ann.cookie,
+      );
+      expect(evRes.status).toBe(200);
+      expect(await evRes.json()).toEqual({ ok: true, accepted: 2 });
+
+      // Report a frontend error containing quoted note text, an email, and a UUID.
+      const errRes = await t.call(
+        '/api/telemetry/errors',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            platform: 'web',
+            route: '/card/550e8400-e29b-41d4-a716-446655440000',
+            errorName: 'TypeError',
+            message: 'Cannot read "My Private Diary" for alice@secret.com (550e8400-e29b-41d4-a716-446655440000)',
+          }),
+        },
+        ann.cookie,
+      );
+      expect(errRes.status).toBe(200);
+
+      const health = (await (await t.call('/api/admin/health?days=7', {}, ann.cookie)).json()) as AdminHealthResponse;
+      expect(health.analytics.pageViews).toBe(2);
+      expect(health.analytics.featureActions).toBe(3);
+      expect(health.analytics.topPages).toEqual([{ route: '/vault/:id', views: 2 }]);
+      expect(health.analytics.topFeatures).toEqual([{ event: 'entry_created', count: 3 }]);
+      expect(health.analytics.byPlatform).toEqual([{ platform: 'pwa', count: 5 }]);
+
+      expect(health.clientErrors.total24h).toBe(1);
+      expect(health.clientErrors.recent[0]).toMatchObject({
+        platform: 'web',
+        route: '/card/:id',
+        errorName: 'TypeError',
+        count: 1,
+      });
+
+      const serialized = JSON.stringify(health) + errSpy.mock.calls.flat().join('\n');
+      expect(serialized).not.toContain('My Private Diary');
+      expect(serialized).not.toContain('alice@secret.com');
+      expect(serialized).not.toContain('550e8400-e29b-41d4-a716-446655440000');
+      expect(serialized).not.toContain('not_allowed_event');
+
+      // 90-day cleanup prunes product_events_daily & client_errors_daily too.
+      await removeExpired(t.db, startAt + (TELEMETRY_RETENTION_DAYS + 2) * DAY);
+      const afterPrune = await loadAdminHealth(t.db, 90, startAt);
+      expect(afterPrune.analytics.pageViews).toBe(0);
+      expect(afterPrune.clientErrors.totalWindow).toBe(0);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

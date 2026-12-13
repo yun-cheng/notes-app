@@ -17,6 +17,7 @@ import type { CallEngine, CallMediaSnapshot, CallRingtone } from '../calls/webrt
 import { canWriteIn } from '../domain/access';
 import { callCardId, callPresentation, type CallInfo, type CallKind, type CallOutcome } from '../domain/calls';
 import { useCardsSelect, useServices } from './CardsContext';
+import { trackEvent } from './telemetry';
 
 const HEARTBEAT_MS = 12_000;
 const ACTIVE_POLL_MS = 15_000;
@@ -409,6 +410,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       peerIdRef.current = makePeerId();
       try {
         const session = await startCallSession(accountId, vaultId, kind, peerIdRef.current, !!opts?.invite);
+        trackEvent('call_started');
         if (session.inviteToken) {
           const url = callInviteUrl(session.inviteToken);
           void navigator.clipboard?.writeText?.(url).catch(() => undefined);

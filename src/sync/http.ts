@@ -843,4 +843,38 @@ export async function fetchAdminHealth(days = 7): Promise<import('./protocol').A
   return (await res.json()) as import('./protocol').AdminHealthResponse;
 }
 
+/** Sends a small batch of allowlisted anonymous product events when signed in (best-effort, never throws). */
+export async function sendTelemetryEvents(payload: {
+  platform: string;
+  events: { event: string; route?: string; count: number }[];
+}): Promise<void> {
+  if (!requestAccount || !payload.events.length) return;
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'X-Account': requestAccount };
+  await fetch('/api/telemetry/events', {
+    method: 'POST',
+    credentials: 'same-origin',
+    keepalive: true,
+    headers,
+    body: JSON.stringify(payload),
+  }).catch(() => undefined);
+}
+
+/** Sends a scrubbed client crash/error summary when signed in (best-effort, never throws). */
+export async function sendTelemetryError(payload: {
+  platform: string;
+  route: string;
+  errorName: string;
+  message: string;
+}): Promise<void> {
+  if (!requestAccount) return;
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'X-Account': requestAccount };
+  await fetch('/api/telemetry/errors', {
+    method: 'POST',
+    credentials: 'same-origin',
+    keepalive: true,
+    headers,
+    body: JSON.stringify(payload),
+  }).catch(() => undefined);
+}
+
 

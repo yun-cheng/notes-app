@@ -58,6 +58,8 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     // Daily metadata-only monitoring rollups older than 90 days.
     db.prepare(`DELETE FROM mcp_telemetry_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
     db.prepare(`DELETE FROM server_errors_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
+    db.prepare(`DELETE FROM product_events_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
+    db.prepare(`DELETE FROM client_errors_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
 }

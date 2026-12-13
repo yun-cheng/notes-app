@@ -145,7 +145,14 @@ export function createApp({
     }
   });
 
-  app.get('/config', (c) => c.json<ConfigResponse>({ googleClientId: c.env.GOOGLE_CLIENT_ID ?? '', googleAppleClientId: c.env.GOOGLE_APPLE_CLIENT_ID ?? '' }));
+  app.get('/config', (c) =>
+    c.json<ConfigResponse>({
+      googleClientId: c.env.GOOGLE_CLIENT_ID ?? '',
+      googleAppleClientId: c.env.GOOGLE_APPLE_CLIENT_ID ?? '',
+      ...(c.env.POSTHOG_KEY ? { posthogKey: c.env.POSTHOG_KEY, ...(c.env.POSTHOG_HOST ? { posthogHost: c.env.POSTHOG_HOST } : {}) } : {}),
+      ...(c.env.SENTRY_DSN ? { sentryDsn: c.env.SENTRY_DSN } : {}),
+    }),
+  );
 
   app.post('/auth/google', async (c) => {
     if (!c.env.GOOGLE_CLIENT_ID) return c.json({ error: 'Sign-in is not configured' }, 503);

@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { NewReport, ReportKind, ReportsSummary } from '../domain/reports';
 import { SyncAuthExpired, SyncHttpError, SyncOffline } from '../sync/engine';
 import { fetchReportsSummary, sendReport } from '../sync/http';
+import { trackEvent } from './telemetry';
 import type { Shot } from '../ui/screenshots';
 
 /** The report form asked for, from anywhere, with the picture of the screen it's about when it was asked for there. */
@@ -78,6 +79,7 @@ const passing = (err: unknown) => err instanceof SyncOffline || err instanceof S
 export async function sendOrKeep(kept: Kept, report: NewReport): Promise<'sent' | 'kept'> {
   try {
     await sendReport(report);
+    trackEvent('report_submitted');
     return 'sent';
   } catch (err) {
     if (!passing(err)) throw err;

@@ -6,6 +6,47 @@ import AppKit
 import UIKit
 #endif
 
+/// How copied entries or words reach other apps, matching the web's Copy as (`clipboardPrefs.ts`): formatted rich
+/// text, Markdown, or plain words. Settings picks the default on this device; copying formatted entries offers the
+/// other styles for 10 seconds without changing the default.
+enum CopyStyle: String, CaseIterable, Identifiable {
+    case rich, markdown, plain
+
+    static let key = "copyStyle"
+    static var chosen: CopyStyle { CopyStyle(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .rich }
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .rich: "Rich text"
+        case .markdown: "Markdown"
+        case .plain: "Plain text"
+        }
+    }
+
+    /// As the web's `COPY_WORDS`: "Copied as rich text", "Copied as Markdown", "Copied as plain text".
+    var words: String {
+        switch self {
+        case .rich: "as rich text"
+        case .markdown: "as Markdown"
+        case .plain: "as plain text"
+        }
+    }
+}
+
+/// Active post-copy style offer kept for 10 seconds after copying formatted entries (used by `CopyCorner` on macOS).
+struct CopyOffer: Equatable {
+    let id = UUID()
+    let cardId: String?
+    let style: CopyStyle
+    let reapply: @MainActor (CopyStyle) -> Void
+
+    static func == (a: CopyOffer, b: CopyOffer) -> Bool {
+        a.id == b.id && a.cardId == b.cardId && a.style == b.style
+    }
+}
+
 /// How text pasted into an editor comes in, as the web's Paste as (`clipboardStyle.ts`): with the formatting it was
 /// copied with, read as Markdown, or as plain words. Settings picks the one each paste starts in, on this device, and
 /// after a paste the editor offers the others that would come out differently. Code blocks take text as it is.
@@ -134,7 +175,7 @@ struct PastedClip {
         })])
     }
 
-    private static func hasMarkdownSyntax(_ text: String) -> Bool {
+    static func hasMarkdownSyntax(_ text: String) -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         return MarkdownImport.doc(text) != plainDoc(text)
     }

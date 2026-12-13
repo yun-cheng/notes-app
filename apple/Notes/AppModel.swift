@@ -631,7 +631,22 @@ final class AppModel {
     }
     /// What a toast says, with an action to undo, for a moment.
     var toast: Toast?
+    /// Active post-copy style offer (10s window) so `CopyCorner` on macOS can re-copy in another style.
+    var copyOffer: CopyOffer?
+    @ObservationIgnored private var copyOfferTask: Task<Void, Never>?
     var uploads = UploadState()
+
+    func setCopyOffer(_ offer: CopyOffer?) {
+        copyOfferTask?.cancel()
+        copyOffer = offer
+        guard let offer else { return }
+        let offerId = offer.id
+        copyOfferTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let self, self.copyOffer?.id == offerId else { return }
+            self.copyOffer = nil
+        }
+    }
 
     // MARK: - Open Windows Registry
 
@@ -803,6 +818,7 @@ final class AppModel {
         Drafts.shared.detach()
         presence.reset()
         calls.reset()
+        setCopyOffer(nil)
         knownCardIds = []
         knownCardsSeeded = false
         lastChatNotifiedAt = [:]
@@ -966,6 +982,7 @@ final class AppModel {
         people.unload()
         presence.reset()
         calls.reset()
+        setCopyOffer(nil)
         Drafts.shared.detach()
         forgetPhotoText()
         visionQueryCache = [:]
@@ -1883,6 +1900,12 @@ struct Toast: Equatable, Identifiable {
         let run: @MainActor () -> Void
     }
 
+    /// Post-copy style switcher ("Copy as" menu in the toast).
+    struct CopyMenu {
+        let current: CopyStyle
+        let pick: @MainActor (CopyStyle) -> Void
+    }
+
     let id = UUID()
     var message: String
     var undo: Bool
@@ -1891,6 +1914,7 @@ struct Toast: Equatable, Identifiable {
     /// Offers Your data in Settings, where Google Drive is connected.
     var settings = false
     var action: Action?
+    var copyMenu: CopyMenu? = nil
     var onUndo: (@MainActor () -> Void)? = nil
     var duration: TimeInterval? = nil
 

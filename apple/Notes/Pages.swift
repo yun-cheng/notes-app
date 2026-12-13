@@ -609,58 +609,328 @@ struct CommandPalette: View {
 
     struct Command: Identifiable {
         let id: String
+        let group: String
+        let label: String
         let icon: String
+        var hint: String? = nil
+        var keywords: String = ""
+        /// Shown when the palette is opened with an empty query (before typing or `/`).
+        var featured: Bool = true
         let run: () -> Void
     }
 
+    /// Parses a palette query: leading `/` switches to commands-only mode (no search results or quick-save).
+    static func parseQuery(_ raw: String) -> (onlyCommands: Bool, text: String, words: [String]) {
+        let trimmedStart = raw.drop(while: \.isWhitespace)
+        let onlyCommands = trimmedStart.hasPrefix("/")
+        let body = onlyCommands ? trimmedStart.dropFirst() : trimmedStart
+        let text = String(body).trimmingCharacters(in: .whitespaces)
+        let words = text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        return (onlyCommands, text, words)
+    }
+
+    static func commandMatches(_ command: Command, words: [String]) -> Bool {
+        guard !words.isEmpty else { return true }
+        let hay = "\(command.label) \(command.group) \(command.keywords)".lowercased()
+        return words.allSatisfy { hay.contains($0) }
+    }
+
+    static func rankCommands(_ commands: [Command], words: [String], onlyCommands: Bool) -> [Command] {
+        guard !words.isEmpty else {
+            return onlyCommands ? commands : commands.filter(\.featured)
+        }
+        let filtered = commands.filter { commandMatches($0, words: words) }
+        return filtered.sorted { a, b in
+            let aLabel = a.label.lowercased()
+            let bLabel = b.label.lowercased()
+            let aInLabel = words.allSatisfy { aLabel.contains($0) }
+            let bInLabel = words.allSatisfy { bLabel.contains($0) }
+            return aInLabel && !bInLabel
+        }
+    }
+
+    private func destinationKeywords(_ key: String) -> String {
+        switch key {
+        case "journal": "home all everything"
+        case "today": "due open tasks"
+        case "upcoming": "scheduled future due"
+        case "history": "changes recent activity log undo redo"
+        case "calendar": "month day date"
+        case "timeline": "gantt start due span weeks plan"
+        case "map": "places where location world travel trips heat"
+        case "photos": "pictures images gallery library album"
+        case "links": "web pages urls addresses bookmarks sites"
+        case "files": "attachments documents pdf downloads"
+        case "archive": "archived put away hidden old"
+        case "templates": "template copy reuse checklist"
+        case "trash": "deleted removed restore bin"
+        case "tags": "labels folders"
+        case "vaults": "private pin members folders edit"
+        case "settings": "backup export import ai photos account sign out theme text size lock notifications"
+        default: ""
+        }
+    }
+
+    private func containsIcon(_ has: StreamFilter.Contains) -> String {
+        switch has {
+        case .link: "link"
+        case .photo: "photo"
+        case .video: "video"
+        case .audio: "waveform"
+        case .file: "doc"
+        case .checklist: "checklist"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .entry: "arrow.triangle.branch"
+        case .location: "mappin.and.ellipse"
+        case .hidden: "eye.slash"
+        }
+    }
+
+    private func currentFilter() -> StreamFilter {
+        switch window.page {
+        case .journal(let f), .trash(let f), .history(let f), .calendar(let f), .timeline(let f),
+             .map(let f), .photos(let f), .links(let f), .files(let f):
+            return f
+        default:
+            return StreamFilter()
+        }
+    }
+
+    private func narrow(_ mutate: @escaping (inout StreamFilter) -> Void) -> () -> Void {
+        let base = currentFilter()
+        return {
+            var next = base
+            mutate(&next)
+            next.template = false
+            window.page = .journal(next)
+        }
+    }
+
+    private func order(_ sort: StreamFilter.Sort) -> () -> Void {
+        let base = currentFilter()
+        return {
+            var next = base
+            next.sort = sort
+            next.board = nil
+            window.page = .journal(next)
+        }
+    }
+
+    private func board(_ boardId: String?) -> () -> Void {
+        let base = currentFilter()
+        return {
+            var next = base
+            next.board = boardId
+            window.page = .journal(next)
+        }
+    }
+
     private var commands: [Command] {
-        var list = Page.destinations.map { d in Command(id: d.title, icon: d.icon) { window.page = d.page } }
+        let current = currentFilter()
+        var list: [Command] = [
+            Command(id: "new-note", group: "Write", label: "New note", icon: "square.and.pencil", hint: "⌘N", keywords: "create add") {
+                window.newNote(in: model)
+            },
+        ]
+        for t in model.index.live where t.template {
+            list.append(Command(
+                id: "template-\(t.id)", group: "Write", label: "New from template: \(t.displayTitle)",
+                icon: "doc.on.doc", keywords: "template copy start reuse", featured: false
+            ) {
+                model.startFrom(t, window: window)
+            })
+        }
+        list += Page.destinations.map { d in
+            Command(id: "go-\(d.key)", group: "Go to", label: d.title, icon: d.icon, keywords: destinationKeywords(d.key)) {
+                window.page = d.page
+            }
+        }
         #if os(macOS)
-        list.append(Command(id: window.sidebarHidden ? "Show sidebar" : "Hide sidebar", icon: "sidebar.left") {
+        list.append(Command(
+            id: "view-sidebar", group: "View", label: window.sidebarHidden ? "Show sidebar" : "Hide sidebar",
+            icon: "sidebar.left", hint: "⌘\\", keywords: "sidebar panel collapse expand toggle"
+        ) {
             window.sidebarHidden.toggle()
         })
-        list.append(Command(id: "New tab", icon: "plus.rectangle.on.rectangle") {
+        list.append(Command(id: "new-tab", group: "View", label: "New tab", icon: "plus.rectangle.on.rectangle", hint: "⌘T", keywords: "tab open") {
             _ = window.openNewTab(in: model)
         })
-        list.append(Command(id: "New window", icon: "macwindow.badge.plus") {
+        list.append(Command(id: "new-window", group: "View", label: "New window", icon: "macwindow.badge.plus", hint: "⇧⌘N", keywords: "window open") {
             openWindow(value: WindowRequest())
         })
         if window.canReopenClosedTab {
-            list.append(Command(id: "Reopen closed tab", icon: "arrow.uturn.backward.square") {
+            list.append(Command(id: "reopen-tab", group: "View", label: "Reopen closed tab", icon: "arrow.uturn.backward.square", hint: "⇧⌘T", keywords: "tab restore") {
                 _ = window.reopenClosedTab()
             })
         }
         if window.tabs.count > 1 {
-            list.append(Command(id: "Next tab", icon: "arrow.right.square") {
+            list.append(Command(id: "next-tab", group: "View", label: "Next tab", icon: "arrow.right.square", keywords: "tab switch", featured: false) {
                 window.selectRelativeTab(1)
             })
-            list.append(Command(id: "Previous tab", icon: "arrow.left.square") {
+            list.append(Command(id: "prev-tab", group: "View", label: "Previous tab", icon: "arrow.left.square", keywords: "tab switch", featured: false) {
                 window.selectRelativeTab(-1)
             })
-            list.append(Command(id: "Close tab", icon: "xmark.square") {
+            list.append(Command(id: "close-tab", group: "View", label: "Close tab", icon: "xmark.square", hint: "⌘W", keywords: "tab", featured: false) {
                 _ = window.closeTab(window.activeTabId)
             })
         }
         #endif
-        return list + [
-            Command(id: "Undo", icon: "arrow.uturn.backward") { model.undo() },
-            Command(id: "Redo", icon: "arrow.uturn.forward") { model.redo() },
-            Command(id: "Lock private spaces", icon: "lock") { model.lockAll() },
-            // Once the palette is gone from the picture.
-            Command(id: "Report a problem", icon: "exclamationmark.bubble") { Task { try? await Task.sleep(for: .milliseconds(500)); Feedback.shared.here(model) } },
-            Command(id: "Suggest something", icon: "star") { Feedback.shared.ask(.init(kind: .idea), model: model) },
-            Command(id: "Help and feedback", icon: "questionmark.circle") { Feedback.shared.openPage = true; window.page = .settings },
+        if current.board != nil {
+            list.append(Command(id: "view-list", group: "View", label: "Show as a list", icon: "list.bullet", keywords: "stream journal chat board off") {
+                board(nil)()
+            })
+        }
+        list.append(Command(
+            id: "view-board-state", group: "View", label: "Show as a board by todo state",
+            icon: "rectangle.split.3x1", keywords: "board kanban columns trello open waiting done", featured: false
+        ) {
+            board(Board.state)()
+        })
+        for g in model.index.tagGroups.groups where !g.members.isEmpty {
+            list.append(Command(
+                id: "view-board-\(g.id)", group: "View", label: "Show as a board by \(g.title.lowercased())",
+                icon: "rectangle.split.3x1", keywords: "board kanban columns trello", featured: false
+            ) {
+                board(g.id)()
+            })
+        }
+        list += [
+            Command(id: "undo", group: "Edit", label: "Undo", icon: "arrow.uturn.backward", hint: "⌘Z", keywords: "take back revert last change") { model.undo() },
+            Command(id: "redo", group: "Edit", label: "Redo", icon: "arrow.uturn.forward", hint: "⇧⌘Z", keywords: "put back again") { model.redo() },
+            Command(
+                id: "view-only", group: "Edit", label: model.viewOnly ? "Turn off view only" : "Turn on view only",
+                icon: model.viewOnly ? "eye.fill" : "eye", keywords: "read only lock editing protect"
+            ) {
+                model.viewOnly.toggle()
+            },
         ]
+        // Filter commands
+        list.append(Command(
+            id: "show-all", group: "Filter", label: "Show everything", icon: "doc.text",
+            keywords: "clear reset all filters", featured: false
+        ) {
+            window.page = .journal(StreamFilter(sort: current.sort, vaultId: current.across ? nil : current.vaultId))
+        })
+        for type in StreamFilter.EntryType.allCases {
+            let name = (StreamLabels.type[type] ?? type.rawValue).lowercased()
+            let icon = type == .stack ? "square.stack.3d.up" : type == .todo ? "checkmark.circle" : "doc.text"
+            let extra = type == .stack ? "type only deck group pile" : "type only"
+            list.append(Command(
+                id: "type-\(type.rawValue)", group: "Filter", label: "Show \(name)",
+                icon: icon, keywords: extra, featured: false, run: narrow { $0.type = type; $0.status = nil }
+            ))
+        }
+        for status in StreamLabels.statusOrder {
+            let name = (StreamLabels.status[status] ?? status.rawValue).lowercased()
+            list.append(Command(
+                id: "status-\(status.rawValue)", group: "Filter", label: "Todos: \(name)",
+                icon: "checkmark.circle", keywords: "todo task status due", featured: false, run: narrow { $0.status = status; $0.type = nil }
+            ))
+        }
+        for has in StreamFilter.Contains.allCases {
+            let name = (StreamLabels.contains[has] ?? has.rawValue).lowercased()
+            list.append(Command(
+                id: "has-\(has.rawValue)", group: "Filter", label: "Show entries \(name)",
+                icon: containsIcon(has),
+                keywords: "contains holds url web pictures images videos voice audio sound files attachments documents checklist code links place location hidden",
+                featured: false, run: narrow { $0.has = has }
+            ))
+        }
+        for preset in StreamLabels.whenOrder {
+            list.append(Command(
+                id: "when-\(preset.key)", group: "Filter", label: "Date: \(preset.label)",
+                icon: "calendar", keywords: "written date when day", featured: false, run: narrow { $0.when = preset.key }
+            ))
+        }
+        for tag in model.index.tags {
+            let g = model.index.tagGroups.groupOf[tag.id]
+            let label = g.map { "\($0.title): \(tag.title)" } ?? "#\(tag.title)"
+            list.append(Command(
+                id: "tag-\(tag.id)", group: "Filter", label: label,
+                icon: "tag", keywords: "tag folder #\(tag.title)", featured: false, run: narrow { $0.tagId = tag.id }
+            ))
+        }
+        for vault in model.shownVaults {
+            let isLocked = model.lockedVaults.contains(vault.id)
+            list.append(Command(
+                id: "vault-\(vault.id)", group: "Filter", label: "Space: \(vault.name)",
+                icon: isLocked ? "lock" : "doc.text", keywords: "space vault private unlock", featured: false
+            ) {
+                window.page = Page.forSpace(vault, locked: isLocked)
+            })
+        }
+        // Sort commands
+        for (sort, title) in StreamFilter.Sort.labels {
+            list.append(Command(
+                id: "sort-\(title)", group: "Sort", label: "Sort: \(title.lowercased())",
+                icon: "arrow.up.arrow.down", keywords: "order", featured: false, run: order(sort)
+            ))
+        }
+        for g in model.index.tagGroups.groups where g.ordered && !g.members.isEmpty {
+            list.append(Command(
+                id: "sort-group-\(g.id)", group: "Sort", label: "Sort: by \(g.title.lowercased())",
+                icon: "arrow.up.arrow.down", keywords: "order group rank", featured: false, run: order(.group(g.id))
+            ))
+        }
+        // Display commands
+        for (raw, label) in [("card", "cards"), ("compact", "one line"), ("off", "off")] {
+            list.append(Command(
+                id: "links-\(raw)", group: "Display", label: "Link previews: \(label)",
+                icon: "link", keywords: "url web card preview style", featured: false
+            ) {
+                UserDefaults.standard.set(raw, forKey: "linkStyle")
+            })
+        }
+        for (raw, label) in [("large", "large"), ("thumbs", "thumbnails"), ("off", "off")] {
+            list.append(Command(
+                id: "photos-\(raw)", group: "Display", label: "Photos: \(label)",
+                icon: "photo", keywords: "pictures images preview style size", featured: false
+            ) {
+                UserDefaults.standard.set(raw, forKey: "photoStyle")
+            })
+        }
+        for (raw, label) in RailYears.choices {
+            list.append(Command(
+                id: "rail-\(raw)", group: "Display", label: "Rail years: \(label.lowercased())",
+                icon: "slider.vertical.3", keywords: "scroll rail years spacing size near", featured: false
+            ) {
+                UserDefaults.standard.set(raw, forKey: RailYears.key)
+            })
+        }
+        if model.vaults.contains(where: { $0.isPrivate && !model.lockedVaults.contains($0.id) }) {
+            list.append(Command(id: "lock-all", group: "Spaces", label: "Lock private spaces", icon: "lock", keywords: "close hide pin") {
+                model.lockAll()
+            })
+        }
+        #if os(macOS)
+        list.append(Command(id: "shortcuts", group: "Help", label: "Keyboard shortcuts", icon: "keyboard", hint: "?", keywords: "keys help copy paste select") {
+            window.showShortcuts = true
+        })
+        #endif
+        // Once the palette is gone from the picture.
+        list += [
+            Command(id: "report-bug", group: "Help", label: "Report a problem", icon: "exclamationmark.bubble", hint: "!", keywords: "bug feedback broken error wrong screenshot contact support") {
+                Task { try? await Task.sleep(for: .milliseconds(500)); Feedback.shared.here(model) }
+            },
+            Command(id: "report-idea", group: "Help", label: "Suggest something", icon: "star", keywords: "feature idea request feedback suggestion") {
+                Feedback.shared.ask(.init(kind: .idea), model: model)
+            },
+            Command(id: "feedback", group: "Help", label: "Help and feedback", icon: "questionmark.circle", keywords: "reports answers sent") {
+                Feedback.shared.openPage = true
+                window.page = .settings
+            },
+        ]
+        return list
     }
 
     /// Typed text with markers (`[]`, `#tag`, `@friday`) is offered for saving first; other text lists spaces,
     /// commands, entries, then saving.
-    private var marked: Bool {
-        query.firstMatch(of: /(^|\s)(\[[ xX]?\]|TODO\s|#[\p{L}\p{N}_-]+|@[\p{L}\p{N}:-]+)/) != nil
+    private func isMarked(_ text: String) -> Bool {
+        text.firstMatch(of: /(^|\s)(\[[ xX]?\]|TODO\s|#[\p{L}\p{N}_-]+|@[\p{L}\p{N}:-]+)/) != nil
     }
 
-    private func saveTyped() {
-        let entries = EntryParser.parseEntries(query, today: model.today)
+    private func saveTyped(text: String, asTodo: Bool = false) {
+        let entries = EntryParser.parseEntries(text, today: model.today, allTodos: asTodo)
         guard !entries.isEmpty else { return }
         let filter = window.page.filter ?? StreamFilter()
         Task {
@@ -671,27 +941,58 @@ struct CommandPalette: View {
         dismiss()
     }
 
+    private func commandRow(_ c: Command) -> some View {
+        Button { c.run(); dismiss() } label: {
+            HStack(spacing: 8) {
+                Label(c.label, systemImage: c.icon)
+                Spacer(minLength: 4)
+                if let hint = c.hint {
+                    Text(hint)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Theme.surface)
+    }
+
     var body: some View {
-        let q = query.trimmingCharacters(in: .whitespaces)
+        let parsed = Self.parseQuery(query)
+        let onlyCommands = parsed.onlyCommands
+        let q = parsed.text
+        let marked = !onlyCommands && isMarked(q)
         let vaultNames = Dictionary(uniqueKeysWithValues: model.vaults.map { ($0.id, $0.name) })
-        let matching = marked ? [] : commands.filter { q.isEmpty || $0.id.localizedCaseInsensitiveContains(q) }
-        let allHits = q.isEmpty ? [] : model.searchHits(q).filter { includeArchived || $0.card.type == .tag || !$0.card.archived }
+        let matching = marked ? [] : Self.rankCommands(commands, words: parsed.words, onlyCommands: onlyCommands)
+        let allHits = (q.isEmpty || onlyCommands) ? [] : model.searchHits(q).filter { includeArchived || $0.card.type == .tag || !$0.card.archived }
         let (taggedHits, kindCounts) = Self.summarizeKinds(allHits)
         let hits: [CardSearch.Hit] = kind == .all
             ? Array(allHits.prefix(25))
             : Array(taggedHits.lazy.filter { Self.matches($0.hit.card, kinds: $0.kinds, filter: kind) }.prefix(25).map(\.hit))
-        let matchedSpaces = q.isEmpty ? [] : model.shownVaults.filter { $0.name.localizedCaseInsensitiveContains(q) }.prefix(5)
+        let matchedSpaces = (q.isEmpty || onlyCommands) ? [] : model.shownVaults.filter { $0.name.localizedCaseInsensitiveContains(q) }.prefix(5)
+        let groupedCommands: [(group: String, items: [Command])] = {
+            guard parsed.words.isEmpty else { return [] }
+            var order: [String] = []
+            var buckets: [String: [Command]] = [:]
+            for c in matching {
+                if buckets[c.group] == nil { order.append(c.group) }
+                buckets[c.group, default: []].append(c)
+            }
+            return order.map { ($0, buckets[$0] ?? []) }
+        }()
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: onlyCommands ? "command" : "magnifyingglass")
                     .foregroundStyle(Theme.muted)
-                TextField("Search notes, photos, spaces or run a command", text: $query)
+                TextField("Search, write a note, or type / for commands", text: $query)
                     .textFieldStyle(.plain)
                     .font(.body)
                     .focused($focused)
                     .onSubmit {
                         if marked {
-                            saveTyped()
+                            saveTyped(text: q)
+                        } else if onlyCommands {
+                            if let first = matching.first { first.run(); dismiss() }
                         } else if kind == .all, let space = matchedSpaces.first {
                             window.page = Page.forSpace(space, locked: model.lockedVaults.contains(space.id))
                             dismiss()
@@ -702,7 +1003,7 @@ struct CommandPalette: View {
                             if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
                             dismiss()
                         } else if !q.isEmpty {
-                            saveTyped()
+                            saveTyped(text: q)
                         }
                     }
                 if !query.isEmpty {
@@ -715,7 +1016,7 @@ struct CommandPalette: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
             .background(Theme.surface)
-            if !q.isEmpty && !marked {
+            if !q.isEmpty && !marked && !onlyCommands {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(SearchKind.allCases) { k in
@@ -734,7 +1035,7 @@ struct CommandPalette: View {
             Divider()
             List {
                 if marked {
-                    Button(action: saveTyped) { Label("Save “\(q)”", systemImage: "square.and.arrow.down") }.buttonStyle(.plain)
+                    Button { saveTyped(text: q) } label: { Label("Save “\(q)”", systemImage: "square.and.arrow.down") }.buttonStyle(.plain)
                         .listRowBackground(Theme.surface)
                 }
                 if !matchedSpaces.isEmpty && kind == .all {
@@ -743,11 +1044,16 @@ struct CommandPalette: View {
                         dismiss()
                     }
                 }
-                if !matching.isEmpty && kind == .all {
-                    Section("Commands") {
-                        ForEach(matching) { c in
-                            Button { c.run(); dismiss() } label: { Label(c.id, systemImage: c.icon) }.buttonStyle(.plain)
-                                .listRowBackground(Theme.surface)
+                if !matching.isEmpty && (kind == .all || onlyCommands) {
+                    if parsed.words.isEmpty {
+                        ForEach(groupedCommands, id: \.group) { section in
+                            Section(section.group) {
+                                ForEach(section.items) { c in commandRow(c) }
+                            }
+                        }
+                    } else {
+                        Section("Commands") {
+                            ForEach(matching) { c in commandRow(c) }
                         }
                     }
                 }
@@ -777,11 +1083,19 @@ struct CommandPalette: View {
                         }
                     }
                 }
-                if !q.isEmpty && !marked {
-                    Section {
-                        Button(action: saveTyped) { Label("Save “\(q)” as a note", systemImage: "square.and.pencil") }.buttonStyle(.plain)
+                if !q.isEmpty && !marked && !onlyCommands {
+                    Section("Write") {
+                        Button { saveTyped(text: q) } label: { Label("Save “\(q)” as a note", systemImage: "square.and.pencil") }.buttonStyle(.plain)
+                            .listRowBackground(Theme.surface)
+                        Button { saveTyped(text: q, asTodo: true) } label: { Label("Add todo “\(q)”", systemImage: "checkmark.circle") }.buttonStyle(.plain)
                             .listRowBackground(Theme.surface)
                     }
+                }
+                if onlyCommands && matching.isEmpty {
+                    Text("No commands match “\(q)”.")
+                        .font(.callout)
+                        .foregroundStyle(Theme.muted)
+                        .listRowBackground(Theme.surface)
                 }
             }
             .scrollContentBackground(.hidden)

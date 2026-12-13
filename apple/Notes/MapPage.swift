@@ -83,6 +83,9 @@ final class MapShelf {
         var show: MapShown
         var query: String
         var search: Int
+        var photoText: Int
+        var semantic: Set<String>
+        var queryPersonPhotoIds: Set<String>
         var places: [String: KnownPhotoPlace]
     }
 
@@ -114,17 +117,42 @@ final class MapShelf {
         return model.index.live.filter { $0.isEntry && !$0.archived && !$0.template && keep($0, nil) }
     }
 
-    static func points(_ filter: StreamFilter, _ show: MapShown, _ model: AppModel, hits: Set<String>? = nil) -> [MapPoint] {
-        let cards = cards(filter, model).filter { hits?.contains($0.id) ?? true }
-        return MapPoints.of(cards, show: show, places: model.photoPlaces, range: filter.when.map { Stream.whenRange($0, today: model.today) })
+    static func points(
+        _ filter: StreamFilter,
+        _ show: MapShown,
+        _ model: AppModel,
+        hits: Set<String>? = nil,
+        photoHits: Set<String> = []
+    ) -> [MapPoint] {
+        let filteredCards = cards(filter, model).filter { card in
+            guard let hits else { return true }
+            if hits.contains(card.id) { return true }
+            guard !photoHits.isEmpty else { return false }
+            return ([card.content] + card.morePages).contains { page in
+                Doc.media(page).contains { photoHits.contains($0.id) }
+            }
+        }
+        let all = MapPoints.of(filteredCards, show: show, places: model.photoPlaces, range: filter.when.map { Stream.whenRange($0, today: model.today) })
+        guard let hits else { return all }
+        return all.filter { point in
+            if hits.contains(point.cardId) { return true }
+            switch point.kind {
+            case .photo: return photoHits.contains(point.id)
+            case .entry: return show != .photos
+            }
+        }
     }
 
     func update(_ key: Key, view: MapBounds?, model: AppModel) {
         if key != self.key {
             self.key = key
             version += 1
-            let hits = key.query.isEmpty ? nil : Set(model.textSearchHits(key.query).map(\.card.id))
-            clusters = MapClusters(Self.points(key.filter, key.show, model, hits: hits))
+            let searching = !key.query.isEmpty
+            let hits = searching ? Set(model.textSearchHits(key.query).map(\.card.id)) : nil
+            let photoHits: Set<String> = searching
+                ? model.photoTextMatches(key.query).union(key.semantic).union(key.queryPersonPhotoIds)
+                : []
+            clusters = MapClusters(Self.points(key.filter, key.show, model, hits: hits, photoHits: photoHits))
         }
         if let was = shownFor, was.version == version, was.view == view { return }
         shownFor = (version, view)
@@ -208,6 +236,7 @@ struct MapPage: View {
     @State private var pointed: MapHighlight?
     @State private var query = ""
     @State private var searching = false
+    @State private var semanticHits: Set<String> = []
     @State private var offline = false
     @State private var unloaded = false
     @State private var rail = RailPlace()
@@ -223,14 +252,33 @@ struct MapPage: View {
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
     private var keep: String { "\(model.accountId)|\(filter.vaultId ?? "")|\(filter.across)" }
 
+    private func allowedPeopleVaultIds() -> Set<String> {
+        let unlockedVaults = model.readableVaultIds
+        if let vid = filter.vaultId {
+            return unlockedVaults.contains(vid) ? [vid] : []
+        }
+        if let scope = window.folderScope(in: model) {
+            return scope.ids.intersection(unlockedVaults)
+        }
+        return unlockedVaults
+    }
+
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
-        // Asked here too, as what it finds may be ready only later, and the page is drawn again then.
+        // Asked here too, as what they find may be ready only later, and the page is drawn again then.
         let _ = model.textSearchHits(q)
+        let _ = model.photoTextMatches(q)
         let _ = model.index
+        let queryPersonPhotoIds: Set<String> = q.isEmpty
+            ? []
+            : PhotoPeople.photosMatchingPersonQuery(
+                in: model.people.visiblePeople(allowed: allowedPeopleVaultIds(), includeHidden: true),
+                query: q
+            )
         let _ = shelf.update(MapShelf.Key(
             index: model.indexVersion, filter: window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto, show: show, query: q,
-            search: q.isEmpty ? 0 : model.searchVersion, places: model.photoPlaces
+            search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
+            semantic: q.isEmpty ? [] : semanticHits, queryPersonPhotoIds: queryPersonPhotoIds, places: model.photoPlaces
         ), view: view, model: model)
         let shown = shelf.shown
         let points = shelf.clusters.points
@@ -275,6 +323,16 @@ struct MapPage: View {
             focus = next
             pickedPlace = nil
             send(.place(next.place, zoom: MapFocus.zoom))
+        }
+        .task(id: "\(query)|\(filter.vaultId ?? "")") {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count < 2 {
+                semanticHits = []
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            semanticHits = await model.searchSemanticPhotos(trimmed, vaultId: filter.vaultId)
         }
         .task {
             for await path in NWPathMonitor() { offline = path.status == .unsatisfied }

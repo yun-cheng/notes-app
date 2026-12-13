@@ -109,7 +109,7 @@ struct BubbleView: View {
             .overlay { if pages.count > 1 { PageEdges(page: $page, count: pages.count, shown: hovering) } }
             .overlay(alignment: mine ? .topLeading : .topTrailing) {
                 #if os(macOS)
-                if hovering {
+                if !picking && (hovering || model.copyOffer?.cardId == card.id) {
                     CopyCorner(card: card)
                         .offset(x: mine ? -30 : 30)
                 }
@@ -511,6 +511,7 @@ struct BubbleLook: ViewModifier {
 
 /// A pure photo, video, voice, or file entry in the stream (whole photos, round videos, looping GIFs, and frameless stickers).
 struct MediaBubbleView: View {
+    @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     let card: Card
     var mine = false
@@ -625,7 +626,7 @@ struct MediaBubbleView: View {
         .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped))
         .overlay(alignment: mine ? .topLeading : .topTrailing) {
             #if os(macOS)
-            if hovering && kind == "audio" {
+            if !picking && kind == "audio" && (hovering || model.copyOffer?.cardId == card.id) {
                 CopyCorner(card: card)
                     .offset(x: mine ? -30 : 30)
             }
@@ -1048,24 +1049,55 @@ struct PageEdges: View {
 }
 
 #if os(macOS)
-/// The copy button in a bubble's corner while it's pointed at, as the web's.
+/// The copy button in a bubble's corner while it's pointed at, as the web's. After copying a formatted entry, stays
+/// visible and accented for 10 seconds as a "Copy as" menu offering the other copy styles.
 struct CopyCorner: View {
     @Environment(AppModel.self) private var model
     let card: Card
 
     var body: some View {
-        Button { Clipboard.copyEntry(card, model: model) } label: {
-            Image(systemName: "doc.on.doc").font(.system(size: 11))
-                .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
-                .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+        let activeOffer = model.copyOffer?.cardId == card.id ? model.copyOffer : nil
+        Group {
+            if let offer = activeOffer {
+                Menu {
+                    ForEach(CopyStyle.allCases) { style in
+                        Button {
+                            offer.reapply(style)
+                        } label: {
+                            if style == offer.style {
+                                Label(style.label, systemImage: "checkmark")
+                            } else {
+                                Text(style.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "doc.on.doc").font(.system(size: 11))
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accentSoft))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.accent))
+                        .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .foregroundStyle(Theme.accent)
+                .help("Copied \(offer.style.words) · change")
+                .accessibilityLabel("Copy as")
+            } else {
+                Button { Clipboard.copyEntry(card, model: model) } label: {
+                    Image(systemName: "doc.on.doc").font(.system(size: 11))
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+                        .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.muted)
+                .help("Copy")
+                .accessibilityLabel("Copy")
+            }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Theme.muted)
         .padding(4)
-        .help("Copy")
-        .accessibilityLabel("Copy")
     }
 }
 #endif
@@ -2233,7 +2265,7 @@ struct SeveralMenu: View {
         let pinning = pinnable.contains { $0.pinnedAt == nil }
         let archiving = manageable.contains { !$0.archived }
         Section("\(cards.count) selected") {
-            Button { Clipboard.copyEntries(cards, model: model); model.say("Copied \(cards.count)") } label: { Label("Copy", systemImage: "doc.on.doc") }
+            Button { Clipboard.copyEntries(cards, model: model) } label: { Label("Copy", systemImage: "doc.on.doc") }
             if canForward {
                 Button {
                     window.panel = .forward(forwardable.map(\.id))
@@ -2241,7 +2273,7 @@ struct SeveralMenu: View {
             }
             if !manageable.isEmpty {
                 Button {
-                    Clipboard.copyEntries(cards, model: model)
+                    Clipboard.copyEntries(cards, model: model, announce: false)
                     stop()
                     model.trash(manageable.map(\.id))
                 } label: { Label("Cut", systemImage: "scissors") }

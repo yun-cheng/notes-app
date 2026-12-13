@@ -1006,7 +1006,6 @@ struct BatchBar: View {
                     }
                     tool("doc.on.doc", "Copy", "Copy") {
                         Clipboard.copyEntries(cards, model: model)
-                        model.say("Copied \(cards.count)")
                     }
                     .disabled(none)
                     tool("archivebox", archiving ? "Archive" : "Unarchive", archiving ? "Archive: out of the journal, still in search" : "Unarchive: back to the journal") {

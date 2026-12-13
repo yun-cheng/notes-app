@@ -43,6 +43,7 @@ struct MainView: View {
         .sheet(id: $window.openEntry) { id in EntrySheet(id: id) }
         #endif
         .sheet(isPresented: $window.showPalette) { CommandPalette() }
+        .sheet(isPresented: $window.showShortcuts) { ShortcutsSheet() }
         .sheet(isPresented: $model.addingAccount) { SignInView() }
         // While an entry is open on a phone its panels (tags, dates, sharing) open from it: iOS shows one sheet at a time
         // from a view, so from here they never showed.
@@ -1012,6 +1013,31 @@ struct ToastView: View {
                     .fontWeight(.semibold)
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.accent)
+                    .fixedSize()
+                }
+                if let copyMenu = toast.copyMenu {
+                    Menu {
+                        ForEach(CopyStyle.allCases) { style in
+                            Button {
+                                copyMenu.pick(style)
+                            } label: {
+                                if style == copyMenu.current {
+                                    Label(style.label, systemImage: "checkmark")
+                                } else {
+                                    Text(style.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("Copy as")
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Theme.accent)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                 }
                 if toast.undo {

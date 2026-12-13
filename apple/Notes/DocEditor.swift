@@ -24,6 +24,7 @@ struct DocEditor: View {
     @State private var current: UUID?
     @Environment(\.fontResolutionContext) private var fontContext
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
 
     @State private var showHidden = false
     /// The last paste while the text is still as it left it, offered in the other distinct styles (`PasteStyle`).
@@ -49,6 +50,16 @@ struct DocEditor: View {
         self.titleOf = titleOf
         self.onSave = onSave
         _parts = State(initialValue: DocPart.split(content, inline: card != nil, titleOf: titleOf, showHidden: false))
+    }
+
+    /// Selected words in the active editable text part, when the entry can be quoted in a reply.
+    private var selectedReplyQuote: String? {
+        guard editable, let card, !model.viewOnly, !card.archived, !card.deleted, !card.isService else { return nil }
+        let target = parts.first { $0.id == current } ?? parts.first { $0.node == nil }
+        guard let target else { return nil }
+        guard case .ranges(let ranges) = target.selection.indices(in: target.doc.text) else { return nil }
+        let raw = ranges.ranges.map { String(target.doc.text[$0].characters) }.joined(separator: " ")
+        return CardReply.normalizeQuote(raw)
     }
 
     var body: some View {
@@ -78,8 +89,25 @@ struct DocEditor: View {
                             continueList(part.id, old: old, new: new)
                         }
                 } else if !(parts.count > 1 && part.doc.text.characters.isEmpty) {
-                    Text(part.doc.text).frame(maxWidth: .infinity, alignment: .leading)
+                    #if os(macOS)
+                    BubbleWords(text: part.doc.text, toggleHidden: { _ in })
+                        .environment(\.bubbleClicks, card.map { BubbleClicks(card: $0, picking: false) })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    #else
+                    IOSBubbleWords(text: part.doc.text, card: card, toggleHidden: { _ in })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    #endif
                 }
+            }
+            if let quote = selectedReplyQuote, let card {
+                Button {
+                    window.startReply(to: card, quote: quote)
+                } label: {
+                    Label("Reply to selection", systemImage: "arrowshape.turn.up.left")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             if editable, let pasted, pasted.styles.count > 1 {
                 PasteChoiceChip(style: pasted.style, styles: pasted.styles, pick: { repaste($0) }, dismiss: { self.pasted = nil })

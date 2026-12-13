@@ -22,7 +22,6 @@ struct JournalView: View {
     @State private var datesFrom: String?
     /// The entry the keyboard is on: ↑ ↓ move, Space picks, Enter opens.
     @State private var focusedEntry: String?
-    @State private var showShortcuts = false
     @State private var showNotify = false
     @State private var showRoomInfo = false
     @State private var pinnedIndex = 0
@@ -655,7 +654,6 @@ struct JournalView: View {
         #endif
         .sheet(isPresented: $pickDates) { DatesDialog(filter: $filter) }
         .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
-        .sheet(isPresented: $showShortcuts) { ShortcutsSheet() }
         .sheet(isPresented: $showNotify) {
             if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
         }
@@ -1063,8 +1061,9 @@ struct JournalView: View {
                 picked = Set(all)
             } else if command && (press.characters == "c" || press.characters == "x"), !picked.isEmpty {
                 let cards = picked.compactMap { model.card($0) }.sorted { $0.createdAt < $1.createdAt }
-                Clipboard.copyEntries(cards, model: model)
-                if press.characters == "x" { model.trash(cards.filter(model.canManage).map(\.id)) } else { model.say("Copied \(cards.count)") }
+                let cutting = press.characters == "x"
+                Clipboard.copyEntries(cards, model: model, announce: !cutting)
+                if cutting { model.trash(cards.filter(model.canManage).map(\.id)) }
                 picked = []
             } else if command && press.characters == "v" {
                 // Anything pasted here goes to the writing box to look over before saving, as the web's; entries
@@ -1077,7 +1076,7 @@ struct JournalView: View {
                 picked = []
                 window.pastedToBox = text
             } else if press.characters == "?" {
-                showShortcuts = true
+                window.showShortcuts = true
             } else {
                 return .ignored
             }

@@ -293,7 +293,27 @@ final class WordsView: NSTextView, NSTextViewDelegate {
         if event.modifierFlags.contains(.shift) { return super.menu(for: event) }
         let menu = NSMenu(title: "Selected text")
         menu.allowsContextMenuPlugIns = false
-        menu.addItem(ActionItem("Copy", "doc.on.doc") { Clipboard.copyWords(words) })
+        let range = selectedRange()
+        let selectedFormatted: Bool = {
+            guard range.length > 0, let storage = textStorage, NSMaxRange(range) <= storage.length else { return false }
+            var found = false
+            storage.enumerateAttributes(in: range) { attrs, _, stop in
+                if attrs[.link] != nil || attrs[.strikethroughStyle] != nil || attrs[.underlineStyle] != nil {
+                    found = true
+                    stop.pointee = true
+                    return
+                }
+                if let font = attrs[.font] as? NSFont {
+                    let traits = font.fontDescriptor.symbolicTraits
+                    if traits.contains(.bold) || traits.contains(.italic) || traits.contains(.monoSpace) {
+                        found = true
+                        stop.pointee = true
+                    }
+                }
+            }
+            return found
+        }()
+        menu.addItem(ActionItem("Copy", "doc.on.doc") { Clipboard.copyWords(words, model: model, formatted: selectedFormatted) })
         if !model.viewOnly, !card.archived, !card.deleted, let windowState {
             menu.addItem(ActionItem("Reply to selection", "arrowshape.turn.up.left") {
                 windowState.startReply(to: card, quote: words)
@@ -374,6 +394,7 @@ private final class ActionItem: NSMenuItem {
 struct IOSBubbleWords: UIViewRepresentable {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var windowState
+    @Environment(\.fontResolutionContext) private var fontContext
     let text: AttributedString
     var card: Card? = nil
     let toggleHidden: (Int) -> Void
@@ -396,7 +417,7 @@ struct IOSBubbleWords: UIViewRepresentable {
     }
 
     func updateUIView(_ view: IOSWordsView, context: Context) {
-        let words = Self.uiKit(text)
+        let words = Self.uiKit(text, fontContext: fontContext)
         if !view.attributedText.isEqual(to: words) {
             view.attributedText = words
             view.refreshCoveredRanges()
@@ -416,27 +437,38 @@ struct IOSBubbleWords: UIViewRepresentable {
     static let body = UIFont.systemFont(ofSize: 16)
     static let code = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
 
-    /// Converts `BubbleText.attributed` into `NSAttributedString` without attaching `.link` to hidden stretches, so
-    /// shown hidden words keep `Theme.text` instead of taking the link color.
-    static func uiKit(_ text: AttributedString) -> NSAttributedString {
+    private static func uiFont(for font: Font?, in context: Font.Context) -> UIFont {
+        guard let font else { return body }
+        let resolved = font.resolve(in: context)
+        let base: UIFont = resolved.isMonospaced ? code : body
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if resolved.isBold { traits.insert(.traitBold) }
+        if resolved.isItalic { traits.insert(.traitItalic) }
+        guard !traits.isEmpty, let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else { return base }
+        return UIFont(descriptor: descriptor, size: base.pointSize)
+    }
+
+    /// Converts `BubbleText.attributed` / `DocText` into `NSAttributedString` without attaching `.link` to hidden
+    /// stretches, so shown hidden words keep `Theme.text` instead of taking the link color.
+    static func uiKit(_ text: AttributedString, fontContext: Font.Context) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for run in text.runs {
             let link = run.link
             let isCovered = link?.scheme == "notes-hidden-covered"
             let isShownHidden = link?.scheme == "notes-hidden"
             var attributes: [NSAttributedString.Key: Any] = [
-                .font: run[AttributeScopes.SwiftUIAttributes.FontAttribute.self] == nil ? body : code,
+                .font: uiFont(for: run[AttributeScopes.SwiftUIAttributes.FontAttribute.self], in: fontContext),
                 .foregroundColor: isCovered ? UIColor.clear : UIColor(run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] ?? Theme.text),
             ]
             if isCovered {
                 attributes[.notesHiddenCovered] = true
-                if let n = Int(link!.absoluteString.dropFirst("notes-hidden-covered:".count)) {
+                if let link, let n = Int(link.absoluteString.dropFirst("notes-hidden-covered:".count)) {
                     attributes[.notesHiddenIndex] = n
                 }
             } else if isShownHidden {
                 attributes[.foregroundColor] = UIColor(Theme.text)
                 attributes[.backgroundColor] = UIColor(Theme.sunken)
-                if let n = Int(link!.absoluteString.dropFirst("notes-hidden:".count)) {
+                if let link, let n = Int(link.absoluteString.dropFirst("notes-hidden:".count)) {
                     attributes[.notesHiddenIndex] = n
                 }
             } else {
@@ -446,6 +478,9 @@ struct IOSBubbleWords: UIViewRepresentable {
                 if let link { attributes[.link] = link }
                 if run[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil {
                     attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                }
+                if run[AttributeScopes.SwiftUIAttributes.StrikethroughStyleAttribute.self] != nil {
+                    attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 }
             }
             out.append(NSAttributedString(string: String(text[run.range].characters), attributes: attributes))
@@ -478,7 +513,7 @@ final class IOSWordsView: UITextView, UIGestureRecognizerDelegate {
 
     override func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard let model, let windowState, let card,
-              !model.viewOnly, !card.archived, !card.deleted,
+              !model.viewOnly, !card.archived, !card.deleted, !card.isService,
               let selected = text(in: textRange),
               CardReply.normalizeQuote(selected) != nil else {
             return super.editMenu(for: textRange, suggestedActions: suggestedActions)

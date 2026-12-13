@@ -610,43 +610,103 @@ enum Clipboard {
         #endif
     }
 
+    /// Whether every entry is plain text alone (note with no title, formatting, lists, links, or extra pages; photos,
+    /// files and voice messages count as plain since every style copies them as words). Matching web `clipboard.ts`.
+    static func isPlainText(_ cards: [Card]) -> Bool {
+        cards.allSatisfy { card in
+            guard card.type == .note,
+                  card.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  card.morePages.isEmpty else { return false }
+            let blocks = card.content["content"]?.arrayValue ?? []
+            return blocks.allSatisfy { block in
+                let type = block["type"]?.stringValue
+                if type == "photo" || type == "file" { return true }
+                guard type == "paragraph" else { return false }
+                let children = block["content"]?.arrayValue ?? []
+                return children.allSatisfy { node in
+                    let nodeType = node["type"]?.stringValue
+                    if nodeType == "hardBreak" { return true }
+                    guard nodeType == "text" else { return false }
+                    let marks = node["marks"]?.arrayValue ?? []
+                    return marks.isEmpty
+                }
+            }
+        }
+    }
+
     /// An entry as the device's copy style says, as on the web: rich text (formatted for apps like Mail, with the
     /// Markdown beside it as its plain text, so it pastes back whole), Markdown, or just its words.
     @MainActor
-    static func copyEntry(_ card: Card, model: AppModel) {
-        let style = UserDefaults.standard.string(forKey: "copyStyle") ?? "rich"
-        let markdown = Markdown.entry(card, index: model.index)
-        switch style {
-        case "plain": copy(Markdown.words(card, index: model.index))
-        case "markdown": copy(markdown)
-        default: copyRich(markdown)
-        }
-        model.say("Copied")
+    static func copyEntry(_ card: Card, model: AppModel, style: CopyStyle? = nil) {
+        copyEntries([card], model: model, style: style, announce: true)
     }
 
-    /// Several entries at once, oldest first, as the device's copy style says.
+    /// Several entries at once, oldest first, as the device's copy style says. Plain-text entries copy as plain words
+    /// with a simple toast; formatted entries offer a 10s "Copy as" style switcher (and highlight `CopyCorner` on Mac).
     @MainActor
-    static func copyEntries(_ cards: [Card], model: AppModel) {
-        let style = UserDefaults.standard.string(forKey: "copyStyle") ?? "rich"
+    static func copyEntries(_ cards: [Card], model: AppModel, style: CopyStyle? = nil, announce: Bool = true) {
+        guard !cards.isEmpty else { return }
+        if style == nil && isPlainText(cards) {
+            copy(cards.map { Markdown.words($0, index: model.index) }.joined(separator: "\n\n"))
+            model.setCopyOffer(nil)
+            if announce {
+                model.say(cards.count == 1 ? "Copied" : "Copied \(cards.count) entries")
+            }
+            return
+        }
+        let chosen = style ?? CopyStyle.chosen
         let markdown = Markdown.entries(cards, index: model.index)
-        switch style {
-        case "plain": copy(cards.map { Markdown.words($0, index: model.index) }.joined(separator: "\n\n"))
-        case "markdown": copy(markdown)
-        default: copyRich(markdown)
+        switch chosen {
+        case .plain: copy(cards.map { Markdown.words($0, index: model.index) }.joined(separator: "\n\n"))
+        case .markdown: copy(markdown)
+        case .rich: copyRich(markdown)
         }
+        guard announce else {
+            model.setCopyOffer(nil)
+            return
+        }
+        let message = cards.count == 1 ? "Copied \(chosen.words)" : "Copied \(cards.count) entries \(chosen.words)"
+        let reapply: @MainActor (CopyStyle) -> Void = { next in
+            copyEntries(cards, model: model, style: next, announce: true)
+        }
+        model.setCopyOffer(CopyOffer(cardId: cards.first?.id, style: chosen, reapply: reapply))
+        model.toast = Toast(
+            message: message,
+            undo: false,
+            copyMenu: Toast.CopyMenu(current: chosen, pick: reapply),
+            duration: 10
+        )
     }
 
-    /// Words selected in an entry, as the device's copy style says, as the web's `styledWords`: as they are, as
-    /// Markdown, or formatted with the words themselves as the plain text beside it.
+    /// Words selected in an entry, as the device's copy style says, as the web's `styledWords`: plain words copy
+    /// quietly; formatted selections offer the other copy styles in the toast.
     @MainActor
-    static func copyWords(_ words: String) {
-        let style = UserDefaults.standard.string(forKey: "copyStyle") ?? "rich"
-        let markdown = Markdown.from(Doc.fromText(words))
-        switch style {
-        case "plain": copy(words)
-        case "markdown": copy(markdown)
-        default: copyRich(markdown, plain: words)
+    static func copyWords(_ words: String, model: AppModel? = nil, style: CopyStyle? = nil, formatted: Bool = false) {
+        let hasFormatting = formatted || PastedClip.hasMarkdownSyntax(words)
+        if style == nil && !hasFormatting {
+            copy(words)
+            model?.setCopyOffer(nil)
+            model?.say("Copied")
+            return
         }
+        let chosen = style ?? CopyStyle.chosen
+        let markdown = Markdown.from(Doc.fromText(words))
+        switch chosen {
+        case .plain: copy(words)
+        case .markdown: copy(markdown)
+        case .rich: copyRich(markdown, plain: words)
+        }
+        guard let model else { return }
+        let reapply: @MainActor (CopyStyle) -> Void = { next in
+            copyWords(words, model: model, style: next, formatted: true)
+        }
+        model.setCopyOffer(nil)
+        model.toast = Toast(
+            message: "Copied \(chosen.words)",
+            undo: false,
+            copyMenu: Toast.CopyMenu(current: chosen, pick: reapply),
+            duration: 10
+        )
     }
 
     /// Markdown as formatted text, with the Markdown itself (or `plain`) as the plain text beside it.

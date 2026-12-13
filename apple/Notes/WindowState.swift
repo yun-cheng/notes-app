@@ -109,6 +109,7 @@ final class WindowState: Identifiable {
     var viewer: ViewerRequest?
     var preview: URL?
     var showPalette = false
+    var showShortcuts = false
     var openYourData = false
     var joinInviteToken: String?
     var showJoinSheet = false
@@ -189,6 +190,7 @@ final class WindowState: Identifiable {
         viewer = nil
         preview = nil
         showPalette = false
+        showShortcuts = false
         joinInviteToken = nil
         showJoinSheet = false
         callInviteToken = nil

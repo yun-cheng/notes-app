@@ -24,13 +24,13 @@ on:
           - 'true'
           - 'false'
       apple_runner:
-        description: 'Where to run macOS screenshots (GitHub-hosted macOS by default, or owner Mac)'
+        description: 'Where to run Apple screenshots (owner Mac by default, or GitHub-hosted macOS)'
         required: false
-        default: 'github'
+        default: 'mac'
         type: choice
         options:
-          - 'github'
           - 'mac'
+          - 'github'
       publish_branch:
         description: 'Publish gallery to the orphan screenshots branch'
         required: false
@@ -186,9 +186,9 @@ jobs:
       - id: pick
         env:
           REPO: ${{ github.repository }}
-          WHERE: ${{ inputs.apple_runner || 'github' }}
+          WHERE: ${{ inputs.apple_runner || 'mac' }}
         run: |
-          if [ "$REPO" != yun-cheng/notes-app ] || [ "$WHERE" != mac ]; then
+          if [ "$REPO" != yun-cheng/notes-app ] || [ "$WHERE" = github ]; then
             echo 'runner="macos-26"' >> "$GITHUB_OUTPUT"
           else
             echo 'runner=["self-hosted","macOS","ARM64","notes-mac"]' >> "$GITHUB_OUTPUT"
@@ -196,9 +196,9 @@ jobs:
 
   apple-ios:
     name: Apple iOS/iPadOS screenshots (${{ matrix.name }})
+    needs: apple-where
     if: github.event_name != 'workflow_dispatch' || inputs.include_apple == 'true'
-    # CoreSimulator DTServiceHub requires an Aqua GUI session (LaunchDaemon runners hang on test bootstrap).
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(needs.apple-where.outputs.runner) }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -246,26 +246,35 @@ jobs:
           SHOT_OUT: ${{ github.workspace }}/screenshots-apple-${{ matrix.name }}
         run: |
           SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, os, sys
+          import json, os, re, sys
           family = os.environ["SIM_FAMILY"]
           data = json.load(sys.stdin)["devices"]
-          candidates = []
-          for runtime, devs in sorted(data.items(), reverse=True):
-              if "iOS" not in runtime:
+          def sort_key(rt):
+              # Prefer standard iOS runtimes (e.g. iOS-27-2) over device-specific ones (e.g. iOS-27-2-iPhone19-4),
+              # then sort by numeric (major, minor) version descending.
+              m = re.search(r"\.iOS-(\d+)-(\d+)(?:-(.+))?$", rt)
+              if not m:
+                  return (-1, -1, -1, rt)
+              return (0 if m.group(3) else 1, int(m.group(1)), int(m.group(2)), rt)
+          for runtime in sorted((r for r in data if ".iOS-" in r), key=sort_key, reverse=True):
+              devs = [
+                  d for d in data[runtime]
+                  if d.get("isAvailable") and family in d.get("name", "") and "Duo" not in d.get("name", "")
+              ]
+              if not devs:
                   continue
-              for d in devs:
-                  if d.get("isAvailable") and family in d.get("name", ""):
-                      candidates.append((runtime, d["name"], d["udid"]))
-          if not candidates:
-              sys.exit(1)
-          # Prefer Pro models (e.g. iPhone 16 Pro / iPad Pro 13-inch) on the newest runtime.
-          preferred = [c for c in candidates if "Pro" in c[1]] or candidates
-          print(preferred[0][2])
+              # Prefer Pro models (e.g. iPhone 17 Pro / iPad Pro 13-inch) on the newest standard runtime.
+              preferred = [d for d in devs if "Pro" in d["name"]] or devs
+              chosen = preferred[0]
+              print("{} ({}, {})".format(chosen["udid"], chosen["name"], runtime.rsplit(".", 1)[-1]), file=sys.stderr)
+              print(chosen["udid"])
+              sys.exit(0)
+          sys.exit(1)
           ') || {
             DEV_TYPE=$(xcrun simctl list devicetypes -j | python3 -c '
           import json, os, sys
           family = os.environ["SIM_FAMILY"]
-          dts = [d for d in json.load(sys.stdin)["devicetypes"] if family in d.get("name", "")]
+          dts = [d for d in json.load(sys.stdin)["devicetypes"] if family in d.get("name", "") and "Duo" not in d.get("name", "")]
           preferred = [d for d in dts if "Pro" in d["name"]] or dts
           if not preferred:
               sys.exit("No simulator device type found for " + family)

@@ -140,15 +140,22 @@ jobs:
         working-directory: apple
         run: |
           SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
+          import json, re, sys
           d = json.load(sys.stdin)["devices"]
-          for runtime in sorted(d.keys(), reverse=True):
-              if "iOS" not in runtime: continue
+          def sort_key(rt):
+              # Prefer standard iOS runtimes (e.g. iOS-27-2) over device-specific ones (e.g. iOS-27-2-iPhone19-4),
+              # then sort by numeric (major, minor) version descending.
+              m = re.search(r"\.iOS-(\d+)-(\d+)(?:-(.+))?$", rt)
+              if not m:
+                  return (-1, -1, -1, rt)
+              return (0 if m.group(3) else 1, int(m.group(1)), int(m.group(2)), rt)
+          for runtime in sorted((r for r in d if ".iOS-" in r), key=sort_key, reverse=True):
               for dev in d[runtime]:
-                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", "") and "Duo" not in dev.get("name", ""):
+                      print("{} ({}, {})".format(dev["udid"], dev["name"], runtime.rsplit(".", 1)[-1]), file=sys.stderr)
                       print(dev["udid"]); sys.exit(0)
           sys.exit(1)
-          ') || SIM_ID=$(xcrun simctl create "CI iPhone" "iPhone 17 Pro")
+          ') || SIM_ID=$(xcrun simctl create "CI iPhone" "iPhone 18 Pro" 2>/dev/null || xcrun simctl create "CI iPhone" "iPhone 17 Pro")
           echo "Using iOS Simulator UDID: $SIM_ID"
           xcrun simctl boot "$SIM_ID" || true
           xcodebuild test -project Notes.xcodeproj -scheme Notes -configuration Debug \

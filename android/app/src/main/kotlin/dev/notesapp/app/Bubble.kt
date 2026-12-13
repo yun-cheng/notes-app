@@ -53,6 +53,13 @@ import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -80,6 +87,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -799,16 +807,58 @@ private fun ReplyQuote(reply: CardReply) {
 @Composable
 fun TodoCheck(card: Card) {
     val model = LocalModel.current
-    val icon = when {
-        card.isDone -> Icons.Outlined.CheckBox
-        card.waiting -> Icons.Outlined.HourglassEmpty
-        else -> Icons.Outlined.CheckBoxOutlineBlank
+    val accent = Theme.accent
+    val onAccent = Theme.onAccent
+    val muted = Theme.muted
+    val isDone = card.isDone
+    val isWaiting = card.waiting
+    val desc = if (isDone) "Done" else "Not done"
+    Box(
+        Modifier
+            .size(22.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .semantics { contentDescription = desc }
+            .toggleable(value = isDone, enabled = model.canEdit(card), role = Role.Checkbox) { model.setDone(card, it) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Spacer(
+            Modifier
+                .size(18.dp)
+                .drawWithCache {
+                    val r = 4.dp.toPx()
+                    val corner = CornerRadius(r, r)
+                    val strokeW = 1.6.dp.toPx()
+                    val half = strokeW / 2f
+                    val inset = Offset(half, half)
+                    val insetSize = Size(size.width - strokeW, size.height - strokeW)
+                    val openStroke = Stroke(width = strokeW)
+                    val dashStroke = Stroke(
+                        width = strokeW,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.5.dp.toPx(), 2.5.dp.toPx())),
+                    )
+                    val checkPath = Path().apply {
+                        moveTo(size.width * 0.24f, size.height * 0.52f)
+                        lineTo(size.width * 0.43f, size.height * 0.71f)
+                        lineTo(size.width * 0.77f, size.height * 0.31f)
+                    }
+                    val checkStroke = Stroke(
+                        width = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    )
+                    onDrawBehind {
+                        when {
+                            isDone -> {
+                                drawRoundRect(accent, cornerRadius = corner)
+                                drawPath(checkPath, color = onAccent, style = checkStroke)
+                            }
+                            isWaiting -> drawRoundRect(muted, topLeft = inset, size = insetSize, cornerRadius = corner, style = dashStroke)
+                            else -> drawRoundRect(muted, topLeft = inset, size = insetSize, cornerRadius = corner, style = openStroke)
+                        }
+                    }
+                },
+        )
     }
-    Icon(
-        icon, if (card.isDone) "Done" else "Not done",
-        Modifier.size(22.dp).clip(RoundedCornerShape(4.dp)).clickable(enabled = model.canEdit(card)) { model.setDone(card, !card.isDone) },
-        tint = if (card.isDone) Theme.accent else Theme.muted,
-    )
 }
 
 /**

@@ -154,46 +154,18 @@ test('Connect & Import hub: WhatsApp ZIP (with dedup), Google Keep, Notion ZIP +
 
     expect(pageErrors).toEqual([]);
   } finally {
-    // Clean up test spaces from the server so demo stays tidy.
-    await page.evaluate(async (names: string[]) => {
-      const res = await fetch('/api/sync/pull?since=0&limit=500');
-      if (!res.ok) return;
-      const data = (await res.json()) as { records: { id: string; kind: string; deleted: boolean; payload: string }[] };
-      const vaultIds = new Set<string>();
-      for (const r of data.records) {
-        if (r.deleted || r.kind !== 'vault') continue;
-        try {
-          const v = JSON.parse(r.payload) as { name?: string };
-          if (v.name && names.includes(v.name)) vaultIds.add(r.id);
-        } catch {
-          // ignore
-        }
-      }
-      if (!vaultIds.size) return;
-      const ops: { id: string; kind: string; deleted: boolean; payload: string; updatedAt: number; vaultId: string }[] = [];
-      const now = Date.now();
-      for (const r of data.records) {
-        if (r.deleted) continue;
-        if (r.kind === 'vault' && vaultIds.has(r.id)) {
-          ops.push({ id: r.id, kind: 'vault', deleted: true, payload: r.payload, updatedAt: now, vaultId: r.id });
-        } else if (r.kind === 'card' || r.kind === 'tag') {
-          try {
-            const p = JSON.parse(r.payload) as { vaultId?: string };
-            if (p.vaultId && vaultIds.has(p.vaultId)) {
-              ops.push({ id: r.id, kind: r.kind, deleted: true, payload: r.payload, updatedAt: now, vaultId: p.vaultId });
-            }
-          } catch {
-            // ignore
+    // Clean up test spaces (and their imported cards/attachments) from the server so demo stays tidy.
+    await page
+      .evaluate(async (names: string[]) => {
+        const res = await fetch('/api/me');
+        if (!res.ok) return;
+        const data = (await res.json()) as { vaults?: { id: string; name: string }[] };
+        for (const v of data.vaults ?? []) {
+          if (names.includes(v.name)) {
+            await fetch(`/api/vaults/${encodeURIComponent(v.id)}`, { method: 'DELETE' });
           }
         }
-      }
-      if (ops.length) {
-        await fetch('/api/sync/push', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ records: ops }),
-        });
-      }
-    }, createdSpaceNames);
+      }, createdSpaceNames)
+      .catch(() => {});
   }
 });

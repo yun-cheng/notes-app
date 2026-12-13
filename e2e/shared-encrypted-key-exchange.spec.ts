@@ -8,8 +8,13 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
   const samCtx = await browser.newContext();
   const demoPage = await demoCtx.newPage();
   const samPage = await samCtx.newPage();
+  let vaultId: string | null = null;
+  let samRemoved = false;
   const demoGuard = watchPageErrors(demoPage);
-  const samGuard = watchPageErrors(samPage);
+  const samGuard = watchPageErrors(samPage, {
+    allowHttp: (url, status) => samRemoved && status === 404 && !!vaultId && url.includes(`/api/vaults/${vaultId}/`),
+    allowConsole: (text) => samRemoved && text.includes('404 (Not Found)'),
+  });
 
   const stamp = Date.now();
   const vaultName = `E2E Shared E2EE ${stamp}`;
@@ -17,7 +22,6 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
   const samSecret = `e2e-sam-secret-${stamp}`;
   const demoPin = '5151';
   const samPin = '6262';
-  let vaultId: string | null = null;
 
   try {
     await signInDemo(demoPage, 'demo');
@@ -87,6 +91,7 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
     // 3. Demo shares the encrypted space with Sam (editor) via Space settings UI (accepting first-share confirm dialog).
     await demoPage.getByRole('button', { name: `More in ${vaultName}` }).click();
     await demoPage.getByRole('menuitemradio', { name: 'Space settings' }).click();
+    await demoPage.getByRole('button', { name: 'Share with someone' }).click();
     await demoPage.getByLabel('Email address to share with').fill('sam@demo.test');
     demoPage.once('dialog', (d) => d.accept());
     await demoPage.getByRole('button', { name: 'Share', exact: true }).click();
@@ -162,6 +167,7 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
     // 8. Demo removes Sam from the encrypted space and verifies Sam loses server access.
     await demoPage.getByRole('button', { name: `More in ${vaultName}` }).click();
     await demoPage.getByRole('menuitemradio', { name: 'Space settings' }).click();
+    samRemoved = true;
     await demoPage.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(demoPage.getByText(/sam@demo\.test/)).toHaveCount(0, { timeout: 15_000 });
 
@@ -171,6 +177,7 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
     }, vaultId!);
     expect(samStillHasVault).toBe(false);
   } finally {
+    await samCtx.close();
     if (vaultId) {
       await demoPage
         .evaluate(async (vid) => {
@@ -178,7 +185,6 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
         }, vaultId)
         .catch(() => {});
     }
-    await samCtx.close();
     await demoCtx.close();
   }
 

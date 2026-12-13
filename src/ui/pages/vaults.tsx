@@ -139,7 +139,7 @@ export function VaultsPage() {
   const spaces = vaults.filter((v) => !(v.hidden && locked.has(v.id))).length;
   return (
     <Page title="Spaces and folders" up="/settings" viewOnly={false}>
-      <div className="list">
+      <div className="list settings-groups">
         <Link className="row row--link" to="/vaults/spaces">
           <span className="row__icon">
             <Icon name="vault" size={18} />
@@ -147,6 +147,9 @@ export function VaultsPage() {
           <span className="row__body">
             <span className="row__title">Spaces</span>
             <span className="row__preview">{plural(spaces, 'space')}: who can see a note, its lock, AI access and people</span>
+          </span>
+          <span className="row__chevron" aria-hidden="true">
+            <Icon name="right" size={16} />
           </span>
         </Link>
         <Link className="row row--link" to="/folders">
@@ -156,6 +159,9 @@ export function VaultsPage() {
           <span className="row__body">
             <span className="row__title">Folders</span>
             <span className="row__preview">{plural(chatFolders.length, 'folder')}: the tabs above the list of spaces, and their order</span>
+          </span>
+          <span className="row__chevron" aria-hidden="true">
+            <Icon name="right" size={16} />
           </span>
         </Link>
       </div>
@@ -259,43 +265,72 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const [currentPin, setCurrentPin] = useState('');
   const [encryptNew, setEncryptNew] = useState(true);
   const [stopping, setStopping] = useState(false);
+  const [editingPin, setEditingPin] = useState(false);
+  const [encryptingNow, setEncryptingNow] = useState(false);
+  const [encryptError, setEncryptError] = useState<string | null>(null);
 
   /** Runs a step that may take a while, reporting any failure. */
-  const step = async (label: string, work: () => Promise<void>) => {
+  const step = async (label: string, work: () => Promise<void>): Promise<boolean> => {
     setBusy(label);
     try {
       await work();
+      return true;
     } catch (err) {
       toast(err instanceof NeedsPin || err instanceof SealedOutOfReach ? err.message : err instanceof SyncOffline ? 'Connect to the internet to change a space.' : "That didn't work. Try again.");
+      return false;
     } finally {
       setBusy(null);
     }
   };
 
   useEffect(() => {
+    setEditingPin(false);
+    setEncryptingNow(false);
+    setPin('');
+    setCurrentPin('');
+    setError(null);
+    setEncryptError(null);
     void biometricAvailable().then(setCanUseFingerprint);
     void repo.getMeta(biometricKey(vault.id)).then((value) => setFingerprintOn(typeof value === 'string'));
   }, [repo, vault.id]);
 
   const submitPin = async (e: FormEvent) => {
     e.preventDefault();
-    if (pin.length < MIN_PIN_LENGTH) return setError(pinError);
+    if (pin.length < MIN_PIN_LENGTH) {
+      setError(pinError);
+      return;
+    }
     setError(null);
     const next = pin;
     setPin('');
-    if (encrypted) return step('Changing the PIN…', async () => (await crypt.rewrap(vault, next), toast('PIN changed')));
-    // Making a vault private encrypts it, unless that's turned off.
-    if (!isPrivate && owner && encryptNew) return step('Encrypting…', async () => setRecoveryKey(await crypt.encrypt(vault, next)));
-    await change({ pin: await hashPin(next) }, isPrivate ? 'PIN changed' : owner ? 'Space is private' : 'Locked with your PIN');
+    let ok: boolean;
+    if (encrypted) {
+      ok = await step('Changing the PIN…', async () => {
+        await crypt.rewrap(vault, next);
+        toast('PIN changed');
+      });
+    } else if (!isPrivate && owner && encryptNew) {
+      ok = await step('Encrypting…', async () => {
+        setRecoveryKey(await crypt.encrypt(vault, next));
+      });
+    } else {
+      const doneMessage = isPrivate ? 'PIN changed' : owner ? 'Space is private' : 'Locked with your PIN';
+      ok = await change({ pin: await hashPin(next) }, doneMessage);
+    }
+    if (ok) setEditingPin(false);
   };
 
   const encryptNow = async (e: FormEvent) => {
     e.preventDefault();
     const entered = currentPin;
     setCurrentPin('');
-    if (!vault.pin || !(await verifyPin(entered, vault.pin))) return setError("That PIN isn't right.");
-    setError(null);
-    await step('Encrypting…', async () => setRecoveryKey(await crypt.encrypt(vault, entered)));
+    if (!vault.pin || !(await verifyPin(entered, vault.pin))) {
+      setEncryptError("That PIN isn't right.");
+      return;
+    }
+    setEncryptError(null);
+    const ok = await step('Encrypting…', async () => setRecoveryKey(await crypt.encrypt(vault, entered)));
+    if (ok) setEncryptingNow(false);
   };
 
   /** Keeps the PIN, storing the cards readable again so the server can work on them. */
@@ -322,6 +357,8 @@ function VaultSettings({ vault }: { vault: Vault }) {
     }
   };
 
+  const lockStatus = !isPrivate ? 'Unlocked' : encrypted ? 'Locked and end-to-end encrypted' : 'Locked with a PIN';
+
   return (
     // Who can see it and how it's locked: the owner's to change, but each member's lock their own.
     <Section title="Privacy">
@@ -332,28 +369,51 @@ function VaultSettings({ vault }: { vault: Vault }) {
         </p>
       )}
       {!(owner && isDefaultVault(vault)) && (
-        <>
-          <form className={`lock-panel__row${owner ? ' vault-gap' : ''}`} onSubmit={(e) => void submitPin(e)}>
-            <PinInput value={pin} placeholder={isPrivate ? 'New PIN' : 'PIN'} aria-label={isPrivate ? 'New PIN' : 'PIN'} onChange={(e) => setPin(e.target.value)} />
-            <button type="submit" className="btn" disabled={!pin || !!busy}>
+        editingPin ? (
+          <>
+            <form className={`lock-panel__row${owner ? ' vault-gap' : ''}`} onSubmit={(e) => void submitPin(e)}>
+              <PinInput value={pin} placeholder={isPrivate ? 'New PIN' : 'PIN'} aria-label={isPrivate ? 'New PIN' : 'PIN'} onChange={(e) => setPin(e.target.value)} />
+              <button type="submit" className="btn btn--primary" disabled={!pin || !!busy}>
+                {isPrivate ? 'Save PIN' : owner ? 'Make private' : 'Lock with PIN'}
+              </button>
+              <button
+                type="button"
+                className="btn btn--quiet"
+                onClick={() => {
+                  setEditingPin(false);
+                  setPin('');
+                  setError(null);
+                }}
+              >
+                Cancel
+              </button>
+            </form>
+            {(encrypted || (!isPrivate && owner && encryptNew)) && <PinStrength pin={pin} />}
+            {error && <p className="lock-panel__error">{error}</p>}
+            {!isPrivate && owner && (
+              <div className="vault-gap">
+                <EncryptChoice on={encryptNew} onChange={setEncryptNew} />
+              </div>
+            )}
+            {!isPrivate && owner && !alone && (
+              <p className="prose-note vault-gap">
+                {encryptNew
+                  ? 'The PIN is yours. Encrypted, the others in this space see nothing in it until each sets a PIN of their own, which asks you for its key, and you let them in here.'
+                  : 'The PIN is yours: the others in this space see it without it, unless you then ask each of them for a PIN of their own.'}
+              </p>
+            )}
+          </>
+        ) : (
+          <div className={`setting-value-row${owner ? ' vault-gap' : ''}`}>
+            <span className="setting-value-row__label">
+              <strong>{isPrivate ? 'PIN lock' : 'Space lock'}</strong>
+              <span className="prose-note">{lockStatus}</span>
+            </span>
+            <button type="button" className="btn" disabled={!!busy} onClick={() => setEditingPin(true)}>
               {isPrivate ? 'Change PIN' : owner ? 'Make private' : 'Lock with PIN'}
             </button>
-          </form>
-          {(encrypted || (!isPrivate && owner && encryptNew)) && <PinStrength pin={pin} />}
-          {error && <p className="lock-panel__error">{error}</p>}
-          {!isPrivate && owner && (
-            <div className="vault-gap">
-              <EncryptChoice on={encryptNew} onChange={setEncryptNew} />
-            </div>
-          )}
-          {!isPrivate && owner && !alone && (
-            <p className="prose-note vault-gap">
-              {encryptNew
-                ? 'The PIN is yours. Encrypted, the others in this space see nothing in it until each sets a PIN of their own, which asks you for its key, and you let them in here.'
-                : 'The PIN is yours: the others in this space see it without it, unless you then ask each of them for a PIN of their own.'}
-            </p>
-          )}
-        </>
+          </div>
+        )
       )}
 
       {isPrivate && encrypted && !owner && (
@@ -384,19 +444,39 @@ function VaultSettings({ vault }: { vault: Vault }) {
         </div>
       )}
       {isPrivate && !encrypted && owner && (
-        <form className="encrypt-box vault-gap" onSubmit={(e) => void encryptNow(e)}>
+        <div className="encrypt-box vault-gap">
           <p className="prose-note">
             Locked by its PIN, not encrypted: the PIN keeps it out of sight in the app, but the server can read its cards, so everything works in it. Encrypting it makes it readable only where the PIN is entered, its photos and files too, and turns off voice transcripts, link previews and sharing its entries one by one.
             {alone ? '' : ' The others in it then see nothing in it until each sets a PIN of their own, which asks you for its key, and you let them in.'}
           </p>
-          <div className="lock-panel__row">
-            <PinInput value={currentPin} placeholder="Current PIN" aria-label="Current PIN to encrypt with" onChange={(e) => setCurrentPin(e.target.value)} />
-            <button type="submit" className="btn btn--primary" disabled={!currentPin || !!busy}>
+          {encryptingNow ? (
+            <form onSubmit={(e) => void encryptNow(e)}>
+              <div className="lock-panel__row">
+                <PinInput value={currentPin} placeholder="Current PIN" aria-label="Current PIN to encrypt with" onChange={(e) => setCurrentPin(e.target.value)} />
+                <button type="submit" className="btn btn--primary" disabled={!currentPin || !!busy}>
+                  Encrypt
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  onClick={() => {
+                    setEncryptingNow(false);
+                    setCurrentPin('');
+                    setEncryptError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+              <PinStrength pin={currentPin} />
+              {encryptError && <p className="lock-panel__error">{encryptError}</p>}
+            </form>
+          ) : (
+            <button type="button" className="btn" disabled={!!busy} onClick={() => setEncryptingNow(true)}>
               Encrypt this space
             </button>
-          </div>
-          <PinStrength pin={currentPin} />
-        </form>
+          )}
+        </div>
       )}
       {isPrivate && !encrypted && owner && (
         <div className="encrypt-choice vault-gap">
@@ -619,9 +699,11 @@ function RoomFields({ vault }: { vault: Vault }) {
   const admin = isVaultAdmin(vault.role);
   const chat = vault.chat ?? {};
   const [description, setDescription] = useState(chat.description ?? '');
+  const [editingDesc, setEditingDesc] = useState(false);
 
   useEffect(() => {
     setDescription(vault.chat?.description ?? '');
+    setEditingDesc(false);
   }, [vault.id, vault.chat?.description]);
 
   // Kept as the server keeps them: nothing set is null, and settings it would refuse aren't sent.
@@ -646,25 +728,49 @@ function RoomFields({ vault }: { vault: Vault }) {
 
   return (
     <div className="vault-gap">
-      <form
-        className="lock-panel__row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          updateChat({ description: description.trim() || null }, 'Description updated');
-        }}
-      >
-        <input
-          className="text-input"
-          value={description}
-          placeholder="What this space is for…"
-          aria-label="Description"
-          maxLength={280}
-          onChange={(e) => setDescription(e.target.value)}
-        />
-        <button type="submit" className="btn" disabled={description.trim() === (chat.description ?? '')}>
-          Save
-        </button>
-      </form>
+      {editingDesc ? (
+        <form
+          className="lock-panel__row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateChat({ description: description.trim() || null }, 'Description updated');
+            setEditingDesc(false);
+          }}
+        >
+          <input
+            className="text-input"
+            value={description}
+            placeholder="What this space is for…"
+            aria-label="Description"
+            maxLength={280}
+            autoFocus
+            onChange={(e) => setDescription(e.target.value)}
+          />
+          <button type="submit" className="btn btn--primary" disabled={description.trim() === (chat.description ?? '')}>
+            Save
+          </button>
+          <button
+            type="button"
+            className="btn btn--quiet"
+            onClick={() => {
+              setDescription(chat.description ?? '');
+              setEditingDesc(false);
+            }}
+          >
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <div className="setting-value-row">
+          <span className="setting-value-row__label">
+            <strong>Description</strong>
+            <span className="prose-note">{chat.description || 'Not set'}</span>
+          </span>
+          <button type="button" className="btn" onClick={() => setEditingDesc(true)}>
+            {chat.description ? 'Edit' : 'Add'}
+          </button>
+        </div>
+      )}
       <div className="vault-options vault-gap">
         <label className="check-row">
           <input
@@ -712,24 +818,53 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
   const save = useVaultSaver();
   const admin = isVaultAdmin(vault.role);
   const [name, setName] = useState(vault.name);
+  const [editingName, setEditingName] = useState(false);
+  useEffect(() => {
+    setName(vault.name);
+    setEditingName(false);
+  }, [vault.id, vault.name]);
   const room = (vault.members ?? 1) > 1 || hasRoomSettings(vault.chat);
   if (!admin && !vault.chat?.description && !vault.chat?.defaultLayout && !hasRoomSettings(vault.chat) && !vault.chat?.archiveDoneDays && (vault.members ?? 1) < 2) return null;
   return (
     <Section title="This space">
-      {admin && (
-        <form
-          className="lock-panel__row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (name.trim() && name.trim() !== vault.name) void save(vault.id, { name: name.trim() }, 'Space renamed');
-          }}
-        >
-          <input className="text-input" value={name} aria-label="Space name" maxLength={80} onChange={(e) => setName(e.target.value)} />
-          <button type="submit" className="btn" disabled={!name.trim() || name.trim() === vault.name}>
-            Rename
-          </button>
-        </form>
-      )}
+      {admin &&
+        (editingName ? (
+          <form
+            className="lock-panel__row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (name.trim() && name.trim() !== vault.name) {
+                void save(vault.id, { name: name.trim() }, 'Space renamed');
+                setEditingName(false);
+              }
+            }}
+          >
+            <input className="text-input" value={name} aria-label="Space name" maxLength={80} autoFocus onChange={(e) => setName(e.target.value)} />
+            <button type="submit" className="btn btn--primary" disabled={!name.trim() || name.trim() === vault.name}>
+              Save
+            </button>
+            <button
+              type="button"
+              className="btn btn--quiet"
+              onClick={() => {
+                setName(vault.name);
+                setEditingName(false);
+              }}
+            >
+              Cancel
+            </button>
+          </form>
+        ) : (
+          <div className="setting-value-row">
+            <span className="setting-value-row__label">
+              <strong>Name</strong>
+              <span className="setting-value-row__value">{vault.name}</span>
+            </span>
+            <button type="button" className="btn" onClick={() => setEditingName(true)}>
+              Rename
+            </button>
+          </div>
+        ))}
       {admin && <SpaceIconField vault={vault} />}
       {room && <RoomFields vault={vault} />}
       <div className="vault-gap">
@@ -751,15 +886,19 @@ function SpaceIconField({ vault }: { vault: Vault }) {
   const save = useVaultSaver();
   const current = vault.chat?.icon ?? '';
   const [custom, setCustom] = useState(current);
+  const [pickingCustom, setPickingCustom] = useState(false);
   useEffect(() => {
     setCustom(vault.chat?.icon ?? '');
+    setPickingCustom(false);
   }, [vault.id, vault.chat?.icon]);
   const pick = (icon: string | null) => {
     const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), icon });
     if (nextChat === undefined) return;
     setCustom(icon ?? '');
+    setPickingCustom(false);
     void save(vault.id, { chat: nextChat }, icon ? 'Space icon updated' : 'Space icon cleared');
   };
+  const isCustom = !!current && !SPACE_ICON_PICKS.some((emoji) => emoji === current);
   return (
     <div className="vault-gap space-icon-field">
       <span className="field__label">Space icon</span>
@@ -774,26 +913,53 @@ function SpaceIconField({ vault }: { vault: Vault }) {
             {emoji}
           </button>
         ))}
-        <input
-          type="text"
-          className="text-input space-icon-field__input"
-          value={custom}
-          maxLength={12}
-          placeholder="Emoji"
-          aria-label="Custom space icon"
-          onChange={(e) => setCustom(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              const trimmed = custom.trim();
-              if (trimmed !== current) pick(trimmed || null);
-            }
-          }}
-          onBlur={() => {
-            const trimmed = custom.trim();
-            if (trimmed !== current) pick(trimmed || null);
-          }}
-        />
+        {pickingCustom ? (
+          <>
+            <input
+              type="text"
+              className="text-input space-icon-field__input"
+              value={custom}
+              maxLength={12}
+              placeholder="Emoji"
+              aria-label="Custom space icon"
+              autoFocus
+              onChange={(e) => setCustom(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const trimmed = custom.trim();
+                  if (trimmed !== current) pick(trimmed || null);
+                  else setPickingCustom(false);
+                } else if (e.key === 'Escape') {
+                  setCustom(current);
+                  setPickingCustom(false);
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={custom.trim() === current}
+              onClick={() => pick(custom.trim() || null)}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              className="btn btn--quiet"
+              onClick={() => {
+                setCustom(current);
+                setPickingCustom(false);
+              }}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button type="button" className={`btn btn--quiet${isCustom ? ' is-active' : ''}`} onClick={() => setPickingCustom(true)}>
+            {isCustom ? `${current} Custom` : '+ Custom'}
+          </button>
+        )}
         {current && (
           <button type="button" className="btn btn--quiet" onClick={() => pick(null)}>
             Clear

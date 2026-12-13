@@ -52,12 +52,15 @@ import dev.notesapp.core.bool
 import dev.notesapp.core.isNull
 import dev.notesapp.core.long
 import dev.notesapp.core.str
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -79,6 +82,7 @@ import dev.notesapp.core.Backlink
 import dev.notesapp.core.Board
 import dev.notesapp.core.BoardColumn
 import dev.notesapp.core.Card
+import dev.notesapp.core.CardColor
 import dev.notesapp.core.Change
 import dev.notesapp.core.Changes
 import dev.notesapp.core.DateKey
@@ -135,7 +139,9 @@ private fun setTagVaults(tag: Card, next: List<String>?, model: AppModel) {
 fun TagsPage(openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
     var newGroup by remember { mutableStateOf("") }
+    var addingGroup by remember { mutableStateOf(false) }
     var newTag by remember { mutableStateOf("") }
+    var addingTag by remember { mutableStateOf(false) }
     var pickedVault by remember { mutableStateOf<String?>(null) }
     val newTagVault = pickedVault ?: model.mainVault?.id ?: ""
     val groups = model.index.tagGroups
@@ -144,6 +150,7 @@ fun TagsPage(openDrawer: (() -> Unit)?) {
         if (title.isEmpty()) return
         if (groups.isGroupName(title) || model.index.tags.any { it.title.equals(title, ignoreCase = true) }) { model.say("There's a $title already."); return }
         newGroup = ""
+        addingGroup = false
         model.perform { it.createTag(title = title, members = emptyList()) }
     }
     fun makeTag() {
@@ -152,6 +159,7 @@ fun TagsPage(openDrawer: (() -> Unit)?) {
         val vault = newTagVault.ifEmpty { null }
         if (tagNamed(title, model.index.tags, vault ?: model.mainVault?.id, model.sharedInto) != null) { model.say("There's a $title tag already."); return }
         newTag = ""
+        addingTag = false
         model.perform { it.createTag(title = title, vaultId = vault) }
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
@@ -160,7 +168,7 @@ fun TagsPage(openDrawer: (() -> Unit)?) {
             FormSection("Groups", footer = null) {
                 FormText("A group gathers tags under a name. In a group of one choice, like Priority, an entry takes one of its tags, and adding another swaps it. An ordered group can sort the journal.")
             }
-            for (group in groups.groups) GroupBlock(group)
+            for (group in groups.groups) key(group.id) { GroupBlock(group) }
             FormSection {
                 if (groups.groups.none { it.title.equals("Priority", ignoreCase = true) }) FormButton("Add Priority: High, Medium, Low") {
                     model.perform { repo ->
@@ -168,17 +176,25 @@ fun TagsPage(openDrawer: (() -> Unit)?) {
                         repo.createTag(title = "Priority", members = ids, choosesOne = true, ordered = true)
                     }
                 }
-                FormField(newGroup, { newGroup = it }, "New group, like Topics or Area", onDone = ::makeGroup)
-                FormButton("Add group", enabled = newGroup.isNotBlank(), onClick = ::makeGroup)
+                if (addingGroup) {
+                    FormField(newGroup, { newGroup = it }, "New group, like Topics or Area", onDone = ::makeGroup)
+                    FormActions("Add group", enabled = newGroup.isNotBlank(), onCancel = { newGroup = ""; addingGroup = false }, onConfirm = ::makeGroup)
+                } else {
+                    FormButton("New group") { addingGroup = true }
+                }
             }
             FormSection(if (groups.groups.isEmpty()) "Tags" else "Other tags") {
                 FormText("A tag is kept to the spaces you pick: it's offered only on entries there, and everyone in them has it. One for all spaces is offered everywhere, and only you see it.")
-                FormField(newTag, { newTag = it }, "New tag", onDone = ::makeTag)
-                ChoiceRow("Where the new tag can go", model.vault(newTagVault)?.name ?: "All spaces") { close ->
-                    for (v in tagHomes(model)) MenuCheck(v.name, newTagVault == v.id) { pickedVault = v.id; close() }
-                    MenuCheck("All spaces", newTagVault.isEmpty()) { pickedVault = ""; close() }
+                if (addingTag) {
+                    FormField(newTag, { newTag = it }, "New tag", onDone = ::makeTag)
+                    ChoiceRow("Where the new tag can go", model.vault(newTagVault)?.name ?: "All spaces") { close ->
+                        for (v in tagHomes(model)) MenuCheck(v.name, newTagVault == v.id) { pickedVault = v.id; close() }
+                        MenuCheck("All spaces", newTagVault.isEmpty()) { pickedVault = ""; close() }
+                    }
+                    FormActions("Add tag", enabled = newTag.isNotBlank(), onCancel = { newTag = ""; addingTag = false }, onConfirm = ::makeTag)
+                } else {
+                    FormButton("New tag") { addingTag = true }
                 }
-                FormButton("Add tag", enabled = newTag.isNotBlank(), onClick = ::makeTag)
                 FormDivider()
                 groups.loose.forEachIndexed { i, t -> if (i > 0) FormDivider(); TagRow(t) }
                 if (groups.loose.isEmpty()) FormText(if (model.index.tags.isEmpty()) "No tags yet. Pin a tag and it appears as a folder." else "Every tag is in a group.")
@@ -276,8 +292,10 @@ private fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
 @Composable
 private fun GroupBlock(group: TagGroup) {
     val model = LocalModel.current
-    var name by remember(group.id) { mutableStateOf(group.title) }
+    var name by remember { mutableStateOf(group.title) }
+    var editingName by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf("") }
+    var showingAdd by remember { mutableStateOf(false) }
     fun set(key: String, value: kotlinx.serialization.json.JsonElement) = model.update(group.id) { c -> c.with(key, value) }
     /** Adds a tag to this group; it leaves any other group it was in. */
     fun addTag(tagId: String) {
@@ -288,6 +306,7 @@ private fun GroupBlock(group: TagGroup) {
             repo.update(group.id, action) { c -> c.with("members", jstrings(group.members.map { it.id }.filter { it != tagId } + tagId)) }
         }
         adding = ""
+        showingAdd = false
     }
     fun add() {
         val q = adding.trim().replace("#", "")
@@ -299,23 +318,46 @@ private fun GroupBlock(group: TagGroup) {
             repo.update(group.id, action) { c -> c.with("members", jstrings(group.members.map { it.id } + tag.id)) }
         }
         adding = ""
+        showingAdd = false
     }
     FormSection(group.title) {
-        FormField(name, { name = it }, "Group name", onDone = { val t = name.trim(); if (t.isEmpty() || t == group.title) name = group.title else set("title", j(t)) })
+        if (editingName) {
+            FormField(name, { name = it }, "Group name", onDone = {
+                val t = name.trim()
+                if (t.isNotEmpty() && t != group.title) set("title", j(t))
+                editingName = false
+            })
+            FormActions(
+                "Save",
+                enabled = name.isNotBlank() && name.trim() != group.title,
+                onCancel = { name = group.title; editingName = false },
+                onConfirm = { set("title", j(name.trim())); editingName = false },
+            )
+        } else {
+            FormRow(group.title) {
+                TextButton(onClick = { name = group.title; editingName = true }) { Text("Rename") }
+                TextButton(onClick = {
+                    model.perform { it.setDeleted(group.id, true) }
+                    model.say("Removed the ${group.title} group. Its tags stay on entries.", undoable = true)
+                }) { Text("Delete", color = Theme.alert) }
+            }
+        }
         Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Segmented(listOf("One per entry" to "one", "Any number" to "many"), if (group.choosesOne) "one" else "many") { set("choice", j(it)) }
         }
         SwitchRow("Ordered, to sort the journal by it", group.ordered) { set("ordered", j(it)) }
         group.members.forEachIndexed { i, tag -> FormDivider(); TagRow(tag, group, if (group.ordered) i + 1 else null) }
         FormDivider()
-        FormField(adding, { adding = it }, "Add a tag to ${group.title}", onDone = ::add)
-        val q = adding.trim().lowercase()
-        if (q.isNotEmpty()) for (t in model.index.tags.filter { t -> t.title.lowercase().contains(q) && group.members.none { it.id == t.id } }.take(8)) {
-            Text(t.title + (model.index.tagGroups.groupOf[t.id]?.let { " (from ${it.title})" } ?: ""), Modifier.fillMaxWidth().clickable { addTag(t.id) }.padding(horizontal = 16.dp, vertical = 10.dp), color = Theme.accent)
-        }
-        FormButton("Remove group", color = Theme.alert) {
-            model.perform { it.setDeleted(group.id, true) }
-            model.say("Removed the ${group.title} group. Its tags stay on entries.", undoable = true)
+        if (showingAdd) {
+            val cleaned = adding.trim().replace("#", "")
+            FormField(adding, { adding = it }, "Add a tag to ${group.title}", onDone = ::add)
+            val q = adding.trim().lowercase()
+            if (q.isNotEmpty()) for (t in model.index.tags.filter { t -> t.title.lowercase().contains(q) && group.members.none { it.id == t.id } }.take(8)) {
+                Text(t.title + (model.index.tagGroups.groupOf[t.id]?.let { " (from ${it.title})" } ?: ""), Modifier.fillMaxWidth().clickable { addTag(t.id) }.padding(horizontal = 16.dp, vertical = 10.dp), color = Theme.accent)
+            }
+            FormActions("Add", enabled = cleaned.isNotEmpty(), onCancel = { adding = ""; showingAdd = false }, onConfirm = ::add)
+        } else {
+            FormButton("Add a tag to ${group.title}") { showingAdd = true }
         }
     }
 }
@@ -605,7 +647,9 @@ fun BoardView(filter: StreamFilter, board: String) {
     }
     Box(Modifier.fillMaxSize().onGloballyPositioned { drag.origin = it.positionInRoot(); width = it.size.width.toFloat() }) {
         Row(Modifier.fillMaxSize().horizontalScroll(scroll).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (column in columns) BoardColumnView(column, columns, group, filter, drag)
+            for (column in columns) key(group?.id, column.key) {
+                BoardColumnView(column, columns, group, filter, drag)
+            }
         }
         drag.card?.let { held ->
             Box(Modifier.offset {
@@ -664,6 +708,7 @@ private fun boardDrop(model: AppModel, card: Card, to: BoardColumn, index: Int, 
 private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, group: TagGroup?, filter: StreamFilter, drag: BoardDrag) {
     val model = LocalModel.current
     var adding by remember { mutableStateOf("") }
+    var showingAdd by remember { mutableStateOf(false) }
     fun drop(card: Card, to: BoardColumn, index: Int) = boardDrop(model, card, to, index, group)
     /** A new card straight into this column: with its tag, or in its state. */
     fun add() {
@@ -678,10 +723,22 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
         adding = ""
         model.scope.launch { model.save(entries, opts) }
     }
+    val dotColor = when {
+        group != null -> group.members.firstOrNull { it.id == column.key }?.color?.let { Theme.tint(it) }
+        column.key == "open" -> Theme.tint(CardColor.blue)
+        column.key == "waiting" -> Theme.tint(CardColor.yellow)
+        column.key == "done" -> Theme.tint(CardColor.green)
+        else -> null
+    }
     Column(Modifier.width(300.dp).fillMaxHeight().onGloballyPositioned { drag.columns[column.key] = it.boundsInRoot() }.clip(RoundedCornerShape(12.dp)).background(Theme.sunken.copy(alpha = 0.5f)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(column.title, fontWeight = FontWeight.SemiBold, color = Theme.text)
-            Text("${column.items.size}", color = Theme.muted)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(10.dp).clip(CircleShape)
+                    .background(dotColor ?: Color.Transparent)
+                    .border(1.5.dp, dotColor ?: Theme.muted, CircleShape),
+            )
+            Text(column.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Theme.text)
+            Text("${column.items.size}", color = Theme.muted, fontSize = 13.sp)
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(column.items, key = { _, item -> item.card.id }) { i, item ->
@@ -692,7 +749,9 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { BubbleView(item.card, 280.dp) }
                     if (model.canEdit(item.card) && !model.viewOnly) Icon(
                         Icons.Outlined.DragIndicator, "Drag to move, or tap for a menu",
-                        Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).clip(RoundedCornerShape(6.dp)).background(Theme.surface)
+                        Modifier.align(Alignment.TopEnd).padding(4.dp).size(30.dp).clip(RoundedCornerShape(8.dp))
+                            .background(Theme.surface.copy(alpha = 0.85f))
+                            .alpha(0.75f)
                             .onGloballyPositioned { drag.grips[item.card.id] = it.positionInRoot() }
                             .pointerInput(item.card.id) {
                                 detectDragGestures(
@@ -723,7 +782,18 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
                 }
             }
         }
-        if (!model.viewOnly) FormField(adding, { adding = it }, if (column.key == "done") "Add a done todo" else "Add a card", onDone = ::add)
+        if (!model.viewOnly && column.key != "done") {
+            if (showingAdd) {
+                FormField(adding, { adding = it }, "Add a card", onDone = {
+                    if (adding.isNotBlank()) { add(); showingAdd = false }
+                })
+                FormActions("Add", enabled = adding.isNotBlank(), contentPadding = PaddingValues(0.dp), onCancel = { adding = ""; showingAdd = false }, onConfirm = { add(); showingAdd = false })
+            } else {
+                TextButton(onClick = { showingAdd = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("+ Add a card", color = Theme.muted)
+                }
+            }
+        }
     }
 }
 

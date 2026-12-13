@@ -127,7 +127,10 @@ class OrganizeMoreUiTest {
         val today = model.today
         NotesUiTestEnv.awaitMainIdle {
             model.save(
-                listOf(Entry(Entry.Kind.todo, title = "Doctor appointment", content = Doc.empty, tags = emptyList(), due = today, start = today)),
+                listOf(
+                    Entry(Entry.Kind.todo, title = "Doctor appointment", content = Doc.empty, tags = emptyList(), due = today, start = today),
+                    Entry(Entry.Kind.todo, title = "Paid invoice", content = Doc.empty, tags = emptyList(), due = today, start = today, done = true),
+                ),
                 SaveOptions(vaultId = "notes-u-demo"),
             )
             model.refresh()
@@ -146,5 +149,9 @@ class OrganizeMoreUiTest {
         }
         composeRule.onNodeWithText("Timeline").assertIsDisplayed()
         composeRule.onNodeWithText("Doctor appointment").assertIsDisplayed()
+        composeRule.onNodeWithText("Paid invoice").assertDoesNotExist()
+        composeRule.onNodeWithText("Show done (1)").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Paid invoice").assertIsDisplayed()
+        composeRule.onNodeWithText("Hide done (1)").assertIsDisplayed()
     }
 }

@@ -22,7 +22,6 @@ import { PersonAvatar } from '../Avatar';
 import { writeClipboard } from '../entryActions';
 import { joinLink } from '../paths';
 import { useToast } from '../Toast';
-import { SharePlacesField } from '../SharePlacesField';
 import { PinInput } from '../PinInput';
 import { useVaultEncryption } from '../useVaultEncryption';
 import { KeyCode, VaultKeyCode } from '../KeyCode';
@@ -38,6 +37,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
   const [offline, setOffline] = useState(false);
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<MemberRole>('editor');
+  const [addingPerson, setAddingPerson] = useState(false);
   const myRole = vault.role ?? 'owner';
   const owner = myRole === 'owner';
   const admin = !vault.withheld && isVaultAdmin(myRole);
@@ -73,7 +73,10 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
     const once = encrypted ? ' once you let them in' : '';
     const places = vault.chat?.sharePlaces ? ' They’ll see where your photos were taken.' : ' Where your photos were taken stays yours.';
     if (count === 1 && !confirm(`Everything in ${vault.name} will be visible to ${address}${once}.${unlocked}${places} Share it?`)) return;
-    if (await run(() => addVaultMember(vault.id, address, role))) setEmail('');
+    if (await run(() => addVaultMember(vault.id, address, role))) {
+      setEmail('');
+      setAddingPerson(false);
+    }
   };
 
   const leave = async () => {
@@ -144,25 +147,37 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
         </div>
       )}
       {admin && people && (
-        <form className="share-form vault-gap" onSubmit={(e) => void add(e)}>
-          <input className="text-input" type="email" value={email} placeholder="Email address" aria-label="Email address to share with" onChange={(e) => setEmail(e.target.value)} />
-          <select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as MemberRole)}>
-            {owner && <option value="admin">Admin</option>}
-            <option value="editor">Can edit</option>
-            <option value="viewer">Can view and comment</option>
-          </select>
-          <button type="submit" className="btn btn--primary" disabled={!email.trim()}>
-            Share
-          </button>
-        </form>
+        addingPerson ? (
+          <form className="share-form vault-gap" onSubmit={(e) => void add(e)}>
+            <input className="text-input" type="email" value={email} placeholder="Email address" aria-label="Email address to share with" autoFocus onChange={(e) => setEmail(e.target.value)} />
+            <select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as MemberRole)}>
+              {owner && <option value="admin">Admin</option>}
+              <option value="editor">Can edit</option>
+              <option value="viewer">Can view and comment</option>
+            </select>
+            <button type="submit" className="btn btn--primary" disabled={!email.trim()}>
+              Share
+            </button>
+            <button
+              type="button"
+              className="btn btn--quiet"
+              onClick={() => {
+                setAddingPerson(false);
+                setEmail('');
+              }}
+            >
+              Cancel
+            </button>
+          </form>
+        ) : (
+          <div className="button-row vault-gap">
+            <button type="button" className="btn" onClick={() => setAddingPerson(true)}>
+              Share with someone
+            </button>
+          </div>
+        )
       )}
       {admin && people && !vault.id.startsWith('reports-') && <InviteLinksBlock vault={vault} />}
-      {/* Asked as it's first shared, as a shared album asks (since 2026-12-05); in This space after. */}
-      {admin && people && people.members.length + people.invites.length < 2 && (
-        <div className="vault-gap">
-          <SharePlacesField vault={vault} />
-        </div>
-      )}
       {encrypted && vaultKey && (people?.members.length ?? 0) > 1 && (
         <div className="vault-gap">
           <p className="prose-note">
@@ -199,6 +214,7 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
   const [maxUses, setMaxUses] = useState<string>('');
   const [allowAnonymous, setAllowAnonymous] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -224,6 +240,7 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
         allowAnonymous: !vault.encryption && allowAnonymous,
       });
       setLinks(res.links);
+      setCreating(false);
       const copied = await writeClipboard(joinLink(res.link.token));
       toast(copied ? 'Invite link created and copied' : 'Invite link created');
     } catch (err) {
@@ -250,38 +267,50 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
 
   return (
     <div className="invite-links vault-gap">
-      <h3 className="invite-links__heading">Invite links</h3>
-      <form className="share-form invite-links__form" onSubmit={(e) => void create(e)}>
-        <select value={linkRole} aria-label="Invite link role" onChange={(e) => setLinkRole(e.target.value as 'editor' | 'viewer')}>
-          <option value="editor">Can edit</option>
-          <option value="viewer">Can view and comment</option>
-        </select>
-        <select value={expiresInDays} aria-label="Invite link expiration" onChange={(e) => setExpiresInDays(e.target.value)}>
-          <option value="1">Expires in 1 day</option>
-          <option value="7">Expires in 7 days</option>
-          <option value="30">Expires in 30 days</option>
-          <option value="">Never expires</option>
-        </select>
-        <select value={maxUses} aria-label="Invite link limit" onChange={(e) => setMaxUses(e.target.value)}>
-          <option value="">Unlimited uses</option>
-          <option value="1">1 person</option>
-          <option value="5">5 people</option>
-          <option value="25">25 people</option>
-        </select>
-        <button type="submit" className="btn" disabled={busy}>
-          {busy ? 'Creating…' : 'Create invite link'}
-        </button>
-        {!vault.encryption && (
-          <label className="invite-links__anon-toggle">
-            <input
-              type="checkbox"
-              checked={allowAnonymous}
-              onChange={(e) => setAllowAnonymous(e.target.checked)}
-            />
-            <span>Allow joining anonymously (with an alias)</span>
-          </label>
+      <div className="setting-value-row">
+        <h3 className="invite-links__heading">Invite links</h3>
+        {!creating && (
+          <button type="button" className="btn" onClick={() => setCreating(true)}>
+            Create invite link
+          </button>
         )}
-      </form>
+      </div>
+      {creating && (
+        <form className="share-form invite-links__form" onSubmit={(e) => void create(e)}>
+          <select value={linkRole} aria-label="Invite link role" onChange={(e) => setLinkRole(e.target.value as 'editor' | 'viewer')}>
+            <option value="editor">Can edit</option>
+            <option value="viewer">Can view and comment</option>
+          </select>
+          <select value={expiresInDays} aria-label="Invite link expiration" onChange={(e) => setExpiresInDays(e.target.value)}>
+            <option value="1">Expires in 1 day</option>
+            <option value="7">Expires in 7 days</option>
+            <option value="30">Expires in 30 days</option>
+            <option value="">Never expires</option>
+          </select>
+          <select value={maxUses} aria-label="Invite link limit" onChange={(e) => setMaxUses(e.target.value)}>
+            <option value="">Unlimited uses</option>
+            <option value="1">1 person</option>
+            <option value="5">5 people</option>
+            <option value="25">25 people</option>
+          </select>
+          <button type="submit" className="btn btn--primary" disabled={busy}>
+            {busy ? 'Creating…' : 'Create'}
+          </button>
+          <button type="button" className="btn btn--quiet" onClick={() => setCreating(false)}>
+            Cancel
+          </button>
+          {!vault.encryption && (
+            <label className="check-row invite-links__anon-toggle">
+              <input
+                type="checkbox"
+                checked={allowAnonymous}
+                onChange={(e) => setAllowAnonymous(e.target.checked)}
+              />
+              <span>Allow joining anonymously (with an alias)</span>
+            </label>
+          )}
+        </form>
+      )}
       {links && links.length > 0 && (
         <div className="list invite-links__list">
           {links.map((l) => {

@@ -29,11 +29,12 @@ private enum StreamMediaSizing {
 struct BubbleView: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
-    @AppStorage("photoStyle") private var devicePhotoStyle = PhotoPreviewStyle.large.rawValue
+    @AppStorage("photoStyle") private var devicePhotoStyle = PhotoPreviewStyle.thumbs.rawValue
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
     let card: Card
+    var fullWidth = false
     var mine = false
     var grouped = false
     var hideSender = false
@@ -74,13 +75,13 @@ struct BubbleView: View {
         #endif
         let shape = BubbleLook.shape(mine: mine, groupedBefore: grouped)
 
-        MaxWidth(fraction: widthFraction) {
-            BubbleColumn(spacing: 0) {
+        MaxWidth(fraction: fullWidth ? 1 : widthFraction) {
+            BubbleColumn(spacing: 0, fillProposal: fullWidth) {
                 if hasTopPhotos {
                     BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
                     BubbleEmbeddedMedia(card: card, media: media, facts: facts, edgeToEdge: true, thumbs: photoStyle == .thumbs, picking: picking, onPick: onPick)
                 }
-                BubbleColumn(spacing: 2, fillProposal: hasTopPhotos) {
+                BubbleColumn(spacing: 2, fillProposal: hasTopPhotos || fullWidth) {
                     if !hasTopPhotos {
                         BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender)
                     }

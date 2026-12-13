@@ -40,23 +40,33 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -291,17 +301,52 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     var filter by remember(initialFilter) { mutableStateOf(initialFilter.copy(type = StreamFilter.EntryType.todo)) }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var showDone by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
     val start = from ?: DateKey.adding(-7, weekOf(model.today))
     val days = remember(start) { (0 until 56).map { DateKey.adding(it, start) } }
-    val rows = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, hits, days) {
+    val dayCells = remember(days) {
+        days.mapIndexed { i, d ->
+            val date = LocalDate.parse(d)
+            TimelineDayCell(
+                key = d,
+                dayOfMonth = date.dayOfMonth.toString(),
+                weekdayLetter = date.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()),
+                monthShort = if (i == 0 || d.endsWith("-01")) date.month.getDisplayName(TextStyle.SHORT, Locale.getDefault()) else null,
+                isWeekend = date.dayOfWeek.value >= 6,
+            )
+        }
+    }
+    val placed = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, hits, days) {
         Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits }).mapNotNull { s -> s.place(days)?.let { Triple(s, it.first, it.second) } }
     }
+    val doneCount = remember(placed) { placed.count { it.first.card.isDone } }
+    val includeDone = showDone || filter.status == StreamFilter.TodoStatus.done
+    val rows = remember(placed, includeDone) { if (includeDone) placed else placed.filterNot { it.first.card.isDone } }
     val dayWidth = 34.dp
-    val names = if (narrow) 110.dp else 180.dp
+    val names = if (narrow) 128.dp else 220.dp
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: "Timeline"
+    val hScroll = rememberScrollState()
+    val density = LocalDensity.current
+    var scrollToTodayTick by remember { mutableIntStateOf(0) }
+    // Default window (`from == null`) opens near today; paged windows start at 0. `scrollToTodayTick` re-scrolls when `from` is already null.
+    LaunchedEffect(start, scrollToTodayTick) {
+        val todayAt = days.indexOf(model.today)
+        val targetPx = if (from == null && todayAt >= 0) {
+            with(density) { (dayWidth * (todayAt - (if (narrow) 2 else 5)).coerceAtLeast(0)).roundToPx() }
+        } else 0
+        hScroll.scrollTo(targetPx)
+    }
+    val rangeLabel = remember(days) {
+        val d0 = LocalDate.parse(days.first())
+        val d1 = LocalDate.parse(days.last())
+        val m0 = d0.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+        val m1 = d1.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+        if (d0.year == d1.year) "$m0 ${d0.dayOfMonth} – $m1 ${d1.dayOfMonth}, ${d1.year}"
+        else "$m0 ${d0.dayOfMonth}, ${d0.year} – $m1 ${d1.dayOfMonth}, ${d1.year}"
+    }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
             barTitle, openDrawer,
@@ -314,44 +359,116 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
         }
         androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
         DatedFilter(filter, layout = SpaceLayout.Timeline, compact = narrow) { filter = it }
-        DateNav("${DateKey.formatDay(days.first())} – ${DateKey.formatDay(days.last())}", "Two weeks earlier", "Two weeks later", { from = DateKey.adding(-14, start) }, { from = DateKey.adding(14, start) }) { from = null }
+        DateNav(rangeLabel, "Two weeks earlier", "Two weeks later", { from = DateKey.adding(-14, start) }, { from = DateKey.adding(14, start) }) { from = null; scrollToTodayTick++ }
+        if (filter.status != StreamFilter.TodoStatus.done && doneCount > 0) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showDone = !showDone }) {
+                    Text(if (showDone) "Hide done ($doneCount)" else "Show done ($doneCount)", fontSize = 13.sp)
+                }
+            }
+        }
         if (rows.isEmpty()) {
-            Text("No todos with dates in these weeks. Give a todo a due date, and a start date for one that takes days.", Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
+            val emptyMsg = if (!includeDone && doneCount > 0) {
+                "All $doneCount dated ${if (doneCount == 1) "todo" else "todos"} in these weeks ${if (doneCount == 1) "is" else "are"} done."
+            } else {
+                "No todos with dates in these weeks. Give a todo a due date, and a start date for one that takes days."
+            }
+            Text(emptyMsg, Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
             return@Column
         }
+        val headHeight = 52.dp
         Row(Modifier.padding(16.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState())) {
             Column(Modifier.width(names)) {
-                Spacer(Modifier.height(46.dp))
-                for ((s, _, _) in rows) Text(
-                    s.card.displayTitle, Modifier.fillMaxWidth().height(32.dp).clickable { model.openEntry = s.card.id }.padding(horizontal = 10.dp, vertical = 6.dp),
-                    fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (s.card.isDone) Theme.muted else Theme.text,
-                )
+                Spacer(Modifier.height(headHeight))
+                for ((s, _, _) in rows) Row(
+                    Modifier.fillMaxWidth().height(34.dp).clickable { model.openEntry = s.card.id }.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    TimelineStatusIcon(done = s.card.isDone, waiting = s.card.waiting)
+                    Text(
+                        s.card.displayTitle, Modifier.weight(1f),
+                        fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (s.card.isDone) Theme.muted else Theme.text,
+                        textDecoration = if (s.card.isDone) TextDecoration.LineThrough else null,
+                    )
+                }
             }
-            Box(Modifier.width(1.dp).height(46.dp + 32.dp * rows.size + 8.dp).background(Theme.line))
-            Column(Modifier.horizontalScroll(rememberScrollState())) {
+            Box(Modifier.width(1.dp).height(headHeight + 34.dp * rows.size + 8.dp).background(Theme.line))
+            Column(Modifier.horizontalScroll(hScroll)) {
                 Row {
-                    days.forEachIndexed { i, d ->
-                        val date = LocalDate.parse(d)
-                        val weekend = date.dayOfWeek.value >= 6
-                        val today = d == model.today
-                        Box(Modifier.width(dayWidth).height(46.dp).background(if (weekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent)) {
-                            if (i == 0 || d.endsWith("-01")) Text(date.month.getDisplayName(TextStyle.SHORT, Locale.getDefault()), Modifier.padding(start = 4.dp, top = 2.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.text, softWrap = false)
-                            Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(date.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()), fontSize = 10.sp, color = if (today) Theme.accent else Theme.muted)
-                                Text("${date.dayOfMonth}", fontSize = 12.sp, fontWeight = if (today) FontWeight.Bold else FontWeight.Normal, color = if (today) Theme.accent else Theme.muted)
+                    for (cell in dayCells) {
+                        val today = cell.key == model.today
+                        Column(
+                            Modifier.width(dayWidth).height(headHeight).background(if (cell.isWeekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(Modifier.height(18.dp).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                                cell.monthShort?.let { month ->
+                                    Text(
+                                        month,
+                                        Modifier.padding(start = 4.dp),
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Theme.text,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
+                            Text(cell.weekdayLetter, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, color = if (today) Theme.accent else Theme.muted)
+                            Text(cell.dayOfMonth, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, fontWeight = if (today) FontWeight.Bold else FontWeight.Normal, color = if (today) Theme.accent else Theme.muted)
                         }
                     }
                 }
                 HorizontalDivider(Modifier.width(dayWidth * days.size), color = Theme.line)
-                Box(Modifier.width(dayWidth * days.size).height(32.dp * rows.size + 8.dp)) {
-                    Row(Modifier.fillMaxHeight()) { for (d in days) Box(Modifier.width(dayWidth).fillMaxHeight().background(if (LocalDate.parse(d).dayOfWeek.value >= 6) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent)) }
+                Box(Modifier.width(dayWidth * days.size).height(34.dp * rows.size + 8.dp)) {
+                    Row(Modifier.fillMaxHeight()) { for (cell in dayCells) Box(Modifier.width(dayWidth).fillMaxHeight().background(if (cell.isWeekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent)) }
                     days.indexOf(model.today).takeIf { it >= 0 }?.let { at -> Box(Modifier.offset(x = dayWidth * at + dayWidth / 2 - 1.dp).width(2.dp).fillMaxHeight().background(Theme.accent.copy(alpha = 0.5f))) }
-                    rows.forEachIndexed { r, (s, at, length) -> TimelineBar(s, at, length, days, dayWidth, Modifier.offset(y = 32.dp * r)) }
+                    rows.forEachIndexed { r, (s, at, length) -> TimelineBar(s, at, length, days, dayWidth, Modifier.offset(y = 34.dp * r)) }
                 }
             }
         }
     }
+}
+
+private data class TimelineDayCell(
+    val key: String,
+    val dayOfMonth: String,
+    val weekdayLetter: String,
+    val monthShort: String?,
+    val isWeekend: Boolean,
+)
+
+@Composable
+private fun TimelineStatusIcon(done: Boolean, waiting: Boolean) {
+    val accent = Theme.accent
+    val muted = Theme.muted
+    Spacer(
+        Modifier
+            .size(12.dp)
+            .drawWithCache {
+                val r = 3.dp.toPx()
+                val corner = CornerRadius(r, r)
+                val strokeW = 1.5.dp.toPx()
+                val half = strokeW / 2f
+                val inset = Offset(half, half)
+                val insetSize = Size(size.width - strokeW, size.height - strokeW)
+                val openStroke = Stroke(width = strokeW)
+                val dashStroke = Stroke(
+                    width = strokeW,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx())),
+                )
+                onDrawBehind {
+                    when {
+                        done -> drawRoundRect(accent, cornerRadius = corner)
+                        waiting -> drawRoundRect(muted, topLeft = inset, size = insetSize, cornerRadius = corner, style = dashStroke)
+                        else -> drawRoundRect(muted, topLeft = inset, size = insetSize, cornerRadius = corner, style = openStroke)
+                    }
+                }
+            },
+    )
 }
 
 /** The first day of the week a date is in. */

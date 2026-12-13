@@ -121,7 +121,7 @@ export function Section({ title, tone, children }: { title: string; tone?: 'aler
   return (
     <section className="section">
       <h2 className={tone === 'alert' ? 'is-alert' : undefined}>{title}</h2>
-      {children}
+      <div className="section__card">{children}</div>
     </section>
   );
 }
@@ -274,7 +274,7 @@ export function CardLink({ card, className, children }: { card: Card; className?
   );
 }
 
-export function CardRow({ card, detail }: { card: Card; detail?: string }) {
+export function CardRow({ card, detail, meta }: { card: Card; detail?: string; meta?: string }) {
   const { index } = useCards();
   const preview = detail ?? cardText(index, card).slice(0, 140);
   return (
@@ -283,7 +283,10 @@ export function CardRow({ card, detail }: { card: Card; detail?: string }) {
         <Icon name={TYPE_ICON[card.type]} size={18} />
       </span>
       <span className="row__body">
-        <span className="row__title">{displayTitle(card)}</span>
+        <span className="row__head">
+          <span className="row__title">{displayTitle(card)}</span>
+          {meta && <span className="row__meta">{meta}</span>}
+        </span>
         {preview && <span className="row__preview">{preview}</span>}
         <TagChips tagIds={card.tags} />
       </span>

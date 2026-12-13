@@ -77,6 +77,10 @@ test('compound: backup download round-trip restore + Markdown file import sync c
     await dialog.getByRole('button', { name: /Import 1 note/i }).click();
     await expect(dialog.getByText(/Imported 1 entry/)).toBeVisible({ timeout: 15_000 });
     await dialog.getByRole('button', { name: /^Done$/ }).click();
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(() => page.evaluate(() => !(window.history.state as { usr?: { overlay?: boolean } } | null)?.usr?.overlay))
+      .toBe(true);
 
     // 5. Verify both the restored backup card and the imported Markdown card appear in UI and sync to the server.
     await page.goto('/journal?vault=notes-u-demo');

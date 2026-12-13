@@ -93,6 +93,7 @@ test('compound: encrypted space lifecycle (create, recovery key, E2EE wire check
     await page.getByRole('button', { name: 'Lock now' }).click();
 
     await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`).click();
+    await page.waitForURL((u) => u.pathname === '/journal');
     const pinInput = page.locator('.pin-input');
     await expect(pinInput).toBeVisible();
     await expect(page.locator('.bubble__lines', { hasText: secretMarker })).toHaveCount(0);

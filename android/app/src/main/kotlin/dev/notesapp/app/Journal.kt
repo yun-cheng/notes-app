@@ -72,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import dev.notesapp.core.Board
+import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.MediaEntry
 import dev.notesapp.core.MediaEntry.StreamUnit
@@ -289,10 +291,20 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             else -> "" to false
         }
     }
+    val shownCount = remember(all, filter.board) {
+        if (filter.board == Board.STATE) all.count { it.card.type == CardType.todo } else all.size
+    }
+    LaunchedEffect(locked != null) {
+        if (locked != null) {
+            searching = false
+            query = ""
+        }
+    }
     val subtitle = when {
-        picked.isNotEmpty() -> if (openDrawer == null && !partial) "of ${all.size}" else null
-        presenceLabel.isNotEmpty() -> if (openDrawer == null && !partial) "$presenceLabel · ${all.size}" else presenceLabel
-        openDrawer == null && !partial -> "${all.size}"
+        locked != null -> null
+        picked.isNotEmpty() -> if (openDrawer == null && !partial) "of $shownCount" else null
+        presenceLabel.isNotEmpty() -> if (openDrawer == null && !partial) "$presenceLabel · $shownCount" else presenceLabel
+        openDrawer == null && !partial -> "$shownCount"
         else -> null
     }
 
@@ -321,7 +333,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 space -> ({ model.page = Page.Journal(StreamFilter(sort = filter.sort)) })
                 else -> null
             },
-            search = if (searching) TopBarSearch(query, "Search $title", { query = it }) { searching = false; query = "" } else null,
+            search = if (searching && locked == null) TopBarSearch(query, "Search $title", { query = it }) { searching = false; query = "" } else null,
             leading = headerAvatar,
             subtitleColor = if (presenceOnline && picked.isEmpty()) OnlineGreen else null,
         ) {
@@ -351,22 +363,26 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     Icon(Icons.Outlined.Info, "About this space", tint = Theme.text)
                 }
             }
-            IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
+            if (locked == null) {
+                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
+            }
             if (inSpaceId != null) {
                 SpaceMenuButton(inSpaceId, here = if (filter.archived) SpacePlace.Archive else null)
             }
         }
-        FilterRow(
-            filter, setFilter, { pickDates = "" },
-            mode = if (filter.archived) FilterRowMode.Archive else FilterRowMode.Journal,
-            space = filter.vaultId == null || filter.across,
-            end = {
-                Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SortOrColumnsMenu(filter, setFilter, compact = compact)
-                    LayoutMenu(if (filter.board != null) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template)
-                }
-            },
-        )
+        if (locked == null) {
+            FilterRow(
+                filter, setFilter, { pickDates = "" },
+                mode = if (filter.archived) FilterRowMode.Archive else FilterRowMode.Journal,
+                space = filter.vaultId == null || filter.across,
+                end = {
+                    Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SortOrColumnsMenu(filter, setFilter, compact = compact)
+                        LayoutMenu(if (filter.board != null) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template)
+                    }
+                },
+            )
+        }
         val roomDesc = liveSharedVault?.chat?.description
         if (roomDesc != null && !filter.archived && !filter.template) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
@@ -780,6 +796,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 when {
                     picked.isNotEmpty() -> BatchBar(picked, all.map { it.card.id }) { picked = it }
                     model.viewOnly -> ViewOnlyBar()
+                    filter.archived -> Unit
                     openVault != null && !openVault.canPost -> {
                         Box(
                             Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 16.dp, vertical = 14.dp),

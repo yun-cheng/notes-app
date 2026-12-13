@@ -1,6 +1,6 @@
 import MiniSearch from 'minisearch';
 import { cardText, pagesText, resolveTags, type CardIndex } from './cardIndex';
-import { mediaItems } from './content';
+import { mediaItems, storedPages, walk } from './content';
 import { onEveryPage } from './library';
 import type { PhotoVision } from './photoVision';
 import type { Card } from './types';
@@ -105,4 +105,51 @@ function snippet(text: string, terms: string[], width = 140): string {
   const start = Math.max(0, at - 40);
   const body = text.slice(start, start + width);
   return `${start > 0 ? '…' : ''}${body}${start + width < text.length ? '…' : ''}`;
+}
+
+export type SearchKind = 'all' | 'note' | 'todo' | 'photo' | 'link' | 'file' | 'tag';
+
+export const KIND_PHOTO = 1;
+export const KIND_LINK = 2;
+export const KIND_FILE = 4;
+const KIND_ALL_CONTENT = KIND_PHOTO | KIND_LINK | KIND_FILE;
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]}]/;
+
+export function recentSearchesKey(accountId: string): string {
+  return `notes-app:recent-searches:${accountId}`;
+}
+
+export function cardKindMask(card: Card): number {
+  if (card.type === 'tag') return 0;
+  let mask = 0;
+  for (const page of [card.content, ...storedPages(card)]) {
+    if (!page) continue;
+    walk(page, (n) => {
+      if (mask === KIND_ALL_CONTENT) return;
+      if (n.type === 'photo' && typeof n.attrs?.id === 'string') {
+        mask |= KIND_PHOTO;
+      } else if (n.type === 'file' && typeof n.attrs?.id === 'string') {
+        mask |= KIND_FILE;
+        // Videos are stored as file nodes but also belong under Photos.
+        if (typeof n.attrs.mime === 'string' && n.attrs.mime.startsWith('video/')) mask |= KIND_PHOTO;
+      } else if (n.type === 'text' && !(mask & KIND_LINK)) {
+        const hasLinkMark = n.marks?.some((m) => m.type === 'link' && typeof m.attrs?.href === 'string' && /^https?:\/\//i.test(m.attrs.href));
+        if (hasLinkMark || (n.text && URL_IN_TEXT.test(n.text))) mask |= KIND_LINK;
+      }
+    });
+    if (mask === KIND_ALL_CONTENT) break;
+  }
+  return mask;
+}
+
+export function matchesKindMask(card: Card, mask: number, kind: SearchKind): boolean {
+  switch (kind) {
+    case 'all': return true;
+    case 'note': return card.type === 'note';
+    case 'todo': return card.type === 'todo';
+    case 'tag': return card.type === 'tag';
+    case 'photo': return (mask & KIND_PHOTO) !== 0;
+    case 'link': return (mask & KIND_LINK) !== 0;
+    case 'file': return (mask & KIND_FILE) !== 0;
+  }
 }

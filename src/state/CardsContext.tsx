@@ -3,6 +3,7 @@ import { getDisplayPrefs, lockAfterMs, subscribeDisplayPrefs } from '../ui/displ
 import { canWriteIn } from '../domain/access';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { buildIndex, updateIndex, type CardIndex } from '../domain/cardIndex';
+import { recentSearchesKey } from '../domain/search';
 import type { ChatFolder } from '../domain/chatFolders';
 import { toDateKey } from '../domain/dates';
 import { lockedVaultIds, sortVaults, unreadVaultIds, VaultLocks, type VaultKeyHooks } from '../domain/locks';
@@ -57,6 +58,7 @@ export async function hasUnsent(accountId: string): Promise<boolean> {
 export async function forgetAccountStorage(accountId: string) {
   try {
     localStorage.removeItem(`notes-app:journal:${accountId}`);
+    localStorage.removeItem(recentSearchesKey(accountId));
   } catch {
     // Storage the browser refuses holds nothing to remove.
   }

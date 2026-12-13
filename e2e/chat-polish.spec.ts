@@ -56,6 +56,7 @@ test('chat-room polish: Mark as unread, Unread divider, Reply to selection, and 
     ]);
     await expect(demoPage.locator('.boot')).toHaveCount(0);
     await expect(samPage.locator('.boot')).toHaveCount(0);
+    await expect(demoPage.getByRole('button', { name: 'Sync: Synced' })).toBeVisible({ timeout: 15_000 });
 
     // 2. Mark as unread + Mark as read via sidebar space context menu on the personal dest space.
     const destRow = demoPage.locator('.nav-chat', { hasText: destName }).first();
@@ -65,6 +66,9 @@ test('chat-room polish: Mark as unread, Unread divider, Reply to selection, and 
     await destRow.click({ button: 'right' });
     await demoPage.getByRole('menuitem', { name: 'Mark as unread' }).click();
     await expect(destRow.locator('.nav-item__badge')).toHaveText('1');
+    await expect
+      .poll(() => demoPage.evaluate(() => !(window.history.state as { usr?: { overlay?: boolean } } | null)?.usr?.overlay))
+      .toBe(true);
 
     await destRow.click({ button: 'right' });
     await demoPage.getByRole('menuitem', { name: 'Mark as read' }).click();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildIndex } from './cardIndex';
-import { buildSearch, tokenize } from './search';
+import { buildSearch, cardKindMask, KIND_FILE, KIND_LINK, KIND_PHOTO, matchesKindMask, recentSearchesKey, tokenize } from './search';
 import { doc, note, p, tag, text } from './testFixtures';
 import type { Card } from './types';
 
@@ -70,5 +70,56 @@ describe('search inside photos (vision index)', () => {
     expect(search.search('beach')).toEqual([]);
     // Photos looks at each photo itself, so only at what its entry says.
     expect(search.search('torii', { photos: false })).toEqual([]);
+  });
+});
+
+describe('search kind classification', () => {
+  it('classifies photo, video file, non-video file, link marks, raw URLs, back pages, and tags', () => {
+    const photo = note('p', 'Photo', { content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'img-1' } }] } });
+    expect(cardKindMask(photo)).toBe(KIND_PHOTO);
+    expect(matchesKindMask(photo, cardKindMask(photo), 'photo')).toBe(true);
+    expect(matchesKindMask(photo, cardKindMask(photo), 'file')).toBe(false);
+
+    const video = note('v', 'Clip', { content: { type: 'doc', content: [{ type: 'file', attrs: { id: 'vid-1', mime: 'video/mp4' } }] } });
+    expect(cardKindMask(video)).toBe(KIND_PHOTO | KIND_FILE);
+
+    const pdf = note('f', 'Doc', { content: { type: 'doc', content: [{ type: 'file', attrs: { id: 'pdf-1', mime: 'application/pdf' } }] } });
+    expect(cardKindMask(pdf)).toBe(KIND_FILE);
+
+    const linkMark = note('lm', 'Ref', {
+      content: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'docs', marks: [{ type: 'link', attrs: { href: 'https://example.com' } }] }] }],
+      },
+    });
+    expect(cardKindMask(linkMark)).toBe(KIND_LINK);
+
+    const mailtoOnly = note('m', 'Contact', {
+      content: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'mail', marks: [{ type: 'link', attrs: { href: 'mailto:a@b.com' } }] }] }],
+      },
+    });
+    expect(cardKindMask(mailtoOnly)).toBe(0);
+
+    const rawUrl = note('ru', 'Raw', { content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'see https://notes.dev/help' }] }] } });
+    expect(cardKindMask(rawUrl)).toBe(KIND_LINK);
+
+    const legacyBack: Card = {
+      ...note('b', 'Two-sided'),
+      back: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'back-img' } }, { type: 'paragraph', content: [{ type: 'text', text: 'https://back.example' }] }] },
+    };
+    expect(cardKindMask(legacyBack)).toBe(KIND_PHOTO | KIND_LINK);
+
+    const tagCard: Card = {
+      ...tag('t', 'Work'),
+      content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'ignored' } }] },
+    };
+    expect(cardKindMask(tagCard)).toBe(0);
+    expect(matchesKindMask(tagCard, 0, 'tag')).toBe(true);
+  });
+
+  it('scopes recent searches per account', () => {
+    expect(recentSearchesKey('u-1')).toBe('notes-app:recent-searches:u-1');
   });
 });

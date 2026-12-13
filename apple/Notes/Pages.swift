@@ -455,7 +455,9 @@ struct SearchResults: View {
         let q = query.trimmingCharacters(in: .whitespaces)
         // Kept to the folder picked above the list of spaces, as the other views across spaces are.
         let scope = window.folderScope(in: model)
+        let vaultNames = Dictionary(uniqueKeysWithValues: model.vaults.map { ($0.id, $0.name) })
         let hits = q.isEmpty ? [] : model.searchHits(q).filter { window.inFolder($0.card, in: model) }
+        let matchedSpaces = q.isEmpty ? [] : model.shownVaults.filter { (scope?.ids.contains($0.id) ?? true) && $0.name.localizedCaseInsensitiveContains(q) }.prefix(5)
         List {
             if let scope {
                 HStack(spacing: 4) {
@@ -465,22 +467,36 @@ struct SearchResults: View {
                 .font(.subheadline)
                 .listRowBackground(Color.clear)
             }
+            if !matchedSpaces.isEmpty {
+                SearchSpacesSection(spaces: Array(matchedSpaces)) { v in
+                    window.page = Page.forSpace(v, locked: model.lockedVaults.contains(v.id))
+                }
+            }
             ForEach(hits, id: \.card.id) { hit in
+                let meta = searchResultMeta(for: hit.card, vaultNames: vaultNames, today: model.today)
                 Button {
                     if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
                 } label: {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: hit.card.type == .tag ? "tag" : hit.card.type == .todo ? "checkmark.square" : "doc.text").foregroundStyle(Theme.muted).frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(hit.card.displayTitle).fontWeight(.semibold).lineLimit(1)
-                            Text(hit.snippet).font(.subheadline).foregroundStyle(Theme.muted).lineLimit(2)
+                            HStack(spacing: 8) {
+                                Text(hit.card.displayTitle).fontWeight(.semibold).lineLimit(1)
+                                Spacer(minLength: 4)
+                                if !meta.isEmpty {
+                                    Text(meta).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+                                }
+                            }
+                            if !hit.snippet.isEmpty {
+                                Text(hit.snippet).font(.subheadline).foregroundStyle(Theme.muted).lineLimit(2)
+                            }
                         }
                     }
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(Theme.surface)
             }
-            if !q.isEmpty && hits.isEmpty {
+            if !q.isEmpty && hits.isEmpty && matchedSpaces.isEmpty {
                 Text(model.readySearch == nil ? "Searching…" : "No results for “\(q)”.").foregroundStyle(Theme.muted).listRowBackground(Color.clear)
             }
         }
@@ -498,7 +514,94 @@ struct CommandPalette: View {
     #endif
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var kind: SearchKind = .all
+    @State private var includeArchived = false
     @FocusState private var focused: Bool
+
+    private enum SearchKind: CaseIterable, Identifiable {
+        case all, note, todo, photo, link, file, tag
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .all: "All"
+            case .note: "Notes"
+            case .todo: "Todos"
+            case .photo: "Photos"
+            case .link: "Links"
+            case .file: "Files"
+            case .tag: "Tags"
+            }
+        }
+    }
+
+    private struct ContentKinds: OptionSet {
+        let rawValue: UInt8
+        static let photo = Self(rawValue: 1 << 0)
+        static let link = Self(rawValue: 1 << 1)
+        static let file = Self(rawValue: 1 << 2)
+        static let all: Self = [.photo, .link, .file]
+    }
+
+    private static func contentKinds(_ card: Card) -> ContentKinds {
+        guard card.type != .tag else { return [] }
+        var kinds: ContentKinds = []
+        let pages = [card.content] + card.morePages
+        for page in pages {
+            Doc.walk(page) { n in
+                if kinds == .all { return }
+                let type = n["type"]?.stringValue
+                if type == "photo", n["attrs"]?["id"]?.stringValue != nil {
+                    kinds.insert(.photo)
+                } else if type == "file", n["attrs"]?["id"]?.stringValue != nil {
+                    kinds.insert(.file)
+                    // Videos are stored as file nodes but also belong under Photos.
+                    if n["attrs"]?["mime"]?.stringValue?.hasPrefix("video/") == true {
+                        kinds.insert(.photo)
+                    }
+                } else if type == "text", !kinds.contains(.link) {
+                    let hasLinkMark = n["marks"]?.arrayValue?.contains { m in
+                        m["type"]?.stringValue == "link" && (m["attrs"]?["href"]?.stringValue?.lowercased().hasPrefix("http") == true)
+                    } == true
+                    if hasLinkMark || (n["text"]?.stringValue.map { $0.contains("http://") || $0.contains("https://") } == true) {
+                        kinds.insert(.link)
+                    }
+                }
+            }
+            if kinds == .all { break }
+        }
+        return kinds
+    }
+
+    private static func summarizeKinds(_ hits: [CardSearch.Hit]) -> (tagged: [(hit: CardSearch.Hit, kinds: ContentKinds)], counts: [SearchKind: Int]) {
+        var counts: [SearchKind: Int] = [.all: hits.count]
+        var tagged: [(hit: CardSearch.Hit, kinds: ContentKinds)] = []
+        tagged.reserveCapacity(hits.count)
+        for hit in hits {
+            let kinds = contentKinds(hit.card)
+            switch hit.card.type {
+            case .note: counts[.note, default: 0] += 1
+            case .todo: counts[.todo, default: 0] += 1
+            case .tag: counts[.tag, default: 0] += 1
+            }
+            if kinds.contains(.photo) { counts[.photo, default: 0] += 1 }
+            if kinds.contains(.link) { counts[.link, default: 0] += 1 }
+            if kinds.contains(.file) { counts[.file, default: 0] += 1 }
+            tagged.append((hit, kinds))
+        }
+        return (tagged, counts)
+    }
+
+    private static func matches(_ card: Card, kinds: ContentKinds, filter kind: SearchKind) -> Bool {
+        switch kind {
+        case .all: true
+        case .note: card.type == .note
+        case .todo: card.type == .todo
+        case .tag: card.type == .tag
+        case .photo: kinds.contains(.photo)
+        case .link: kinds.contains(.link)
+        case .file: kinds.contains(.file)
+        }
+    }
 
     struct Command: Identifiable {
         let id: String
@@ -546,8 +649,8 @@ struct CommandPalette: View {
         ]
     }
 
-    /// Typed text with markers (`[]`, `#tag`, `@friday`) is offered for saving first; other text lists commands,
-    /// then entries, then saving.
+    /// Typed text with markers (`[]`, `#tag`, `@friday`) is offered for saving first; other text lists spaces,
+    /// commands, entries, then saving.
     private var marked: Bool {
         query.firstMatch(of: /(^|\s)(\[[ xX]?\]|TODO\s|#[\p{L}\p{N}_-]+|@[\p{L}\p{N}:-]+)/) != nil
     }
@@ -566,54 +669,165 @@ struct CommandPalette: View {
 
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
+        let vaultNames = Dictionary(uniqueKeysWithValues: model.vaults.map { ($0.id, $0.name) })
         let matching = marked ? [] : commands.filter { q.isEmpty || $0.id.localizedCaseInsensitiveContains(q) }
-        let hits = q.isEmpty ? [] : model.searchHits(q).prefix(20)
+        let allHits = q.isEmpty ? [] : model.searchHits(q).filter { includeArchived || $0.card.type == .tag || !$0.card.archived }
+        let (taggedHits, kindCounts) = Self.summarizeKinds(allHits)
+        let hits: [CardSearch.Hit] = kind == .all
+            ? Array(allHits.prefix(25))
+            : Array(taggedHits.lazy.filter { Self.matches($0.hit.card, kinds: $0.kinds, filter: kind) }.prefix(25).map(\.hit))
+        let matchedSpaces = q.isEmpty ? [] : model.shownVaults.filter { $0.name.localizedCaseInsensitiveContains(q) }.prefix(5)
         VStack(spacing: 0) {
-            TextField("Search or run a command", text: $query)
-                .textFieldStyle(.plain)
-                .font(.title3)
-                .padding(14)
-                .focused($focused)
-                .onSubmit {
-                    if marked { saveTyped() } else if let first = matching.first { first.run(); dismiss() } else if let hit = hits.first { window.openEntry = hit.card.id; dismiss() } else if !q.isEmpty { saveTyped() }
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(Theme.muted)
+                TextField("Search notes, photos, spaces or run a command", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.body)
+                    .focused($focused)
+                    .onSubmit {
+                        if marked {
+                            saveTyped()
+                        } else if kind == .all, let space = matchedSpaces.first {
+                            window.page = Page.forSpace(space, locked: model.lockedVaults.contains(space.id))
+                            dismiss()
+                        } else if kind == .all, let first = matching.first {
+                            first.run()
+                            dismiss()
+                        } else if let hit = hits.first {
+                            if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
+                            dismiss()
+                        } else if !q.isEmpty {
+                            saveTyped()
+                        }
+                    }
+                if !query.isEmpty {
+                    Button { query = ""; kind = .all } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
+                    }
+                    .buttonStyle(.plain)
                 }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .background(Theme.surface)
+            if !q.isEmpty && !marked {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(SearchKind.allCases) { k in
+                            let n = kindCounts[k] ?? 0
+                            if k == .all || n > 0 || kind == k {
+                                filterChip(n > 0 ? "\(k.label) \(n)" : k.label, active: kind == k) { kind = k }
+                            }
+                        }
+                        filterChip("Archived", active: includeArchived) { includeArchived.toggle() }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+                .background(Theme.bg)
+            }
             Divider()
             List {
                 if marked {
                     Button(action: saveTyped) { Label("Save “\(q)”", systemImage: "square.and.arrow.down") }.buttonStyle(.plain)
+                        .listRowBackground(Theme.surface)
                 }
-                if !matching.isEmpty {
+                if !matchedSpaces.isEmpty && kind == .all {
+                    SearchSpacesSection(spaces: Array(matchedSpaces)) { v in
+                        window.page = Page.forSpace(v, locked: model.lockedVaults.contains(v.id))
+                        dismiss()
+                    }
+                }
+                if !matching.isEmpty && kind == .all {
                     Section("Commands") {
                         ForEach(matching) { c in
                             Button { c.run(); dismiss() } label: { Label(c.id, systemImage: c.icon) }.buttonStyle(.plain)
+                                .listRowBackground(Theme.surface)
                         }
                     }
                 }
                 if !hits.isEmpty {
                     Section("Entries") {
-                        ForEach(Array(hits), id: \.card.id) { hit in
+                        ForEach(hits, id: \.card.id) { hit in
+                            let meta = searchResultMeta(for: hit.card, vaultNames: vaultNames, today: model.today)
                             Button {
                                 if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
                                 dismiss()
                             } label: {
-                                VStack(alignment: .leading) {
-                                    Text(hit.card.displayTitle).lineLimit(1)
-                                    Text(hit.snippet).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 8) {
+                                        Text(hit.card.displayTitle).fontWeight(.medium).lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        if !meta.isEmpty {
+                                            Text(meta).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+                                        }
+                                    }
+                                    if !hit.snippet.isEmpty {
+                                        Text(hit.snippet).font(.caption).foregroundStyle(Theme.muted).lineLimit(2)
+                                    }
                                 }
                             }
                             .buttonStyle(.plain)
+                            .listRowBackground(Theme.surface)
                         }
                     }
                 }
                 if !q.isEmpty && !marked {
                     Section {
                         Button(action: saveTyped) { Label("Save “\(q)” as a note", systemImage: "square.and.pencil") }.buttonStyle(.plain)
+                            .listRowBackground(Theme.surface)
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg)
         }
+        .background(Theme.bg)
+        .tint(Theme.accent)
+        #if os(macOS)
         .frame(minWidth: 480, minHeight: 360)
+        #endif
+        .onChange(of: query.trimmingCharacters(in: .whitespaces).isEmpty) { _, empty in
+            if empty { kind = .all }
+        }
         .onAppear { focused = true }
+    }
+
+    private func filterChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(active ? .semibold : .regular))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(active ? Theme.accentSoft : Theme.sunken))
+                .foregroundStyle(active ? Theme.accent : Theme.text)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private func searchResultMeta(for card: Card, vaultNames: [String: String], today: String) -> String {
+    let spaceName = vaultNames[card.vaultId]
+    let day = DateKey.relativeDay(DateKey.of(Date(ms: card.createdAt)), today: today)
+    return [spaceName, card.type != .tag && card.archived ? "Archived" : nil, day].compactMap(\.self).joined(separator: " · ")
+}
+
+private struct SearchSpacesSection: View {
+    @Environment(AppModel.self) private var model
+    let spaces: [Vault]
+    let open: (Vault) -> Void
+
+    var body: some View {
+        Section("Spaces") {
+            ForEach(spaces) { v in
+                Button { open(v) } label: {
+                    Label(v.name, systemImage: model.lockedVaults.contains(v.id) ? "lock" : "doc.text")
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Theme.surface)
+            }
+        }
     }
 }
 

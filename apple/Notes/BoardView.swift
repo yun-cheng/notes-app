@@ -22,6 +22,7 @@ struct BoardView: View {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(columns) { column in
                         BoardColumnView(column: column, group: group, filter: filter)
+                            .id("\(board):\(column.key)")
                     }
                 }
                 .padding(16)
@@ -37,18 +38,35 @@ struct BoardColumnView: View {
     let group: TagGroup?
     let filter: StreamFilter
     @State private var adding = ""
+    @State private var showingAdd = false
     @State private var targeted = false
+
+    private var dotColor: Color? {
+        if let group { return group.members.first(where: { $0.id == column.key })?.color.map(Theme.tint) }
+        switch column.key {
+        case "open": return Theme.tint(.blue)
+        case "waiting": return Theme.tint(.yellow)
+        case "done": return Theme.tint(.green)
+        default: return nil
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(dotColor ?? .clear)
+                    .overlay(Circle().stroke(dotColor ?? Theme.muted, lineWidth: 1.5))
+                    .frame(width: 10, height: 10)
                 Text(column.title).font(.headline)
-                Text("\(column.items.count)").foregroundStyle(Theme.muted)
+                Spacer()
+                Text("\(column.items.count)").font(.subheadline).foregroundStyle(Theme.muted)
             }
+            .padding(.horizontal, 4)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(column.items.enumerated()), id: \.element.id) { i, item in
-                        BubbleView(card: item.card)
+                        BubbleView(card: item.card, fullWidth: true)
                             .draggable(item.card.id)
                             .dropDestination(for: String.self) { ids, _ in
                                 guard let id = ids.first else { return false }
@@ -64,10 +82,36 @@ struct BoardColumnView: View {
                         }
                 }
             }
-            if !model.viewOnly {
-                TextField(column.key == "done" ? "Add a done todo" : "Add a card", text: $adding)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(add)
+            if !model.viewOnly && column.key != "done" {
+                if showingAdd {
+                    HStack(spacing: 6) {
+                        TextField("Add a card", text: $adding)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit {
+                                add()
+                                showingAdd = false
+                            }
+                        Button("Cancel") {
+                            adding = ""
+                            showingAdd = false
+                        }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Theme.muted)
+                    }
+                } else {
+                    Button {
+                        showingAdd = true
+                    } label: {
+                        Label("Add a card", systemImage: "plus")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .padding(10)

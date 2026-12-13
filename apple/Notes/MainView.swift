@@ -562,8 +562,8 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationTitle(home ? Self.tabLabel(tab) : phone ? "Tags and spaces" : "Notes")
         #if os(iOS)
+        .navigationTitle(home ? Self.tabLabel(tab) : phone ? "Tags and spaces" : "Notes")
         .navigationBarTitleDisplayMode(phone ? .inline : .automatic)
         #endif
         .toolbar {
@@ -722,7 +722,7 @@ struct Sidebar: View {
     /// the spaces and the folders, as the web's.
     private var folderTabs: some View {
         let picked = window.pickedFolder(in: model).id
-        return HStack(spacing: 4) {
+        return HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
                     if model.shownVaults.count > 1 {
@@ -730,13 +730,22 @@ struct Sidebar: View {
                     }
                 }
                 .padding(.leading, 12)
+                .padding(.trailing, 8)
                 .padding(.vertical, 6)
+            }
+            .mask {
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 14)
+                }
             }
             Button("Edit") { go(.vaults) }
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.accent)
                 .buttonStyle(.plain)
-                .padding(.trailing, 16)
+                .padding(.trailing, 14)
+                .fixedSize()
                 .help("Edit spaces and folders")
                 .accessibilityLabel("Edit spaces and folders")
         }

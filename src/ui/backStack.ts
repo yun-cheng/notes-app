@@ -17,6 +17,8 @@ const stack: { close: () => void }[] = [];
 let navigateTo: NavigateFunction | null = null;
 /** Where to go, in the page's own entry's place, once back from the marked one. */
 let thenReplace: { to: string; state: unknown } | null = null;
+/** True while `useBackToClose` is popping its own marked entry after a non-Back close, so that POP never closes a newly opened overlay. */
+let unwinding = false;
 
 /** Whether a step in the history is only something opened over the page, not a step to anywhere. */
 export const marked = (location: Pick<Location, 'state'>) => !!(location.state as Record<string, unknown> | null)?.[MARK];
@@ -45,7 +47,10 @@ export function useBackToClose(close: () => void, active = true) {
       // Closed another way: the marked entry goes, unless the close went somewhere (seen after it, so wait a turn).
       if (!stack.length)
         setTimeout(() => {
-          if (!stack.length && markedNow()) void navigateTo?.(-1);
+          if (!stack.length && markedNow()) {
+            unwinding = true;
+            void navigateTo?.(-1);
+          }
         }, 0);
     };
   }, [active]);
@@ -106,9 +111,13 @@ export function BackStack() {
     const on = marked(location);
     if (type === 'POP') {
       if (thenReplace && !on) {
+        unwinding = false;
         const next = thenReplace;
         thenReplace = null;
         void navigate(next.to, { replace: true, state: next.state });
+      } else if (unwinding && !on) {
+        unwinding = false;
+        if (stack.length) mark();
       } else if (!on && stack.length) {
         // Back, with something open: it closes, and the next one under it, if any, gets its entry back.
         stack.pop()?.close();
@@ -117,12 +126,15 @@ export function BackStack() {
         // A marked entry left behind by a pick that went somewhere: passed over.
         void navigate(-1);
       }
-    } else if (type === 'REPLACE' && marked(was) && !on) {
-      if (stack.length) mark();
-      else {
-        // A pick in place (a filter) from a menu or sheet: it takes the page's own entry's place.
-        thenReplace = { to: location.pathname + location.search + location.hash, state: location.state };
-        void navigate(-1);
+    } else {
+      unwinding = false;
+      if (type === 'REPLACE' && marked(was) && !on) {
+        if (stack.length) mark();
+        else {
+          // A pick in place (a filter) from a menu or sheet: it takes the page's own entry's place.
+          thenReplace = { to: location.pathname + location.search + location.hash, state: location.state };
+          void navigate(-1);
+        }
       }
     }
   }, [location, type, navigate]);

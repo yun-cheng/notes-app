@@ -663,9 +663,13 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
     val vault = model.vault(id)
     var name by remember(id) { mutableStateOf(vault?.name ?: "") }
     var roomDesc by remember(id, vault?.chat?.description) { mutableStateOf(vault?.chat?.description ?: "") }
-    var pin by remember { mutableStateOf("") }
-    var currentPin by remember { mutableStateOf("") }
-    var encryptNew by remember { mutableStateOf(true) }
+    var pin by remember(id) { mutableStateOf("") }
+    var currentPin by remember(id) { mutableStateOf("") }
+    var encryptNew by remember(id) { mutableStateOf(true) }
+    var editingName by remember(id) { mutableStateOf(false) }
+    var editingDesc by remember(id) { mutableStateOf(false) }
+    var editingPin by remember(id) { mutableStateOf(false) }
+    var encryptingNow by remember(id) { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     var confirmStop by remember { mutableStateOf(false) }
@@ -686,23 +690,29 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
         val owner = vault.isOwner
         val admin = vault.isAdmin
         val isDefault = owner && vault.isDefault(model.accountId)
-        fun step(label: String, work: suspend () -> Unit) {
+        fun step(label: String, onSuccess: () -> Unit = {}, work: suspend () -> Unit) {
             busy = label
             model.scope.launch {
-                try { work() } catch (e: Exception) { model.say(vaultProblem(e)) }
+                try {
+                    work()
+                    onSuccess()
+                } catch (e: Exception) {
+                    model.say(vaultProblem(e))
+                }
                 busy = null
             }
         }
-        fun change(changes: VaultChanges, done: String) = step("Saving…") { VaultEncryption(model).save(vault, changes); model.say(done) }
-        fun setPin() {
+        fun change(changes: VaultChanges, done: String, onSuccess: () -> Unit = {}) =
+            step("Saving…", onSuccess = onSuccess) { VaultEncryption(model).save(vault, changes); model.say(done) }
+        fun setPin(onSuccess: () -> Unit = {}) {
             if (isDefault) return
             val next = pin
             pin = ""
             val crypt = VaultEncryption(model)
             when {
-                vault.isEncrypted -> step("Changing the PIN…") { crypt.rewrap(vault, next); model.say("PIN changed") }
-                !vault.isPrivate && owner && encryptNew -> step("Encrypting…") { recoveryKey = crypt.encrypt(vault, next) }
-                else -> step("Saving…") {
+                vault.isEncrypted -> step("Changing the PIN…", onSuccess = onSuccess) { crypt.rewrap(vault, next); model.say("PIN changed") }
+                !vault.isPrivate && owner && encryptNew -> step("Encrypting…", onSuccess = onSuccess) { recoveryKey = crypt.encrypt(vault, next) }
+                else -> step("Saving…", onSuccess = onSuccess) {
                     crypt.save(vault, VaultChanges(pin = hashPin(next)))
                     model.say(if (vault.isPrivate) "PIN changed" else if (owner) "Space is private" else "Locked with your PIN")
                 }
@@ -722,9 +732,9 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 val chat = vault.chat ?: VaultChatSettings()
                 val isRoom = (vault.members ?: 1) > 1 || chat.hasRoomSettings
                 val archiveDays = chat.archiveDoneDays ?: 0
-                fun saveChat(next: VaultChatSettings, done: String) {
+                fun saveChat(next: VaultChatSettings, done: String, onSuccess: () -> Unit = {}) {
                     val norm = next.normalized()
-                    change(VaultChanges(chat = norm, clearChat = norm == null), done)
+                    change(VaultChanges(chat = norm, clearChat = norm == null), done, onSuccess)
                 }
                 val nonAdminRules = listOfNotNull(
                     if (chat.onlyAdminsPost == true) "Only admins can post" else null,
@@ -734,8 +744,20 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 if (admin || (isRoom && (chat.description != null || nonAdminRules.isNotEmpty())) || archiveDays > 0 || chat.defaultLayout != null) {
                     FormSection("This space") {
                         if (admin) {
-                            FormField(name, { name = it }, "Space name")
-                            FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
+                            if (editingName) {
+                                fun submitRename() {
+                                    val t = name.trim()
+                                    if (t.isNotEmpty() && t != vault.name && busy == null) {
+                                        change(VaultChanges(name = t), "Renamed") { editingName = false }
+                                    }
+                                }
+                                FormField(name, { name = it }, "Space name", onDone = ::submitRename)
+                                FormActions("Save", enabled = name.isNotBlank() && name.trim() != vault.name && busy == null, onCancel = { name = vault.name; editingName = false }, onConfirm = ::submitRename)
+                            } else {
+                                FormRow("Name", vault.name) {
+                                    TextButton(onClick = { name = vault.name; editingName = true }) { Text("Rename") }
+                                }
+                            }
                             SpaceIconPicker(chat.icon) { nextIcon ->
                                 saveChat(chat.copy(icon = nextIcon), if (nextIcon != null) "Space icon updated" else "Space icon cleared")
                             }
@@ -759,9 +781,18 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         if (isRoom) {
                             if (admin) {
                                 FormDivider()
-                                FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…")
-                                FormButton("Save description", enabled = roomDesc.trim() != (chat.description ?: "")) {
-                                    saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated")
+                                if (editingDesc) {
+                                    fun submitDesc() {
+                                        if (roomDesc.trim() != (chat.description ?: "") && busy == null) {
+                                            saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated") { editingDesc = false }
+                                        }
+                                    }
+                                    FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…", onDone = ::submitDesc)
+                                    FormActions("Save", enabled = roomDesc.trim() != (chat.description ?: "") && busy == null, onCancel = { roomDesc = chat.description ?: ""; editingDesc = false }, onConfirm = ::submitDesc)
+                                } else {
+                                    FormRow("Description", chat.description ?: "Not set") {
+                                        TextButton(onClick = { roomDesc = chat.description ?: ""; editingDesc = true }) { Text(if (chat.description != null) "Edit" else "Add") }
+                                    }
                                 }
                                 SwitchRow("Only admins can post (broadcast mode)", chat.onlyAdminsPost == true) { on ->
                                     saveChat(chat.copy(onlyAdminsPost = if (on) true else null), if (on) "Only admins can post" else "Editors can post again")
@@ -824,19 +855,60 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 } else if (!isDefault) {
                     val pub = vault.encryption["member"]["public"].str
                     if (pub != null && vault.isWithheld) FormText("Asked for its key. Compare this code with the owner's: ${VaultKeys.keyCode(pub)}", muted = false)
-                    PinField(pin, { pin = it }, if (vault.isPrivate) "New PIN" else "PIN")
-                    if (!vault.isPrivate && owner) SwitchRow("Encrypt end to end", encryptNew) { encryptNew = it }
-                    FormButton(if (vault.isPrivate) "Change PIN" else if (owner) "Make private" else "Lock with my PIN", enabled = pin.length >= VaultPin.MIN_LENGTH && busy == null, onClick = ::setPin)
+                    if (editingPin) {
+                        fun submitPinForm() {
+                            if (pin.length >= VaultPin.MIN_LENGTH && busy == null) setPin { editingPin = false }
+                        }
+                        PinField(pin, { pin = it }, if (vault.isPrivate) "New PIN" else "PIN", onDone = ::submitPinForm)
+                        if (!vault.isPrivate && owner) SwitchRow("Encrypt end to end", encryptNew) { encryptNew = it }
+                        FormActions(
+                            confirm = when {
+                                vault.isPrivate -> "Save PIN"
+                                owner -> "Make private"
+                                else -> "Lock with my PIN"
+                            },
+                            enabled = pin.length >= VaultPin.MIN_LENGTH && busy == null,
+                            onCancel = { pin = ""; editingPin = false },
+                            onConfirm = ::submitPinForm,
+                        )
+                    } else {
+                        val lockStatus = when {
+                            !vault.isPrivate -> "Unlocked"
+                            vault.isEncrypted -> "Encrypted"
+                            else -> "Locked"
+                        }
+                        FormRow(if (vault.isPrivate) "PIN lock" else "Space lock", lockStatus) {
+                            TextButton(enabled = busy == null, onClick = { editingPin = true }) {
+                                Text(
+                                    when {
+                                        vault.isPrivate -> "Change PIN"
+                                        owner -> "Make private"
+                                        else -> "Lock with PIN"
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
                 if (owner && !isDefault && vault.isPrivate && !vault.isEncrypted) {
                     FormDivider()
-                    PinField(currentPin, { currentPin = it }, "Current PIN, to encrypt with")
-                    FormButton("Encrypt end to end", enabled = currentPin.isNotEmpty() && busy == null) {
-                        val entered = currentPin; currentPin = ""
-                        step("Encrypting…") {
-                            if (!pinMatches(entered, vault.pin)) model.say("That PIN isn't right.")
-                            else recoveryKey = VaultEncryption(model).encrypt(vault, entered)
+                    if (encryptingNow) {
+                        fun submitEncrypt() {
+                            if (currentPin.isEmpty() || busy != null) return
+                            val entered = currentPin; currentPin = ""
+                            step("Encrypting…") {
+                                if (!pinMatches(entered, vault.pin)) {
+                                    model.say("That PIN isn't right.")
+                                } else {
+                                    recoveryKey = VaultEncryption(model).encrypt(vault, entered)
+                                    encryptingNow = false
+                                }
+                            }
                         }
+                        PinField(currentPin, { currentPin = it }, "Current PIN, to encrypt with", onDone = ::submitEncrypt)
+                        FormActions("Encrypt", enabled = currentPin.isNotEmpty() && busy == null, onCancel = { currentPin = ""; encryptingNow = false }, onConfirm = ::submitEncrypt)
+                    } else {
+                        FormButton("Encrypt end to end…", enabled = busy == null) { encryptingNow = true }
                     }
                 }
                 if (owner && vault.isEncrypted) FormButton("Stop encrypting…", enabled = busy == null) { confirmStop = true }
@@ -1168,18 +1240,20 @@ fun Confirm(title: String, text: String, action: String, dismiss: () -> Unit, de
 private fun VaultPeopleSection(vault: Vault) {
     val model = LocalModel.current
     var people by remember(vault.id) { mutableStateOf<VaultPeople?>(null) }
-    var offline by remember { mutableStateOf(false) }
-    var email by remember { mutableStateOf("") }
-    var role by remember { mutableStateOf("editor") }
-    var confirmFirst by remember { mutableStateOf(false) }
-    var confirmLeave by remember { mutableStateOf(false) }
-    var letting by remember { mutableStateOf<VaultMember?>(null) }
-    fun changePeople(done: String? = null, work: suspend (ServerApi) -> VaultPeople) {
+    var offline by remember(vault.id) { mutableStateOf(false) }
+    var email by remember(vault.id) { mutableStateOf("") }
+    var role by remember(vault.id) { mutableStateOf("editor") }
+    var addingPerson by remember(vault.id) { mutableStateOf(false) }
+    var confirmFirst by remember(vault.id) { mutableStateOf(false) }
+    var confirmLeave by remember(vault.id) { mutableStateOf(false) }
+    var letting by remember(vault.id) { mutableStateOf<VaultMember?>(null) }
+    fun changePeople(done: String? = null, onSuccess: () -> Unit = {}, work: suspend (ServerApi) -> VaultPeople) {
         val api = model.api
         model.scope.launch {
             try {
                 people = work(api)
                 offline = false
+                onSuccess()
                 done?.let { model.say(it) }
                 model.sync?.sync()
             } catch (_: ApiError.Offline) {
@@ -1192,9 +1266,8 @@ private fun VaultPeopleSection(vault: Vault) {
     LaunchedEffect("${vault.id}|${vault.isWithheld}|${vault.lock}") { changePeople { it.vaultPeople(vault.id) } }
     fun add() {
         val address = email.trim()
-        email = ""
         val r = role
-        changePeople { it.addMember(vault.id, address, r) }
+        changePeople(onSuccess = { email = ""; addingPerson = false }) { it.addMember(vault.id, address, r) }
     }
     fun roleLabel(r: String) = when (r) {
         "owner" -> "Owner"
@@ -1264,14 +1337,22 @@ private fun VaultPeopleSection(vault: Vault) {
             }
         }
         if (vault.isAdmin && people != null) {
-            FormField(email, { email = it }, "Email address", keyboard = KeyboardType.Email)
-            ChoiceRow("Role", roleLabel(role)) { close ->
-                if (vault.isOwner) MenuCheck("Admin", role == "admin") { role = "admin"; close() }
-                MenuCheck("Can edit", role == "editor") { role = "editor"; close() }
-                MenuCheck("Can view and comment", role == "viewer") { role = "viewer"; close() }
-            }
-            FormButton("Share", enabled = email.contains("@")) {
-                if ((people?.members?.size ?: 1) + (people?.invites?.size ?: 0) == 1) confirmFirst = true else add()
+            FormDivider()
+            if (addingPerson) {
+                fun submitShare() {
+                    if (!email.contains("@")) return
+                    if ((people?.members?.size ?: 1) + (people?.invites?.size ?: 0) == 1) confirmFirst = true
+                    else add()
+                }
+                FormField(email, { email = it }, "Email address", keyboard = KeyboardType.Email, onDone = ::submitShare)
+                ChoiceRow("Role", roleLabel(role)) { close ->
+                    if (vault.isOwner) MenuCheck("Admin", role == "admin") { role = "admin"; close() }
+                    MenuCheck("Can edit", role == "editor") { role = "editor"; close() }
+                    MenuCheck("Can view and comment", role == "viewer") { role = "viewer"; close() }
+                }
+                FormActions("Share", enabled = email.contains("@"), onCancel = { email = ""; addingPerson = false }, onConfirm = ::submitShare)
+            } else {
+                FormButton("Share with someone") { addingPerson = true }
             }
         }
         val key = model.repo.keyring.key(vault.id)

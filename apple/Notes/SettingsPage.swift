@@ -106,7 +106,7 @@ struct SettingsPage: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle(switcher ? "Account" : "Settings")
         .onChange(of: window.openYourData, initial: true) { _, open in
             // The phone's Account tab may be there behind it: only the page itself goes on.
@@ -300,7 +300,7 @@ private struct SettingsAccountPage: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Account and sync")
         .photosPicker(isPresented: $pickingAvatarPhoto, selection: $pickedAvatarItem, matching: .images)
         .onChange(of: pickedAvatarItem) { _, item in
@@ -395,7 +395,7 @@ private struct SettingsNotificationsPage: View {
                 Text("Configure mute, throttle, and quiet hours per shared space.")
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Notifications")
         .navigationDestination(item: $openVaultId) { id in VaultDetail(id: id) }
     }
@@ -406,7 +406,7 @@ private struct SettingsNotificationsPage: View {
 private struct SettingsAppearancePage: View {
     @Environment(AppModel.self) private var model
     @AppStorage("linkStyle") private var linkStyle = LinkStyle.card.rawValue
-    @AppStorage("photoStyle") private var photoStyle = "large"
+    @AppStorage("photoStyle") private var photoStyle = "thumbs"
     @AppStorage(RailYears.key) private var railYears = "entries"
 
     var body: some View {
@@ -427,6 +427,25 @@ private struct SettingsAppearancePage: View {
                 Text("Look")
             } footer: {
                 Text("On this device. Text size changes entries' text in the journal and an open entry.")
+            }
+            Section {
+                Picker("Link previews", selection: $linkStyle) {
+                    Text("Cards").tag("card")
+                    Text("One line").tag("compact")
+                    Text("Off").tag("off")
+                }
+                Picker("Photos", selection: $photoStyle) {
+                    Text("Large").tag("large")
+                    Text("Thumbnails").tag("thumbs")
+                    Text("Off").tag("off")
+                }
+                Picker("Rail years", selection: $railYears) {
+                    ForEach(RailYears.choices, id: \.0) { Text($0.1).tag($0.0) }
+                }
+            } header: {
+                Text("Journal display")
+            } footer: {
+                Text("How web links and photos show under entries on this device. Links in the text can always be clicked. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the pointer leaves the rail, or the rail is let go.")
             }
             Section {
                 Toggle("Stack similar photos", isOn: $prefs.photoStacks)
@@ -463,26 +482,7 @@ private struct SettingsAppearancePage: View {
             } header: {
                 Text("Map")
             } footer: {
-                Text("How maps look on this device: the Map, and where you pick a place. Auto is Bright while the app is light and Midnight while it’s dark. You can also change it on the Map. Places are named on this device, from GeoNames.")
-            }
-            Section {
-                Picker("Link previews", selection: $linkStyle) {
-                    Text("Cards").tag("card")
-                    Text("One line").tag("compact")
-                    Text("Off").tag("off")
-                }
-                Picker("Photos", selection: $photoStyle) {
-                    Text("Large").tag("large")
-                    Text("Thumbnails").tag("thumbs")
-                    Text("Off").tag("off")
-                }
-                Picker("Rail years", selection: $railYears) {
-                    ForEach(RailYears.choices, id: \.0) { Text($0.1).tag($0.0) }
-                }
-            } header: {
-                Text("Journal display")
-            } footer: {
-                Text("How web links and photos show under entries on this device. Links in the text can always be clicked. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the pointer leaves the rail, or the rail is let go.")
+                Text("How maps look on this device: the Map, and where you pick a place. Auto is Bright while the app is light and Night blue while it’s dark. You can also change it on the Map. Places are named on this device, from GeoNames.")
             }
             Section("Calendar") {
                 Picker("Weeks start on", selection: $prefs.weekStart) {
@@ -490,7 +490,7 @@ private struct SettingsAppearancePage: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Appearance")
     }
 }
@@ -608,7 +608,7 @@ private struct SettingsWritingPage: View {
                     : "Entries get a place only when you add one from + in the writing box. On, each entry written on this device gets where it was written.")
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Writing")
         .navigationDestination(item: $openVaultId) { id in VaultDetail(id: id) }
     }
@@ -625,6 +625,7 @@ private struct SettingsPrivacyPage: View {
     @State private var settingsAllowed: Bool?
     @State private var savingAiDefault = false
     @State private var aiVaultFilter = ""
+    @State private var filteringAiVaults = false
     @State private var openHidden = false
     @State private var openSettingsHistory = false
     @State private var shareOnline: Bool?
@@ -693,9 +694,22 @@ private struct SettingsPrivacyPage: View {
                 Text("In spaces they may read and write: a space's name, description, rules and archiving (where you're its owner or an admin), your notifications for it, and pinning it; and your default for shared spaces' notifications. Never AI access, PINs, encryption, hidden spaces or people.")
                     .font(.caption).foregroundStyle(Theme.muted)
                 if ownedConfigurable.count > 6 {
-                    TextField("Filter spaces…", text: $aiVaultFilter)
+                    if filteringAiVaults {
+                        HStack {
+                            TextField("Filter spaces…", text: $aiVaultFilter)
+                            Button("Done") { aiVaultFilter = ""; filteringAiVaults = false }
+                                .buttonStyle(.borderless)
+                        }
+                    } else {
+                        HStack {
+                            Text("Per-space access (\(ownedConfigurable.count))").font(.caption).foregroundStyle(Theme.muted)
+                            Spacer()
+                            Button("Filter") { filteringAiVaults = true }
+                                .buttonStyle(.borderless)
+                        }
+                    }
                 }
-                let q = aiVaultFilter.trimmingCharacters(in: .whitespaces).lowercased()
+                let q = (ownedConfigurable.count > 6 && filteringAiVaults) ? aiVaultFilter.trimmingCharacters(in: .whitespaces).lowercased() : ""
                 let shownVaults = q.isEmpty ? ownedConfigurable : ownedConfigurable.filter { $0.name.lowercased().contains(q) }
                 ForEach(shownVaults) { vault in
                     if vault.isPrivate {
@@ -775,7 +789,7 @@ private struct SettingsPrivacyPage: View {
                 Text("What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.")
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Privacy and security")
         .navigationDestination(isPresented: $openHidden) { HiddenSpacePage { openHidden = false } }
         .navigationDestination(isPresented: $openSettingsHistory) {
@@ -902,22 +916,34 @@ private struct SettingsDataPage: View {
     var body: some View {
         Form {
             Section {
+                #if os(macOS)
                 HStack {
                     Button("Download backup") { exportBackup() }.buttonStyle(.borderedProminent)
                     Button("Restore from backup") { restoring = true }.buttonStyle(.bordered)
                     Button("Export as Markdown") { exportMarkdown() }.buttonStyle(.bordered)
                 }
+                #else
+                Button("Download backup") { exportBackup() }.fontWeight(.semibold)
+                Button("Restore from backup") { restoring = true }
+                Button("Export as Markdown") { exportMarkdown() }
+                #endif
             } header: {
                 Text("Backup")
             } footer: {
                 Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
             }
             Section {
+                #if os(macOS)
                 HStack(spacing: 10) {
                     Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
                     Button("Import photo library…") { importingPhotos = true }.buttonStyle(.bordered)
                     Button("Import from Telegram…") { importingTelegram = true }.buttonStyle(.bordered)
                 }
+                #else
+                Button("Import Markdown") { importing = true }
+                Button("Import photo library…") { importingPhotos = true }
+                Button("Import from Telegram…") { importingTelegram = true }
+                #endif
             } header: {
                 Text("Import")
             } footer: {
@@ -966,7 +992,7 @@ private struct SettingsDataPage: View {
                 Text("Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.")
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Your data")
         .task { await load() }
         .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .json, defaultFilename: exporting?.name) { _ in

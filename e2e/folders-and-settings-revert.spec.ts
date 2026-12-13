@@ -54,9 +54,10 @@ test('compound: custom sidebar Folder filtering + Settings History audit log & C
 
     // 4. Rename the space via Space settings and verify the rename syncs to the server.
     await page.goto(`/vault/${encodeURIComponent(vaultId!)}`);
+    await page.getByRole('button', { name: 'Rename' }).click();
     const nameInput = page.getByLabel('Space name');
     await nameInput.fill(renamedName);
-    await page.getByRole('button', { name: 'Rename' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
 
     await expect
       .poll(

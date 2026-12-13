@@ -522,6 +522,14 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                     for ((k, l) in sizes) MenuCheck(l, Settings.textSize == k) { Settings.textSizeAs(k); close() }
                 }
             }
+            FormSection("Journal display", "How web links and photos show under entries on this device. Links in the text can always be opened. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the rail is let go.") {
+                val links = mapOf("card" to "Cards", "compact" to "One line", "off" to "Off")
+                ChoiceRow("Link previews", links[Settings.linkStyle] ?: "Cards") { close -> for ((k, l) in links) MenuCheck(l, Settings.linkStyle == k) { Settings.linksAs(k); close() } }
+                val photos = mapOf("large" to "Large", "thumbs" to "Thumbnails", "off" to "Off")
+                ChoiceRow("Photos", photos[Settings.photoStyle] ?: "Thumbnails") { close -> for ((k, l) in photos) MenuCheck(l, Settings.photoStyle == k) { Settings.photosAs(k); close() } }
+                val years = mapOf("entries" to "By entries", "near" to "Nearer years larger")
+                ChoiceRow("Rail years", years[Settings.railYears] ?: "By entries") { close -> for ((k, l) in years) MenuCheck(l, Settings.railYears == k) { Settings.railYearsAs(k); close() } }
+            }
             FormSection("Photos", "Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos is off unless you turn it on. Photos you add are then read by AI on the app's server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.") {
                 SwitchRow("Stack similar photos", Settings.photoStacks) { Settings.photoStacksAs(it) }
                 FormDivider()
@@ -591,14 +599,6 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                 ChoiceRow("Map style", MapLook.of(Settings.mapLook).label) { close ->
                     for (l in MapLook.entries) MenuCheck(l.label, Settings.mapLook == l.key) { Settings.mapLookAs(l.key); close() }
                 }
-            }
-            FormSection("Journal display", "How web links and photos show under entries on this device. Links in the text can always be opened. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the rail is let go.") {
-                val links = mapOf("card" to "Cards", "compact" to "One line", "off" to "Off")
-                ChoiceRow("Link previews", links[Settings.linkStyle] ?: "Cards") { close -> for ((k, l) in links) MenuCheck(l, Settings.linkStyle == k) { Settings.linksAs(k); close() } }
-                val photos = mapOf("large" to "Large", "thumbs" to "Thumbnails", "off" to "Off")
-                ChoiceRow("Photos", photos[Settings.photoStyle] ?: "Large") { close -> for ((k, l) in photos) MenuCheck(l, Settings.photoStyle == k) { Settings.photosAs(k); close() } }
-                val years = mapOf("entries" to "By entries", "near" to "Nearer years larger")
-                ChoiceRow("Rail years", years[Settings.railYears] ?: "By entries") { close -> for ((k, l) in years) MenuCheck(l, Settings.railYears == k) { Settings.railYearsAs(k); close() } }
             }
             FormSection("Calendar") {
                 val starts = listOf("auto" to "As the language", "sunday" to "Sunday", "monday" to "Monday")
@@ -684,6 +684,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
     var settingsAllowed by remember { mutableStateOf<Boolean?>(null) }
     var savingAiDefault by remember { mutableStateOf(false) }
     var aiVaultFilter by remember { mutableStateOf("") }
+    var filteringAiVaults by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var openHidden by remember { mutableStateOf(false) }
     var openSettingsHistory by remember { mutableStateOf(false) }
@@ -780,8 +781,17 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                     }
                 }
                 FormText("In spaces they may read and write: a space's name, description, rules and archiving (where you're its owner or an admin), your notifications for it, and pinning it; and your default for shared spaces' notifications. Never AI access, PINs, encryption, hidden spaces or people.")
-                if (ownedConfigurable.size > 6) FormField(aiVaultFilter, { aiVaultFilter = it }, "Filter spaces…")
-                val q = aiVaultFilter.trim().lowercase()
+                if (ownedConfigurable.size > 6) {
+                    if (filteringAiVaults) {
+                        FormField(aiVaultFilter, { aiVaultFilter = it }, "Filter spaces…")
+                        FormButton("Done filtering") { aiVaultFilter = ""; filteringAiVaults = false }
+                    } else {
+                        FormRow("Per-space access (${ownedConfigurable.size})") {
+                            TextButton(onClick = { filteringAiVaults = true }) { Text("Filter") }
+                        }
+                    }
+                }
+                val q = if (ownedConfigurable.size > 6 && filteringAiVaults) aiVaultFilter.trim().lowercase() else ""
                 val shownVaults = if (q.isEmpty()) ownedConfigurable else ownedConfigurable.filter { it.name.lowercase().contains(q) }
                 val defaultLabel = "Default (${aiLabels[shownDefault] ?: "Off"})"
                 for (v in shownVaults) {

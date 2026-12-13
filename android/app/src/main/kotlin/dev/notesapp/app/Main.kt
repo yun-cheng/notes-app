@@ -419,7 +419,7 @@ private fun Sidebar(
                 Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -438,14 +438,16 @@ private fun Sidebar(
                             fontSize = 11.5.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (active) Theme.onAccent else Theme.muted,
+                            maxLines = 1,
                         )
                     }
                 }
             }
+            if (rawVaults.size > 1) Box(Modifier.width(1.dp).height(18.dp).background(Theme.line.copy(alpha = 0.6f)))
             Text(
                 "Edit",
-                Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 14.dp, vertical = 6.dp),
-                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent,
+                Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1,
             )
         }
     }

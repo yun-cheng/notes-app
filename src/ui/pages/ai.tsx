@@ -165,6 +165,7 @@ export function AiAppsSection() {
   // Whether AI apps may change settings: off unless turned on, read from the server (null until it says).
   const [settingsAllowed, setSettingsAllowed] = useState<boolean | null>(null);
   const [filter, setFilter] = useState('');
+  const [filtering, setFiltering] = useState(false);
   const [offline, setOffline] = useState(false);
 
   useEffect(() => {
@@ -250,7 +251,7 @@ export function AiAppsSection() {
   ).length;
   const encryptedCount = vaults.filter((v) => !!v.encryption && !(v.hidden && locked.has(v.id))).length;
   const sharedOpen = vaults.filter((v) => v.role && v.role !== 'owner' && v.lock === 'none' && !v.withheld && v.ai_access !== 'off');
-  const query = filter.trim().toLowerCase();
+  const query = ownedConfigurable.length > 6 && filtering ? filter.trim().toLowerCase() : '';
   const shownVaults = query ? ownedConfigurable.filter((v) => v.name.toLowerCase().includes(query)) : ownedConfigurable;
 
   const vaultsById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
@@ -261,9 +262,11 @@ export function AiAppsSection() {
         Claude and other AI apps can search, organize, and edit spaces you open to them (including reusable prompts like Daily briefing and Triage overdue, plus live read-only
         digests). Every edit is reversible in history, and AI apps can never permanently delete anything or see encrypted spaces. In Claude: Settings, Connectors, add this address:
       </p>
-      <div className="lock-panel__row vault-gap">
-        <input className="text-input" readOnly value={mcpUrl()} aria-label="Connector address" onFocus={(e) => e.target.select()} />
-        <button type="button" className="btn" onClick={() => void copy()}>
+      <div className="code-row vault-gap">
+        <code className="code-row__value" tabIndex={0}>
+          {mcpUrl()}
+        </code>
+        <button type="button" className="btn" aria-label="Copy connector address" onClick={() => void copy()}>
           Copy
         </button>
       </div>
@@ -303,13 +306,35 @@ export function AiAppsSection() {
       {ownedConfigurable.length > 0 && (
         <div className="ai-vaults vault-gap">
           {ownedConfigurable.length > 6 && (
-            <input
-              className="text-input ai-vaults__filter"
-              value={filter}
-              placeholder="Filter spaces…"
-              aria-label="Filter spaces"
-              onChange={(e) => setFilter(e.target.value)}
-            />
+            filtering ? (
+              <div className="lock-panel__row ai-vaults__filter">
+                <input
+                  className="text-input"
+                  value={filter}
+                  placeholder="Filter spaces…"
+                  aria-label="Filter spaces"
+                  autoFocus
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  onClick={() => {
+                    setFilter('');
+                    setFiltering(false);
+                  }}
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <div className="setting-value-row ai-vaults__head">
+                <span className="prose-note">Per-space access ({ownedConfigurable.length} spaces)</span>
+                <button type="button" className="btn btn--quiet" onClick={() => setFiltering(true)}>
+                  Filter
+                </button>
+              </div>
+            )
           )}
           <div className="list">
             {shownVaults.map((v) => (

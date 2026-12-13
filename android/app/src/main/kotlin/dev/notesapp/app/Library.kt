@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -771,7 +772,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             val told = facts[m.id]
             FillThumb(
                 m, card.vaultId,
-                Modifier.fillMaxSize().combinedClickable(
+                Modifier.testTag("photo-tile").fillMaxSize().combinedClickable(
                     onClick = {
                         if (picked.isNotEmpty()) {
                             picked = if (m.id in picked) picked - m.id else picked + m.id

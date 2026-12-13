@@ -20,6 +20,7 @@ import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
@@ -31,6 +32,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import dev.notesapp.core.CardLocation
 import dev.notesapp.core.CardRecord
+import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
@@ -406,6 +408,8 @@ private object AndroidScreenshotFixtures {
                 model.toast = null
                 model.addingAccount = false
                 model.openEntry = null
+                model.panel = null
+                model.replyingTo = null
                 model.settingsRoute = null
                 model.page = Page.Vaults
             }
@@ -429,6 +433,23 @@ private object AndroidScreenshotFixtures {
             savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-context-menu.png"))
         }
 
+        // 1b. Entry context menu → More… submenu.
+        if (want("feature-context-menu-more")) {
+            resetToJournal()
+            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+            if (bubbles.isNotEmpty()) {
+                val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
+                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+                pumpAndSettle(composeRule, 2)
+                runCatching {
+                    composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
+                    pumpAndSettle(composeRule, 2)
+                }
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-context-menu-more.png"))
+        }
+
         // 2. Space menu (⋯) sheet.
         if (want("feature-space-menu")) {
             resetToJournal()
@@ -438,6 +459,85 @@ private object AndroidScreenshotFixtures {
                 pumpAndSettle(composeRule, 2)
             }
             savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-space-menu.png"))
+        }
+
+        // 2b. Multi-select batch action bar (select 2 bubbles).
+        if (want("feature-multi-select")) {
+            resetToJournal()
+            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+            if (bubbles.isNotEmpty()) {
+                val idx1 = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx1]
+                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+                pumpAndSettle(composeRule, 2)
+                runCatching {
+                    composeRule.onNodeWithText("Select", useUnmergedTree = true).performClick()
+                    pumpAndSettle(composeRule, 2)
+                }
+                if (bubbles.size > 1) {
+                    val idx2 = if (idx1 > 0) idx1 - 1 else 1
+                    runCatching {
+                        composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx2].performClick()
+                        pumpAndSettle(composeRule, 2)
+                    }
+                }
+            }
+            savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "feature-multi-select.png"))
+        }
+
+        // 2c. Reply composer strip above the composer.
+        if (want("feature-reply-composer")) {
+            resetToJournal()
+            val sampleCard = model.cards.firstOrNull { it.vaultId == mainVault && !it.deleted && !it.archived && it.isEntry && it.title.isNotBlank() }
+                ?: model.cards.firstOrNull { it.vaultId == mainVault && !it.deleted && it.isEntry }
+            if (sampleCard != null) {
+                composeRule.runOnIdle { model.startReply(sampleCard) }
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "feature-reply-composer.png"))
+            composeRule.runOnIdle { model.replyingTo = null }
+        }
+
+        // 2d. Date filter picker sheet.
+        if (want("feature-date-picker")) {
+            resetToJournal()
+            runCatching {
+                composeRule.onNodeWithText("Date", useUnmergedTree = true).performClick()
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-date-picker.png"))
+        }
+
+        // 2e. Todo Due Date & repeat picker sheet.
+        if (want("feature-due-date-picker")) {
+            resetToJournal()
+            val todo = model.cards.firstOrNull { it.type == CardType.todo && !it.deleted && !it.archived }
+                ?: model.cards.firstOrNull { it.vaultId == mainVault && !it.deleted && it.isEntry }
+            if (todo != null) {
+                composeRule.runOnIdle { model.panel = EntryPanel.Due(todo.id) }
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-due-date-picker.png"))
+            composeRule.runOnIdle { model.panel = null }
+        }
+
+        // 2f. Fullscreen Photo / Media viewer.
+        if (want("feature-media-viewer")) {
+            composeRule.runOnIdle {
+                model.toast = null
+                model.addingAccount = false
+                model.openEntry = null
+                model.panel = null
+                model.replyingTo = null
+                model.settingsRoute = null
+                model.page = Page.Photos()
+            }
+            pumpAndSettle(composeRule, settleTicks)
+            runCatching {
+                composeRule.onAllNodesWithTag("photo-tile", useUnmergedTree = true)[0].performClick()
+                pumpAndSettle(composeRule, if (settleTicks > 2) 6 else 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-media-viewer.png"))
         }
 
         // 3. Emoji & Stickers picker tray above the composer.
@@ -466,6 +566,8 @@ private object AndroidScreenshotFixtures {
                 model.toast = null
                 model.addingAccount = false
                 model.openEntry = null
+                model.panel = null
+                model.replyingTo = null
                 model.settingsRoute = null
                 model.page = Page.Search
             }

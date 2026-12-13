@@ -74,10 +74,54 @@ export function resolveScreens(raw) {
   return catalog.screens.map((s) => s.id).filter((id) => picked.has(id));
 }
 
+export function resolveVideos(raw) {
+  const videos = Array.isArray(catalog.videos) ? catalog.videos : [];
+  const tokens = String(raw || '')
+    .split(/[,\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (tokens.length === 0 || tokens.includes('none') || tokens.includes('false')) {
+    return [];
+  }
+  if (tokens.includes('all') || tokens.includes('*') || tokens.includes('flows') || tokens.includes('true')) {
+    return videos.map((v) => v.id);
+  }
+
+  const byId = new Map(videos.map((v) => [v.id.toLowerCase(), v.id]));
+  const picked = new Set();
+  const unknown = [];
+
+  for (const token of tokens) {
+    if (byId.has(token)) {
+      picked.add(byId.get(token));
+    } else if (byId.has(`flow-${token}`)) {
+      picked.add(byId.get(`flow-${token}`));
+    } else {
+      unknown.push(token);
+    }
+  }
+
+  if (unknown.length > 0) {
+    const ids = videos.map((v) => v.id).join(', ');
+    throw new Error(`Unknown video flow(s): ${unknown.join(', ')}\nValid values: all, ${ids}`);
+  }
+
+  return videos.map((v) => v.id).filter((id) => picked.has(id));
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const input = process.argv.slice(2).join(',');
-    process.stdout.write(resolveScreens(input).join(','));
+    const args = process.argv.slice(2);
+    const kindIdx = args.indexOf('--kind');
+    let kind = 'screens';
+    if (kindIdx >= 0) {
+      kind = args[kindIdx + 1] || 'screens';
+      args.splice(kindIdx, 2);
+    }
+    const input = args.join(',');
+    const result = kind === 'videos' ? resolveVideos(input) : resolveScreens(input);
+    process.stdout.write(result.join(','));
   } catch (err) {
     console.error(err.message || String(err));
     process.exit(1);

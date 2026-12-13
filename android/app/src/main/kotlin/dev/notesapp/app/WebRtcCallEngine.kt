@@ -2,8 +2,14 @@ package dev.notesapp.app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.projection.MediaProjection
+import android.os.Build
 import androidx.core.content.ContextCompat
 import dev.notesapp.core.CallSignalEvent
 import dev.notesapp.core.Calls
@@ -15,6 +21,9 @@ import dev.notesapp.core.obj
 import dev.notesapp.core.str
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonElement
@@ -32,9 +41,11 @@ import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsReport
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
+import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -44,14 +55,29 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
-/** Live immutable snapshot of WebRTC tracks, peer connection states, and E2EE safety emojis for Compose UI. */
+/** An output route available during a call (Earpiece, Speaker, Bluetooth, or Wired headset). */
+data class CallAudioRoute(
+    val id: String,
+    val label: String,
+    /** One of: `"earpiece"`, `"speaker"`, `"bluetooth"`, `"wired"`. */
+    val kind: String,
+)
+
+/** Live immutable snapshot of WebRTC tracks, peer connection states, audio routes, and E2EE safety emojis for Compose UI. */
 data class CallMediaSnapshot(
     val localVideoTrack: VideoTrack? = null,
     val remoteVideoTracks: Map<String, VideoTrack> = emptyMap(),
     val connectionStates: Map<String, String> = emptyMap(),
+    val speakingPeers: Set<String> = emptySet(),
+    /** One of `"good"`, `"fair"`, `"poor"`, or null while connecting. */
+    val quality: String? = null,
+    val rttMs: Int? = null,
     val muted: Boolean = false,
     val video: Boolean = false,
+    val screen: Boolean = false,
     val speakerOn: Boolean = false,
+    val audioRoutes: List<CallAudioRoute> = emptyList(),
+    val selectedAudioRoute: CallAudioRoute? = null,
     val frontCamera: Boolean = true,
     val hasMic: Boolean = false,
     val hasCamera: Boolean = false,
@@ -89,6 +115,9 @@ class WebRtcCallEngine(
         var videoTransceiver: RtpTransceiver? = null
         @Volatile var remoteVideo: VideoTrack? = null
         @Volatile var connState: String = "new"
+        var disconnectJob: Job? = null
+        var prevLost: Long = 0L
+        var prevRecv: Long = 0L
     }
 
     companion object {
@@ -113,27 +142,46 @@ class WebRtcCallEngine(
     private var cameraCapturer: CameraVideoCapturer? = null
     private var surfaceHelper: SurfaceTextureHelper? = null
     private var cameraTrack: VideoTrack? = null
+    private var screenCapturer: ScreenCapturerAndroid? = null
+    private var screenSurfaceHelper: SurfaceTextureHelper? = null
+    private var screenSource: VideoSource? = null
+    private var screenTrack: VideoTrack? = null
 
     private var prevAudioMode: Int = AudioManager.MODE_NORMAL
     private var prevSpeakerOn: Boolean = false
     private var audioConfigured = false
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var commDeviceListener: Any? = null
 
     @Volatile private var muted = false
     @Volatile private var video = false
+    @Volatile private var screen = false
     @Volatile private var speakerOn = false
+    @Volatile private var audioRoutes: List<CallAudioRoute> = emptyList()
+    @Volatile private var selectedAudioRoute: CallAudioRoute? = null
+    @Volatile private var speakingPeers: Set<String> = emptySet()
+    @Volatile private var quality: String? = null
+    @Volatile private var rttMs: Int? = null
     @Volatile private var frontCamera = true
     @Volatile private var safetyEmojis: List<String>? = null
     @Volatile private var safetyKey = ""
     @Volatile private var notice: String? = null
     @Volatile private var destroyed = false
+    private var statsJob: Job? = null
 
     fun snapshot(): CallMediaSnapshot = CallMediaSnapshot(
-        localVideoTrack = if (video) cameraTrack else null,
+        localVideoTrack = if (screen) screenTrack else if (video) cameraTrack else null,
         remoteVideoTracks = peers.values.mapNotNull { slot -> slot.remoteVideo?.let { slot.peerId to it } }.toMap(),
         connectionStates = peers.values.associate { it.peerId to it.connState },
+        speakingPeers = speakingPeers,
+        quality = quality,
+        rttMs = rttMs,
         muted = muted,
         video = video,
+        screen = screen,
         speakerOn = speakerOn,
+        audioRoutes = audioRoutes,
+        selectedAudioRoute = selectedAudioRoute,
         frontCamera = frontCamera,
         hasMic = micTrack != null,
         hasCamera = cameraTrack != null,
@@ -189,6 +237,7 @@ class WebRtcCallEngine(
                 else "Microphone and camera unavailable — listening in receive-only mode."
             }
         }
+        startStatsMonitor()
         emit()
         return muted to video
     }
@@ -200,13 +249,109 @@ class WebRtcCallEngine(
                 prevAudioMode = am.mode
                 @Suppress("DEPRECATION")
                 prevSpeakerOn = am.isSpeakerphoneOn
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener {}
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val listener = AudioManager.OnCommunicationDeviceChangedListener {
+                        if (!destroyed) {
+                            refreshAudioRoutes(am)
+                            emit()
+                        }
+                    }
+                    commDeviceListener = listener
+                    am.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
+                }
                 audioConfigured = true
             }
             am.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = speaker
-            speakerOn = speaker
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                // Prefer connected Bluetooth/wired headset automatically on initial start, else requested speaker/earpiece.
+                val preferred = if (!speaker) {
+                    devices.firstOrNull { isBluetoothOrWired(it.type) }
+                        ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                        ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                } else {
+                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                }
+                if (preferred != null) {
+                    am.setCommunicationDevice(preferred)
+                }
+                refreshAudioRoutes(am)
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speaker
+                speakerOn = speaker
+                audioRoutes = listOf(
+                    CallAudioRoute("earpiece", "Earpiece", "earpiece"),
+                    CallAudioRoute("speaker", "Speaker", "speaker"),
+                )
+                selectedAudioRoute = if (speaker) audioRoutes[1] else audioRoutes[0]
+            }
         }
+    }
+
+    private fun isBluetoothOrWired(type: Int): Boolean =
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+
+    private fun refreshAudioRoutes(am: AudioManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val devices = am.availableCommunicationDevices
+        val routes = devices.mapNotNull { dev ->
+            val kind = when (dev.type) {
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+                AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "bluetooth"
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
+                else -> null
+            } ?: return@mapNotNull null
+            val label = when (kind) {
+                "speaker" -> "Speaker"
+                "earpiece" -> "Earpiece"
+                "bluetooth" -> dev.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth"
+                "wired" -> "Headset"
+                else -> "Audio"
+            }
+            CallAudioRoute(dev.id.toString(), label, kind)
+        }
+        audioRoutes = routes
+        val active = am.communicationDevice
+        val matched = active?.let { a -> routes.firstOrNull { it.id == a.id.toString() } }
+        selectedAudioRoute = matched ?: routes.firstOrNull()
+        speakerOn = selectedAudioRoute?.kind == "speaker"
+    }
+
+    fun selectAudioRoute(routeId: String) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val dev = am.availableCommunicationDevices.firstOrNull { it.id.toString() == routeId }
+                if (dev != null) {
+                    am.setCommunicationDevice(dev)
+                    refreshAudioRoutes(am)
+                }
+            } else {
+                val wantSpeaker = routeId == "speaker"
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = wantSpeaker
+                speakerOn = wantSpeaker
+                selectedAudioRoute = audioRoutes.firstOrNull { it.id == routeId }
+            }
+        }
+        emit()
     }
 
     private fun startCamera(): Boolean {
@@ -291,8 +436,18 @@ class WebRtcCallEngine(
                     PeerConnection.IceConnectionState.CLOSED -> "closed"
                     else -> "new"
                 }
+                slot.disconnectJob?.cancel()
+                slot.disconnectJob = null
                 if (state == PeerConnection.IceConnectionState.FAILED && !slot.polite) {
                     runCatching { slot.pc.restartIce() }
+                } else if (state == PeerConnection.IceConnectionState.DISCONNECTED && !slot.polite) {
+                    // Grace period lets transient Wi-Fi/cellular blips self-heal before forcing ICE restart.
+                    slot.disconnectJob = scope.launch(Dispatchers.Default) {
+                        delay(3_000L)
+                        if (!destroyed && peers[remotePeerId] === slot && slot.connState == "disconnected") {
+                            runCatching { slot.pc.restartIce() }
+                        }
+                    }
                 }
                 updateSafetyEmojis()
                 emit()
@@ -535,19 +690,7 @@ class WebRtcCallEngine(
             if (cam != null) {
                 cam.setEnabled(true)
                 video = true
-                for (slot in peers.values) {
-                    val sender = slot.videoSender
-                    val transceiver = slot.videoTransceiver
-                    when {
-                        sender != null -> runCatching { sender.setTrack(cam, false) }
-                        transceiver != null -> runCatching {
-                            transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
-                            transceiver.sender.setTrack(cam, false)
-                            slot.videoSender = transceiver.sender
-                        }
-                        else -> slot.videoSender = runCatching { slot.pc.addTrack(cam, listOf("notes-local")) }.getOrNull()
-                    }
-                }
+                if (!screen) attachVideoTrackToPeers(cam)
             }
         } else {
             cameraTrack?.setEnabled(false)
@@ -557,7 +700,88 @@ class WebRtcCallEngine(
         return video
     }
 
+    private fun attachVideoTrackToPeers(track: VideoTrack?) {
+        for (slot in peers.values) {
+            val sender = slot.videoSender
+            val transceiver = slot.videoTransceiver
+            when {
+                sender != null -> runCatching { sender.setTrack(track, false) }
+                track != null && transceiver != null -> runCatching {
+                    transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    transceiver.sender.setTrack(track, false)
+                    slot.videoSender = transceiver.sender
+                }
+                track != null -> slot.videoSender = runCatching { slot.pc.addTrack(track, listOf("notes-local")) }.getOrNull()
+            }
+        }
+    }
+
+    /** Starts Android screen sharing via `MediaProjection` + `ScreenCapturerAndroid`, replacing the video track cleanly. */
+    fun startScreenShare(permissionData: Intent, onStopped: () -> Unit): Boolean {
+        if (destroyed) return false
+        val f = factory ?: return false
+        val egl = eglBase ?: return false
+        stopScreenShare()
+        return runCatching {
+            val capturer = ScreenCapturerAndroid(
+                permissionData,
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        stopScreenShare()
+                        onStopped()
+                    }
+                },
+            )
+            val src = f.createVideoSource(true)
+            val helper = SurfaceTextureHelper.create("NotesScreenCap", egl.eglBaseContext)
+            capturer.initialize(helper, context.applicationContext, src.capturerObserver)
+            capturer.startCapture(720, 1280, 15)
+            val track = f.createVideoTrack("notes-screen-$myPeerId", src).apply { setEnabled(true) }
+            screenCapturer = capturer
+            screenSurfaceHelper = helper
+            screenSource = src
+            screenTrack = track
+            screen = true
+            attachVideoTrackToPeers(track)
+            emit()
+            true
+        }.getOrElse {
+            notice = "Could not start screen sharing."
+            emit()
+            false
+        }
+    }
+
+    fun stopScreenShare() {
+        val had = screen || screenCapturer != null || screenTrack != null
+        screen = false
+        runCatching { screenCapturer?.stopCapture() }
+        runCatching { screenCapturer?.dispose() }
+        screenCapturer = null
+        runCatching { screenTrack?.dispose() }
+        screenTrack = null
+        runCatching { screenSource?.dispose() }
+        screenSource = null
+        runCatching { screenSurfaceHelper?.dispose() }
+        screenSurfaceHelper = null
+        if (had && !destroyed) {
+            attachVideoTrackToPeers(if (video) cameraTrack else null)
+            emit()
+        }
+    }
+
     fun toggleSpeaker(): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            refreshAudioRoutes(am)
+            val targetKind = if (speakerOn) "earpiece" else "speaker"
+            val target = audioRoutes.firstOrNull { it.kind == targetKind }
+                ?: audioRoutes.firstOrNull { it.kind != selectedAudioRoute?.kind }
+            if (target != null) {
+                selectAudioRoute(target.id)
+                return speakerOn
+            }
+        }
         val next = !speakerOn
         configureAudio(speaker = next)
         emit()
@@ -579,14 +803,108 @@ class WebRtcCallEngine(
 
     private fun removePeer(remotePeerId: String) {
         val slot = peers.remove(remotePeerId) ?: return
+        slot.disconnectJob?.cancel()
+        slot.disconnectJob = null
         runCatching { slot.pc.close() }
         runCatching { slot.pc.dispose() }
+    }
+
+    private fun startStatsMonitor() {
+        statsJob?.cancel()
+        statsJob = scope.launch(Dispatchers.Default) {
+            while (isActive && !destroyed) {
+                delay(1500L)
+                if (destroyed) break
+                pollStats()
+            }
+        }
+    }
+
+    private suspend fun pollStats() {
+        val currentPeers = peers.entries.toList()
+        if (currentPeers.isEmpty()) {
+            if (speakingPeers.isNotEmpty() || quality != null || rttMs != null) {
+                speakingPeers = emptySet()
+                quality = null
+                rttMs = null
+                emit()
+            }
+            return
+        }
+        val nextSpeaking = HashSet<String>()
+        var worstRtt: Int? = null
+        var worstLoss = 0.0
+        for ((peerId, slot) in currentPeers) {
+            val report = suspendCancellableCoroutine<RTCStatsReport?> { cont ->
+                runCatching {
+                    slot.pc.getStats { r -> if (cont.isActive) cont.resume(r) }
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
+                }
+            } ?: continue
+            var lost = 0L
+            var recv = 0L
+            for (stat in report.statsMap.values) {
+                val members = stat.members
+                when (stat.type) {
+                    "candidate-pair" -> {
+                        if (members["state"] == "succeeded") {
+                            val rtt = (members["currentRoundTripTime"] as? Number)?.toDouble()
+                            if (rtt != null) {
+                                val ms = (rtt * 1000.0).toInt()
+                                if (worstRtt == null || ms > worstRtt) worstRtt = ms
+                            }
+                        }
+                    }
+                    "inbound-rtp" -> {
+                        val kind = members["kind"]?.toString() ?: members["mediaType"]?.toString()
+                        if (kind == "audio" || kind == "video") {
+                            lost += ((members["packetsLost"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+                            recv += ((members["packetsReceived"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+                        }
+                        if (kind == "audio") {
+                            val level = (members["audioLevel"] as? Number)?.toDouble() ?: 0.0
+                            if (level > 0.04) nextSpeaking.add(peerId)
+                        }
+                    }
+                    "media-source" -> {
+                        if (!muted && members["kind"]?.toString() == "audio") {
+                            val level = (members["audioLevel"] as? Number)?.toDouble() ?: 0.0
+                            if (level > 0.04) nextSpeaking.add(myPeerId)
+                        }
+                    }
+                }
+            }
+            val dLost = (lost - slot.prevLost).coerceAtLeast(0L)
+            val dRecv = (recv - slot.prevRecv).coerceAtLeast(0L)
+            slot.prevLost = lost
+            slot.prevRecv = recv
+            if (dRecv + dLost > 10L) {
+                worstLoss = maxOf(worstLoss, dLost.toDouble() / (dRecv + dLost).toDouble())
+            }
+        }
+        if (destroyed) return
+        val nextQuality = when {
+            worstRtt == null -> null
+            worstRtt > 350 || worstLoss > 0.08 -> "poor"
+            worstRtt > 160 || worstLoss > 0.03 -> "fair"
+            else -> "good"
+        }
+        if (nextSpeaking != speakingPeers || nextQuality != quality || worstRtt != rttMs) {
+            speakingPeers = nextSpeaking
+            quality = nextQuality
+            rttMs = worstRtt
+            emit()
+        }
     }
 
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        statsJob?.cancel()
+        statsJob = null
         for (id in peers.keys.toList()) removePeer(id)
+        stopScreenShare()
         runCatching { cameraCapturer?.stopCapture() }
         runCatching { cameraCapturer?.dispose() }
         cameraCapturer = null
@@ -608,6 +926,15 @@ class WebRtcCallEngine(
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             runCatching {
                 if (am != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        (commDeviceListener as? AudioManager.OnCommunicationDeviceChangedListener)?.let {
+                            am.removeOnCommunicationDeviceChangedListener(it)
+                        }
+                        commDeviceListener = null
+                        am.clearCommunicationDevice()
+                    }
+                    audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                    audioFocusRequest = null
                     am.mode = prevAudioMode
                     @Suppress("DEPRECATION")
                     am.isSpeakerphoneOn = prevSpeakerOn

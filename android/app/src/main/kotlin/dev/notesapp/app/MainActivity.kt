@@ -149,6 +149,10 @@ class MainActivity : FragmentActivity() {
     /** A reminder opens its todo; a chat notification opens its shared vault; shared text/media/files go into the journal box; Google Drive's answer is said. */
     private fun handle(intent: Intent?) {
         intent ?: return
+        if (intent.getBooleanExtra(CallForegroundService.EXTRA_RETURN_TO_CALL, false)) {
+            model.calls.minimized = false
+            intent.removeExtra(CallForegroundService.EXTRA_RETURN_TO_CALL)
+        }
         intent.getStringExtra("cardId")?.let { model.openEntry = it }
         intent.getStringExtra("vaultId")?.let { model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = it)) }
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {

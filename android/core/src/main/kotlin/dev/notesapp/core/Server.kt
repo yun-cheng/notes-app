@@ -867,6 +867,20 @@ class ServerApi(
         return res.inviteToken to res.call
     }
 
+    suspend fun revokeCallInvite(callId: String): CallSession =
+        json(CallSessionResponse.serializer(), "/calls/${part(callId)}/invite", "DELETE").call
+
+    suspend fun kickCallParticipant(callId: String, peerId: String): CallSession =
+        json(CallSessionResponse.serializer(), "/calls/${part(callId)}/kick", "POST", jobj("peer_id" to j(peerId))).call
+
+    suspend fun registerCallPushToken(token: String) {
+        send("/calls/push-token", "POST", jobj("platform" to j("android_fcm"), "token" to j(token)))
+    }
+
+    suspend fun unregisterCallPushToken(token: String) {
+        send("/calls/push-token", "DELETE", jobj("platform" to j("android_fcm"), "token" to j(token)))
+    }
+
     suspend fun joinCall(callId: String, peerId: String, video: Boolean = false, muted: Boolean = false): CallSession =
         json(
             CallSessionResponse.serializer(),

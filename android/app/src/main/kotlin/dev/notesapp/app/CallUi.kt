@@ -1,7 +1,10 @@
 package dev.notesapp.app
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -29,22 +32,30 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BluetoothAudio
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.CallMade
 import androidx.compose.material.icons.outlined.CallMissed
 import androidx.compose.material.icons.outlined.CallReceived
 import androidx.compose.material.icons.outlined.Cameraswitch
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Headset
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.ScreenShare
+import androidx.compose.material.icons.outlined.StopScreenShare
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -100,6 +111,7 @@ private data class StagePeer(
     val picture: String?,
     val muted: Boolean,
     val video: Boolean,
+    val screen: Boolean,
     val isMe: Boolean,
 )
 
@@ -363,16 +375,16 @@ fun CallOverlayHost() {
     val callState = memberCall?.state ?: pubCall?.state ?: "active"
     val myPeer = calls.myPeerId
 
-    val stagePeers = remember(memberCall, pubCall, myPeer, calls.media.muted, calls.media.video) {
+    val stagePeers = remember(memberCall, pubCall, myPeer, calls.media.muted, calls.media.video, calls.media.screen) {
         if (memberCall != null) {
             memberCall.participants.filter { it.state == "joined" }.map { p ->
                 val isMe = p.peerId == myPeer
-                StagePeer(p.peerId, if (isMe) "You" else p.name, p.picture, if (isMe) calls.media.muted else p.muted, if (isMe) calls.media.video else p.video, isMe)
+                StagePeer(p.peerId, if (isMe) "You" else p.name, p.picture, if (isMe) calls.media.muted else p.muted, if (isMe) calls.media.video else p.video, if (isMe) calls.media.screen else p.screen, isMe)
             }
         } else {
             pubCall?.participants.orEmpty().filter { it.state == "joined" }.map { p ->
                 val isMe = p.peerId == myPeer
-                StagePeer(p.peerId, if (isMe) "You" else p.name, p.picture, if (isMe) calls.media.muted else p.muted, if (isMe) calls.media.video else p.video, isMe)
+                StagePeer(p.peerId, if (isMe) "You" else p.name, p.picture, if (isMe) calls.media.muted else p.muted, if (isMe) calls.media.video else p.video, if (isMe) calls.media.screen else p.screen, isMe)
             }
         }
     }
@@ -431,7 +443,12 @@ fun CallOverlayHost() {
                 }
                 Column(Modifier.weight(1f)) {
                     Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(statusLine, color = Color.White.copy(alpha = 0.72f), fontSize = 12.5.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(statusLine, color = Color.White.copy(alpha = 0.72f), fontSize = 12.5.sp)
+                        calls.media.quality?.let { q ->
+                            CallSignalBars(quality = q)
+                        }
+                    }
                 }
                 calls.media.safetyEmojis?.let { emojis ->
                     Text(
@@ -447,9 +464,28 @@ fun CallOverlayHost() {
                     IconButton(onClick = { calls.copyInviteLink() }) {
                         Icon(Icons.Outlined.Link, "Copy call invite link", tint = Color.White)
                     }
+                    if (calls.isHost && !memberCall.inviteToken.isNullOrBlank()) {
+                        IconButton(onClick = { calls.revokeInviteLink() }) {
+                            Icon(Icons.Outlined.LinkOff, "Revoke invite link", tint = CallRed)
+                        }
+                    }
                 }
             }
 
+            if (calls.media.screen) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(CallGreen.copy(alpha = 0.22f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text("You’re sharing your screen", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                }
+            }
             calls.media.notice?.let { note ->
                 Text(
                     note,
@@ -474,11 +510,16 @@ fun CallOverlayHost() {
                     items(shownTiles, key = { it.peerId }) { p ->
                         val track = if (p.isMe) calls.media.localVideoTrack else calls.media.remoteVideoTracks[p.peerId]
                         val egl = calls.media.eglContext
+                        val speaking = p.peerId in calls.media.speakingPeers
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(if (cols == 1) 0.75f else 0.85f)
                                 .clip(RoundedCornerShape(18.dp))
+                                .then(
+                                    if (speaking) Modifier.border(2.5.dp, CallGreen, RoundedCornerShape(18.dp))
+                                    else Modifier
+                                )
                                 .background(CallTileBg),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -505,7 +546,32 @@ fun CallOverlayHost() {
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(p.name, color = Color.White, fontSize = 12.sp)
+                                if (p.screen) {
+                                    Text(
+                                        "Screen",
+                                        Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(CallGreen)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                                 if (p.muted) Icon(Icons.Outlined.MicOff, "Muted", Modifier.size(13.dp), tint = CallRed)
+                            }
+                            if (calls.isHost && !p.isMe) {
+                                IconButton(
+                                    onClick = { calls.kickParticipant(p.peerId) },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.55f)),
+                                ) {
+                                    Icon(Icons.Outlined.Close, "Remove ${p.name}", Modifier.size(15.dp), tint = CallRed)
+                                }
                             }
                         }
                     }
@@ -530,8 +596,15 @@ fun CallOverlayHost() {
             }
 
             // Bottom call control bar
+            val ctx = LocalContext.current
+            val screenShareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+                val data = res.data
+                if (res.resultCode == Activity.RESULT_OK && data != null) {
+                    calls.startScreenShare(data)
+                }
+            }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 18.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -547,7 +620,7 @@ fun CallOverlayHost() {
                     active = !calls.media.video,
                     onClick = { calls.toggleVideo() },
                 )
-                if (calls.media.video) {
+                if (calls.media.video && !calls.media.screen) {
                     CallControlCircle(
                         icon = Icons.Outlined.Cameraswitch,
                         label = "Flip camera",
@@ -556,11 +629,50 @@ fun CallOverlayHost() {
                     )
                 }
                 CallControlCircle(
-                    icon = if (calls.media.speakerOn) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff,
-                    label = if (calls.media.speakerOn) "Earpiece" else "Speaker",
-                    active = calls.media.speakerOn,
-                    onClick = { calls.toggleSpeaker() },
+                    icon = if (calls.media.screen) Icons.Outlined.StopScreenShare else Icons.Outlined.ScreenShare,
+                    label = if (calls.media.screen) "Stop sharing" else "Share screen",
+                    active = calls.media.screen,
+                    onClick = {
+                        if (calls.media.screen) {
+                            calls.stopScreenShare()
+                        } else {
+                            val mgr = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                            if (mgr != null) screenShareLauncher.launch(mgr.createScreenCaptureIntent())
+                        }
+                    },
                 )
+                var showAudioMenu by remember { mutableStateOf(false) }
+                val activeRoute = calls.media.selectedAudioRoute
+                val audioIcon = when (activeRoute?.kind) {
+                    "bluetooth" -> Icons.Outlined.BluetoothAudio
+                    "wired" -> Icons.Outlined.Headset
+                    "earpiece" -> Icons.Outlined.VolumeOff
+                    else -> if (calls.media.speakerOn) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff
+                }
+                Box {
+                    CallControlCircle(
+                        icon = audioIcon,
+                        label = activeRoute?.label ?: if (calls.media.speakerOn) "Speaker" else "Earpiece",
+                        active = calls.media.speakerOn || activeRoute?.kind == "bluetooth" || activeRoute?.kind == "wired",
+                        onClick = {
+                            if (calls.media.audioRoutes.size > 2) showAudioMenu = true
+                            else calls.toggleSpeaker()
+                        },
+                    )
+                    DropdownMenu(expanded = showAudioMenu, onDismissRequest = { showAudioMenu = false }) {
+                        calls.media.audioRoutes.forEach { route ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (route.id == activeRoute?.id) "✓ ${route.label}" else route.label)
+                                },
+                                onClick = {
+                                    showAudioMenu = false
+                                    calls.selectAudioRoute(route.id)
+                                },
+                            )
+                        }
+                    }
+                }
                 Box(
                     Modifier
                         .size(56.dp)
@@ -572,6 +684,31 @@ fun CallOverlayHost() {
                     Icon(Icons.Outlined.CallEnd, "End call", Modifier.size(26.dp), tint = Color.White)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CallSignalBars(quality: String) {
+    val activeCount = when (quality) {
+        "good" -> 3
+        "fair" -> 2
+        else -> 1
+    }
+    val activeColor = when (quality) {
+        "good" -> CallGreen
+        "fair" -> Color(0xFFF0B94A)
+        else -> CallRed
+    }
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        listOf(5.dp, 8.dp, 11.dp).forEachIndexed { i, h ->
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .height(h)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (i < activeCount) activeColor else Color.White.copy(alpha = 0.25f)),
+            )
         }
     }
 }

@@ -50,6 +50,18 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    public struct WhatsAppMeta: Codable, Sendable, Hashable {
+        public var chat: String
+        public var me: String?
+        public var personal: Bool?
+
+        public init(chat: String, me: String? = nil, personal: Bool? = nil) {
+            self.chat = chat
+            self.me = me
+            self.personal = personal
+        }
+    }
+
     /// Admin-controlled settings for a shared vault / chat room (and space defaults).
     public struct ChatSettings: Codable, Sendable, Hashable {
         public var description: String?
@@ -66,10 +78,12 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var sharePlaces: Bool?
         /// Present when this space holds an imported or live-synced Telegram chat.
         public var telegram: TelegramMeta?
+        /// Present when this space holds an imported WhatsApp chat.
+        public var whatsapp: WhatsAppMeta?
 
         public init(
             description: String? = nil, icon: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
-            slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil
+            slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil, whatsapp: WhatsAppMeta? = nil
         ) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
@@ -86,12 +100,13 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             self.archiveDoneDays = (archiveDoneDays ?? 0) > 0 ? archiveDoneDays : nil
             self.sharePlaces = sharePlaces == true ? true : nil
             self.telegram = telegram
+            self.whatsapp = whatsapp
         }
 
         public var normalized: ChatSettings? {
             let c = ChatSettings(
                 description: description, icon: icon, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
-                slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram
+                slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram, whatsapp: whatsapp
             )
             return c == ChatSettings() ? nil : c
         }
@@ -233,13 +248,14 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         return t.saved == true || t.me == "user\(t.chat)"
     }
     public var isChatSpace: Bool {
-        (members ?? 1) > 1 || chat?.telegram != nil
+        (members ?? 1) > 1 || chat?.telegram != nil || chat?.whatsapp != nil
     }
     /// True for a 1-on-1 chat, where sender names are omitted on entries, pins, and chat-list previews.
     /// `others` (how many other people have written here) is only worked out when the other rules leave it open.
     public func isOneOnOne(others: @autoclosure () -> Int) -> Bool {
         guard isChatSpace && !isSavedMessages else { return false }
         if let personal = chat?.telegram?.personal { return personal }
+        if let personal = chat?.whatsapp?.personal { return personal }
         return (members ?? 1) <= 2 && others() <= 1
     }
 }

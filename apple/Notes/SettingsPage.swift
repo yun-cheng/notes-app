@@ -893,6 +893,10 @@ private struct SettingsDataPage: View {
     @State private var importingPhotos = false
     @State private var importingTelegram = false
     @State private var connectingTelegram = false
+    @State private var importingWhatsApp = false
+    @State private var importingNotes = false
+    @State private var connectingNotion = false
+    @State private var pickingGooglePhotos = false
     @State private var confirmTelegramSignOut = false
     @State private var drive: DriveStorageStatus?
     @State private var offline = false
@@ -933,23 +937,6 @@ private struct SettingsDataPage: View {
                 Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
             }
             Section {
-                #if os(macOS)
-                HStack(spacing: 10) {
-                    Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
-                    Button("Import photo library…") { importingPhotos = true }.buttonStyle(.bordered)
-                    Button("Import from Telegram…") { importingTelegram = true }.buttonStyle(.bordered)
-                }
-                #else
-                Button("Import Markdown") { importing = true }
-                Button("Import photo library…") { importingPhotos = true }
-                Button("Import from Telegram…") { importingTelegram = true }
-                #endif
-            } header: {
-                Text("Import")
-            } footer: {
-                Text("Bring in notes from Markdown or text files (or a zip from Obsidian, Bear or this app), bulk-import a photo library, or import a Telegram Desktop JSON export.")
-            }
-            Section {
                 if model.telegram.isConnected {
                     let activeCount = model.telegram.linked.filter { !$0.unlinked }.count
                     LabeledContent("Telegram", value: "Connected as \(model.telegram.connectedName ?? "Telegram")")
@@ -964,10 +951,42 @@ private struct SettingsDataPage: View {
                 } else {
                     Button("Connect Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
                 }
+                #if os(macOS)
+                HStack(spacing: 10) {
+                    Button("Connect Notion…") { connectingNotion = true }.buttonStyle(.bordered)
+                    Button("Pick from Google Photos…") { pickingGooglePhotos = true }.buttonStyle(.bordered)
+                }
+                #else
+                Button("Connect Notion…") { connectingNotion = true }
+                Button("Pick from Google Photos…") { pickingGooglePhotos = true }
+                #endif
             } header: {
-                Text("Telegram")
+                Text("Connect & sync")
             } footer: {
-                Text("Connect directly from this device to sync Telegram chats in real time. Your Telegram session stays only on this device and is never sent to the Notes server.")
+                Text("Keep chats, pages, and photos synced directly from your other accounts. Linked chats and Notion sources stay in sync across all your devices.")
+            }
+            Section {
+                #if os(macOS)
+                HStack(spacing: 10) {
+                    Button("Import WhatsApp chat…") { importingWhatsApp = true }.buttonStyle(.bordered)
+                    Button("Import notes & journals…") { importingNotes = true }.buttonStyle(.bordered)
+                }
+                HStack(spacing: 10) {
+                    Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
+                    Button("Import photo library…") { importingPhotos = true }.buttonStyle(.bordered)
+                    Button("Import Telegram export…") { importingTelegram = true }.buttonStyle(.bordered)
+                }
+                #else
+                Button("Import WhatsApp chat…") { importingWhatsApp = true }
+                Button("Import notes & journals (Keep, Day One, Notion, Markdown)…") { importingNotes = true }
+                Button("Import Markdown files") { importing = true }
+                Button("Import photo library…") { importingPhotos = true }
+                Button("Import Telegram export…") { importingTelegram = true }
+                #endif
+            } header: {
+                Text("Import from another app")
+            } footer: {
+                Text("Bring in chats from WhatsApp or Telegram Desktop, notes from Google Keep, Day One, Notion, or Obsidian/Markdown, or a photo library.")
             }
             Section {
                 if offline { Text("Connect to the internet to see whether Google Drive is connected.").foregroundStyle(Theme.muted) }
@@ -1014,6 +1033,18 @@ private struct SettingsDataPage: View {
         }
         .sheet(isPresented: $connectingTelegram) {
             TelegramConnectSheet()
+        }
+        .sheet(isPresented: $importingWhatsApp) {
+            WhatsAppImportSheet()
+        }
+        .sheet(isPresented: $importingNotes) {
+            NotesImportSheet()
+        }
+        .sheet(isPresented: $connectingNotion) {
+            NotionConnectSheet()
+        }
+        .sheet(isPresented: $pickingGooglePhotos) {
+            GooglePhotosPickerSheet()
         }
         .confirmationDialog("Sign out of Telegram?", isPresented: $confirmTelegramSignOut) {
             Button("Sign out of Telegram", role: .destructive) {

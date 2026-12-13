@@ -13,3 +13,15 @@ func runDetached<T: Sendable>(
         task.cancel()
     }
 }
+
+func runDetached<T: Sendable>(
+    priority: TaskPriority? = nil,
+    _ work: @escaping @Sendable () throws -> T
+) async throws -> T {
+    let task = Task.detached(priority: priority, operation: work)
+    return try await withTaskCancellationHandler {
+        try await task.value
+    } onCancel: {
+        task.cancel()
+    }
+}

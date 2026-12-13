@@ -1,0 +1,318 @@
+import Foundation
+
+// MARK: - Multi-Device Coordinator & External Integrations Models
+
+public struct SyncLeaseStatus: Codable, Sendable, Equatable {
+    public let isLeader: Bool
+    public let leaderDeviceId: String
+    public let leaderPlatform: String
+    public let leaderPriority: Int
+    public let expiresAt: Int64
+    public let ttlMs: Int64
+
+    public init(isLeader: Bool, leaderDeviceId: String, leaderPlatform: String, leaderPriority: Int, expiresAt: Int64, ttlMs: Int64) {
+        self.isLeader = isLeader
+        self.leaderDeviceId = leaderDeviceId
+        self.leaderPlatform = leaderPlatform
+        self.leaderPriority = leaderPriority
+        self.expiresAt = expiresAt
+        self.ttlMs = ttlMs
+    }
+}
+
+public struct SyncedTelegramLink: Codable, Sendable, Equatable {
+    public let chatId: String
+    public let peerId: Int64
+    public let vaultId: String
+    public let name: String
+    public let mode: String
+    public let since: Int64
+    public let deleted: Bool
+    public let updatedAt: Int64
+
+    public init(chatId: String, peerId: Int64, vaultId: String, name: String, mode: String = "all", since: Int64 = 0, deleted: Bool = false, updatedAt: Int64 = 0) {
+        self.chatId = chatId
+        self.peerId = peerId
+        self.vaultId = vaultId
+        self.name = name
+        self.mode = mode
+        self.since = since
+        self.deleted = deleted
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct SyncedIntegrationLink: Codable, Sendable, Equatable {
+    public let provider: String
+    public let sourceId: String
+    public let sourceType: String
+    public let title: String
+    public let vaultId: String
+    public let lastSyncedAt: Int64
+    public let deleted: Bool
+    public let updatedAt: Int64
+
+    public init(provider: String, sourceId: String, sourceType: String, title: String, vaultId: String, lastSyncedAt: Int64 = 0, deleted: Bool = false, updatedAt: Int64 = 0) {
+        self.provider = provider
+        self.sourceId = sourceId
+        self.sourceType = sourceType
+        self.title = title
+        self.vaultId = vaultId
+        self.lastSyncedAt = lastSyncedAt
+        self.deleted = deleted
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct NotionStatus: Codable, Sendable, Equatable {
+    public let connected: Bool
+    public let workspaceName: String?
+    public let oauthEnabled: Bool?
+}
+
+public struct NotionConnectResult: Codable, Sendable, Equatable {
+    public let connected: Bool
+    public let workspaceName: String
+}
+
+public struct NotionSearchItem: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let type: String
+    public let title: String
+    public let url: String?
+    public let editedAt: Int64?
+    public let icon: String?
+}
+
+public struct PulledNotionPage: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let title: String
+    public let url: String?
+    public let createdAt: Int64?
+    public let editedAt: Int64?
+    public let tags: [String]?
+    public let blocks: [JSONValue]?
+}
+
+public struct NotionPullResponse: Codable, Sendable, Equatable {
+    public let pages: [PulledNotionPage]
+    public let hasMore: Bool?
+    public let nextCursor: String?
+}
+
+public struct GooglePhotosStatus: Codable, Sendable, Equatable {
+    public let connected: Bool
+    public let email: String?
+    public let configured: Bool
+}
+
+public struct GooglePhotosPickerSession: Codable, Sendable, Equatable {
+    public let id: String
+    public let pickerUri: String
+    public let pollingIntervalMs: Int64?
+}
+
+public struct GooglePickedMediaItem: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let baseUrl: String
+    public let mimeType: String?
+    public let filename: String?
+    public let createTime: String?
+    public let width: Int?
+    public let height: Int?
+    public let type: String?
+}
+
+public struct GooglePhotosPollResponse: Codable, Sendable, Equatable {
+    public let ready: Bool
+    public let items: [GooglePickedMediaItem]?
+    public let nextPageToken: String?
+}
+
+public struct IntegrationAPIError: LocalizedError, Sendable {
+    public let message: String
+    public init(message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
+// MARK: - ServerAPI Extension
+
+public extension ServerAPI {
+    private func parseServerError(_ data: Data, fallback: String) -> IntegrationAPIError {
+        if let obj = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+           let msg = obj["error"]?.stringValue, !msg.isEmpty {
+            return IntegrationAPIError(message: msg)
+        }
+        return IntegrationAPIError(message: fallback)
+    }
+
+    // MARK: Telegram Multi-Device Coordinator
+
+    func claimTelegramUploadLease(deviceId: String, platform: String) async -> SyncLeaseStatus? {
+        struct Body: Encodable { let deviceId: String; let platform: String }
+        return try? await json(SyncLeaseStatus.self, "/telegram/lease", method: "POST", body: Body(deviceId: deviceId, platform: platform))
+    }
+
+    func releaseTelegramUploadLease(deviceId: String) async {
+        struct Body: Encodable { let deviceId: String }
+        _ = try? await send("/telegram/lease", method: "DELETE", body: Body(deviceId: deviceId))
+    }
+
+    func fetchTelegramSyncedLinks() async -> [SyncedTelegramLink]? {
+        struct Resp: Decodable { let links: [SyncedTelegramLink] }
+        return (try? await json(Resp.self, "/telegram/links"))?.links
+    }
+
+    func upsertTelegramSyncedLink(chatId: String, peerId: Int64, vaultId: String, name: String, mode: String, since: Int64) async {
+        struct Body: Encodable { let peerId: Int64; let vaultId: String; let name: String; let mode: String; let since: Int64 }
+        _ = try? await send(
+            "/telegram/links/" + Self.part(chatId),
+            method: "PUT",
+            body: Body(peerId: peerId, vaultId: vaultId, name: name, mode: mode, since: since)
+        )
+    }
+
+    func deleteTelegramSyncedLink(chatId: String) async {
+        _ = try? await send("/telegram/links/" + Self.part(chatId), method: "DELETE")
+    }
+
+    // MARK: Generalized Integration Coordinator
+
+    func claimIntegrationSyncLease(provider: String, deviceId: String, platform: String) async -> SyncLeaseStatus? {
+        struct Body: Encodable { let deviceId: String; let platform: String }
+        return try? await json(
+            SyncLeaseStatus.self,
+            "/integrations/\(Self.part(provider))/lease",
+            method: "POST",
+            body: Body(deviceId: deviceId, platform: platform)
+        )
+    }
+
+    func releaseIntegrationSyncLease(provider: String, deviceId: String) async {
+        struct Body: Encodable { let deviceId: String }
+        _ = try? await send("/integrations/\(Self.part(provider))/lease", method: "DELETE", body: Body(deviceId: deviceId))
+    }
+
+    func fetchIntegrationSyncedLinks(provider: String) async -> [SyncedIntegrationLink]? {
+        struct Resp: Decodable { let links: [SyncedIntegrationLink] }
+        return (try? await json(Resp.self, "/integrations/\(Self.part(provider))/links"))?.links
+    }
+
+    func upsertIntegrationSyncedLink(provider: String, sourceId: String, sourceType: String, title: String, vaultId: String, lastSyncedAt: Int64) async {
+        struct Body: Encodable { let sourceType: String; let title: String; let vaultId: String; let lastSyncedAt: Int64 }
+        _ = try? await send(
+            "/integrations/\(Self.part(provider))/links/\(Self.part(sourceId))",
+            method: "PUT",
+            body: Body(sourceType: sourceType, title: title, vaultId: vaultId, lastSyncedAt: lastSyncedAt)
+        )
+    }
+
+    func deleteIntegrationSyncedLink(provider: String, sourceId: String) async {
+        _ = try? await send("/integrations/\(Self.part(provider))/links/\(Self.part(sourceId))", method: "DELETE")
+    }
+
+    // MARK: Notion API
+
+    func notionStatus() async throws -> NotionStatus {
+        try await json(NotionStatus.self, "/integrations/notion/status")
+    }
+
+    func connectNotionToken(_ token: String) async throws -> NotionConnectResult {
+        struct Body: Encodable { let token: String }
+        let (data, status) = try await send("/integrations/notion/connect", method: "POST", body: Body(token: token))
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not connect Notion.") }
+        return try JSONDecoder().decode(NotionConnectResult.self, from: data)
+    }
+
+    func startNotionOAuthURL() async throws -> URL {
+        struct Resp: Decodable { let url: String }
+        let (data, status) = try await send("/integrations/notion/oauth/start", method: "POST", body: [String: String]())
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Notion sign-in is not configured.") }
+        let resp = try JSONDecoder().decode(Resp.self, from: data)
+        guard let url = URL(string: resp.url) else { throw IntegrationAPIError(message: "Invalid Notion OAuth URL.") }
+        return url
+    }
+
+    func disconnectNotion() async throws {
+        let (data, status) = try await send("/integrations/notion", method: "DELETE")
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not disconnect Notion.") }
+    }
+
+    func searchNotion(query: String = "") async throws -> [NotionSearchItem] {
+        struct Resp: Decodable { let items: [NotionSearchItem] }
+        let path = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "/integrations/notion/search"
+            : "/integrations/notion/search?q=" + Self.part(query)
+        let (data, status) = try await send(path)
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Notion search failed.") }
+        return try JSONDecoder().decode(Resp.self, from: data).items
+    }
+
+    func pullNotionTarget(targetId: String, targetType: String, since: Int64? = nil, startCursor: String? = nil) async throws -> NotionPullResponse {
+        struct Body: Encodable {
+            let targetId: String
+            let targetType: String
+            let since: Int64?
+            let startCursor: String?
+        }
+        let (data, status) = try await send(
+            "/integrations/notion/pull",
+            method: "POST",
+            body: Body(targetId: targetId, targetType: targetType, since: (since ?? 0) > 0 ? since : nil, startCursor: startCursor)
+        )
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not pull from Notion.") }
+        return try JSONDecoder().decode(NotionPullResponse.self, from: data)
+    }
+
+    func downloadNotionMedia(url: String) async -> Data? {
+        struct Body: Encodable { let url: String }
+        guard let (data, status) = try? await send("/integrations/notion/media", method: "POST", body: Body(url: url)),
+              (200..<300).contains(status), !data.isEmpty else { return nil }
+        return data
+    }
+
+    // MARK: Google Photos Picker API
+
+    func googlePhotosStatus() async throws -> GooglePhotosStatus {
+        try await json(GooglePhotosStatus.self, "/integrations/google-photos/status")
+    }
+
+    func startGooglePhotosConnectURL() async throws -> URL {
+        struct Resp: Decodable { let url: String }
+        let (data, status) = try await send("/integrations/google-photos/connect", method: "POST", body: [String: String]())
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Google Photos is not configured on this server.") }
+        let resp = try JSONDecoder().decode(Resp.self, from: data)
+        guard let url = URL(string: resp.url) else { throw IntegrationAPIError(message: "Invalid Google Photos connect URL.") }
+        return url
+    }
+
+    func disconnectGooglePhotos() async throws {
+        let (data, status) = try await send("/integrations/google-photos", method: "DELETE")
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not disconnect Google Photos.") }
+    }
+
+    func createGooglePhotosSession() async throws -> GooglePhotosPickerSession {
+        let (data, status) = try await send("/integrations/google-photos/session", method: "POST", body: [String: String]())
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not start Google Photos picker.") }
+        return try JSONDecoder().decode(GooglePhotosPickerSession.self, from: data)
+    }
+
+    func pollGooglePhotosSession(sessionId: String, pageToken: String? = nil) async throws -> GooglePhotosPollResponse {
+        var path = "/integrations/google-photos/session/" + Self.part(sessionId)
+        if let pageToken, !pageToken.isEmpty { path += "?pageToken=" + Self.part(pageToken) }
+        let (data, status) = try await send(path)
+        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not poll Google Photos session.") }
+        return try JSONDecoder().decode(GooglePhotosPollResponse.self, from: data)
+    }
+
+    func closeGooglePhotosSession(sessionId: String) async {
+        _ = try? await send("/integrations/google-photos/session/" + Self.part(sessionId), method: "DELETE")
+    }
+
+    func downloadGooglePickedMedia(baseUrl: String, type: String) async -> Data? {
+        struct Body: Encodable { let baseUrl: String; let type: String }
+        guard let (data, status) = try? await send("/integrations/google-photos/download", method: "POST", body: Body(baseUrl: baseUrl, type: type)),
+              (200..<300).contains(status), !data.isEmpty else { return nil }
+        return data
+    }
+}

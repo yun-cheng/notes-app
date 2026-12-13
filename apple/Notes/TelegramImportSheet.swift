@@ -689,7 +689,8 @@ struct TelegramImportSheet: View {
         var mediaKindStr: String? = nil
 
         if let media = msg.media {
-            switch await importMedia(media, into: vaultId) {
+            let attId = TelegramImport.attachmentId(vaultId: vaultId, chatId: chatId, messageId: msg.id)
+            switch await importMedia(media, into: vaultId, attachmentId: attId) {
             case .attached(let node, let mediaKind):
                 blocks.append(node)
                 mediaKindStr = mediaKind
@@ -736,18 +737,18 @@ struct TelegramImportSheet: View {
         }
     }
 
-    private func importMedia(_ media: TelegramImport.Media, into vaultId: String) async -> MediaImportResult {
+    private func importMedia(_ media: TelegramImport.Media, into vaultId: String, attachmentId: String) async -> MediaImportResult {
         do {
             let uploaded: (node: JSONValue?, mediaKind: String?, unreadable: Bool)
             switch media.kind {
             case .photo:
-                uploaded = try await uploadPhotoMedia(media, into: vaultId)
+                uploaded = try await uploadPhotoMedia(media, into: vaultId, attachmentId: attachmentId)
             case .video:
                 let loaded = await loadBytes(media.path, maxBytes: Attachments.maxVideoBytes)
                 if let bytes = loaded.data {
                     let node = try await Attachments.shared.addVideo(
                         bytes, name: media.name, mime: media.mime ?? "video/mp4",
-                        vaultId: vaultId, model: model
+                        vaultId: vaultId, model: model, id: attachmentId
                     )
                     uploaded = (node, "video", loaded.unreadable)
                 } else {
@@ -763,7 +764,8 @@ struct TelegramImportSheet: View {
                         bytes, name: media.name, mime: mime,
                         vaultId: vaultId, model: model,
                         duration: isFile ? nil : media.duration,
-                        extra: media.kind == .voice ? ["voice": .bool(true)] : [:]
+                        extra: media.kind == .voice ? ["voice": .bool(true)] : [:],
+                        id: attachmentId
                     )
                     uploaded = (node, isFile ? "file" : "audio", loaded.unreadable)
                 } else {
@@ -793,7 +795,8 @@ struct TelegramImportSheet: View {
 
     private func uploadPhotoMedia(
         _ media: TelegramImport.Media,
-        into vaultId: String
+        into vaultId: String,
+        attachmentId: String
     ) async throws -> (node: JSONValue?, mediaKind: String?, unreadable: Bool) {
         var unreadable = false
         var motionTuple: (data: Data, mime: String)? = nil
@@ -811,7 +814,7 @@ struct TelegramImportSheet: View {
         unreadable = unreadable || img.unreadable
         if let imgBytes = img.data {
             let node = try await Attachments.shared.addPhoto(
-                imgBytes, vaultId: vaultId, model: model,
+                imgBytes, vaultId: vaultId, model: model, id: attachmentId,
                 fileName: media.name, keepOriginal: false, motionVideo: motionTuple
             )
             return (node, "photo", unreadable)
@@ -819,7 +822,7 @@ struct TelegramImportSheet: View {
         if let motionTuple {
             let node = try await Attachments.shared.addFile(
                 motionTuple.data, name: media.name, mime: motionTuple.mime,
-                vaultId: vaultId, model: model
+                vaultId: vaultId, model: model, id: attachmentId
             )
             return (node, "file", unreadable)
         }

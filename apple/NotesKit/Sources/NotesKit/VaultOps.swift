@@ -66,7 +66,8 @@ public enum VaultOps {
             waiting: nil,
             members_need_pin: hasPin && encryption == nil && (changes.members_need_pin ?? false),
             withheld: nil,
-            ai_access_override: override
+            ai_access_override: override,
+            chat: changes.chat ?? nil
         )
     }
 

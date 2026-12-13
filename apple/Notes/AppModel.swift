@@ -19,6 +19,7 @@ final class AppModel {
             stickers.load(accountId: account?.id ?? "")
             people.load(accountId: account?.id ?? "")
             telegram.load(accountId: account?.id ?? "", model: self)
+            notionAutoSync.load(accountId: account?.id ?? "", model: self)
         }
     }
     /// Per-space read state (`at` timestamp + optional manual `unread` flag), synced privately across devices via `Drafts` (`kind: "seen"`).
@@ -364,6 +365,7 @@ final class AppModel {
     let people = PhotoPeopleService()
     /// Live Telegram MTProto sync, media downloads, and write-back.
     let telegram = TelegramLiveService()
+    let notionAutoSync = NotionAutoSyncService()
     /// Live presence, read receipts, typing indicators, and chat privacy settings for shared spaces.
     let presence = PresenceService()
     /// Synced favorite stickers, custom sticker collections, search labels, and Telegram sticker scope.

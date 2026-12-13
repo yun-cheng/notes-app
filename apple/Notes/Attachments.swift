@@ -422,7 +422,8 @@ final class Attachments {
         placeOverride: PhotoPlace? = nil,
         onPatch: ((PlacePatch) -> Void)? = nil
     ) async throws -> JSONValue {
-        let needMotionExtract = given == nil && motionVideo == nil
+        let isCompanion = given != nil && (given!.hasSuffix("-poster") || given!.hasSuffix("-orig") || given!.hasSuffix("-motion") || given!.hasSuffix("-edited"))
+        let needMotionExtract = !isCompanion && motionVideo == nil
         let (photo, meta, embeddedMotion) = await Task.detached(operation: {
             (Self.prepare(raw), Self.extractPhotoMeta(raw), needMotionExtract ? MotionPhoto.extractMotionVideo(raw) : nil)
         }).value
@@ -446,13 +447,13 @@ final class Attachments {
         }
         if let taken = meta.taken { attrs["taken"] = .string(taken) }
         if let cam = meta.camera { attrs["camera"] = Self.cameraJSON(cam) }
-        if given == nil && !skipVision {
+        if !isCompanion && !skipVision {
             model.enqueuePhotoVision(photoId: id, vaultId: vaultId, data: photo.data)
         }
 
         // One whose place can't be taken out isn't kept: the photo shown is.
         let original: (data: Data, patch: PlacePatch)? =
-            if !keepOriginal || given != nil || raw.count > Self.maxOriginalBytes || asIs { nil }
+            if !keepOriginal || isCompanion || raw.count > Self.maxOriginalBytes || asIs { nil }
             else if hides { await Task.detached { PlaceStrip.photo(raw, strict: true) }.value }
             else { (raw, []) }
         if let original {
@@ -481,7 +482,7 @@ final class Attachments {
         }
 
         let motionSource: (data: Data, mime: String)? = motionVideo ?? embeddedMotion.map { ($0, "video/mp4") }
-        if given == nil, let m = motionSource, !m.data.isEmpty, m.data.count <= Self.maxVideoBytes {
+        if (!isCompanion || motionVideo != nil), let m = motionSource, !m.data.isEmpty, m.data.count <= Self.maxVideoBytes {
             let mId = Doc.motionId(id)
             let ext = m.mime == "video/quicktime" ? "mov" : "mp4"
             let dur = await Self.videoDuration(m.data, ext: ext)
@@ -504,7 +505,7 @@ final class Attachments {
                 patches[mId] = clip.patch
             }
         }
-        if given == nil { model.putPhotoPlace(photoId: id, vaultId: vaultId, place: placeOverride ?? meta.place, patches: patches) }
+        if !isCompanion { model.putPhotoPlace(photoId: id, vaultId: vaultId, place: placeOverride ?? meta.place, patches: patches) }
         return ["type": "photo", "attrs": .object(attrs)]
     }
 
@@ -569,11 +570,12 @@ final class Attachments {
         mime: String,
         vaultId: String,
         model: AppModel,
+        id given: String? = nil,
         placeOverride: PhotoPlace? = nil,
         skipVision: Bool = false
     ) async throws -> JSONValue {
         let facts = await Self.videoFacts(data, name: name)
-        let id = UUID().uuidString.lowercased()
+        let id = given ?? UUID().uuidString.lowercased()
         var extra: [String: JSONValue] = [:]
         if let poster = facts.poster,
            let still = try? await addPhoto(

@@ -839,4 +839,11 @@ public enum TelegramImport {
         let i20 = hex.index(hex.startIndex, offsetBy: 20)
         return "\(hex[..<i8])-\(hex[i8..<i12])-\(hex[i12..<i16])-\(hex[i16..<i20])-\(hex[i20...])"
     }
+
+    /// Deterministic attachment ID matching Web (`telegramAttachmentId`) and Android (`tgatt-<20 hex>`) byte-for-byte.
+    public static func attachmentId(vaultId: String, chatId: String, messageId: Int64) -> String {
+        let input = "\(vaultId)|telegram-att|\(chatId)|\(messageId)"
+        let bytes = Array(SHA256.hash(data: Data(input.utf8)).prefix(10))
+        return "tgatt-" + bytes.map { String(format: "%02x", $0) }.joined()
+    }
 }

@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { TrieRouter } from 'hono/router/trie-router';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { AccountSummary, ConfigResponse, SessionInfo, SignedInAccounts } from '../src/sync/protocol';
 import {
@@ -26,6 +27,7 @@ import { memberRoutes } from './members';
 import { inviteLinkPublicRoutes, inviteLinkSessionRoutes } from './inviteLinks';
 import { notionPublicRoutes, notionSessionRoutes } from './notion';
 import { googlePhotosPublicRoutes, googlePhotosSessionRoutes } from './googlePhotos';
+import { integrationSyncSessionRoutes } from './integrationSync';
 import { telegramSyncSessionRoutes } from './telegramSync';
 import { presenceRoutes } from './presence';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
@@ -81,7 +83,9 @@ export function createApp({
   webFetch = (input, init) => fetch(input, init),
   sendPush,
 }: AppOptions = {}) {
-  const app = new Hono<Env>();
+  // Use TrieRouter instead of Hono's default RegExpRouter: compiling a single regex across 150+ routes lazily on
+  // the first request of a cold Worker isolate burns ~8-15ms CPU and breaches Cloudflare Free Tier's 10ms limit.
+  const app = new Hono<Env>({ router: new TrieRouter() });
 
   const writeSessions = (c: Context<Env>, tokens: string[]) => {
     if (!tokens.length) return deleteCookie(c, COOKIE, { path: '/api' });
@@ -233,6 +237,7 @@ export function createApp({
   inviteLinkSessionRoutes(app, now);
   notionSessionRoutes(app, googleFetch, now);
   googlePhotosSessionRoutes(app, googleFetch, now);
+  integrationSyncSessionRoutes(app, now);
   telegramSyncSessionRoutes(app, now);
   presenceRoutes(app, now);
   shareRoutes(app, now);
@@ -248,7 +253,7 @@ export function createApp({
     return c.json({ error: 'Server error' }, 500);
   });
 
-  const root = new Hono<Env>();
+  const root = new Hono<Env>({ router: new TrieRouter() });
   root.route('/.well-known', wellKnown());
   root.route('/api', app);
   return root;

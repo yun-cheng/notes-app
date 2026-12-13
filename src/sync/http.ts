@@ -776,3 +776,61 @@ export async function deleteTelegramSyncedLink(chatId: string): Promise<void> {
   }).catch(() => undefined);
 }
 
+export interface SyncedIntegrationLink {
+  provider: string;
+  sourceId: string;
+  sourceType: string;
+  title: string;
+  vaultId: string;
+  lastSyncedAt: number;
+  meta: Record<string, unknown> | null;
+  deleted: boolean;
+  updatedAt: number;
+}
+
+export async function claimIntegrationSyncLease(
+  provider: string,
+  deviceId: string,
+  platform: TelegramDevicePlatform,
+): Promise<TelegramLeaseStatus | null> {
+  const res = await rawRequest(`/integrations/${encodeURIComponent(provider)}/lease`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ deviceId, platform }),
+  }).catch(() => null);
+  return res?.ok ? ((await res.json()) as TelegramLeaseStatus) : null;
+}
+
+export async function releaseIntegrationSyncLease(provider: string, deviceId: string): Promise<void> {
+  await rawRequest(`/integrations/${encodeURIComponent(provider)}/lease?deviceId=${encodeURIComponent(deviceId)}`, {
+    method: 'DELETE',
+    keepalive: true,
+  }).catch(() => undefined);
+}
+
+export async function fetchIntegrationSyncedLinks(provider: string): Promise<SyncedIntegrationLink[] | null> {
+  const res = await rawRequest(`/integrations/${encodeURIComponent(provider)}/links`).catch(() => null);
+  if (!res?.ok) return null;
+  const data = (await res.json().catch(() => null)) as { links?: SyncedIntegrationLink[] } | null;
+  return Array.isArray(data?.links) ? data.links : null;
+}
+
+export async function upsertIntegrationSyncedLink(
+  provider: string,
+  sourceId: string,
+  link: { sourceType: string; title: string; vaultId: string; lastSyncedAt: number; meta?: Record<string, unknown> },
+): Promise<void> {
+  await rawRequest(`/integrations/${encodeURIComponent(provider)}/links/${encodeURIComponent(sourceId)}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(link),
+  }).catch(() => undefined);
+}
+
+export async function deleteIntegrationSyncedLink(provider: string, sourceId: string): Promise<void> {
+  await rawRequest(`/integrations/${encodeURIComponent(provider)}/links/${encodeURIComponent(sourceId)}`, {
+    method: 'DELETE',
+  }).catch(() => undefined);
+}
+
+

@@ -8,6 +8,7 @@ import { missingFromFilter } from '../domain/stream';
 import { useCardsSelect, useSyncStatus } from '../state/CardsContext';
 import { useQuickNotes } from './quickNotes';
 import { useAutoArchive } from './autoArchive';
+import { useNotionAutoSync } from './useNotionAutoSync';
 import { useTelegramLive } from './useTelegramLive';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
@@ -106,6 +107,7 @@ function Layout() {
   useQuickNotes();
   useAutoArchive();
   useTelegramLive();
+  useNotionAutoSync();
   useTabTitle();
   const toast = useToast();
   const [commands, setCommands] = useState(false);

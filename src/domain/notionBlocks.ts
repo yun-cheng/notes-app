@@ -255,3 +255,21 @@ export async function notionCardId(vaultId: string, notionPageId: string): Promi
   for (let i = 0; i < 12; i++) hex += digest[i].toString(16).padStart(2, '0');
   return `ntn-${hex}`;
 }
+
+/**
+ * Deterministic attachment ID for a Notion page's embedded media (keyed by page ID + index + filename rather than
+ * Notion's expiring S3 signed URL), so re-syncing updated pages never uploads duplicate files to Google Drive.
+ */
+export async function notionAttachmentId(
+  vaultId: string,
+  notionPageId: string,
+  mediaIndex: number,
+  mediaName: string,
+): Promise<string> {
+  const cleanId = notionPageId.replace(/-/g, '').toLowerCase();
+  const bytes = new TextEncoder().encode(`notion-att:${vaultId}\0${cleanId}\0${mediaIndex}\0${mediaName.toLowerCase()}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let hex = '';
+  for (let i = 0; i < 10; i++) hex += digest[i].toString(16).padStart(2, '0');
+  return `ntnatt-${hex}`;
+}

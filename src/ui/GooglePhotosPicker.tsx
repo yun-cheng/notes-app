@@ -40,6 +40,15 @@ async function googlePhotoCardId(vaultId: string, itemId: string): Promise<strin
   return `gp-${hex}`;
 }
 
+/** Deterministic attachment ID for a Google Photos item so concurrent picks never upload duplicate Drive files. */
+async function googlePhotoAttachmentId(vaultId: string, itemId: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`gphotos-att:${vaultId}\0${itemId}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let hex = '';
+  for (let i = 0; i < 10; i++) hex += digest[i].toString(16).padStart(2, '0');
+  return `gpatt-${hex}`;
+}
+
 /**
  * Direct Google Photos Picker modal (official `photospicker.mediaitems.readonly` API):
  * connects once via Google OAuth, opens Google Photos' native picker, pulls chosen originals with dates & EXIF/GPS
@@ -208,7 +217,8 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
           }
           const file = new File([blob], item.filename, { type: item.mimeType || blob.type });
           const kind = item.type === 'VIDEO' ? 'video' : 'photo';
-          const { node } = await photos.addBlock(kind, file, vault.id);
+          const attId = await googlePhotoAttachmentId(vault.id, item.id);
+          const { node } = await photos.addBlock(kind, file, vault.id, { id: attId });
           const createdAt = item.createTime ? Date.parse(item.createTime) || Date.now() : Date.now();
 
           repo.action({ more: actionId });

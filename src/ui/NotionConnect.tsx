@@ -2,19 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
-import { notionBlocksToDoc, notionCardId, type PulledNotionPage } from '../domain/notionBlocks';
-import { isGroupName } from '../domain/tagGroups';
-import { tagNamedIn } from '../domain/tagScope';
-import { inferMimeType } from '../domain/whatsappImport';
-import type { JSONNode, Vault } from '../domain/types';
+import type { Vault } from '../domain/types';
+import {
+  isNotionAutoSyncEnabled,
+  loadSyncedNotionLinks,
+  removeSyncedNotionLink,
+  setNotionAutoSyncEnabled,
+  syncNotionSource,
+  type LinkedNotionSource,
+} from '../integrations/notionSync';
 import { useCards } from '../state/CardsContext';
 import { LOG_LIMIT } from '../storage/repository';
 import {
   connectNotionToken,
   disconnectNotion,
-  fetchNotionMediaBlob,
   fetchNotionStatus,
-  pullNotionTarget,
   searchNotion,
   startNotionOAuth,
   type NotionSearchResult,
@@ -23,7 +25,6 @@ import {
 import { useBackToClose } from './backStack';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
-import { authorForVault } from './spaceMembers';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
@@ -31,20 +32,9 @@ import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 
-const NOTION_LINKS_KEY = 'notion:links';
-const MAX_PULL_BATCHES = 15;
-
-interface LinkedNotionSource {
-  id: string;
-  type: 'page' | 'database';
-  title: string;
-  vaultId: string;
-  lastSyncedAt: number;
-}
-
 /**
  * Connect Notion (via OAuth or personal integration token), browse shared pages & databases, pull rich content +
- * attachments into any space, and re-sync incrementally whenever Notion updates.
+ * attachments into any space, and re-sync incrementally across devices whenever Notion updates.
  */
 export function NotionConnect({ onClose }: { onClose: () => void }) {
   const { index, repo, photos, engine, accountId, vaults, locked, sharedInto } = useCards();
@@ -63,10 +53,10 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
   const [links, setLinks] = useState<LinkedNotionSource[]>([]);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [destVaultId, setDestVaultId] = useState<string>('__new__');
+  const [autoSync, setAutoSync] = useState<boolean>(() => isNotionAutoSyncEnabled());
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
-  const linksRef = useRef<LinkedNotionSource[]>([]);
 
   const writableVaults = useMemo(
     () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
@@ -95,13 +85,6 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [syncingId, onClose, toast]);
 
-  const updateLinks = async (updater: (prev: LinkedNotionSource[]) => LinkedNotionSource[]) => {
-    const next = updater(linksRef.current);
-    linksRef.current = next;
-    if (mountedRef.current) setLinks(next);
-    await repo.setMeta(NOTION_LINKS_KEY, next);
-  };
-
   const loadSearch = async (q = '') => {
     setSearching(true);
     try {
@@ -116,11 +99,8 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     mountedRef.current = true;
-    void repo.getMeta(NOTION_LINKS_KEY).then((kept) => {
-      if (!mountedRef.current) return;
-      const list = Array.isArray(kept) ? (kept as LinkedNotionSource[]) : [];
-      linksRef.current = list;
-      setLinks(list);
+    void loadSyncedNotionLinks(repo).then((list) => {
+      if (mountedRef.current) setLinks(list);
     });
     fetchNotionStatus()
       .then((s) => {
@@ -217,133 +197,31 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
 
     setSyncingId(item.id);
     try {
-      // Pull from Notion BEFORE creating any new space so errors or 0-page pulls never leave empty spaces behind.
-      const pulledPages: PulledNotionPage[] = [];
-      let cursor: string | undefined;
-      let truncated = false;
-      for (let batch = 0; batch < MAX_PULL_BATCHES; batch++) {
-        const res = await pullNotionTarget(item.id, item.type, existingLink?.lastSyncedAt, cursor);
-        pulledPages.push(...res.pages);
-        if (!res.hasMore || !res.nextCursor) break;
-        cursor = res.nextCursor;
-        if (batch === MAX_PULL_BATCHES - 1) truncated = true;
-      }
-
-      if (!pulledPages.length) {
+      const outcome = await syncNotionSource(
+        { index, repo, photos, sync: () => void engine.sync(), accountId, author, sharedInto },
+        item,
+        targetVault,
+        existingLink,
+      );
+      if (!outcome) {
         toast(`“${item.title}” is already up to date`);
         return;
       }
 
-      const vault = targetVault ?? (await repo.createVaultLocal(accountId, { name: item.title.slice(0, 60) || 'Notion' }));
-      const vaultAuthor = authorForVault(author, vault);
-      const actionId = repo.action();
-      const createdTags = new Map<string, string>();
-      let addedCount = 0;
-      let updatedCount = 0;
-      let failedCount = 0;
-      let maxEdited = existingLink?.lastSyncedAt ?? 0;
-
-      for (const page of pulledPages) {
-        try {
-          maxEdited = Math.max(maxEdited, page.editedAt);
-          const cardId = await notionCardId(vault.id, page.id);
-          const { content, media } = notionBlocksToDoc(page.blocks);
-
-          const mediaNodes: JSONNode[] = [];
-          let firstMedia: 'photo' | 'video' | 'audio' | 'file' | undefined;
-          for (const m of media) {
-            const blob = await fetchNotionMediaBlob(m.url);
-            if (!blob) continue;
-            try {
-              const mime = blob.type || inferMimeType(m.name);
-              const file = new File([blob], m.name, mime ? { type: mime } : undefined);
-              if (m.kind === 'photo' || m.kind === 'video') {
-                const added = await photos.addBlock(m.kind, file, vault.id);
-                mediaNodes.push(added.node);
-                firstMedia ??= m.kind;
-              } else {
-                const attrs = await photos.addFile(file, vault.id);
-                mediaNodes.push({ type: 'file', attrs });
-                firstMedia ??= m.kind;
-              }
-            } catch {
-              // Skip unreadable attachment without failing the page sync.
-            }
-          }
-          const doc: JSONNode = mediaNodes.length
-            ? { type: 'doc', content: [...mediaNodes, ...(content.content ?? [])] }
-            : content;
-
-          const tagIds: string[] = [];
-          for (const rawTag of page.tags) {
-            const tName = rawTag.trim();
-            if (!tName || isGroupName(tName, index.tagGroups.groups)) continue;
-            const key = `${vault.id}:${tName.toLowerCase()}`;
-            let tagId = createdTags.get(key);
-            if (!tagId) {
-              const found = tagNamedIn(index.tags, tName, vault.id, sharedInto);
-              if (found) tagId = found.id;
-              else {
-                repo.action({ more: actionId });
-                tagId = (await repo.createTag({ title: tName, vaultId: vault.id })).id;
-              }
-              createdTags.set(key, tagId);
-            }
-            if (!tagIds.includes(tagId)) tagIds.push(tagId);
-          }
-
-          const existingCard = index.byId.get(cardId);
-          repo.action({ more: actionId });
-          if (existingCard && !existingCard.deleted && existingCard.type === 'note') {
-            await repo.update(cardId, {
-              title: page.title,
-              content: doc,
-              tags: tagIds,
-              media: firstMedia ?? null,
-            });
-            updatedCount++;
-          } else {
-            await repo.createNote({
-              id: cardId,
-              title: page.title,
-              content: doc,
-              tags: tagIds,
-              vaultId: vault.id,
-              createdAt: page.createdAt,
-              ...(vaultAuthor ? { author: vaultAuthor } : {}),
-              ...(page.editedAt > page.createdAt ? { editedAt: page.editedAt } : {}),
-              ...(firstMedia ? { media: firstMedia } : {}),
-            });
-            addedCount++;
-          }
-        } catch (err) {
-          console.warn('Notion page sync skipped:', err);
-          failedCount++;
-        }
+      if (mountedRef.current) {
+        setLinks((prev) => [outcome.nextLink, ...prev.filter((l) => l.id !== outcome.nextLink.id)]);
       }
 
-      const nextLink: LinkedNotionSource = {
-        id: item.id,
-        type: item.type,
-        title: item.title,
-        vaultId: vault.id,
-        // Only advance watermark if the full pull completed without truncation so older pages aren't skipped.
-        lastSyncedAt: truncated ? (existingLink?.lastSyncedAt ?? 0) : maxEdited || Date.now(),
-      };
-      await updateLinks((prev) => [nextLink, ...prev.filter((l) => l.id !== item.id)]);
-      void photos.upload();
-      void engine.sync();
-
-      const totalTouched = addedCount + updatedCount;
+      const totalTouched = outcome.addedCount + outcome.updatedCount;
       const parts = [
-        addedCount ? `${addedCount} added` : '',
-        updatedCount ? `${updatedCount} updated` : '',
-        failedCount ? `${failedCount} skipped` : '',
+        outcome.addedCount ? `${outcome.addedCount} added` : '',
+        outcome.updatedCount ? `${outcome.updatedCount} updated` : '',
+        outcome.failedCount ? `${outcome.failedCount} skipped` : '',
       ]
         .filter(Boolean)
         .join(', ');
-      const msg = `Synced Notion “${item.title}” (${parts})${truncated ? ' — click Sync now for more pages' : ''}`;
-      if (totalTouched > 0 && totalTouched <= LOG_LIMIT) said(msg, actionId);
+      const msg = `Synced Notion “${item.title}” (${parts})${outcome.truncated ? ' — click Sync now for more pages' : ''}`;
+      if (totalTouched > 0 && totalTouched <= LOG_LIMIT) said(msg, outcome.actionId);
       else toast(msg);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Notion sync failed.');
@@ -354,8 +232,9 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
 
   const unlinkSource = async (id: string) => {
     if (syncingId) return;
-    await updateLinks((prev) => prev.filter((l) => l.id !== id));
-    toast('Unlinked Notion source (imported notes stay in your space)');
+    const next = await removeSyncedNotionLink(repo, id);
+    if (mountedRef.current) setLinks(next);
+    toast('Unlinked Notion source across devices (imported notes stay in your space)');
   };
 
   return createPortal(
@@ -421,6 +300,17 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
             {links.length > 0 && (
               <div className="vault-gap">
                 <span className="field-row__label">Synced from Notion</span>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={autoSync}
+                    onChange={(e) => {
+                      setAutoSync(e.target.checked);
+                      setNotionAutoSyncEnabled(e.target.checked);
+                    }}
+                  />
+                  <span>Auto-sync updates in the background (desktop takes priority)</span>
+                </label>
                 <div className="list">
                   {links.map((l) => {
                     const targetSpace = vaults.find((v) => v.id === l.vaultId);

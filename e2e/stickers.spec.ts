@@ -141,7 +141,7 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     expect(await page.evaluate(() => window.scrollY)).toBe(beforeScrollY);
     // Scroll down inside the emoji grid: grid scrolls, background must not move.
     await page.mouse.wheel(0, 240);
-    expect(await emojiBody.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(() => emojiBody.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
     expect(await page.evaluate(() => window.scrollY)).toBe(beforeScrollY);
     // Scroll way past the bottom of the emoji grid: background must still not move.
     await emojiBody.evaluate((el) => {

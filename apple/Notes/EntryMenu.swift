@@ -678,27 +678,61 @@ enum Clipboard {
         )
     }
 
+    #if os(macOS)
+    /// Converts a formatted `NSAttributedString` selection from a bubble into Markdown, returning `nil` when the
+    /// selection carries no inline formatting (bold, italic, monospace, strikethrough, or external link).
+    static func markdownFromSelection(_ attributed: NSAttributedString) -> String? {
+        guard attributed.length > 0 else { return nil }
+        var out = ""
+        var formatted = false
+        attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { attrs, range, _ in
+            var chunk = (attributed.string as NSString).substring(with: range)
+            guard !chunk.isEmpty else { return }
+            let linkURL = (attrs[.link] as? URL) ?? (attrs[.link] as? String).flatMap(URL.init(string:))
+            let isExternalLink = linkURL.map { $0.scheme != "notes-hidden" && $0.scheme != "notes-hidden-covered" } ?? false
+            let traits = (attrs[.font] as? NSFont)?.fontDescriptor.symbolicTraits ?? []
+            let isStrike = (attrs[.strikethroughStyle] as? Int ?? 0) != 0
+            if traits.contains(.monoSpace) {
+                chunk = "`\(chunk)`"
+                formatted = true
+            } else {
+                if isStrike { chunk = "~~\(chunk)~~"; formatted = true }
+                if traits.contains(.italic) { chunk = "*\(chunk)*"; formatted = true }
+                if traits.contains(.bold) { chunk = "**\(chunk)**"; formatted = true }
+            }
+            if isExternalLink {
+                if let href = linkURL?.absoluteString, href != chunk {
+                    chunk = "[\(chunk)](\(href))"
+                }
+                formatted = true
+            }
+            out += chunk
+        }
+        return formatted ? out : nil
+    }
+    #endif
+
     /// Words selected in an entry, as the device's copy style says, as the web's `styledWords`: plain words copy
     /// quietly; formatted selections offer the other copy styles in the toast.
     @MainActor
-    static func copyWords(_ words: String, model: AppModel? = nil, style: CopyStyle? = nil, formatted: Bool = false) {
-        let hasFormatting = formatted || PastedClip.hasMarkdownSyntax(words)
-        if style == nil && !hasFormatting {
+    static func copyWords(_ words: String, markdown: String? = nil, model: AppModel? = nil, style: CopyStyle? = nil) {
+        let effectiveMarkdown = markdown ?? (PastedClip.hasMarkdownSyntax(words) ? words : nil)
+        if style == nil && effectiveMarkdown == nil {
             copy(words)
             model?.setCopyOffer(nil)
             model?.say("Copied")
             return
         }
         let chosen = style ?? CopyStyle.chosen
-        let markdown = Markdown.from(Doc.fromText(words))
+        let md = effectiveMarkdown ?? Markdown.from(Doc.fromText(words))
         switch chosen {
         case .plain: copy(words)
-        case .markdown: copy(markdown)
-        case .rich: copyRich(markdown, plain: words)
+        case .markdown: copy(md)
+        case .rich: copyRich(md, plain: words)
         }
         guard let model else { return }
         let reapply: @MainActor (CopyStyle) -> Void = { next in
-            copyWords(words, model: model, style: next, formatted: true)
+            copyWords(words, markdown: md, model: model, style: next)
         }
         model.setCopyOffer(nil)
         model.toast = Toast(

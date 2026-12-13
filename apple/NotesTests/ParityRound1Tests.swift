@@ -148,6 +148,23 @@ final class ParityRound1Tests: XCTestCase {
         let ranked = CommandPalette.rankCommands(commands, words: ["rail"], onlyCommands: false)
         XCTAssertEqual(ranked.first?.id, "extra-label")
         XCTAssertEqual(ranked.count, 3)
+
+        // Filtering/sorting/boarding from a cross-space page stamps homeSpace so HomeSpace doesn't drop the filter.
+        let fromPhotos = StreamFilter(across: true)
+        let narrowed = CommandPalette.journalFilter(from: fromPhotos, homeSpace: "v-home") {
+            $0.has = .code
+        }
+        XCTAssertEqual(narrowed.vaultId, "v-home")
+        XCTAssertEqual(narrowed.has, .code)
+        XCTAssertFalse(narrowed.across)
+        XCTAssertFalse(narrowed.mixesSpaces)
+
+        // A filter with a status (Today) does not mix spaces, so it keeps vaultId nil across spaces.
+        let dueToday = CommandPalette.journalFilter(from: fromPhotos, homeSpace: "v-home") {
+            $0.status = .today
+        }
+        XCTAssertNil(dueToday.vaultId)
+        XCTAssertEqual(dueToday.status, .today)
     }
 
     // MARK: - #4 Post-copy style switcher & plain-text detection
@@ -236,6 +253,18 @@ final class ParityRound1Tests: XCTestCase {
         Clipboard.copyEntries([todo], model: model, announce: false)
         XCTAssertNil(model.copyOffer)
         XCTAssertEqual(model.toast?.id, prevToastId)
+
+        // Selected words: plain words show plain toast; formatted words offer Copy as menu.
+        Clipboard.copyWords("just words", model: model)
+        XCTAssertEqual(model.toast?.message, "Copied")
+        XCTAssertNil(model.toast?.copyMenu)
+
+        Clipboard.copyWords("important", markdown: "**important**", model: model)
+        XCTAssertEqual(model.toast?.message, "Copied as rich text")
+        XCTAssertEqual(model.toast?.copyMenu?.current, .rich)
+        model.toast?.copyMenu?.pick(.markdown)
+        XCTAssertEqual(model.toast?.message, "Copied as Markdown")
+        XCTAssertEqual(model.toast?.copyMenu?.current, .markdown)
     }
 
     // MARK: - #5 iOS IOSBubbleWords formatting preservation

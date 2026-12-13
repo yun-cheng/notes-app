@@ -52,14 +52,19 @@ struct DocEditor: View {
         _parts = State(initialValue: DocPart.split(content, inline: card != nil, titleOf: titleOf, showHidden: false))
     }
 
-    /// Selected words in the active editable text part, when the entry can be quoted in a reply.
+    /// Selected words in an editable text part, when the entry can be quoted in a reply.
     private var selectedReplyQuote: String? {
         guard editable, let card, !model.viewOnly, !card.archived, !card.deleted, !card.isService else { return nil }
-        let target = parts.first { $0.id == current } ?? parts.first { $0.node == nil }
-        guard let target else { return nil }
-        guard case .ranges(let ranges) = target.selection.indices(in: target.doc.text) else { return nil }
-        let raw = ranges.ranges.map { String(target.doc.text[$0].characters) }.joined(separator: " ")
-        return CardReply.normalizeQuote(raw)
+        var candidates = parts.filter { $0.node == nil }
+        if let idx = candidates.firstIndex(where: { $0.id == current }), idx > 0 {
+            candidates.insert(candidates.remove(at: idx), at: 0)
+        }
+        for part in candidates {
+            guard case .ranges(let ranges) = part.selection.indices(in: part.doc.text) else { continue }
+            let raw = ranges.ranges.map { String(part.doc.text[$0].characters) }.joined(separator: " ")
+            if let quote = CardReply.normalizeQuote(raw) { return quote }
+        }
+        return nil
     }
 
     var body: some View {

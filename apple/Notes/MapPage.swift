@@ -249,6 +249,12 @@ struct MapPage: View {
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) { _filter = State(initialValue: initialFilter) }
 
+    private struct SemanticSearchKey: Equatable {
+        let query: String
+        let vaultId: String?
+        let lockedVaults: Set<String>
+    }
+
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
     private var keep: String { "\(model.accountId)|\(filter.vaultId ?? "")|\(filter.across)" }
 
@@ -324,12 +330,13 @@ struct MapPage: View {
             pickedPlace = nil
             send(.place(next.place, zoom: MapFocus.zoom))
         }
-        .task(id: "\(query)|\(filter.vaultId ?? "")") {
+        .task(id: SemanticSearchKey(query: query, vaultId: filter.vaultId, lockedVaults: model.lockedVaults)) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.count < 2 {
                 semanticHits = []
                 return
             }
+            semanticHits = []
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             semanticHits = await model.searchSemanticPhotos(trimmed, vaultId: filter.vaultId)

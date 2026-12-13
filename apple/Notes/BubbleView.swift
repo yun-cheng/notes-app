@@ -1055,28 +1055,22 @@ struct CopyCorner: View {
     @Environment(AppModel.self) private var model
     let card: Card
 
+    private func iconLabel(active: Bool) -> some View {
+        Image(systemName: "doc.on.doc").font(.system(size: 11))
+            .frame(width: 24, height: 24)
+            .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Theme.accent : Theme.line))
+            .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+    }
+
     var body: some View {
         let activeOffer = model.copyOffer?.cardId == card.id ? model.copyOffer : nil
         Group {
             if let offer = activeOffer {
                 Menu {
-                    ForEach(CopyStyle.allCases) { style in
-                        Button {
-                            offer.reapply(style)
-                        } label: {
-                            if style == offer.style {
-                                Label(style.label, systemImage: "checkmark")
-                            } else {
-                                Text(style.label)
-                            }
-                        }
-                    }
+                    CopyStyleMenuItems(current: offer.style, pick: offer.reapply)
                 } label: {
-                    Image(systemName: "doc.on.doc").font(.system(size: 11))
-                        .frame(width: 24, height: 24)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accentSoft))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.accent))
-                        .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+                    iconLabel(active: true)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -1085,11 +1079,7 @@ struct CopyCorner: View {
                 .accessibilityLabel("Copy as")
             } else {
                 Button { Clipboard.copyEntry(card, model: model) } label: {
-                    Image(systemName: "doc.on.doc").font(.system(size: 11))
-                        .frame(width: 24, height: 24)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
-                        .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+                    iconLabel(active: false)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.muted)

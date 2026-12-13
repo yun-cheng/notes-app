@@ -47,6 +47,26 @@ struct CopyOffer: Equatable {
     }
 }
 
+/// Shared "Copy as" menu options (used in `ToastView` and macOS `CopyCorner`).
+struct CopyStyleMenuItems: View {
+    let current: CopyStyle
+    let pick: @MainActor (CopyStyle) -> Void
+
+    var body: some View {
+        ForEach(CopyStyle.allCases) { style in
+            Button {
+                pick(style)
+            } label: {
+                if style == current {
+                    Label(style.label, systemImage: "checkmark")
+                } else {
+                    Text(style.label)
+                }
+            }
+        }
+    }
+}
+
 /// How text pasted into an editor comes in, as the web's Paste as (`clipboardStyle.ts`): with the formatting it was
 /// copied with, read as Markdown, or as plain words. Settings picks the one each paste starts in, on this device, and
 /// after a paste the editor offers the others that would come out differently. Code blocks take text as it is.

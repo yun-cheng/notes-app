@@ -639,14 +639,17 @@ struct CommandPalette: View {
         guard !words.isEmpty else {
             return onlyCommands ? commands : commands.filter(\.featured)
         }
-        let filtered = commands.filter { commandMatches($0, words: words) }
-        return filtered.sorted { a, b in
-            let aLabel = a.label.lowercased()
-            let bLabel = b.label.lowercased()
-            let aInLabel = words.allSatisfy { aLabel.contains($0) }
-            let bInLabel = words.allSatisfy { bLabel.contains($0) }
-            return aInLabel && !bInLabel
+        var labelHits: [Command] = []
+        var otherHits: [Command] = []
+        for command in commands where commandMatches(command, words: words) {
+            let label = command.label.lowercased()
+            if words.allSatisfy({ label.contains($0) }) {
+                labelHits.append(command)
+            } else {
+                otherHits.append(command)
+            }
         }
+        return labelHits + otherHits
     }
 
     private func destinationKeywords(_ key: String) -> String {
@@ -686,6 +689,21 @@ struct CommandPalette: View {
         }
     }
 
+    private func containsKeywords(_ has: StreamFilter.Contains) -> String {
+        switch has {
+        case .link: "contains holds url web"
+        case .photo: "contains holds pictures images"
+        case .video: "contains holds movies clips"
+        case .audio: "contains holds voice sound recording"
+        case .file: "contains holds attachments documents pdf"
+        case .checklist: "contains holds tasks boxes"
+        case .code: "contains holds snippet programming"
+        case .entry: "contains holds backlinks references"
+        case .location: "contains holds place map gps"
+        case .hidden: "contains holds spoiler secret"
+        }
+    }
+
     private func currentFilter() -> StreamFilter {
         switch window.page {
         case .journal(let f), .trash(let f), .history(let f), .calendar(let f), .timeline(let f),
@@ -696,38 +714,65 @@ struct CommandPalette: View {
         }
     }
 
-    private func narrow(_ mutate: @escaping (inout StreamFilter) -> Void) -> () -> Void {
+    /// Resolves the target journal filter for palette commands so cross-space views fall back to `homeSpace`
+    /// instead of getting redirected by `HomeSpace` (which drops `type`/`has`/`sort`/`board`).
+    static func journalFilter(
+        from base: StreamFilter,
+        homeSpace: String?,
+        mutate: (inout StreamFilter) -> Void
+    ) -> StreamFilter {
+        var next = base
+        mutate(&next)
+        if next.mixesSpaces, let homeSpace {
+            next.vaultId = homeSpace
+        }
+        next.across = next.archived && next.vaultId == nil
+        return next
+    }
+
+    private func journalAction(_ mutate: @escaping (inout StreamFilter) -> Void) -> () -> Void {
         let base = currentFilter()
+        let home = model.homeSpace
         return {
-            var next = base
+            window.page = .journal(Self.journalFilter(from: base, homeSpace: home, mutate: mutate))
+        }
+    }
+
+    private func narrow(_ mutate: @escaping (inout StreamFilter) -> Void) -> () -> Void {
+        journalAction { next in
             mutate(&next)
             next.template = false
-            window.page = .journal(next)
         }
     }
 
     private func order(_ sort: StreamFilter.Sort) -> () -> Void {
-        let base = currentFilter()
-        return {
-            var next = base
+        journalAction { next in
             next.sort = sort
             next.board = nil
-            window.page = .journal(next)
         }
     }
 
     private func board(_ boardId: String?) -> () -> Void {
-        let base = currentFilter()
-        return {
-            var next = base
+        journalAction { next in
             next.board = boardId
-            window.page = .journal(next)
         }
     }
 
     private var commands: [Command] {
         let current = currentFilter()
-        var list: [Command] = [
+        return writeCommands()
+            + destinationCommands()
+            + viewCommands(current: current)
+            + editCommands()
+            + filterCommands(current: current)
+            + sortCommands()
+            + displayCommands()
+            + helpAndLockCommands()
+    }
+
+    private func writeCommands() -> [Command] {
+        guard !model.viewOnly else { return [] }
+        var list = [
             Command(id: "new-note", group: "Write", label: "New note", icon: "square.and.pencil", hint: "⌘N", keywords: "create add") {
                 window.newNote(in: model)
             },
@@ -740,11 +785,19 @@ struct CommandPalette: View {
                 model.startFrom(t, window: window)
             })
         }
-        list += Page.destinations.map { d in
+        return list
+    }
+
+    private func destinationCommands() -> [Command] {
+        Page.destinations.map { d in
             Command(id: "go-\(d.key)", group: "Go to", label: d.title, icon: d.icon, keywords: destinationKeywords(d.key)) {
                 window.page = d.page
             }
         }
+    }
+
+    private func viewCommands(current: StreamFilter) -> [Command] {
+        var list: [Command] = []
         #if os(macOS)
         list.append(Command(
             id: "view-sidebar", group: "View", label: window.sidebarHidden ? "Show sidebar" : "Hide sidebar",
@@ -794,7 +847,11 @@ struct CommandPalette: View {
                 board(g.id)()
             })
         }
-        list += [
+        return list
+    }
+
+    private func editCommands() -> [Command] {
+        [
             Command(id: "undo", group: "Edit", label: "Undo", icon: "arrow.uturn.backward", hint: "⌘Z", keywords: "take back revert last change") { model.undo() },
             Command(id: "redo", group: "Edit", label: "Redo", icon: "arrow.uturn.forward", hint: "⇧⌘Z", keywords: "put back again") { model.redo() },
             Command(
@@ -804,13 +861,18 @@ struct CommandPalette: View {
                 model.viewOnly.toggle()
             },
         ]
-        // Filter commands
-        list.append(Command(
-            id: "show-all", group: "Filter", label: "Show everything", icon: "doc.text",
-            keywords: "clear reset all filters", featured: false
-        ) {
-            window.page = .journal(StreamFilter(sort: current.sort, vaultId: current.across ? nil : current.vaultId))
-        })
+    }
+
+    private func filterCommands(current: StreamFilter) -> [Command] {
+        var list = [
+            Command(
+                id: "show-all", group: "Filter", label: "Show everything", icon: "doc.text",
+                keywords: "clear reset all filters", featured: false,
+                run: journalAction { next in
+                    next = StreamFilter(sort: current.sort, vaultId: current.across ? nil : current.vaultId)
+                }
+            ),
+        ]
         for type in StreamFilter.EntryType.allCases {
             let name = (StreamLabels.type[type] ?? type.rawValue).lowercased()
             let icon = type == .stack ? "square.stack.3d.up" : type == .todo ? "checkmark.circle" : "doc.text"
@@ -832,7 +894,7 @@ struct CommandPalette: View {
             list.append(Command(
                 id: "has-\(has.rawValue)", group: "Filter", label: "Show entries \(name)",
                 icon: containsIcon(has),
-                keywords: "contains holds url web pictures images videos voice audio sound files attachments documents checklist code links place location hidden",
+                keywords: containsKeywords(has),
                 featured: false, run: narrow { $0.has = has }
             ))
         }
@@ -859,12 +921,15 @@ struct CommandPalette: View {
                 window.page = Page.forSpace(vault, locked: isLocked)
             })
         }
-        // Sort commands
-        for (sort, title) in StreamFilter.Sort.labels {
-            list.append(Command(
+        return list
+    }
+
+    private func sortCommands() -> [Command] {
+        var list = StreamFilter.Sort.labels.map { sort, title in
+            Command(
                 id: "sort-\(title)", group: "Sort", label: "Sort: \(title.lowercased())",
                 icon: "arrow.up.arrow.down", keywords: "order", featured: false, run: order(sort)
-            ))
+            )
         }
         for g in model.index.tagGroups.groups where g.ordered && !g.members.isEmpty {
             list.append(Command(
@@ -872,7 +937,11 @@ struct CommandPalette: View {
                 icon: "arrow.up.arrow.down", keywords: "order group rank", featured: false, run: order(.group(g.id))
             ))
         }
-        // Display commands
+        return list
+    }
+
+    private func displayCommands() -> [Command] {
+        var list: [Command] = []
         for (raw, label) in [("card", "cards"), ("compact", "one line"), ("off", "off")] {
             list.append(Command(
                 id: "links-\(raw)", group: "Display", label: "Link previews: \(label)",
@@ -897,6 +966,11 @@ struct CommandPalette: View {
                 UserDefaults.standard.set(raw, forKey: RailYears.key)
             })
         }
+        return list
+    }
+
+    private func helpAndLockCommands() -> [Command] {
+        var list: [Command] = []
         if model.vaults.contains(where: { $0.isPrivate && !model.lockedVaults.contains($0.id) }) {
             list.append(Command(id: "lock-all", group: "Spaces", label: "Lock private spaces", icon: "lock", keywords: "close hide pin") {
                 model.lockAll()
@@ -907,7 +981,6 @@ struct CommandPalette: View {
             window.showShortcuts = true
         })
         #endif
-        // Once the palette is gone from the picture.
         list += [
             Command(id: "report-bug", group: "Help", label: "Report a problem", icon: "exclamationmark.bubble", hint: "!", keywords: "bug feedback broken error wrong screenshot contact support") {
                 Task { try? await Task.sleep(for: .milliseconds(500)); Feedback.shared.here(model) }
@@ -957,11 +1030,21 @@ struct CommandPalette: View {
         .listRowBackground(Theme.surface)
     }
 
+    private static func groupCommands(_ commands: [Command]) -> [(group: String, items: [Command])] {
+        var order: [String] = []
+        var buckets: [String: [Command]] = [:]
+        for command in commands {
+            if buckets[command.group] == nil { order.append(command.group) }
+            buckets[command.group, default: []].append(command)
+        }
+        return order.map { ($0, buckets[$0] ?? []) }
+    }
+
     var body: some View {
         let parsed = Self.parseQuery(query)
         let onlyCommands = parsed.onlyCommands
         let q = parsed.text
-        let marked = !onlyCommands && isMarked(q)
+        let marked = !onlyCommands && !model.viewOnly && isMarked(q)
         let vaultNames = Dictionary(uniqueKeysWithValues: model.vaults.map { ($0.id, $0.name) })
         let matching = marked ? [] : Self.rankCommands(commands, words: parsed.words, onlyCommands: onlyCommands)
         let allHits = (q.isEmpty || onlyCommands) ? [] : model.searchHits(q).filter { includeArchived || $0.card.type == .tag || !$0.card.archived }
@@ -970,16 +1053,7 @@ struct CommandPalette: View {
             ? Array(allHits.prefix(25))
             : Array(taggedHits.lazy.filter { Self.matches($0.hit.card, kinds: $0.kinds, filter: kind) }.prefix(25).map(\.hit))
         let matchedSpaces = (q.isEmpty || onlyCommands) ? [] : model.shownVaults.filter { $0.name.localizedCaseInsensitiveContains(q) }.prefix(5)
-        let groupedCommands: [(group: String, items: [Command])] = {
-            guard parsed.words.isEmpty else { return [] }
-            var order: [String] = []
-            var buckets: [String: [Command]] = [:]
-            for c in matching {
-                if buckets[c.group] == nil { order.append(c.group) }
-                buckets[c.group, default: []].append(c)
-            }
-            return order.map { ($0, buckets[$0] ?? []) }
-        }()
+        let groupedCommands = parsed.words.isEmpty ? Self.groupCommands(matching) : []
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: onlyCommands ? "command" : "magnifyingglass")
@@ -1002,7 +1076,7 @@ struct CommandPalette: View {
                         } else if let hit = hits.first {
                             if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
                             dismiss()
-                        } else if !q.isEmpty {
+                        } else if !q.isEmpty && !model.viewOnly {
                             saveTyped(text: q)
                         }
                     }
@@ -1011,6 +1085,7 @@ struct CommandPalette: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
                 }
             }
             .padding(.horizontal, 16)
@@ -1083,7 +1158,7 @@ struct CommandPalette: View {
                         }
                     }
                 }
-                if !q.isEmpty && !marked && !onlyCommands {
+                if !q.isEmpty && !marked && !onlyCommands && !model.viewOnly {
                     Section("Write") {
                         Button { saveTyped(text: q) } label: { Label("Save “\(q)” as a note", systemImage: "square.and.pencil") }.buttonStyle(.plain)
                             .listRowBackground(Theme.surface)

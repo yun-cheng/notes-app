@@ -1017,27 +1017,20 @@ struct ToastView: View {
                 }
                 if let copyMenu = toast.copyMenu {
                     Menu {
-                        ForEach(CopyStyle.allCases) { style in
-                            Button {
-                                copyMenu.pick(style)
-                            } label: {
-                                if style == copyMenu.current {
-                                    Label(style.label, systemImage: "checkmark")
-                                } else {
-                                    Text(style.label)
-                                }
-                            }
-                        }
+                        CopyStyleMenuItems(current: copyMenu.current, pick: copyMenu.pick)
                     } label: {
                         HStack(spacing: 3) {
                             Text("Copy as")
-                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2)
+                                .accessibilityHidden(true)
                         }
                         .fontWeight(.semibold)
                         .foregroundStyle(Theme.accent)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
+                    .accessibilityLabel("Copy as")
                     .fixedSize()
                 }
                 if toast.undo {

@@ -294,26 +294,12 @@ final class WordsView: NSTextView, NSTextViewDelegate {
         let menu = NSMenu(title: "Selected text")
         menu.allowsContextMenuPlugIns = false
         let range = selectedRange()
-        let selectedFormatted: Bool = {
-            guard range.length > 0, let storage = textStorage, NSMaxRange(range) <= storage.length else { return false }
-            var found = false
-            storage.enumerateAttributes(in: range) { attrs, _, stop in
-                if attrs[.link] != nil || attrs[.strikethroughStyle] != nil || attrs[.underlineStyle] != nil {
-                    found = true
-                    stop.pointee = true
-                    return
-                }
-                if let font = attrs[.font] as? NSFont {
-                    let traits = font.fontDescriptor.symbolicTraits
-                    if traits.contains(.bold) || traits.contains(.italic) || traits.contains(.monoSpace) {
-                        found = true
-                        stop.pointee = true
-                    }
-                }
-            }
-            return found
-        }()
-        menu.addItem(ActionItem("Copy", "doc.on.doc") { Clipboard.copyWords(words, model: model, formatted: selectedFormatted) })
+        let selectedMarkdown: String? = if range.length > 0, let storage = textStorage, NSMaxRange(range) <= storage.length {
+            Clipboard.markdownFromSelection(storage.attributedSubstring(from: range))
+        } else {
+            nil
+        }
+        menu.addItem(ActionItem("Copy", "doc.on.doc") { Clipboard.copyWords(words, markdown: selectedMarkdown, model: model) })
         if !model.viewOnly, !card.archived, !card.deleted, let windowState {
             menu.addItem(ActionItem("Reply to selection", "arrowshape.turn.up.left") {
                 windowState.startReply(to: card, quote: words)

@@ -713,7 +713,8 @@ export function StickerPicker({
         setFavorites(favs);
         setLabels(readStickerLabels(rawLabels));
         setCollections(readStickerCollections(rawCols));
-        setTgEverywhere(readTelegramStickersEverywhere(rawTgEverywhere));
+        const draftTg = drafts.get('stickers', 'tgEverywhere');
+        setTgEverywhere(readTelegramStickersEverywhere(draftTg !== undefined ? draftTg : rawTgEverywhere));
         setFavsLoaded(true);
         if (initial && !pickedTabManually.current && !favs.length && recents.length && !tgConnected) setTab('recent');
       });

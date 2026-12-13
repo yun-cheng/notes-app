@@ -95,4 +95,31 @@ describe('stickerSync across devices', () => {
     expect(srv.rows.get('stickers:favorites')?.value).toEqual([{ id: 'local-old', emoji: '🔥', addedAt: 5 }]);
     stop();
   });
+
+  it('persists sticker settings synchronously to Drafts storage before IndexedDB setMeta finishes', async () => {
+    const srv = mockServer();
+    const storage = memoryStorage();
+    const drafts = new Drafts('me', srv.api, storage);
+    const pendingRepo = {
+      getMeta: async () => undefined,
+      setMeta: () => new Promise<void>(() => undefined),
+    };
+
+    // Simulate clicking a setting toggle and reloading before async IndexedDB write resolves.
+    void saveTelegramStickersEverywhere(pendingRepo, drafts, true);
+    void saveStickerLabels(pendingRepo, drafts, { 'st-1': 'hi' });
+
+    // A fresh Drafts instance reading the same storage after reload sees the values immediately.
+    const reloadedDrafts = new Drafts('me', srv.api, storage);
+    expect(reloadedDrafts.get('stickers', 'tgEverywhere')).toBe(true);
+    expect(reloadedDrafts.get('stickers', 'labels')).toEqual({ 'st-1': 'hi' });
+
+    // Binding on the reloaded page also reconciles repo meta from Drafts.
+    const reloadedRepo = memoryRepo();
+    const stop = bindStickerMetaDrafts(reloadedRepo, reloadedDrafts);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(await reloadedRepo.getMeta(TELEGRAM_STICKERS_EVERYWHERE_KEY)).toBe(true);
+    expect(await reloadedRepo.getMeta(STICKER_LABELS_KEY)).toEqual({ 'st-1': 'hi' });
+    stop();
+  });
 });

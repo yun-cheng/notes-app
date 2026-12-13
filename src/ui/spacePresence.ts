@@ -1,4 +1,5 @@
 import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { SyncHttpError } from '../sync/engine';
 import { fetchOnlineSpaces, fetchSpacePresence, pingPresence } from '../sync/http';
 import type { SpaceMemberPresence, SpacePresenceResponse } from '../sync/protocol';
 
@@ -114,18 +115,27 @@ export function useSpacePresence(vaultId: string | null | undefined, enabled: bo
   useEffect(() => {
     if (!enabled || !vaultId || !visible) return;
     let alive = true;
+    let id: number | undefined;
     const poll = () => {
       void fetchSpacePresence(vaultId)
         .then((res) => {
           if (alive) setPresence(res);
         })
-        .catch(() => undefined);
+        .catch((err) => {
+          if (alive && err instanceof SyncHttpError && (err.status === 403 || err.status === 404)) {
+            setPresence(null);
+            if (id !== undefined) {
+              window.clearInterval(id);
+              id = undefined;
+            }
+          }
+        });
     };
     poll();
-    const id = window.setInterval(poll, SPACE_POLL_MS);
+    id = window.setInterval(poll, SPACE_POLL_MS);
     return () => {
       alive = false;
-      window.clearInterval(id);
+      if (id !== undefined) window.clearInterval(id);
     };
   }, [vaultId, enabled, visible]);
 

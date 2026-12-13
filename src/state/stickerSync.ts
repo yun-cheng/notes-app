@@ -44,26 +44,27 @@ function isEmpty(key: StickerSyncKey, value: unknown): boolean {
 
 /** Saves sticker favorites locally and syncs them across the user's devices. */
 export async function saveStickerFavorites(repo: MetaStore, drafts: Drafts, list: FavoriteSticker[]): Promise<void> {
-  await repo.setMeta(FAVORITE_STICKERS_KEY, list);
+  // Write synchronously to Drafts (localStorage) first so an immediate page reload never loses the change.
   drafts.set('stickers', 'favorites', list);
+  await repo.setMeta(FAVORITE_STICKERS_KEY, list);
 }
 
 /** Saves custom sticker collections locally and syncs them across the user's devices. */
 export async function saveStickerCollections(repo: MetaStore, drafts: Drafts, list: StickerCollection[]): Promise<void> {
-  await repo.setMeta(STICKER_COLLECTIONS_KEY, list);
   drafts.set('stickers', 'collections', list);
+  await repo.setMeta(STICKER_COLLECTIONS_KEY, list);
 }
 
 /** Saves custom sticker search labels locally and syncs them across the user's devices. */
 export async function saveStickerLabels(repo: MetaStore, drafts: Drafts, labels: Record<string, string>): Promise<void> {
-  await repo.setMeta(STICKER_LABELS_KEY, labels);
   drafts.set('stickers', 'labels', labels);
+  await repo.setMeta(STICKER_LABELS_KEY, labels);
 }
 
 /** Saves the opt-in preference for using connected Telegram sticker packs in non-Telegram spaces, synced across devices. */
 export async function saveTelegramStickersEverywhere(repo: MetaStore, drafts: Drafts, enabled: boolean): Promise<void> {
-  await repo.setMeta(TELEGRAM_STICKERS_EVERYWHERE_KEY, enabled);
   drafts.set('stickers', 'tgEverywhere', enabled);
+  await repo.setMeta(TELEGRAM_STICKERS_EVERYWHERE_KEY, enabled);
 }
 
 /**

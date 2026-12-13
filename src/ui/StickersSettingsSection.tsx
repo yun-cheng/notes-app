@@ -70,7 +70,9 @@ export function StickersSettingsSection() {
   const [saving, setSaving] = useState(false);
   const [favorites, setFavorites] = useState<FavoriteSticker[]>([]);
   const [labels, setLabels] = useState<Record<string, string>>({});
-  const [tgEverywhere, setTgEverywhere] = useState(false);
+  const [tgEverywhere, setTgEverywhere] = useState(() =>
+    readTelegramStickersEverywhere(drafts.get('stickers', 'tgEverywhere')),
+  );
 
   useEffect(() => {
     let alive = true;
@@ -83,7 +85,8 @@ export function StickersSettingsSection() {
         if (!alive) return;
         setFavorites(readFavoriteStickers(rawFavs));
         setLabels(readStickerLabels(rawLabels));
-        setTgEverywhere(readTelegramStickersEverywhere(rawTgEverywhere));
+        const draftTg = drafts.get('stickers', 'tgEverywhere');
+        setTgEverywhere(readTelegramStickersEverywhere(draftTg !== undefined ? draftTg : rawTgEverywhere));
       });
     load();
     const unsubMeta = repo.subscribeMeta(load);

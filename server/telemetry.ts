@@ -1,8 +1,9 @@
 import type { Context, Hono } from 'hono';
 import { routePath } from 'hono/route';
 import { DAY } from '../src/domain/dates';
-import { normalizePlatform, normalizeTelemetryRoute, PRODUCT_EVENT_SET, scrubClientErrorMessage } from '../src/domain/telemetry';
+import { normalizePlatform, normalizeTelemetryRoute, PRODUCT_EVENT_SET, scrubClientErrorMessage, TELEMETRY_PLATFORMS, type TelemetryPlatform } from '../src/domain/telemetry';
 import type {
+  AdminAlertStateRow,
   AdminAnalyticsDailyPoint,
   AdminClientErrorRow,
   AdminCronJobRow,
@@ -16,8 +17,10 @@ import type {
   AdminServerErrorRow,
   AdminSlowRouteRow,
 } from '../src/sync/protocol';
-import type { AppEnv, Database } from './db';
+import type { AppEnv, Bindings, Database } from './db';
+import { ALERT_COOLDOWN_MS, DEFAULT_ALERT_THRESHOLDS } from './monitoringAlerts';
 import { isOwner } from './reports';
+import { postOwnerSystemCard } from './reportsSpace';
 import { utcDay } from './translate';
 
 /**
@@ -363,13 +366,42 @@ export async function recordClientError(
     .run();
 }
 
+const VALID_PLATFORM_FILTER = new Set<string>(TELEMETRY_PLATFORMS);
+
+function parsePlatformFilter(raw: unknown): TelemetryPlatform | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return VALID_PLATFORM_FILTER.has(trimmed) ? (trimmed as TelemetryPlatform) : null;
+}
+
+function externalDashboardLinks(env?: Pick<Bindings, 'POSTHOG_KEY' | 'POSTHOG_HOST' | 'SENTRY_DSN'>) {
+  const posthogConfigured = Boolean(env?.POSTHOG_KEY?.trim());
+  let posthogUrl: string | null = null;
+  if (posthogConfigured) {
+    const rawHost = (env?.POSTHOG_HOST ?? 'https://us.i.posthog.com').trim().toLowerCase();
+    posthogUrl = rawHost.includes('eu.') ? 'https://eu.posthog.com' : 'https://us.posthog.com';
+  }
+  const sentryConfigured = Boolean(env?.SENTRY_DSN?.trim());
+  const sentryUrl = sentryConfigured ? 'https://sentry.io' : null;
+  return { posthogConfigured, posthogUrl, sentryConfigured, sentryUrl };
+}
+
 /** Aggregates metadata-only usage, MCP telemetry, and error rollups for the Owner `/admin` dashboard. */
-export async function loadAdminHealth(db: Database, days: number, now: number): Promise<AdminHealthResponse> {
+export async function loadAdminHealth(
+  db: Database,
+  days: number,
+  now: number,
+  options?: { platform?: string | null; env?: Pick<Bindings, 'POSTHOG_KEY' | 'POSTHOG_HOST' | 'SENTRY_DSN'> },
+): Promise<AdminHealthResponse> {
   const windowDays = Math.max(1, Math.min(90, Math.floor(days)));
+  const platformFilter = parsePlatformFilter(options?.platform);
   const sinceDay = utcDay(now - (windowDays - 1) * DAY);
   const since24h = now - DAY;
   const since7d = now - 7 * DAY;
   const since30d = now - 30 * DAY;
+
+  const platformWhere = platformFilter ? ' AND platform = ?' : '';
+  const platformArgs = platformFilter ? [platformFilter] : [];
 
   const [
     userStats,
@@ -400,6 +432,7 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
     slowTotalRow,
     cronRows,
     queueCountsRow,
+    alertSentRows,
   ] = await Promise.all([
     db
       .prepare(
@@ -506,23 +539,23 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
       .prepare(
         `SELECT route, SUM(count) AS views
          FROM product_events_daily
-         WHERE day >= ? AND event = 'page_viewed' AND route != ''
+         WHERE day >= ? AND event = 'page_viewed' AND route != ''${platformWhere}
          GROUP BY route
          ORDER BY views DESC, route ASC
          LIMIT 15`,
       )
-      .bind(sinceDay)
+      .bind(sinceDay, ...platformArgs)
       .all<{ route: string; views: number }>(),
     db
       .prepare(
         `SELECT event, SUM(count) AS count
          FROM product_events_daily
-         WHERE day >= ? AND event != 'page_viewed'
+         WHERE day >= ? AND event != 'page_viewed'${platformWhere}
          GROUP BY event
          ORDER BY count DESC, event ASC
          LIMIT 20`,
       )
-      .bind(sinceDay)
+      .bind(sinceDay, ...platformArgs)
       .all<{ event: string; count: number }>(),
     db
       .prepare(
@@ -541,21 +574,21 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
            COALESCE(SUM(CASE WHEN event = 'page_viewed' THEN count ELSE 0 END), 0) AS pageViews,
            COALESCE(SUM(CASE WHEN event != 'page_viewed' THEN count ELSE 0 END), 0) AS actions
          FROM product_events_daily
-         WHERE day >= ?
+         WHERE day >= ?${platformWhere}
          GROUP BY day
          ORDER BY day ASC`,
       )
-      .bind(sinceDay)
+      .bind(sinceDay, ...platformArgs)
       .all<{ day: string; pageViews: number; actions: number }>(),
     db
       .prepare(
         `SELECT day, platform, app_version, route, error_name, message_key, count, last_at
          FROM client_errors_daily
-         WHERE day >= ?
+         WHERE day >= ?${platformWhere}
          ORDER BY last_at DESC
          LIMIT 25`,
       )
-      .bind(sinceDay)
+      .bind(sinceDay, ...platformArgs)
       .all<{ day: string; platform: string; app_version: string; route: string; error_name: string; message_key: string; count: number; last_at: number }>(),
     db
       .prepare(
@@ -563,9 +596,9 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
            COALESCE(SUM(CASE WHEN last_at >= ? THEN count ELSE 0 END), 0) AS total24h,
            COALESCE(SUM(count), 0) AS totalWindow
          FROM client_errors_daily
-         WHERE day >= ?`,
+         WHERE day >= ?${platformWhere}`,
       )
-      .bind(since24h, sinceDay)
+      .bind(since24h, sinceDay, ...platformArgs)
       .first<{ total24h: number; totalWindow: number }>(),
     db
       .prepare(
@@ -613,6 +646,9 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
            (SELECT COUNT(*) FROM attachment_uploads) AS activeUploads`,
       )
       .first<{ driveDeletions: number; pendingReports: number; activeUploads: number }>(),
+    db
+      .prepare(`SELECT alert_key, last_sent_at, last_count FROM monitoring_alerts_sent ORDER BY last_sent_at DESC`)
+      .all<{ alert_key: string; last_sent_at: number; last_count: number }>(),
   ]);
 
   const byProvider = new Map(integrationRows.results.map((r) => [r.provider, r.n]));
@@ -717,9 +753,16 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
     failCount: r.fail_count,
   }));
 
+  const alertSent: AdminAlertStateRow[] = alertSentRows.results.map((r) => ({
+    alertKey: r.alert_key,
+    lastSentAt: r.last_sent_at,
+    lastCount: r.last_count,
+  }));
+
   return {
     generatedAt: now,
     days: windowDays,
+    platform: platformFilter,
     users: {
       total: userStats?.total ?? 0,
       dau: userStats?.dau ?? 0,
@@ -783,6 +826,12 @@ export async function loadAdminHealth(db: Database, days: number, now: number): 
         activeUploads: queueCountsRow?.activeUploads ?? 0,
       },
     },
+    alerts: {
+      thresholds: { ...DEFAULT_ALERT_THRESHOLDS },
+      cooldownHours: Math.round(ALERT_COOLDOWN_MS / 3_600_000),
+      sent: alertSent,
+    },
+    external: externalDashboardLinks(options?.env),
     errors: {
       total24h: errorTotalsRow?.total24h ?? 0,
       totalWindow: errorTotalsRow?.totalWindow ?? 0,
@@ -825,6 +874,29 @@ export function monitoringRoutes(app: Hono<AppEnv>, now: () => number) {
     }
     const rawDays = Number(c.req.query('days') ?? 7);
     const days = Number.isFinite(rawDays) && rawDays >= 1 ? Math.min(90, Math.floor(rawDays)) : 7;
-    return c.json<AdminHealthResponse>(await loadAdminHealth(c.env.DB, days, now()));
+    const platform = c.req.query('platform') ?? null;
+    return c.json<AdminHealthResponse>(await loadAdminHealth(c.env.DB, days, now(), { platform, env: c.env }));
+  });
+
+  app.post('/admin/alerts/test', async (c) => {
+    if (!isOwner(c.env, c.get('user'))) {
+      return c.json({ error: 'Only the owner of this app can send test monitoring alerts' }, 403);
+    }
+    const ts = now();
+    const delivered = await postOwnerSystemCard(
+      c.env.DB,
+      c.env,
+      {
+        id: `alert-test-${ts}`,
+        title: 'Test alert: Proactive monitoring alerts are active',
+        lines: [
+          `Thresholds: >= ${DEFAULT_ALERT_THRESHOLDS.serverErrors24h} server 5xx / 24h, >= ${DEFAULT_ALERT_THRESHOLDS.clientErrors24h} client crashes / 24h, or any failing background cron job.`,
+          'Open /admin to inspect monitoring health.',
+        ],
+        kind: 'bug',
+      },
+      ts,
+    );
+    return c.json({ ok: true as const, delivered });
   });
 }

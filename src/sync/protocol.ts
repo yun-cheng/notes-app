@@ -441,9 +441,16 @@ export interface AdminAnalyticsDailyPoint {
 }
 
 /** Owner-only aggregate health, usage, MCP, product analytics, and error summary (`GET /api/admin/health`). Metadata only, zero user content. */
+export interface AdminAlertStateRow {
+  alertKey: string;
+  lastSentAt: number;
+  lastCount: number;
+}
+
 export interface AdminHealthResponse {
   generatedAt: number;
   days: number;
+  platform: string | null;
   users: {
     total: number;
     dau: number;
@@ -506,6 +513,20 @@ export interface AdminHealthResponse {
       pendingReports: number;
       activeUploads: number;
     };
+  };
+  alerts: {
+    thresholds: {
+      serverErrors24h: number;
+      clientErrors24h: number;
+    };
+    cooldownHours: number;
+    sent: AdminAlertStateRow[];
+  };
+  external: {
+    posthogConfigured: boolean;
+    posthogUrl: string | null;
+    sentryConfigured: boolean;
+    sentryUrl: string | null;
   };
   errors: {
     total24h: number;

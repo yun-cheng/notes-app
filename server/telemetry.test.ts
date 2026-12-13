@@ -367,4 +367,52 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
       errSpy.mockRestore();
     }
   });
+
+  it('filters /api/admin/health by platform and supports owner-only test alert delivery', async () => {
+    const startAt = Date.UTC(2026, 11, 13, 12, 0, 0);
+    const t = setup({ owner: 'ann@example.com', startAt });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+
+    await t.call(
+      '/api/telemetry/events',
+      { method: 'POST', body: JSON.stringify({ platform: 'ios', events: [{ event: 'page_viewed', route: '/journal', count: 3 }] }) },
+      ann.cookie,
+    );
+    await t.call(
+      '/api/telemetry/events',
+      { method: 'POST', body: JSON.stringify({ platform: 'android', events: [{ event: 'entry_created', count: 2 }] }) },
+      ann.cookie,
+    );
+    await recordClientError(t.db, { platform: 'ios', appVersion: '0.1.0', route: '/journal', errorName: 'SIGABRT', message: 'boom', at: startAt });
+    await recordClientError(t.db, { platform: 'android', appVersion: '1.0.0', route: '/settings', errorName: 'NPE', message: 'null', at: startAt });
+
+    const iosHealth = (await (await t.call('/api/admin/health?days=7&platform=ios', {}, ann.cookie)).json()) as AdminHealthResponse;
+    expect(iosHealth.platform).toBe('ios');
+    expect(iosHealth.analytics.pageViews).toBe(3);
+    expect(iosHealth.analytics.featureActions).toBe(0);
+    // byPlatform stays unfiltered so the owner can see all platforms at a glance.
+    expect(iosHealth.analytics.byPlatform).toEqual([
+      { platform: 'ios', count: 3 },
+      { platform: 'android', count: 2 },
+    ]);
+    expect(iosHealth.clientErrors.total24h).toBe(1);
+    expect(iosHealth.clientErrors.recent).toHaveLength(1);
+    expect(iosHealth.clientErrors.recent[0].platform).toBe('ios');
+    expect(iosHealth.alerts.thresholds).toEqual({ serverErrors24h: 10, clientErrors24h: 10 });
+
+    // Non-owner cannot trigger test alerts.
+    const denied = await t.call('/api/admin/alerts/test', { method: 'POST', body: '{}' }, ben.cookie);
+    expect(denied.status).toBe(403);
+
+    // Owner triggers test alert -> delivered into Reports space.
+    const sent = await t.call('/api/admin/alerts/test', { method: 'POST', body: '{}' }, ann.cookie);
+    expect(sent.status).toBe(200);
+    expect(await sent.json()).toEqual({ ok: true, delivered: true });
+    const testCards = (
+      await t.db.prepare(`SELECT id, payload FROM cards WHERE vault_id = ? AND id LIKE 'alert-test-%'`).bind(reportsSpaceId(ann.user.id)).all<{ id: string; payload: string }>()
+    ).results;
+    expect(testCards).toHaveLength(1);
+    expect(testCards[0].payload).toContain('Test alert: Proactive monitoring alerts are active');
+  });
 });

@@ -910,13 +910,25 @@ export async function fetchIcsFeed(url: string): Promise<string> {
 }
 
 /** Owner-only aggregate app, server, and MCP health summary (`GET /api/admin/health`). */
-export async function fetchAdminHealth(days = 7): Promise<import('./protocol').AdminHealthResponse> {
-  const res = await rawRequest(`/admin/health?days=${encodeURIComponent(String(days))}`);
+export async function fetchAdminHealth(days = 7, platform?: string | null): Promise<import('./protocol').AdminHealthResponse> {
+  const qs = new URLSearchParams({ days: String(days) });
+  if (platform && platform !== 'all') qs.set('platform', platform);
+  const res = await rawRequest(`/admin/health?${qs.toString()}`);
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new SyncHttpError(res.status, body?.error ?? `HTTP ${res.status}`);
   }
   return (await res.json()) as import('./protocol').AdminHealthResponse;
+}
+
+/** Sends a metadata-only test alert into the owner's Reports space (`POST /api/admin/alerts/test`). */
+export async function sendAdminTestAlert(): Promise<{ ok: true; delivered: boolean }> {
+  const res = await rawRequest('/admin/alerts/test', { method: 'POST', body: '{}' });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new SyncHttpError(res.status, body?.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as { ok: true; delivered: boolean };
 }
 
 /** Sends a small batch of allowlisted anonymous product events when signed in (best-effort, never throws). */

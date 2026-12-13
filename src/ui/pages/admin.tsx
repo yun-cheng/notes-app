@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { SyncHttpError } from '../../sync/engine';
-import { fetchAdminHealth } from '../../sync/http';
+import { fetchAdminHealth, sendAdminTestAlert } from '../../sync/http';
 import type { AdminHealthResponse } from '../../sync/protocol';
 import { Page, Section } from '../components';
 
 const WINDOWS = [7, 14, 30] as const;
+const PLATFORMS = ['all', 'web', 'pwa', 'android', 'ios', 'macos'] as const;
+type PlatformFilter = (typeof PLATFORMS)[number];
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
@@ -39,17 +41,20 @@ function formatErrorRate(errors: number, calls: number): string {
  */
 export function AdminHealthPage() {
   const [days, setDays] = useState<(typeof WINDOWS)[number]>(7);
+  const [platform, setPlatform] = useState<PlatformFilter>('all');
   const [data, setData] = useState<AdminHealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testingAlert, setTestingAlert] = useState(false);
+  const [alertFeedback, setAlertFeedback] = useState<string | null>(null);
 
-  const load = useCallback(async (windowDays: number) => {
+  const load = useCallback(async (windowDays: number, selectedPlatform: PlatformFilter) => {
     setLoading(true);
     setError(null);
     setForbidden(false);
     try {
-      const next = await fetchAdminHealth(windowDays);
+      const next = await fetchAdminHealth(windowDays, selectedPlatform === 'all' ? null : selectedPlatform);
       setData(next);
     } catch (err) {
       if (err instanceof SyncHttpError && err.status === 403) {
@@ -64,11 +69,37 @@ export function AdminHealthPage() {
   }, []);
 
   useEffect(() => {
-    void load(days);
-  }, [days, load]);
+    void load(days, platform);
+  }, [days, platform, load]);
+
+  const handleTestAlert = async () => {
+    setTestingAlert(true);
+    setAlertFeedback(null);
+    try {
+      const res = await sendAdminTestAlert();
+      setAlertFeedback(res.delivered ? 'Test alert sent to your Reports space.' : 'Could not deliver alert (Reports space unavailable or encrypted).');
+    } catch (err) {
+      setAlertFeedback(err instanceof Error ? err.message : 'Could not send test alert.');
+    } finally {
+      setTestingAlert(false);
+    }
+  };
 
   const controls = !forbidden ? (
     <div className="admin-controls">
+      <div className="admin-window" role="group" aria-label="Platform filter">
+        {PLATFORMS.map((p) => (
+          <button
+            key={p}
+            type="button"
+            className={`admin-window__btn${platform === p ? ' is-active' : ''}`}
+            aria-pressed={platform === p}
+            onClick={() => setPlatform(p)}
+          >
+            {p === 'all' ? 'All' : p}
+          </button>
+        ))}
+      </div>
       <div className="admin-window" role="group" aria-label="Time window">
         {WINDOWS.map((w) => (
           <button
@@ -82,7 +113,7 @@ export function AdminHealthPage() {
           </button>
         ))}
       </div>
-      <button type="button" className="btn" disabled={loading} onClick={() => void load(days)}>
+      <button type="button" className="btn" disabled={loading} onClick={() => void load(days, platform)}>
         {loading ? 'Refreshing…' : 'Refresh'}
       </button>
     </div>
@@ -97,7 +128,7 @@ export function AdminHealthPage() {
       ) : error && !data ? (
         <Section title="Could not load monitoring data">
           <p className="muted">{error}</p>
-          <button type="button" className="btn" onClick={() => void load(days)}>
+          <button type="button" className="btn" onClick={() => void load(days, platform)}>
             Try again
           </button>
         </Section>
@@ -106,7 +137,24 @@ export function AdminHealthPage() {
       ) : (
         <div className="admin-page">
           <p className="muted admin-note">
-            Metadata-only aggregates — zero note contents, queries, or personal data. For per-request Worker CPU and traces, open Cloudflare Workers Observability Logs.
+            Metadata-only aggregates — zero note contents, queries, or personal data.
+            {data.platform ? ` Filtered to ${data.platform} for analytics & client crashes.` : ''}
+            {data.external.posthogUrl && (
+              <>
+                {' · '}
+                <a href={data.external.posthogUrl} target="_blank" rel="noreferrer">
+                  Open PostHog
+                </a>
+              </>
+            )}
+            {data.external.sentryUrl && (
+              <>
+                {' · '}
+                <a href={data.external.sentryUrl} target="_blank" rel="noreferrer">
+                  Open Sentry
+                </a>
+              </>
+            )}
           </p>
 
           <div className="admin-grid">
@@ -510,6 +558,60 @@ export function AdminHealthPage() {
                         <td className="muted">{formatAgo(job.lastRunAt, data.generatedAt)}</td>
                       </tr>
                     ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Section>
+
+          <Section title="Proactive alerts (Reports space)">
+            <div className="admin-kv" style={{ marginBottom: 12 }}>
+              <div className="admin-kv__item">
+                <span className="muted">Server 5xx threshold</span>
+                <strong>≥ {data.alerts.thresholds.serverErrors24h} / 24h</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">Client crash threshold</span>
+                <strong>≥ {data.alerts.thresholds.clientErrors24h} / 24h</strong>
+              </div>
+              <div className="admin-kv__item">
+                <span className="muted">Alert cooldown</span>
+                <strong>{data.alerts.cooldownHours}h</strong>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+              <button type="button" className="btn" disabled={testingAlert} onClick={() => void handleTestAlert()}>
+                {testingAlert ? 'Sending test alert…' : 'Send test alert'}
+              </button>
+              {alertFeedback && <span className="muted">{alertFeedback}</span>}
+            </div>
+            {data.alerts.sent.length === 0 ? (
+              <p className="admin-ok">No alert spikes currently in cooldown.</p>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Alert</th>
+                      <th>Count at alert</th>
+                      <th>Last sent</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.alerts.sent.map((row) => {
+                      const cooling = data.generatedAt - row.lastSentAt < data.alerts.cooldownHours * 3_600_000;
+                      return (
+                        <tr key={row.alertKey}>
+                          <td>
+                            <code>{row.alertKey}</code>
+                          </td>
+                          <td>{row.lastCount}</td>
+                          <td className="muted">{formatAgo(row.lastSentAt, data.generatedAt)}</td>
+                          <td className={cooling ? 'admin-num--alert' : 'admin-ok'}>{cooling ? 'Cooling down' : 'Ready'}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

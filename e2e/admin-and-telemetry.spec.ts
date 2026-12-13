@@ -32,6 +32,14 @@ test('monitoring & analytics: owner /admin dashboard, non-owner 403 gating, and 
     await expect(demoPage.getByRole('heading', { name: /Frontend crashes & errors/i })).toBeVisible();
     await expect(demoPage.getByRole('heading', { name: /Slow API endpoints/i })).toBeVisible();
     await expect(demoPage.getByRole('heading', { name: /Background jobs & queues/i })).toBeVisible();
+    await expect(demoPage.getByRole('heading', { name: /Proactive alerts/i })).toBeVisible();
+
+    // Switch platform filter All -> ios and verify filter note updates.
+    const iosBtn = demoPage.getByRole('group', { name: 'Platform filter' }).getByRole('button', { name: 'ios' });
+    await iosBtn.click();
+    await expect(iosBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(demoPage.getByText(/Filtered to ios for analytics & client crashes/i)).toBeVisible({ timeout: 10_000 });
+    await demoPage.getByRole('group', { name: 'Platform filter' }).getByRole('button', { name: 'All' }).click();
 
     // Switch time window 7d -> 30d and verify heading updates.
     const btn30 = demoPage.getByRole('button', { name: '30d' });

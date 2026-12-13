@@ -1687,7 +1687,7 @@ fun Reactions(card: Card, large: Boolean = false) {
     }
     if (canReact) {
         Box {
-            Smiley(Modifier.size(if (large) 28.dp else 22.dp).clip(CircleShape).clickable { picking = true }.padding(if (large) 6.dp else 4.dp), Theme.muted.copy(alpha = if (picking) 1f else 0.6f))
+            Smiley(Modifier.testTag("reaction-add").size(if (large) 28.dp else 22.dp).clip(CircleShape).clickable { picking = true }.padding(if (large) 6.dp else 4.dp), Theme.muted.copy(alpha = if (picking) 1f else 0.6f))
             if (picking) ReactionPicker(mine = { e -> model.accountId in card.reactions[e].orEmpty() }, onDismiss = { picking = false }) { toggle(it); picking = false }
         }
     }

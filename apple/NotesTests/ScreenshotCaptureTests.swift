@@ -19,8 +19,12 @@ private enum CaptureMode: Equatable {
     case contextMenuMoreOverlay(String)
     case spaceMenuOverlay(String, Bool)
     case multiSelectOverlay([String])
+    case reactionsOverlay
+    case entryPanelOverlay(EntryPanel)
     case datePickerOverlay(String)
-    case dueDatePickerOverlay(String)
+    case photoEditorOverlay(String, String)
+    case stickerMakerOverlay
+    case settingsHistoryOverlay
     case stickerPickerOverlay(String)
     case composerAddOverlay
 }
@@ -239,6 +243,39 @@ final class ScreenshotCaptureTests: XCTestCase {
                                 .background(Theme.surface)
                                 .shadow(color: Color.black.opacity(0.18), radius: 14, y: -4)
                         }
+                case .reactionsOverlay:
+                    mainContent
+                        .overlay {
+                            ZStack {
+                                Color.black.opacity(0.22)
+                                    .ignoresSafeArea()
+                                ReactionPicker(mine: { _ in false }) { _ in }
+                                    .padding(14)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.22), radius: 22, y: 10)
+                            }
+                        }
+                case .entryPanelOverlay(let panel):
+                    mainContent
+                        .overlay {
+                            ZStack {
+                                Color.black.opacity(0.26)
+                                    .ignoresSafeArea()
+                                EntryPanelView(panel: panel)
+                                    .frame(maxWidth: 440, maxHeight: 560)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.24), radius: 26, y: 10)
+                                    .padding(16)
+                            }
+                        }
                 case .datePickerOverlay(let vaultId):
                     mainContent
                         .overlay {
@@ -256,14 +293,23 @@ final class ScreenshotCaptureTests: XCTestCase {
                                     .padding(16)
                             }
                         }
-                case .dueDatePickerOverlay(let cardId):
+                case .photoEditorOverlay(let photoId, let cardId):
+                    mainContent
+                        .overlay {
+                            if let card = model.card(cardId) {
+                                PhotoEditorSheet(photoId: photoId, card: card, facts: nil, dismiss: {})
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(Theme.bg)
+                            }
+                        }
+                case .stickerMakerOverlay:
                     mainContent
                         .overlay {
                             ZStack {
                                 Color.black.opacity(0.26)
                                     .ignoresSafeArea()
-                                EntryPanelView(panel: .due(cardId))
-                                    .frame(maxWidth: 420, maxHeight: 520)
+                                StickerMakerSheet(targetVaultId: nil)
+                                    .frame(maxWidth: 460, maxHeight: 620)
                                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -273,6 +319,12 @@ final class ScreenshotCaptureTests: XCTestCase {
                                     .padding(16)
                             }
                         }
+                case .settingsHistoryOverlay:
+                    NavigationStack {
+                        SettingsHistoryView(vaultId: nil)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.bg)
                 case .stickerPickerOverlay(let vaultId):
                     mainContent
                         .overlay(alignment: .bottomTrailing) {
@@ -524,6 +576,16 @@ final class ScreenshotCaptureTests: XCTestCase {
                 let isPhoneVariant = variantPrefix.contains("iphone")
                 hostState.mode = .spaceMenuOverlay(prepared.personalVaultId, isPhoneVariant)
             },
+            CaptureStep("feature-shared-space", settleMs: 700) {
+                let sharedVaultId = m.vaults.first(where: { $0.name == "Family" && $0.lock != "pin" })?.id
+                    ?? m.vaults.first(where: { ($0.members ?? 1) > 1 && $0.lock != "pin" })?.id
+                    ?? prepared.personalVaultId
+                go(.journal(StreamFilter(vaultId: sharedVaultId)), nil)
+            },
+            CaptureStep("feature-editor-formatting", settleMs: 750) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                windowState.openEntry = prepared.sampleNoteId
+            },
             CaptureStep("feature-multi-select", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 let pickIds = m.cards.filter { $0.vaultId == prepared.personalVaultId && !$0.deleted && !$0.archived && $0.isEntry }.prefix(2).map { $0.id }
@@ -535,6 +597,14 @@ final class ScreenshotCaptureTests: XCTestCase {
                     windowState.startReply(to: sample)
                 }
             },
+            CaptureStep("feature-reactions", settleMs: 600) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .reactionsOverlay
+            },
+            CaptureStep("feature-tag-picker", settleMs: 600) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .entryPanelOverlay(.tags(prepared.sampleNoteId))
+            },
             CaptureStep("feature-date-picker", settleMs: 650) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 hostState.mode = .datePickerOverlay(prepared.personalVaultId)
@@ -542,18 +612,60 @@ final class ScreenshotCaptureTests: XCTestCase {
             CaptureStep("feature-due-date-picker", settleMs: 650) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 let todoId = m.cards.first(where: { $0.type == .todo && !$0.deleted && !$0.archived })?.id ?? prepared.sampleNoteId
-                hostState.mode = .dueDatePickerOverlay(todoId)
+                hostState.mode = .entryPanelOverlay(.due(todoId))
+            },
+            CaptureStep("feature-forward-picker", settleMs: 600) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .entryPanelOverlay(.forward([prepared.sampleNoteId]))
+            },
+            CaptureStep("feature-share-dialog", settleMs: 650) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .entryPanelOverlay(.share(prepared.sampleNoteId))
+            },
+            CaptureStep("feature-place-picker", settleMs: 900) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .entryPanelOverlay(.place(prepared.sampleNoteId))
+            },
+            CaptureStep("feature-entry-history", settleMs: 700) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .entryPanelOverlay(.history(prepared.sampleNoteId))
             },
             CaptureStep("feature-media-viewer", settleMs: 900) {
+                UserDefaults.standard.set(false, forKey: "photoInfoOpen")
                 go(.photos(), nil)
                 let photoCard = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty })
                 if let card = photoCard, let firstMedia = Doc.media(card.content).first {
                     windowState.viewer = ViewerRequest(media: [firstMedia], start: firstMedia.id, vaultId: card.vaultId)
                 }
             },
+            CaptureStep("feature-photo-info", settleMs: 900) {
+                UserDefaults.standard.set(true, forKey: "photoInfoOpen")
+                go(.photos(), nil)
+                let photoCard = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty })
+                if let card = photoCard, let firstMedia = Doc.media(card.content).first {
+                    windowState.viewer = ViewerRequest(media: [firstMedia], start: firstMedia.id, vaultId: card.vaultId)
+                }
+            },
+            CaptureStep("feature-photo-editor", settleMs: 900) {
+                UserDefaults.standard.set(false, forKey: "photoInfoOpen")
+                go(.photos(), nil)
+                let photoCard = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty })
+                if let card = photoCard, let firstMedia = Doc.media(card.content).first {
+                    hostState.mode = .photoEditorOverlay(firstMedia.id, card.id)
+                }
+            },
             CaptureStep("feature-sticker-picker", settleMs: 700) {
+                UserDefaults.standard.set(false, forKey: "photoInfoOpen")
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 hostState.mode = .stickerPickerOverlay(prepared.personalVaultId)
+            },
+            CaptureStep("feature-sticker-maker", settleMs: 650) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                hostState.mode = .stickerMakerOverlay
+            },
+            CaptureStep("feature-settings-history", settleMs: 700) {
+                go(.history(), nil)
+                hostState.mode = .settingsHistoryOverlay
             },
             CaptureStep("feature-composer-add", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
@@ -735,6 +847,69 @@ final class ScreenshotCaptureTests: XCTestCase {
             await pumpRunLoop(milliseconds: 1_100)
             m.archive([first], false)
             await pumpRunLoop(milliseconds: 900)
+
+        case "flow-board-drag":
+            windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId, board: "state"))
+            await pumpRunLoop(milliseconds: 1_300)
+            if let todo = m.cards.first(where: { $0.vaultId == prepared.personalVaultId && $0.type == .todo && !$0.deleted && !$0.archived && !$0.waiting }) {
+                m.update(todo.id) { $0.waiting = true }
+                await pumpRunLoop(milliseconds: 1_200)
+                m.update(todo.id) { $0.waiting = false }
+                await pumpRunLoop(milliseconds: 600)
+            }
+
+        case "flow-editor-rich":
+            windowState.openEntry = prepared.sampleNoteId
+            await pumpRunLoop(milliseconds: 1_400)
+            hostState.mode = .entryPanelOverlay(.tags(prepared.sampleNoteId))
+            await pumpRunLoop(milliseconds: 1_000)
+            hostState.mode = .main
+            windowState.openEntry = nil
+            await pumpRunLoop(milliseconds: 500)
+
+        case "flow-wiki-links":
+            m.perform { repo in
+                _ = try await repo.createNote(title: "Related to [[Welcome to Notes]]", content: Doc.empty, vaultId: prepared.personalVaultId)
+            }
+            await pumpRunLoop(milliseconds: 1_500)
+
+        case "flow-photo-viewer":
+            UserDefaults.standard.set(false, forKey: "photoInfoOpen")
+            windowState.page = .photos()
+            await pumpRunLoop(milliseconds: 1_000)
+            if let card = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty }),
+               let firstMedia = Doc.media(card.content).first {
+                windowState.viewer = ViewerRequest(media: [firstMedia], start: firstMedia.id, vaultId: card.vaultId)
+                await pumpRunLoop(milliseconds: 1_000)
+                UserDefaults.standard.set(true, forKey: "photoInfoOpen")
+                await pumpRunLoop(milliseconds: 1_200)
+                UserDefaults.standard.set(false, forKey: "photoInfoOpen")
+                windowState.viewer = nil
+            }
+
+        case "flow-space-switcher":
+            if let shared = m.vaults.first(where: { $0.name == "Family" && $0.lock != "pin" }) {
+                windowState.page = .journal(StreamFilter(vaultId: shared.id))
+                await pumpRunLoop(milliseconds: 1_200)
+            }
+            windowState.page = .journal(StreamFilter(vaultId: prepared.lockedVaultId))
+            await pumpRunLoop(milliseconds: 1_200)
+
+        case "flow-reactions-translate":
+            hostState.mode = .reactionsOverlay
+            await pumpRunLoop(milliseconds: 1_200)
+            hostState.mode = .main
+            await pumpRunLoop(milliseconds: 800)
+
+        case "flow-reply-forward":
+            if let sample = m.card(prepared.sampleNoteId) {
+                windowState.startReply(to: sample)
+                await pumpRunLoop(milliseconds: 1_100)
+                windowState.replyingTo = nil
+            }
+            hostState.mode = .entryPanelOverlay(.forward([prepared.sampleNoteId]))
+            await pumpRunLoop(milliseconds: 1_200)
+            hostState.mode = .main
 
         default:
             XCTFail("Unknown NOTES_VIDEO_FLOW: \(flowId)")

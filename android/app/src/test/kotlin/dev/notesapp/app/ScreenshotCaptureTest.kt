@@ -19,6 +19,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -389,7 +390,7 @@ private object AndroidScreenshotFixtures {
             }
 
             // Feature / interaction captures (menus, pickers, active search results).
-            captureFeatures(composeRule, model, mainVault, variantDir, if (target.liveDemo) 4 else 2, ::want)
+            captureFeatures(composeRule, model, mainVault, sampleNoteId, variantDir, if (target.liveDemo) 4 else 2, ::want)
         }
     }
 
@@ -398,6 +399,7 @@ private object AndroidScreenshotFixtures {
         composeRule: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>,
         model: AppModel,
         mainVault: String,
+        sampleNoteId: String,
         variantDir: File,
         settleTicks: Int,
         want: (String) -> Boolean,
@@ -521,8 +523,9 @@ private object AndroidScreenshotFixtures {
             composeRule.runOnIdle { model.panel = null }
         }
 
-        // 2f. Fullscreen Photo / Media viewer.
-        if (want("feature-media-viewer")) {
+        // 2f. Fullscreen Photo / Media viewer, Photo Info/EXIF drawer, and Photo Editor.
+        val wantPhotoFeature = want("feature-media-viewer") || want("feature-photo-info") || want("feature-photo-editor")
+        if (wantPhotoFeature) {
             composeRule.runOnIdle {
                 model.toast = null
                 model.addingAccount = false
@@ -537,7 +540,158 @@ private object AndroidScreenshotFixtures {
                 composeRule.onAllNodesWithTag("photo-tile", useUnmergedTree = true)[0].performClick()
                 pumpAndSettle(composeRule, if (settleTicks > 2) 6 else 2)
             }
-            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-media-viewer.png"))
+            if (want("feature-media-viewer")) {
+                savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-media-viewer.png"))
+            }
+            if (want("feature-photo-info")) {
+                runCatching {
+                    composeRule.onNodeWithContentDescription("Details", useUnmergedTree = true).performClick()
+                    pumpAndSettle(composeRule, 2)
+                }
+                savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-photo-info.png"))
+                runCatching {
+                    composeRule.onNodeWithContentDescription("Details", useUnmergedTree = true).performClick()
+                    pumpAndSettle(composeRule, 1)
+                }
+            }
+            if (want("feature-photo-editor")) {
+                runCatching {
+                    composeRule.onNodeWithContentDescription("Edit photo", useUnmergedTree = true).performClick()
+                    pumpAndSettle(composeRule, 2)
+                }
+                savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-photo-editor.png"))
+            }
+        }
+
+        // 2g. Shared Space & Chat (Family).
+        if (want("feature-shared-space")) {
+            val sharedVault = model.vaults.firstOrNull { it.name == "Family" && it.lock != "pin" }
+                ?: model.vaults.firstOrNull { (it.members ?: 1) > 1 && it.lock != "pin" }
+                ?: model.vault(mainVault)
+            composeRule.runOnIdle {
+                model.toast = null
+                model.addingAccount = false
+                model.openEntry = null
+                model.panel = null
+                model.replyingTo = null
+                model.settingsRoute = null
+                model.page = Page.Journal(StreamFilter(vaultId = sharedVault?.id ?: mainVault))
+            }
+            pumpAndSettle(composeRule, settleTicks)
+            savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "feature-shared-space.png"))
+        }
+
+        // 2h. Rich Editor & Formatting toolbar (Aa).
+        if (want("feature-editor-formatting")) {
+            resetToJournal()
+            composeRule.runOnIdle { model.openEntry = sampleNoteId }
+            pumpAndSettle(composeRule, 2)
+            runCatching {
+                composeRule.onNodeWithText("Aa", useUnmergedTree = true).performClick()
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-editor-formatting.png"))
+            composeRule.runOnIdle { model.openEntry = null }
+        }
+
+        // 2i. Emoji Reactions Picker.
+        if (want("feature-reactions")) {
+            resetToJournal()
+            runCatching {
+                val buttons = composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true).fetchSemanticsNodes()
+                if (buttons.isNotEmpty()) {
+                    composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[buttons.lastIndex].performClick()
+                    pumpAndSettle(composeRule, 2)
+                }
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-reactions.png"))
+        }
+
+        // 2j. Tag Picker panel.
+        if (want("feature-tag-picker")) {
+            resetToJournal()
+            composeRule.runOnIdle { model.panel = EntryPanel.Tags(sampleNoteId) }
+            pumpAndSettle(composeRule, 2)
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-tag-picker.png"))
+            composeRule.runOnIdle { model.panel = null }
+        }
+
+        // 2k. Forward-to-Space Picker.
+        if (want("feature-forward-picker")) {
+            resetToJournal()
+            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+            if (bubbles.isNotEmpty()) {
+                val idx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
+                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+                pumpAndSettle(composeRule, 2)
+                runCatching {
+                    composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick()
+                    pumpAndSettle(composeRule, 2)
+                }
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-forward-picker.png"))
+        }
+
+        // 2l. Share & Public Link dialog.
+        if (want("feature-share-dialog")) {
+            resetToJournal()
+            composeRule.runOnIdle { model.panel = EntryPanel.Share(sampleNoteId) }
+            pumpAndSettle(composeRule, 2)
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-share-dialog.png"))
+            composeRule.runOnIdle { model.panel = null }
+        }
+
+        // 2m. Place Picker uses native MapLibre (same as `map`), so it's captured on the real Android Emulator instead of Robolectric JVM.
+
+        // 2n. Entry Version History.
+        if (want("feature-entry-history")) {
+            resetToJournal()
+            composeRule.runOnIdle { model.panel = EntryPanel.History(sampleNoteId) }
+            pumpAndSettle(composeRule, 2)
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-entry-history.png"))
+            composeRule.runOnIdle { model.panel = null }
+        }
+
+        // 2o. Sticker Maker (Cutout).
+        if (want("feature-sticker-maker")) {
+            composeRule.runOnIdle {
+                model.toast = null
+                model.addingAccount = false
+                model.openEntry = null
+                model.panel = null
+                model.replyingTo = null
+                model.settingsRoute = SettingsRoute.Stickers
+                model.page = Page.Settings
+            }
+            pumpAndSettle(composeRule, 2)
+            runCatching {
+                val nodes = composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true).fetchSemanticsNodes()
+                if (nodes.isNotEmpty()) {
+                    composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true)[nodes.lastIndex].performClick()
+                    pumpAndSettle(composeRule, 2)
+                }
+            }
+            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-sticker-maker.png"))
+        }
+
+        // 2p. Settings & AI Activity History.
+        if (want("feature-settings-history")) {
+            composeRule.runOnIdle {
+                model.toast = null
+                model.addingAccount = false
+                model.openEntry = null
+                model.panel = null
+                model.replyingTo = null
+                model.settingsRoute = null
+                model.page = Page.History()
+            }
+            pumpAndSettle(composeRule, 2)
+            runCatching {
+                composeRule.onNodeWithText("Settings", useUnmergedTree = true).performClick()
+                pumpAndSettle(composeRule, 2)
+            }
+            savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "feature-settings-history.png"))
         }
 
         // 3. Emoji & Stickers picker tray above the composer.

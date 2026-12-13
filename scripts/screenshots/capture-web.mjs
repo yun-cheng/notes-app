@@ -157,12 +157,16 @@ async function main() {
 
         // Discover canonical demo vaults and note ID from `/api/me` + `/api/sync/pull`
         // so Web, Android Fast JVM, and Android Emulator all capture the exact same space & entry.
-        const { personalVaultId, lockedVaultId, sampleCardId } = await page.evaluate(async () => {
+        const { personalVaultId, sharedVaultId, lockedVaultId, sampleCardId } = await page.evaluate(async () => {
           const me = await fetch('/api/me').then((r) => r.json()).catch(() => ({ vaults: [] }));
           const vaults = Array.isArray(me?.vaults) ? me.vaults : [];
           const personal =
             vaults.find((v) => v.name === 'Personal' && v.lock !== 'pin') ??
             vaults.find((v) => v.lock !== 'pin');
+          const shared =
+            vaults.find((v) => v.name === 'Family' && v.lock !== 'pin') ??
+            vaults.find((v) => (v.members ?? 1) > 1 && v.lock !== 'pin') ??
+            personal;
           const locked =
             vaults.find((v) => v.name === 'Diary' && v.lock === 'pin') ??
             vaults.find((v) => v.lock === 'pin');
@@ -183,6 +187,7 @@ async function main() {
           });
           return {
             personalVaultId: personal?.id ?? null,
+            sharedVaultId: shared?.id ?? null,
             lockedVaultId: locked?.id ?? null,
             sampleCardId: preferred?.id ?? fallback?.id ?? null,
           };
@@ -261,7 +266,12 @@ async function main() {
           want('feature-space-menu') ||
           want('feature-multi-select') ||
           want('feature-reply-composer') ||
+          want('feature-reactions') ||
+          want('feature-tag-picker') ||
           want('feature-date-picker') ||
+          want('feature-forward-picker') ||
+          want('feature-share-dialog') ||
+          want('feature-place-picker') ||
           want('feature-sticker-picker') ||
           want('feature-composer-add');
         if (wantJournalFeature) {
@@ -349,6 +359,69 @@ async function main() {
             await page.waitForTimeout(250);
           }
 
+          // 2e. Emoji Reactions Picker on a bubble.
+          if (want('feature-reactions')) {
+            const reactBtn = page.locator('button[aria-label="Add a reaction"]').last();
+            await reactBtn.scrollIntoViewIfNeeded().catch(() => {});
+            await reactBtn.click().catch(() => {});
+            await page.waitForTimeout(300);
+            await page.screenshot({ path: join(variantDir, 'feature-reactions.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(200);
+          }
+
+          // 2f. Tag Picker on an entry.
+          if (want('feature-tag-picker')) {
+            const targetBubble = await pickPlainBubble(1);
+            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
+            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await page.getByRole('menuitem', { name: 'Tags…' }).click();
+            await page.waitForTimeout(300);
+            await page.screenshot({ path: join(variantDir, 'feature-tag-picker.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(200);
+          }
+
+          // 2g. Forward-to-Space Picker.
+          if (want('feature-forward-picker')) {
+            const targetBubble = await pickPlainBubble(1);
+            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
+            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await page.getByRole('menuitem', { name: 'Forward to…' }).click();
+            await page.waitForTimeout(300);
+            await page.screenshot({ path: join(variantDir, 'feature-forward-picker.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(200);
+          }
+
+          // 2h. Share & Public Link Dialog.
+          if (want('feature-share-dialog')) {
+            const targetBubble = await pickPlainBubble(1);
+            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
+            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await page.getByRole('menuitem', { name: 'More…' }).click();
+            await page.waitForTimeout(200);
+            await page.getByRole('menuitem', { name: 'Share…' }).click();
+            await page.waitForTimeout(350);
+            await page.screenshot({ path: join(variantDir, 'feature-share-dialog.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(250);
+          }
+
+          // 2i. Place Picker (Map Pin).
+          if (want('feature-place-picker')) {
+            const targetBubble = await pickPlainBubble(1);
+            await targetBubble.click({ button: 'right', position: { x: 16, y: 16 } });
+            await page.waitForSelector('.context-menu, [role="menu"]', { state: 'visible', timeout: 10_000 });
+            await page.getByRole('menuitem', { name: 'More…' }).click();
+            await page.waitForTimeout(200);
+            await page.getByRole('menuitem', { name: /location…/i }).click();
+            await page.waitForTimeout(900);
+            await page.screenshot({ path: join(variantDir, 'feature-place-picker.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(250);
+          }
+
           // 3. Emoji & Stickers picker tray above the composer.
           if (want('feature-sticker-picker')) {
             await page.locator('button[aria-label="Emoji & stickers"]').first().click();
@@ -385,16 +458,68 @@ async function main() {
           await page.waitForTimeout(200);
         }
 
-        // 4c. Fullscreen Media Viewer (on /photos).
-        if (want('feature-media-viewer')) {
+        // 4c. Fullscreen Media Viewer, Photo Info/EXIF Drawer, and Non-Destructive Photo Editor.
+        const wantPhotoFeature = want('feature-media-viewer') || want('feature-photo-info') || want('feature-photo-editor');
+        if (wantPhotoFeature) {
           await page.goto(`${baseURL}/photos`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
           await page.waitForSelector('.photo-tile__open', { state: 'visible', timeout: 15_000 });
           await settle(page, 600);
           await page.locator('.photo-tile__open').first().click();
-          await page.waitForTimeout(500);
-          await page.screenshot({ path: join(variantDir, 'feature-media-viewer.png'), animations: 'disabled' });
+          await page.waitForTimeout(550);
+          if (want('feature-media-viewer')) {
+            await page.screenshot({ path: join(variantDir, 'feature-media-viewer.png'), animations: 'disabled' });
+          }
+          if (want('feature-photo-info')) {
+            await page.locator('button[aria-label="Details"]').first().click().catch(() => {});
+            await page.waitForTimeout(350);
+            await page.screenshot({ path: join(variantDir, 'feature-photo-info.png'), animations: 'disabled' });
+            await page.locator('button[aria-label="Details"]').first().click().catch(() => {});
+            await page.waitForTimeout(200);
+          }
+          if (want('feature-photo-editor')) {
+            await page.locator('button[aria-label="Edit photo"]').first().click().catch(() => {});
+            await page.waitForTimeout(550);
+            await page.screenshot({ path: join(variantDir, 'feature-photo-editor.png'), animations: 'disabled' });
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(200);
+          }
           await page.keyboard.press('Escape');
           await page.waitForTimeout(200);
+        }
+
+        // 4d. Shared Space & Chat (Family).
+        if (want('feature-shared-space') && sharedVaultId) {
+          await capturePage(page, vp, variantDir, 'feature-shared-space', `/journal?vault=${encodeURIComponent(sharedVaultId)}`, 650, null, false);
+        }
+
+        // 4e. Rich Editor & Formatting toolbar (Aa).
+        if (want('feature-editor-formatting')) {
+          await page.goto(`${baseURL}/journal/${encodeURIComponent(sampleCardId)}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+          await page.waitForSelector('.note-sheet', { state: 'visible', timeout: 15_000 });
+          await settle(page, 500);
+          await page.locator('button[aria-label="Formatting"]').first().click().catch(() => {});
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: join(variantDir, 'feature-editor-formatting.png'), animations: 'disabled' });
+        }
+
+        // 4f. Entry Version History.
+        if (want('feature-entry-history')) {
+          await capturePage(page, vp, variantDir, 'feature-entry-history', `/card/${encodeURIComponent(sampleCardId)}/history`, 550, null, false);
+        }
+
+        // 4g. Sticker Maker (Cutout).
+        if (want('feature-sticker-maker')) {
+          await page.goto(`${baseURL}/settings/stickers`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+          await settle(page, 500);
+          await page.locator('button', { hasText: 'Make a sticker' }).first().click().catch(() => {});
+          await page.waitForTimeout(350);
+          await page.screenshot({ path: join(variantDir, 'feature-sticker-maker.png'), animations: 'disabled' });
+          await page.keyboard.press('Escape');
+        }
+
+        // 4h. Settings & AI Activity History.
+        if (want('feature-settings-history')) {
+          await capturePage(page, vp, variantDir, 'feature-settings-history', '/history?settings=1', 550, null, false);
         }
 
         // 5. Search results with category filter chips & Archived toggle.

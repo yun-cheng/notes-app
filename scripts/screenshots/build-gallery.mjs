@@ -243,9 +243,18 @@ const html = `<!doctype html>
     .pill-muted { color: var(--muted); }
     main { padding: 20px; display: flex; flex-direction: column; gap: 24px; }
     .screen-section { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
-    .screen-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--sunken); }
+    .screen-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; background: var(--sunken); }
+    .screen-head-title { display: flex; flex-direction: column; gap: 3px; }
     .screen-head h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+    .screen-desc { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.4; }
+    .anchor-link { color: var(--muted); text-decoration: none; font-size: 13px; opacity: 0.6; }
+    .anchor-link:hover { opacity: 1; color: var(--accent); }
     .screen-head span { font-size: 12px; color: var(--muted); }
+    body.demo-mode .qa-only { display: none !important; }
+    .demo-hero { padding: 18px 20px; border-bottom: 1px solid var(--line); background: linear-gradient(135deg, var(--surface), var(--sunken)); display: none; }
+    body.demo-mode .demo-hero { display: block; }
+    .demo-hero h2 { margin: 0 0 4px; font-size: 20px; }
+    .demo-hero p { margin: 0; font-size: 14px; color: var(--muted); }
     .tag-fullpage { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
     .tag-video { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent); color: #fff; }
     .video-wrap { background: #000; display: flex; align-items: center; justify-content: center; }
@@ -284,19 +293,27 @@ const html = `<!doctype html>
 </head>
 <body>
   <header>
-    <h1>Notes Screenshots</h1>
+    <h1>Notes Showcase</h1>
+    <div class="seg" id="modeBtns" title="Switch between QA multi-device grid and clean Feature Demo presentation">
+      <button data-mode="qa" class="active">QA Grid</button>
+      <button data-mode="demo">Feature Demo</button>
+    </div>
     <span class="summary-badge" id="summaryBadge"></span>
     <div class="controls">
-      <label>Snapshot <select id="snapA"></select></label>
-      <label>Compare vs <select id="snapB"></select></label>
+      <label class="qa-only">Snapshot <select id="snapA"></select></label>
+      <label class="qa-only">Compare vs <select id="snapB"></select></label>
       <div class="seg" id="themeBtns">
         <button data-theme="both" class="active">Light + Dark</button>
         <button data-theme="light">Light</button>
         <button data-theme="dark">Dark</button>
       </div>
-      <input id="search" type="search" placeholder="Filter screens…" />
+      <input id="search" type="search" placeholder="Filter features & screens…" />
     </div>
   </header>
+  <div class="demo-hero">
+    <h2>Notes App — Cross-Platform Feature Showcase</h2>
+    <p>Live auto-captured screenshots and interaction flow videos across Web, Android, iOS, iPadOS, and macOS. Click any feature's <strong>#</strong> link to share directly.</p>
+  </div>
   <div class="toolbar-row" id="quickFilterBar">
     <div class="filter-group">
       <span class="filter-label">Size</span>
@@ -319,7 +336,7 @@ const html = `<!doctype html>
     </div>
     <div class="filter-group" id="groupBar"></div>
   </div>
-  <div class="toolbar-row" id="variantBar"></div>
+  <div class="toolbar-row qa-only" id="variantBar"></div>
   <main id="gallery"></main>
   <div class="lightbox" id="lightbox">
     <div class="lightbox-stage" id="lbStage">
@@ -334,9 +351,10 @@ const html = `<!doctype html>
   <script>
     window.__MANIFEST__ = ${embeddedJson};
     const state = {
+      mode: new URLSearchParams(location.search).get('mode') === 'demo' ? 'demo' : 'qa',
       snapA: '',
       snapB: '',
-      theme: 'both',
+      theme: new URLSearchParams(location.search).get('mode') === 'demo' ? 'light' : 'both',
       formFactor: 'all',
       platform: 'all',
       group: 'all',
@@ -344,6 +362,7 @@ const html = `<!doctype html>
       disabledDevices: new Set(),
       lbScrollMode: false,
     };
+    const DEMO_PREFERRED_BASES = new Set(['web-desktop', 'macos-desktop', 'ios-iphone', 'android-emu-phone', 'android-jvm-phone']);
     let manifest = window.__MANIFEST__;
 
     function snapLabel(s) {
@@ -426,9 +445,31 @@ const html = `<!doctype html>
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
       window.__syncLbMode = syncLbMode;
 
+      const applyMode = (mode) => {
+        state.mode = mode;
+        document.body.classList.toggle('demo-mode', mode === 'demo');
+        document.querySelectorAll('#modeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+        if (mode === 'demo' && state.theme === 'both') {
+          state.theme = 'light';
+          document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.theme === 'light'));
+        }
+        renderVariantBar();
+        render();
+      };
+      document.querySelectorAll('#modeBtns button').forEach((btn) => {
+        btn.onclick = () => applyMode(btn.dataset.mode);
+      });
+      document.body.classList.toggle('demo-mode', state.mode === 'demo');
+      document.querySelectorAll('#modeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
+      document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.theme === state.theme));
+
       renderGroupBar();
       renderVariantBar();
       render();
+      if (location.hash) {
+        const target = document.getElementById(location.hash.slice(1));
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }
 
     function renderGroupBar() {
@@ -516,13 +557,23 @@ const html = `<!doctype html>
         document.getElementById('summaryBadge').textContent = '0 snapshots';
         return;
       }
-      const snapB = state.snapB ? manifest.snapshots.find((s) => s.id === state.snapB) : null;
-      const variants = manifest.variants.filter((v) =>
-        matchesQuickFilters(v) &&
-        !state.disabledDevices.has(deviceBase(v)) &&
-        (state.theme === 'both' || v.theme === state.theme) &&
-        ((snapA.files[v.id] && snapA.files[v.id].length) || (snapB && snapB.files[v.id] && snapB.files[v.id].length))
-      );
+      const snapB = state.mode === 'demo' ? null : (state.snapB ? manifest.snapshots.find((s) => s.id === state.snapB) : null);
+      const hasEmuPhone = manifest.variants.some((v) => v.id.startsWith('android-emu-phone-') && ((snapA.files[v.id] && snapA.files[v.id].length) || (snapA.videoFiles && snapA.videoFiles[v.id] && snapA.videoFiles[v.id].length)));
+      const variants = manifest.variants.filter((v) => {
+        if (!matchesQuickFilters(v)) return false;
+        if (state.theme !== 'both' && v.theme !== state.theme) return false;
+        const hasAny =
+          (snapA.files[v.id] && snapA.files[v.id].length) ||
+          (snapA.videoFiles && snapA.videoFiles[v.id] && snapA.videoFiles[v.id].length) ||
+          (snapB && snapB.files[v.id] && snapB.files[v.id].length);
+        if (!hasAny) return false;
+        if (state.mode === 'demo') {
+          const base = deviceBase(v);
+          if (base === 'android-jvm-phone' && hasEmuPhone) return false;
+          return DEMO_PREFERRED_BASES.has(base);
+        }
+        return !state.disabledDevices.has(deviceBase(v));
+      });
 
       const visibleScreens = manifest.screens.filter((scr) => {
         if (state.group !== 'all' && scr.group !== state.group) return false;
@@ -554,9 +605,12 @@ const html = `<!doctype html>
         if (flowVariants.length === 0) continue;
         const sec = document.createElement('section');
         sec.className = 'screen-section';
+        sec.id = flow.id;
         const head = document.createElement('div');
         head.className = 'screen-head';
-        head.innerHTML = '<h2>' + flow.title + '<span class="tag-video">Video</span></h2>';
+        const descHtml = flow.description ? '<p class="screen-desc">' + flow.description + '</p>' : '';
+        head.innerHTML =
+          '<div class="screen-head-title"><h2>' + flow.title + '<span class="tag-video">Video</span><a class="anchor-link" href="#' + flow.id + '" title="Link to this flow">#</a></h2>' + descHtml + '</div>';
         const right = document.createElement('div');
         right.style.cssText = 'display:flex;align-items:center;gap:10px;';
         const syncBtn = document.createElement('button');
@@ -612,8 +666,11 @@ const html = `<!doctype html>
       for (const scr of visibleScreens) {
         const sec = document.createElement('section');
         sec.className = 'screen-section';
+        sec.id = scr.id;
         const badge = scr.fullPage ? '<span class="tag-fullpage">Full page</span>' : '';
-        sec.innerHTML = '<div class="screen-head"><h2>' + scr.title + badge + '</h2><span>' + scr.group + ' · ' + scr.id + '</span></div>';
+        const descHtml = scr.description ? '<p class="screen-desc">' + scr.description + '</p>' : '';
+        sec.innerHTML =
+          '<div class="screen-head"><div class="screen-head-title"><h2>' + scr.title + badge + '<a class="anchor-link" href="#' + scr.id + '" title="Link to this feature">#</a></h2>' + descHtml + '</div><span>' + scr.group + ' · ' + scr.id + '</span></div>';
         const grid = document.createElement('div');
         grid.className = 'cards' + (wideCards ? ' wide' : '');
 

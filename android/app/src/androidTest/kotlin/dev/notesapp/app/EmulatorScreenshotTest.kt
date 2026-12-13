@@ -253,14 +253,26 @@ class EmulatorScreenshotTest {
             "feature-context-menu",
             "feature-context-menu-more",
             "feature-space-menu",
+            "feature-shared-space",
+            "feature-editor-formatting",
             "feature-multi-select",
             "feature-reply-composer",
+            "feature-reactions",
+            "feature-tag-picker",
             "feature-date-picker",
             "feature-due-date-picker",
+            "feature-forward-picker",
+            "feature-share-dialog",
+            "feature-place-picker",
+            "feature-entry-history",
             "feature-media-viewer",
+            "feature-photo-info",
+            "feature-photo-editor",
             "feature-sticker-picker",
+            "feature-sticker-maker",
             "feature-composer-add",
             "feature-search-results",
+            "feature-settings-history",
         )
         val expectedPerTheme = pages.count { want(it.id) } + featureIds.count { want(it) }
 
@@ -292,7 +304,7 @@ class EmulatorScreenshotTest {
                 bmp.recycle()
                 saved++
             }
-            saved += captureEmulatorFeatures(uiAutomation, m, mainVault, variantDir, "$variantPrefix-$theme", ::want)
+            saved += captureEmulatorFeatures(uiAutomation, m, mainVault, sampleNoteId, variantDir, "$variantPrefix-$theme", ::want)
             if (want("journal") && want("settings")) {
                 val journalBytes = File(variantDir, "journal.png").readBytes()
                 val settingsBytes = File(variantDir, "settings.png").readBytes()
@@ -318,7 +330,7 @@ class EmulatorScreenshotTest {
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
         if (wantedVideos.isNotEmpty()) {
-            captureEmulatorVideos(uiAutomation, m, mainVault, "$exportDir/$variantPrefix-light", wantedVideos)
+            captureEmulatorVideos(uiAutomation, m, mainVault, lockedVaultId, sampleNoteId, "$exportDir/$variantPrefix-light", wantedVideos)
         }
 
         val exported = execShell(uiAutomation, "ls -R $exportDir")
@@ -333,6 +345,8 @@ class EmulatorScreenshotTest {
         uiAutomation: UiAutomation,
         m: AppModel,
         mainVault: String,
+        lockedVaultId: String,
+        sampleNoteId: String,
         destDir: String,
         flows: List<String>,
     ) {
@@ -467,6 +481,112 @@ class EmulatorScreenshotTest {
                         }
                     }
                 }
+                "flow-board-drag" -> {
+                    composeRule.runOnUiThread {
+                        m.toast = null
+                        m.openEntry = null
+                        m.panel = null
+                        m.page = Page.Journal(StreamFilter(vaultId = mainVault, board = "state"))
+                    }
+                    pumpFrames(700L)
+                    recordFlow(flowId) {
+                        pumpFrames(1_200L)
+                        runCatching {
+                            composeRule.onAllNodesWithText("In progress", substring = true, useUnmergedTree = true)[0].performClick()
+                            pumpFrames(900L)
+                        }
+                    }
+                }
+                "flow-editor-rich" -> {
+                    resetToJournal()
+                    recordFlow(flowId) {
+                        composeRule.runOnUiThread { m.openEntry = sampleNoteId }
+                        pumpFrames(700L)
+                        runCatching {
+                            composeRule.onNodeWithText("Aa", useUnmergedTree = true).performClick()
+                            pumpFrames(900L)
+                        }
+                        composeRule.runOnUiThread { m.openEntry = null }
+                        pumpFrames(500L)
+                    }
+                }
+                "flow-wiki-links" -> {
+                    resetToJournal()
+                    recordFlow(flowId) {
+                        runCatching {
+                            composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0]
+                                .performTextInput("Related to [[plan")
+                            pumpFrames(1_200L)
+                        }
+                    }
+                }
+                "flow-photo-viewer" -> {
+                    composeRule.runOnUiThread {
+                        m.toast = null
+                        m.openEntry = null
+                        m.panel = null
+                        m.page = Page.Photos()
+                    }
+                    pumpFrames(1_200L)
+                    recordFlow(flowId) {
+                        runCatching {
+                            composeRule.onAllNodesWithTag("photo-tile", useUnmergedTree = true)[0].performClick()
+                            pumpFrames(900L)
+                            composeRule.onNodeWithContentDescription("Details", useUnmergedTree = true).performClick()
+                            pumpFrames(1_000L)
+                            composeRule.onNodeWithContentDescription("Details", useUnmergedTree = true).performClick()
+                            pumpFrames(500L)
+                        }
+                    }
+                }
+                "flow-space-switcher" -> {
+                    val sharedVault = m.vaults.firstOrNull { it.name == "Family" && it.lock != "pin" }
+                        ?: m.vaults.firstOrNull { (it.members ?: 1) > 1 && it.lock != "pin" }
+                    resetToJournal()
+                    recordFlow(flowId) {
+                        pumpFrames(700L)
+                        if (sharedVault != null) {
+                            composeRule.runOnUiThread { m.page = Page.Journal(StreamFilter(vaultId = sharedVault.id)) }
+                            pumpFrames(1_000L)
+                        }
+                        composeRule.runOnUiThread { m.page = Page.Journal(StreamFilter(vaultId = lockedVaultId)) }
+                        pumpFrames(1_000L)
+                    }
+                }
+                "flow-reactions-translate" -> {
+                    resetToJournal()
+                    recordFlow(flowId) {
+                        runCatching {
+                            val buttons = composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true).fetchSemanticsNodes()
+                            if (buttons.isNotEmpty()) {
+                                composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[buttons.lastIndex].performClick()
+                                pumpFrames(900L)
+                            }
+                        }
+                    }
+                }
+                "flow-reply-forward" -> {
+                    resetToJournal()
+                    recordFlow(flowId) {
+                        val sample = m.card(sampleNoteId) ?: m.cards.firstOrNull { it.vaultId == mainVault && !it.deleted && it.isEntry }
+                        if (sample != null) {
+                            composeRule.runOnUiThread { m.startReply(sample) }
+                            pumpFrames(900L)
+                            composeRule.runOnUiThread { m.replyingTo = null }
+                        }
+                        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+                        if (bubbles.isNotEmpty()) {
+                            val idx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+                            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
+                                .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+                            pumpFrames(600L)
+                            runCatching {
+                                composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick()
+                                pumpFrames(900L)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -476,6 +596,7 @@ class EmulatorScreenshotTest {
         uiAutomation: UiAutomation,
         m: AppModel,
         mainVault: String,
+        sampleNoteId: String,
         variantDir: File,
         prefix: String,
         want: (String) -> Boolean,
@@ -618,8 +739,9 @@ class EmulatorScreenshotTest {
             count++
         }
 
-        // 2f. Fullscreen Photo / Media viewer.
-        if (want("feature-media-viewer")) {
+        // 2f. Fullscreen Photo / Media viewer, Photo Info/EXIF drawer, and Photo Editor.
+        val wantPhotoFeature = want("feature-media-viewer") || want("feature-photo-info") || want("feature-photo-editor")
+        if (wantPhotoFeature) {
             composeRule.runOnUiThread {
                 m.toast = null
                 m.addingAccount = false
@@ -634,7 +756,177 @@ class EmulatorScreenshotTest {
                 composeRule.onAllNodesWithTag("photo-tile", useUnmergedTree = true)[0].performClick()
                 pumpFrames(700L)
             }
-            saveShot("feature-media-viewer")
+            if (want("feature-media-viewer")) {
+                saveShot("feature-media-viewer")
+                count++
+            }
+            if (want("feature-photo-info")) {
+                runCatching {
+                    composeRule.onNodeWithContentDescription("Details", useUnmergedTree = true).performClick()
+                    pumpFrames(450L)
+                }
+                saveShot("feature-photo-info")
+                count++
+                runCatching {
+                    composeRule.onNodeWithContentDescription("Details", useUnmergedTree = true).performClick()
+                    pumpFrames(250L)
+                }
+            }
+            if (want("feature-photo-editor")) {
+                runCatching {
+                    composeRule.onNodeWithContentDescription("Edit photo", useUnmergedTree = true).performClick()
+                    pumpFrames(550L)
+                }
+                saveShot("feature-photo-editor")
+                count++
+            }
+        }
+
+        // 2g. Shared Space & Chat (Family).
+        if (want("feature-shared-space")) {
+            val sharedVault = m.vaults.firstOrNull { it.name == "Family" && it.lock != "pin" }
+                ?: m.vaults.firstOrNull { (it.members ?: 1) > 1 && it.lock != "pin" }
+                ?: m.vault(mainVault)
+            composeRule.runOnUiThread {
+                m.toast = null
+                m.addingAccount = false
+                m.openEntry = null
+                m.panel = null
+                m.replyingTo = null
+                m.settingsRoute = null
+                m.page = Page.Journal(StreamFilter(vaultId = sharedVault?.id ?: mainVault))
+            }
+            pumpFrames(700L)
+            saveShot("feature-shared-space")
+            count++
+        }
+
+        // 2h. Rich Editor & Formatting toolbar (Aa).
+        if (want("feature-editor-formatting")) {
+            resetToJournal()
+            composeRule.runOnUiThread { m.openEntry = sampleNoteId }
+            pumpFrames(600L)
+            runCatching {
+                composeRule.onNodeWithText("Aa", useUnmergedTree = true).performClick()
+                pumpFrames(400L)
+            }
+            saveShot("feature-editor-formatting")
+            composeRule.runOnUiThread { m.openEntry = null }
+            count++
+        }
+
+        // 2i. Emoji Reactions Picker.
+        if (want("feature-reactions")) {
+            resetToJournal()
+            runCatching {
+                val buttons = composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true).fetchSemanticsNodes()
+                if (buttons.isNotEmpty()) {
+                    composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[buttons.lastIndex].performClick()
+                    pumpFrames(400L)
+                }
+            }
+            saveShot("feature-reactions")
+            count++
+        }
+
+        // 2j. Tag Picker panel.
+        if (want("feature-tag-picker")) {
+            resetToJournal()
+            composeRule.runOnUiThread { m.panel = EntryPanel.Tags(sampleNoteId) }
+            pumpFrames(450L)
+            saveShot("feature-tag-picker")
+            composeRule.runOnUiThread { m.panel = null }
+            count++
+        }
+
+        // 2k. Forward-to-Space Picker.
+        if (want("feature-forward-picker")) {
+            resetToJournal()
+            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+            if (bubbles.isNotEmpty()) {
+                val idx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
+                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+                pumpFrames(350L)
+                runCatching {
+                    composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick()
+                    pumpFrames(450L)
+                }
+            }
+            saveShot("feature-forward-picker")
+            count++
+        }
+
+        // 2l. Share & Public Link dialog.
+        if (want("feature-share-dialog")) {
+            resetToJournal()
+            composeRule.runOnUiThread { m.panel = EntryPanel.Share(sampleNoteId) }
+            pumpFrames(450L)
+            saveShot("feature-share-dialog")
+            composeRule.runOnUiThread { m.panel = null }
+            count++
+        }
+
+        // 2m. Place Picker (Map Pin).
+        if (want("feature-place-picker")) {
+            resetToJournal()
+            composeRule.runOnUiThread { m.panel = EntryPanel.Place(sampleNoteId) }
+            pumpFrames(1_000L)
+            saveShot("feature-place-picker")
+            composeRule.runOnUiThread { m.panel = null }
+            count++
+        }
+
+        // 2n. Entry Version History.
+        if (want("feature-entry-history")) {
+            resetToJournal()
+            composeRule.runOnUiThread { m.panel = EntryPanel.History(sampleNoteId) }
+            pumpFrames(500L)
+            saveShot("feature-entry-history")
+            composeRule.runOnUiThread { m.panel = null }
+            count++
+        }
+
+        // 2o. Sticker Maker (Cutout).
+        if (want("feature-sticker-maker")) {
+            composeRule.runOnUiThread {
+                m.toast = null
+                m.addingAccount = false
+                m.openEntry = null
+                m.panel = null
+                m.replyingTo = null
+                m.settingsRoute = SettingsRoute.Stickers
+                m.page = Page.Settings
+            }
+            pumpFrames(500L)
+            runCatching {
+                val nodes = composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true).fetchSemanticsNodes()
+                if (nodes.isNotEmpty()) {
+                    composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true)[nodes.lastIndex].performClick()
+                    pumpFrames(500L)
+                }
+            }
+            saveShot("feature-sticker-maker")
+            count++
+        }
+
+        // 2p. Settings & AI Activity History.
+        if (want("feature-settings-history")) {
+            composeRule.runOnUiThread {
+                m.toast = null
+                m.addingAccount = false
+                m.openEntry = null
+                m.panel = null
+                m.replyingTo = null
+                m.settingsRoute = null
+                m.page = Page.History()
+            }
+            pumpFrames(500L)
+            runCatching {
+                composeRule.onNodeWithText("Settings", useUnmergedTree = true).performClick()
+                pumpFrames(500L)
+            }
+            saveShot("feature-settings-history")
             count++
         }
 

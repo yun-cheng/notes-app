@@ -87,6 +87,7 @@ function PeerTile({
   connectionState,
   isLocal,
   mirror,
+  onKick,
 }: {
   participant: Pick<CallParticipant, 'name' | 'picture' | 'muted' | 'video' | 'screen' | 'isGuest'>;
   stream: MediaStream | null;
@@ -94,6 +95,7 @@ function PeerTile({
   connectionState?: RTCPeerConnectionState;
   isLocal?: boolean;
   mirror?: boolean;
+  onKick?: () => void;
 }) {
   const showVideo = (participant.video || participant.screen) && hasLiveVideo(stream);
   const statusLabel =
@@ -123,6 +125,17 @@ function PeerTile({
           </span>
         )}
       </div>
+      {onKick && !isLocal && (
+        <button
+          type="button"
+          className="call-tile__kick"
+          aria-label={`Remove ${participant.name} from call`}
+          title={`Remove ${participant.name}`}
+          onClick={onKick}
+        >
+          <Icon name="close" size={14} />
+        </button>
+      )}
     </div>
   );
 }
@@ -152,9 +165,12 @@ export default function CallOverlay() {
     busy,
     error,
     inviteLink,
+    isHost,
     setMinimized,
     dismissError,
     copyInviteLink,
+    revokeInviteLink,
+    kickParticipant,
     joinCall,
     declineCall,
     leaveCall,
@@ -396,6 +412,17 @@ export default function CallOverlay() {
               <span className={`call-dot${currentCall.state === 'active' ? ' is-live' : ''}`} aria-hidden="true" />
               {statusText}
               {joinedPeers.length > 1 && ` · ${joinedPeers.length} in call`}
+              {media.quality && (
+                <span
+                  className={`call-signal call-signal--${media.quality}`}
+                  title={`Connection: ${media.quality}${media.rttMs != null ? ` (${media.rttMs} ms)` : ''}`}
+                  aria-label={`Connection quality: ${media.quality}`}
+                >
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              )}
             </span>
           </div>
           <div className="call-overlay__top-actions">
@@ -435,6 +462,17 @@ export default function CallOverlay() {
               <Icon name={copiedInvite ? 'check' : 'link'} size={15} />
               <span>{copiedInvite ? 'Link copied' : 'Invite link'}</span>
             </button>
+            {isHost && inviteLink && (
+              <button
+                type="button"
+                className="call-top-btn"
+                aria-label="Revoke invite link"
+                title="Revoke invite link so no new guests can join"
+                onClick={() => void revokeInviteLink()}
+              >
+                <Icon name="lock" size={16} />
+              </button>
+            )}
             <button
               type="button"
               className="call-top-btn"
@@ -484,6 +522,7 @@ export default function CallOverlay() {
                 stream={media.remoteStreams.get(remotePeers[0].peerId) ?? null}
                 speaking={media.speakingPeers.has(remotePeers[0].peerId)}
                 connectionState={media.connectionStates.get(remotePeers[0].peerId)}
+                onKick={isHost ? () => void kickParticipant(remotePeers[0].peerId) : undefined}
               />
             </div>
           ) : (
@@ -495,6 +534,7 @@ export default function CallOverlay() {
                   stream={media.remoteStreams.get(p.peerId) ?? null}
                   speaking={media.speakingPeers.has(p.peerId)}
                   connectionState={media.connectionStates.get(p.peerId)}
+                  onKick={isHost ? () => void kickParticipant(p.peerId) : undefined}
                 />
               ))}
               <PeerTile

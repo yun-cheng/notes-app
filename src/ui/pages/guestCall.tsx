@@ -21,6 +21,8 @@ const EMPTY_MEDIA: CallMediaSnapshot = {
   remoteStreams: new Map(),
   connectionStates: new Map(),
   speakingPeers: new Set(),
+  quality: null,
+  rttMs: null,
   muted: false,
   video: false,
   screen: false,
@@ -294,7 +296,8 @@ export function GuestCallPage() {
         myPeer,
         (next) => {
           setCall(next);
-          if (next.state === 'ended') {
+          const selfRow = next.participants.find((p) => p.peerId === myPeer);
+          if (next.state === 'ended' || selfRow?.state === 'left') {
             teardown();
             setPhase('ended');
             return;

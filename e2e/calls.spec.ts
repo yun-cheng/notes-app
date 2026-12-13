@@ -113,10 +113,14 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
     await expect(samPage.locator('[aria-label="Start voice call"]')).toBeVisible({ timeout: 15_000 });
     await expect(demoPage.locator('.bubble').first()).toBeVisible({ timeout: 15_000 });
     await expect(samPage.locator('.bubble').first()).toBeVisible({ timeout: 15_000 });
-    const beforeCalls = await demoPage.locator('.bubble--call').count();
 
     // 2. Demo starts a voice call.
+    const createCall1 = demoPage.waitForResponse(
+      (res) => res.url().endsWith('/api/calls') && res.request().method() === 'POST' && res.ok(),
+    );
     await demoPage.locator('[aria-label="Start voice call"]').click();
+    const call1Id = (((await (await createCall1).json()) as { call?: { id?: string } }).call?.id ?? '').trim();
+    expect(call1Id).toBeTruthy();
     await expect(demoPage.locator('.call-overlay')).toBeVisible();
     await expect(demoPage.locator('.call-overlay')).toContainText('Ringing');
 
@@ -150,12 +154,18 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
     await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
     await expect(samPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
 
-    await expect(demoPage.locator('.bubble--call')).toHaveCount(beforeCalls + 1, { timeout: 15_000 });
-    await expect(demoPage.locator('.bubble--call').last()).toContainText('Outgoing voice call');
-    await expect(samPage.locator('.bubble--call').last()).toContainText('Incoming voice call', { timeout: 15_000 });
+    const demoCall1 = demoPage.locator(`[data-entry-id="call-${call1Id}"] .bubble--call`);
+    const samCall1 = samPage.locator(`[data-entry-id="call-${call1Id}"] .bubble--call`);
+    await expect(demoCall1).toContainText('Outgoing voice call', { timeout: 15_000 });
+    await expect(samCall1).toContainText('Incoming voice call', { timeout: 15_000 });
 
     // 8. Demo starts a video call and Sam declines it -> Demo's overlay closes & records declined call.
+    const createCall2 = demoPage.waitForResponse(
+      (res) => res.url().endsWith('/api/calls') && res.request().method() === 'POST' && res.ok(),
+    );
     await demoPage.locator('[aria-label="Start video call"]').click();
+    const call2Id = (((await (await createCall2).json()) as { call?: { id?: string } }).call?.id ?? '').trim();
+    expect(call2Id).toBeTruthy();
     await expect(demoPage.locator('.call-overlay')).toBeVisible();
     const incomingVideo = samPage.locator('.call-incoming');
     await expect(incomingVideo).toBeVisible({ timeout: 15_000 });
@@ -164,8 +174,9 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
 
     await expect(incomingVideo).toBeHidden();
     await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
-    await expect(demoPage.locator('.bubble--call')).toHaveCount(beforeCalls + 2, { timeout: 15_000 });
-    await expect(demoPage.locator('.bubble--call').last()).toContainText('Declined');
+    await expect(demoPage.locator(`[data-entry-id="call-${call2Id}"] .bubble--call`)).toContainText('Declined', {
+      timeout: 15_000,
+    });
 
     demoGuard.assertClean();
     samGuard.assertClean();

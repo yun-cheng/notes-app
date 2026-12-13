@@ -62,6 +62,21 @@ export const createCallInvite = async (
     method: 'POST',
   });
 
+export const revokeCallInvite = async (accountId: string, callId: string): Promise<CallSession> =>
+  (await callFetch<{ call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/invite`, { method: 'DELETE' })).call;
+
+export const kickCallParticipant = async (
+  accountId: string,
+  callId: string,
+  peerId: string,
+): Promise<CallSession> =>
+  (
+    await callFetch<{ call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/kick`, {
+      method: 'POST',
+      body: JSON.stringify({ peer_id: peerId }),
+    })
+  ).call;
+
 export const joinCallSession = async (
   accountId: string,
   callId: string,

@@ -15,11 +15,15 @@ export interface CallDeviceList {
   audioOutputs: MediaDeviceInfo[];
 }
 
+export type CallQuality = 'good' | 'fair' | 'poor';
+
 export interface CallMediaSnapshot {
   localStream: MediaStream | null;
   remoteStreams: ReadonlyMap<string, MediaStream>;
   connectionStates: ReadonlyMap<string, RTCPeerConnectionState>;
   speakingPeers: ReadonlySet<string>;
+  quality: CallQuality | null;
+  rttMs: number | null;
   muted: boolean;
   video: boolean;
   screen: boolean;
@@ -43,6 +47,9 @@ interface PeerSlot {
   remoteStream: MediaStream;
   audioSender: RTCRtpSender | null;
   videoSender: RTCRtpSender | null;
+  disconnectTimer: ReturnType<typeof setTimeout> | null;
+  prevLost: number;
+  prevRecv: number;
 }
 
 type SignalSender = (toPeer: string, kind: CallSignalKind, payload: unknown) => Promise<void>;
@@ -109,7 +116,11 @@ export class CallEngine {
   private audioCtx: AudioContext | null = null;
   private analysers = new Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode; data: Uint8Array<ArrayBuffer> }>();
   private speakTimer: ReturnType<typeof setInterval> | null = null;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private onOnlineHandler: (() => void) | null = null;
   private speakingPeers = new Set<string>();
+  private quality: CallQuality | null = null;
+  private rttMs: number | null = null;
   private muted = false;
   private video = false;
   private screen = false;
@@ -167,6 +178,7 @@ export class CallEngine {
     this.rebuildLocalStream();
     await this.refreshDevices();
     this.startSpeakingMonitor();
+    this.startQualityMonitor();
     this.emit();
     return { muted: this.muted, video: this.video };
   }
@@ -234,6 +246,9 @@ export class CallEngine {
       remoteStream,
       audioSender: null,
       videoSender: null,
+      disconnectTimer: null,
+      prevLost: 0,
+      prevRecv: 0,
     };
 
     // Attach local tracks (or recvonly transceivers so receive-only peers still negotiate cleanly).
@@ -293,12 +308,28 @@ export class CallEngine {
 
     pc.onconnectionstatechange = () => {
       if (this.destroyed) return;
+      if (slot.disconnectTimer) {
+        clearTimeout(slot.disconnectTimer);
+        slot.disconnectTimer = null;
+      }
       if (pc.connectionState === 'failed' && !slot.polite) {
         try {
           pc.restartIce();
         } catch {
           // Ignore if already closed.
         }
+      } else if (pc.connectionState === 'disconnected' && !slot.polite) {
+        // Wait briefly before restarting ICE so transient mobile/Wi-Fi hiccups can self-heal.
+        slot.disconnectTimer = setTimeout(() => {
+          slot.disconnectTimer = null;
+          if (!this.destroyed && this.peers.get(remotePeerId) === slot && slot.pc.connectionState === 'disconnected') {
+            try {
+              slot.pc.restartIce();
+            } catch {
+              // Ignore if already closed.
+            }
+          }
+        }, 3000);
       }
       void this.updateSafetyEmojis();
       this.emit();
@@ -315,6 +346,10 @@ export class CallEngine {
   private removePeer(remotePeerId: string): void {
     const slot = this.peers.get(remotePeerId);
     if (!slot) return;
+    if (slot.disconnectTimer) {
+      clearTimeout(slot.disconnectTimer);
+      slot.disconnectTimer = null;
+    }
     this.peers.delete(remotePeerId);
     this.detachAnalyser(remotePeerId);
     this.speakingPeers.delete(remotePeerId);
@@ -661,6 +696,83 @@ export class CallEngine {
     }, 180);
   }
 
+  private startQualityMonitor(): void {
+    if (!this.onOnlineHandler && typeof window !== 'undefined') {
+      this.onOnlineHandler = () => this.restartAllIce();
+      window.addEventListener('online', this.onOnlineHandler);
+    }
+    if (this.statsTimer) return;
+    this.statsTimer = setInterval(() => {
+      void this.pollQuality();
+    }, 3000);
+  }
+
+  /** Triggers ICE restart across active peer connections after a Wi-Fi / cellular network switch. */
+  restartAllIce(): void {
+    if (this.destroyed) return;
+    for (const slot of this.peers.values()) {
+      if (!slot.polite) {
+        try {
+          slot.pc.restartIce();
+        } catch {
+          // Ignore closed peers.
+        }
+      }
+    }
+  }
+
+  private async pollQuality(): Promise<void> {
+    if (this.destroyed || this.peers.size === 0) {
+      if (this.quality !== null || this.rttMs !== null) {
+        this.quality = null;
+        this.rttMs = null;
+        this.emit();
+      }
+      return;
+    }
+    let worstRttMs: number | null = null;
+    let worstLoss = 0;
+    for (const slot of this.peers.values()) {
+      try {
+        const stats = await slot.pc.getStats();
+        let lost = 0;
+        let recv = 0;
+        stats.forEach((report) => {
+          if (report.type === 'candidate-pair' && report.state === 'succeeded' && typeof report.currentRoundTripTime === 'number') {
+            const ms = Math.round(report.currentRoundTripTime * 1000);
+            if (worstRttMs === null || ms > worstRttMs) worstRttMs = ms;
+          } else if (report.type === 'inbound-rtp' && (report.kind === 'audio' || report.kind === 'video')) {
+            if (typeof report.packetsLost === 'number') lost += Math.max(0, report.packetsLost);
+            if (typeof report.packetsReceived === 'number') recv += Math.max(0, report.packetsReceived);
+          }
+        });
+        const dLost = Math.max(0, lost - slot.prevLost);
+        const dRecv = Math.max(0, recv - slot.prevRecv);
+        slot.prevLost = lost;
+        slot.prevRecv = recv;
+        if (dRecv + dLost > 10) {
+          worstLoss = Math.max(worstLoss, dLost / (dRecv + dLost));
+        }
+      } catch {
+        // Ignore transient stats errors.
+      }
+    }
+    if (this.destroyed) return;
+    const nextQuality: CallQuality | null =
+      worstRttMs === null
+        ? null
+        : worstRttMs > 350 || worstLoss > 0.08
+          ? 'poor'
+          : worstRttMs > 160 || worstLoss > 0.03
+            ? 'fair'
+            : 'good';
+    if (nextQuality !== this.quality || worstRttMs !== this.rttMs) {
+      this.quality = nextQuality;
+      this.rttMs = worstRttMs;
+      this.emit();
+    }
+  }
+
   snapshot(): CallMediaSnapshot {
     const remoteStreams = new Map<string, MediaStream>();
     const connectionStates = new Map<string, RTCPeerConnectionState>();
@@ -673,6 +785,8 @@ export class CallEngine {
       remoteStreams,
       connectionStates,
       speakingPeers: new Set(this.speakingPeers),
+      quality: this.quality,
+      rttMs: this.rttMs,
       muted: this.muted,
       video: this.video,
       screen: this.screen,
@@ -696,6 +810,14 @@ export class CallEngine {
     if (this.speakTimer) {
       clearInterval(this.speakTimer);
       this.speakTimer = null;
+    }
+    if (this.statsTimer) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    if (this.onOnlineHandler && typeof window !== 'undefined') {
+      window.removeEventListener('online', this.onOnlineHandler);
+      this.onOnlineHandler = null;
     }
     for (const peerId of [...this.peers.keys()]) this.removePeer(peerId);
     for (const key of [...this.analysers.keys()]) this.detachAnalyser(key);

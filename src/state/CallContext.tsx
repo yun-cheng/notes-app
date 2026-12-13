@@ -7,8 +7,10 @@ import {
   fetchActiveCalls,
   fetchIceServers,
   joinCallSession,
+  kickCallParticipant,
   leaveCallSession,
   postCallSignal,
+  revokeCallInvite,
   startCallSession,
   updateCallMediaState,
 } from '../calls/api';
@@ -27,6 +29,8 @@ const EMPTY_MEDIA: CallMediaSnapshot = {
   remoteStreams: new Map(),
   connectionStates: new Map(),
   speakingPeers: new Set(),
+  quality: null,
+  rttMs: null,
   muted: false,
   video: false,
   screen: false,
@@ -66,10 +70,14 @@ export interface CallContextValue {
   error: string | null;
   /** Active invite URL if invite-to-call is enabled on `currentCall`. */
   inviteLink: string | null;
+  /** True when the signed-in user started `currentCall` (enables host moderation). */
+  isHost: boolean;
   setMinimized: (next: boolean) => void;
   dismissError: () => void;
   startCall: (vaultId: string, kind: CallKind, opts?: { invite?: boolean; postInviteToChat?: boolean }) => Promise<void>;
   copyInviteLink: () => Promise<string | null>;
+  revokeInviteLink: () => Promise<void>;
+  kickParticipant: (peerId: string) => Promise<void>;
   joinCall: (callId: string, withVideo: boolean) => Promise<void>;
   declineCall: (callId: string) => Promise<void>;
   leaveCall: () => Promise<void>;
@@ -347,10 +355,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
         myPeer,
         (next) => {
           setCurrentCall(next);
-          if (next.state === 'ended') {
+          const selfRow = next.participants.find((p) => p.peerId === myPeer);
+          if (next.state === 'ended' || selfRow?.state === 'left') {
             teardownMedia();
             setCurrentCall(null);
-            void recordCallCard(next);
+            if (next.state === 'ended') void recordCallCard(next);
+            else setError('You were removed from the call.');
             void refreshActive();
             return;
           }
@@ -533,12 +543,38 @@ export function CallProvider({ children }: { children: ReactNode }) {
     await engineRef.current?.selectDevice(kind, deviceId);
   }, []);
 
+  const revokeInviteLink = useCallback(async () => {
+    const call = currentCallRef.current;
+    if (!call || !call.inviteToken) return;
+    try {
+      const updated = await revokeCallInvite(accountId, call.id);
+      setCurrentCall(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not revoke invite link.');
+    }
+  }, [accountId]);
+
+  const kickParticipant = useCallback(
+    async (targetPeerId: string) => {
+      const call = currentCallRef.current;
+      if (!call) return;
+      try {
+        const updated = await kickCallParticipant(accountId, call.id, targetPeerId);
+        setCurrentCall(updated);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not remove participant.');
+      }
+    },
+    [accountId],
+  );
+
   const activeCallForVault = useCallback(
     (vaultId: string) => activeCalls.find((c) => c.vaultId === vaultId) ?? null,
     [activeCalls],
   );
 
   const inviteLink = currentCall?.inviteToken ? callInviteUrl(currentCall.inviteToken) : null;
+  const isHost = !!currentCall && currentCall.createdBy === accountId;
 
   const value = useMemo<CallContextValue>(
     () => ({
@@ -551,10 +587,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       busy,
       error,
       inviteLink,
+      isHost,
       setMinimized,
       dismissError: () => setError(null),
       startCall,
       copyInviteLink,
+      revokeInviteLink,
+      kickParticipant,
       joinCall,
       declineCall,
       leaveCall,
@@ -574,8 +613,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       busy,
       error,
       inviteLink,
+      isHost,
       startCall,
       copyInviteLink,
+      revokeInviteLink,
+      kickParticipant,
       joinCall,
       declineCall,
       leaveCall,

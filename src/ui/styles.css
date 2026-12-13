@@ -4671,6 +4671,41 @@ body:has(.viewer) .reaction-menu { z-index: 75; }
   text-align: left;
 }
 .call-tile__badge--guest { background: rgb(255 255 255 / 20%); color: #f4f2ec; }
+.call-tile__kick {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 54%);
+  color: #ffb4a8;
+  cursor: pointer;
+}
+.call-tile__kick:hover { background: #d9433a; color: #fff; }
+.call-signal {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+  margin-left: 4px;
+}
+.call-signal i {
+  display: block;
+  width: 3px;
+  border-radius: 1px;
+  background: rgb(255 255 255 / 24%);
+}
+.call-signal i:nth-child(1) { height: 4px; }
+.call-signal i:nth-child(2) { height: 7px; }
+.call-signal i:nth-child(3) { height: 11px; }
+.call-signal--good i { background: #46c993; }
+.call-signal--fair i:nth-child(1),
+.call-signal--fair i:nth-child(2) { background: #f0b94a; }
+.call-signal--poor i:nth-child(1) { background: #ef6b5c; }
 
 /* Public guest call lobby (`/call/:token`) */
 .guest-call {

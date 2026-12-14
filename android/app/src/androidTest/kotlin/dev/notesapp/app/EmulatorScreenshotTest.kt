@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -68,7 +70,11 @@ import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
  * Real-emulator screenshot suite capturing every canonical page (including live MapLibre MapPage
@@ -236,11 +242,17 @@ class EmulatorScreenshotTest {
             CaptureStep("settings-data", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Data) },
             CaptureStep("settings-feedback", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Feedback) },
             CaptureStep("locked-space", 600L) { go(Page.Journal(StreamFilter(vaultId = lockedVaultId))) },
-            CaptureStep("entry-sheet", if (liveDemo) 1_400L else 700L) { m.addingAccount = false; m.settingsRoute = null; m.page = Page.Journal(StreamFilter(vaultId = mainVault)); m.openEntry = sampleNoteId },
-            CaptureStep("sign-in", 600L) { m.openEntry = null; m.settingsRoute = null; m.addingAccount = true },
+            CaptureStep("entry-sheet", if (liveDemo) 1_400L else 700L) {
+                go(Page.Journal(StreamFilter(vaultId = mainVault)))
+                m.openEntry = sampleNoteId
+            },
+            CaptureStep("sign-in", 600L) {
+                go(Page.Journal(StreamFilter(vaultId = mainVault)))
+                m.addingAccount = true
+            },
         )
 
-        val rawFilter = (InstrumentationRegistry.getArguments().getString("captureScreens") ?: "").trim()
+        val rawFilter = (args.getString("captureScreens") ?: "").trim()
         val wantedScreens: Set<String>? = rawFilter
             .split(',', ' ', '\n', '\t')
             .map { it.trim().lowercase() }
@@ -253,14 +265,26 @@ class EmulatorScreenshotTest {
             "feature-context-menu",
             "feature-context-menu-more",
             "feature-space-menu",
+            "feature-shared-space",
+            "feature-editor-formatting",
             "feature-multi-select",
             "feature-reply-composer",
+            "feature-reactions",
+            "feature-tag-picker",
             "feature-date-picker",
             "feature-due-date-picker",
+            "feature-forward-picker",
+            "feature-share-dialog",
+            "feature-place-picker",
+            "feature-entry-history",
             "feature-media-viewer",
+            "feature-photo-info",
+            "feature-photo-editor",
             "feature-sticker-picker",
+            "feature-sticker-maker",
             "feature-composer-add",
             "feature-search-results",
+            "feature-settings-history",
         )
         val expectedPerTheme = pages.count { want(it.id) } + featureIds.count { want(it) }
 
@@ -287,12 +311,12 @@ class EmulatorScreenshotTest {
                     takeScreen(uiAutomation, "$variantPrefix-$theme/${step.id}")
                 }
                 FileOutputStream(File(variantDir, "${step.id}.png")).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    check(bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG encode failed for ${step.id}" }
                 }
                 bmp.recycle()
                 saved++
             }
-            saved += captureEmulatorFeatures(uiAutomation, m, mainVault, variantDir, "$variantPrefix-$theme", ::want)
+            saved += captureEmulatorFeatures(uiAutomation, m, mainVault, sampleNoteId, variantDir, "$variantPrefix-$theme", ::want)
             if (want("journal") && want("settings")) {
                 val journalBytes = File(variantDir, "journal.png").readBytes()
                 val settingsBytes = File(variantDir, "settings.png").readBytes()
@@ -312,161 +336,373 @@ class EmulatorScreenshotTest {
         execShell(uiAutomation, "mkdir -p $exportDir")
         execShell(uiAutomation, "cp -r ${outRoot.absolutePath}/. $exportDir/")
 
-        val rawVideos = (InstrumentationRegistry.getArguments().getString("captureVideos") ?: "").trim()
+        val rawVideos = (args.getString("captureVideos") ?: "").trim()
         val wantedVideos = rawVideos
             .split(',', ' ', '\n', '\t')
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
         if (wantedVideos.isNotEmpty()) {
-            captureEmulatorVideos(uiAutomation, m, mainVault, "$exportDir/$variantPrefix-light", wantedVideos)
+            val framesRoot = File(outRoot.parentFile ?: outRoot, "video-frames").apply { mkdirs() }
+            captureEmulatorVideos(uiAutomation, m, mainVault, lockedVaultId, sampleNoteId, "$exportDir/$variantPrefix-light", framesRoot, wantedVideos)
         }
 
         val exported = execShell(uiAutomation, "ls -R $exportDir")
         assertTrue(
             "Expected screenshots copied from ${outRoot.absolutePath} to $exportDir, got:\n$exported",
-            (expectedPerTheme == 0 && wantedVideos.isEmpty()) || exported.contains(".png") || exported.contains(".mp4"),
+            (expectedPerTheme == 0 && wantedVideos.isEmpty()) || exported.contains(".png") || exported.contains(".mp4") || exported.contains("_frames"),
         )
+        for (flowId in wantedVideos) {
+            assertTrue(
+                "Expected video output for $flowId in $exportDir, got:\n$exported",
+                exported.contains("$flowId.mp4") || exported.contains("${flowId}_frames"),
+            )
+        }
     }
 
-    @OptIn(ExperimentalTestApi::class)
-    private fun captureEmulatorVideos(
-        uiAutomation: UiAutomation,
-        m: AppModel,
-        mainVault: String,
-        destDir: String,
-        flows: List<String>,
+    /**
+     * Records short emulator video clips either via native `screenrecord` or, when software
+     * rendering (`-gpu swiftshader_indirect`) blocks AVC encoding, via ~6 fps scaled JPEG frames
+     * stitched by `capture-android-emu.sh`.
+     *
+     * Fallback frames are written under [framesRoot] (the same shell-readable external dir as the
+     * screenshots) because the `shell` uid running `cp` cannot read the app's private cache dir.
+     */
+    private inner class EmulatorVideoRecorder(
+        private val uiAutomation: UiAutomation,
+        private val destDir: String,
+        private val framesRoot: File,
     ) {
-        execShell(uiAutomation, "mkdir -p $destDir")
-        composeRule.runOnUiThread { Settings.themeAs("light") }
-        pumpFrames(400L)
+        private val useScreenrecord: Boolean
 
-        fun resetToJournal() {
+        init {
+            execShell(uiAutomation, "mkdir -p $destDir")
+            val probePath = "/data/local/tmp/notes-screenrecord-probe.mp4"
+            execShell(uiAutomation, "rm -f $probePath")
+            val probePfd = uiAutomation.executeShellCommand("screenrecord --bit-rate 1500000 --time-limit 1 $probePath")
+            val probeLog = runCatching {
+                ParcelFileDescriptor.AutoCloseInputStream(probePfd).bufferedReader().use { it.readText() }
+            }.getOrDefault("")
+            val probeSize = execShell(uiAutomation, "wc -c $probePath").trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L
+            execShell(uiAutomation, "rm -f $probePath")
+            useScreenrecord = probeSize > 2048L
+            Log.i("EmuShots", "Video backend probe: useScreenrecord=$useScreenrecord (probeSize=$probeSize, log=${probeLog.take(120)})")
+        }
+
+        fun record(flowId: String, body: () -> Unit) {
+            val outPath = "$destDir/$flowId.mp4"
+            val framesDir = "$destDir/${flowId}_frames"
+            execShell(uiAutomation, "rm -rf $outPath $framesDir")
+            if (useScreenrecord) {
+                recordWithScreenrecord(outPath, body)
+            } else {
+                recordWithFrames(flowId, framesDir, body)
+            }
+        }
+
+        private fun recordWithScreenrecord(outPath: String, body: () -> Unit) {
+            Log.i("EmuShots", "Recording video via screenrecord: $outPath")
+            // Invoke screenrecord directly (no `sh -c '...'` quoting, which UiAutomation.executeShellCommand splits on spaces).
+            val recPfd = uiAutomation.executeShellCommand("screenrecord --bit-rate 2000000 --time-limit $SCREENRECORD_LIMIT_SEC $outPath")
+            // Drain stdout/stderr on a daemon thread so the pipe buffer never stalls screenrecord.
+            val drainThread = thread(isDaemon = true, name = "emu-screenrecord-drain") {
+                runCatching {
+                    ParcelFileDescriptor.AutoCloseInputStream(recPfd).bufferedReader().use { it.readText() }
+                }
+            }
+            try {
+                Thread.sleep(350L)
+                body()
+                pumpFrames(500L)
+            } finally {
+                // SIGINT tells screenrecord to flush and finalize the MP4 `moov` atom cleanly.
+                execShell(uiAutomation, "pkill -INT screenrecord")
+                drainThread.join(3_000L)
+                runCatching { recPfd.close() }
+                Thread.sleep(600L)
+            }
+            val size = execShell(uiAutomation, "wc -c $outPath").trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L
+            Log.i("EmuShots", "Recorded $outPath ($size bytes)")
+            assertTrue("Expected non-empty screenrecord MP4 at $outPath (got $size bytes)", size > 2048L)
+        }
+
+        private fun recordWithFrames(flowId: String, framesDir: String, body: () -> Unit) {
+            Log.i("EmuShots", "Recording video via screenshot frames: $framesDir")
+            val localFrames = File(framesRoot, "frames-$flowId")
+            localFrames.deleteRecursively()
+            localFrames.mkdirs()
+            val recording = AtomicBoolean(true)
+            val frameCount = AtomicInteger(0)
+            val captureThread = thread(isDaemon = true, name = "emu-frame-capture-$flowId") {
+                while (recording.get() && frameCount.get() < MAX_FALLBACK_FRAMES) {
+                    val t0 = System.currentTimeMillis()
+                    var raw: Bitmap? = null
+                    var soft: Bitmap? = null
+                    var scaled: Bitmap? = null
+                    try {
+                        raw = uiAutomation.takeScreenshot()
+                        if (raw != null) {
+                            soft = if (raw.config == Bitmap.Config.HARDWARE) raw.copy(Bitmap.Config.ARGB_8888, false) else raw
+                            if (soft != null) {
+                                scaled = if (soft.width > FRAME_MAX_WIDTH_PX) {
+                                    val targetH = ((soft.height.toLong() * FRAME_MAX_WIDTH_PX) / soft.width).toInt().coerceAtLeast(2)
+                                    Bitmap.createScaledBitmap(soft, FRAME_MAX_WIDTH_PX, targetH, true)
+                                } else {
+                                    soft
+                                }
+                                val idx = frameCount.get()
+                                val dest = File(localFrames, String.format(Locale.US, "f_%04d.jpg", idx))
+                                val ok = FileOutputStream(dest).use { out ->
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                                }
+                                if (ok) frameCount.incrementAndGet() else dest.delete()
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Skip single dropped frame without creating gaps in f_%04d.jpg numbering.
+                    } finally {
+                        if (scaled != null && scaled !== soft) scaled.recycle()
+                        if (soft != null && soft !== raw) soft.recycle()
+                        raw?.recycle()
+                    }
+                    val elapsed = System.currentTimeMillis() - t0
+                    if (elapsed < FRAME_INTERVAL_MS) {
+                        try {
+                            Thread.sleep(FRAME_INTERVAL_MS - elapsed)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+            }
+            try {
+                try {
+                    body()
+                    pumpFrames(500L)
+                } finally {
+                    recording.set(false)
+                    captureThread.join(3_000L)
+                    if (captureThread.isAlive) {
+                        captureThread.interrupt()
+                        captureThread.join(1_000L)
+                    }
+                }
+                val written = frameCount.get()
+                assertTrue("Expected at least 1 captured frame for $flowId", written > 0)
+                val copied = execShell(
+                    uiAutomation,
+                    "mkdir -p $framesDir && cp -r ${localFrames.absolutePath}/. $framesDir/ && echo COPY_OK",
+                )
+                assertTrue("Failed to export fallback frames for $flowId to $framesDir: $copied", copied.contains("COPY_OK"))
+                Log.i("EmuShots", "Exported $written JPEG frames to $framesDir")
+            } finally {
+                localFrames.deleteRecursively()
+            }
+        }
+    }
+
+    private fun navigateClean(m: AppModel, page: Page, settingsRoute: SettingsRoute? = null, bounce: Boolean = false) {
+        fun resetAndGo(target: Page, route: SettingsRoute?) {
             composeRule.runOnUiThread {
                 m.toast = null
                 m.addingAccount = false
                 m.openEntry = null
                 m.panel = null
                 m.replyingTo = null
-                m.settingsRoute = null
-                m.page = Page.Vaults
+                m.settingsRoute = route
+                m.page = target
             }
+        }
+        if (bounce) {
+            resetAndGo(Page.Vaults, null)
             pumpFrames(250L)
-            composeRule.runOnUiThread {
-                m.page = Page.Journal(StreamFilter(vaultId = mainVault))
-            }
-            pumpFrames(650L)
+        }
+        resetAndGo(page, settingsRoute)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun rightClickMiddleBubble(): Pair<Int, Int> {
+        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+        assertTrue("Expected visible journal bubbles to right-click", bubbles.isNotEmpty())
+        val idx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+        composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
+            .performMouseInput { rightClick(Offset(16f, 16f)) }
+        return idx to bubbles.size
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun captureEmulatorVideos(
+        uiAutomation: UiAutomation,
+        m: AppModel,
+        personalVaultId: String,
+        lockedVaultId: String,
+        sampleNoteId: String,
+        destDir: String,
+        framesRoot: File,
+        flows: List<String>,
+    ) {
+        val recorder = EmulatorVideoRecorder(uiAutomation, destDir, framesRoot)
+        composeRule.runOnUiThread { Settings.themeAs("light") }
+        pumpFrames(400L)
+        val personalDraftKey = StreamFilter(vaultId = personalVaultId, sort = StreamFilter.Sort.Written).journalPath
+
+        fun clearPersonalDraft() {
+            composeRule.runOnUiThread { Drafts.set("journal", personalDraftKey, null) }
         }
 
-        fun recordFlow(flowId: String, body: () -> Unit) {
-            val outPath = "$destDir/$flowId.mp4"
-            execShell(uiAutomation, "rm -f $outPath")
-            Log.i("EmuShots", "Recording video $outPath")
-            // Launch screenrecord detached and capture its PID so we can send SIGINT right when the flow ends.
-            val pid = execShell(
-                uiAutomation,
-                "sh -c 'screenrecord --bit-rate 2000000 --time-limit 14 $outPath >/dev/null 2>&1 & echo $!'",
-            ).trim().lines().lastOrNull()?.trim().orEmpty()
-            Thread.sleep(350L)
-            try {
-                body()
-                pumpFrames(500L)
-            } finally {
-                if (pid.isNotEmpty() && pid.all { it.isDigit() }) {
-                    execShell(uiAutomation, "kill -INT $pid")
-                } else {
-                    execShell(uiAutomation, "pkill -INT screenrecord")
-                }
-                Thread.sleep(900L)
-            }
+        fun resetToJournal() {
+            clearPersonalDraft()
+            navigateClean(m, Page.Journal(StreamFilter(vaultId = personalVaultId)), bounce = true)
+            pumpFrames(650L)
         }
 
         for (flowId in flows) {
             when (flowId) {
                 "flow-context-menu" -> {
                     resetToJournal()
-                    recordFlow(flowId) {
-                        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
-                        if (bubbles.isNotEmpty()) {
-                            val idx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
-                            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
-                                .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
-                            pumpFrames(900L)
-                            runCatching {
-                                composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
-                                pumpFrames(1_000L)
-                            }
-                            runCatching {
-                                composeRule.onNodeWithText("← More", useUnmergedTree = true).performClick()
-                                pumpFrames(800L)
-                            }
-                        }
+                    recorder.record(flowId) {
+                        rightClickMiddleBubble()
+                        pumpFrames(900L)
+                        composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
+                        pumpFrames(1_000L)
+                        runCatching {
+                            composeRule.onNodeWithText("← More", useUnmergedTree = true).performClick()
+                            pumpFrames(800L)
+                        }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId back", it) }
                     }
                 }
                 "flow-compose-send" -> {
                     resetToJournal()
-                    recordFlow(flowId) {
-                        runCatching {
-                            composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0]
-                                .performTextInput("Quick weekend packing checklist")
-                            pumpFrames(700L)
-                            composeRule.onNodeWithContentDescription("Send", useUnmergedTree = true).performClick()
-                            pumpFrames(1_100L)
-                        }
+                    recorder.record(flowId) {
+                        composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0]
+                            .performTextInput("Quick weekend packing checklist")
+                        pumpFrames(700L)
+                        composeRule.onNodeWithContentDescription("Save", useUnmergedTree = true).performClick()
+                        pumpFrames(1_100L)
                     }
+                    clearPersonalDraft()
                 }
                 "flow-search-filter" -> {
-                    composeRule.runOnUiThread {
-                        m.toast = null
-                        m.addingAccount = false
-                        m.openEntry = null
-                        m.panel = null
-                        m.replyingTo = null
-                        m.settingsRoute = null
-                        m.page = Page.Search
-                    }
+                    navigateClean(m, Page.Search, bounce = true)
                     pumpFrames(450L)
-                    recordFlow(flowId) {
-                        runCatching {
-                            composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
-                            pumpFrames(850L)
-                        }
+                    recorder.record(flowId) {
+                        composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
+                        pumpFrames(850L)
                         for (chip in listOf("Notes", "Todos", "Archived")) {
                             runCatching {
                                 composeRule.onAllNodesWithText(chip, substring = true, useUnmergedTree = true)[0].performClick()
                                 pumpFrames(750L)
-                            }
+                            }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId chip $chip", it) }
                         }
                     }
                 }
                 "flow-multi-select" -> {
                     resetToJournal()
-                    recordFlow(flowId) {
-                        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
-                        if (bubbles.isNotEmpty()) {
-                            val idx1 = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
-                            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx1]
-                                .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
-                            pumpFrames(600L)
+                    recorder.record(flowId) {
+                        val (idx1, total) = rightClickMiddleBubble()
+                        pumpFrames(600L)
+                        composeRule.onNodeWithText("Select", useUnmergedTree = true).performClick()
+                        pumpFrames(600L)
+                        if (total > 1) {
+                            val idx2 = if (idx1 > 0) idx1 - 1 else 1
+                            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx2].performClick()
+                            pumpFrames(850L)
+                        }
+                        runCatching {
+                            composeRule.onNodeWithContentDescription("Archive", useUnmergedTree = true).performClick()
+                            pumpFrames(800L)
+                            composeRule.onNodeWithText("Undo", useUnmergedTree = true).performClick()
+                            pumpFrames(700L)
+                        }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId archive/undo", it) }
+                    }
+                }
+                "flow-board-drag" -> {
+                    navigateClean(m, Page.Journal(StreamFilter(vaultId = personalVaultId, board = "state")), bounce = true)
+                    pumpFrames(750L)
+                    recorder.record(flowId) {
+                        pumpFrames(700L)
+                        val grips = composeRule.onAllNodesWithContentDescription("Drag to move, or tap for a menu", useUnmergedTree = true).fetchSemanticsNodes()
+                        if (grips.isNotEmpty()) {
+                            composeRule.onAllNodesWithContentDescription("Drag to move, or tap for a menu", useUnmergedTree = true)[0].performClick()
+                            pumpFrames(700L)
                             runCatching {
-                                composeRule.onNodeWithText("Select", useUnmergedTree = true).performClick()
-                                pumpFrames(600L)
-                            }
-                            if (bubbles.size > 1) {
-                                val idx2 = if (idx1 > 0) idx1 - 1 else 1
-                                runCatching {
-                                    composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx2].performClick()
-                                    pumpFrames(850L)
-                                }
-                            }
-                            runCatching {
-                                composeRule.onNodeWithContentDescription("Archive", useUnmergedTree = true).performClick()
-                                pumpFrames(800L)
-                                composeRule.onNodeWithText("Undo", useUnmergedTree = true).performClick()
-                                pumpFrames(700L)
-                            }
+                                composeRule.onNodeWithText("Move to Waiting", useUnmergedTree = true).performClick()
+                                pumpFrames(900L)
+                            }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId move", it) }
                         }
                     }
                 }
+                "flow-editor-rich" -> {
+                    resetToJournal()
+                    recorder.record(flowId) {
+                        composeRule.runOnUiThread { m.openEntry = sampleNoteId }
+                        pumpFrames(700L)
+                        composeRule.onNodeWithText("Aa", useUnmergedTree = true).performClick()
+                        pumpFrames(900L)
+                        composeRule.runOnUiThread { m.openEntry = null }
+                        pumpFrames(500L)
+                    }
+                }
+                "flow-wiki-links" -> {
+                    resetToJournal()
+                    recorder.record(flowId) {
+                        composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0]
+                            .performTextInput("Related to [[plan")
+                        pumpFrames(1_200L)
+                    }
+                    // Clear the incomplete draft so subsequent flows don't reload the wiki-link popup.
+                    clearPersonalDraft()
+                }
+                "flow-photo-viewer" -> {
+                    navigateClean(m, Page.Photos(), bounce = true)
+                    pumpFrames(1_200L)
+                    recorder.record(flowId) {
+                        composeRule.onAllNodesWithTag("photo-tile", useUnmergedTree = true)[0].performClick()
+                        pumpFrames(900L)
+                        composeRule.onNodeWithContentDescription("Details", useUnmergedTree = true).performClick()
+                        pumpFrames(1_000L)
+                        composeRule.onNodeWithText("Done", useUnmergedTree = true).performClick()
+                        pumpFrames(500L)
+                    }
+                }
+                "flow-space-switcher" -> {
+                    val sharedVault = m.vaults.firstOrNull { it.name == "Family" && it.lock != "pin" }
+                        ?: m.vaults.firstOrNull { (it.members ?: 1) > 1 && it.lock != "pin" }
+                    resetToJournal()
+                    recorder.record(flowId) {
+                        pumpFrames(700L)
+                        if (sharedVault != null) {
+                            composeRule.runOnUiThread { m.page = Page.Journal(StreamFilter(vaultId = sharedVault.id)) }
+                            pumpFrames(1_000L)
+                        }
+                        composeRule.runOnUiThread { m.page = Page.Journal(StreamFilter(vaultId = lockedVaultId)) }
+                        pumpFrames(1_000L)
+                    }
+                }
+                "flow-reactions-translate" -> {
+                    resetToJournal()
+                    recorder.record(flowId) {
+                        val buttons = composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true).fetchSemanticsNodes()
+                        assertTrue("Expected at least one reaction-add button", buttons.isNotEmpty())
+                        composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[buttons.lastIndex].performClick()
+                        pumpFrames(900L)
+                    }
+                }
+                "flow-reply-forward" -> {
+                    resetToJournal()
+                    recorder.record(flowId) {
+                        val sample = m.card(sampleNoteId) ?: m.cards.firstOrNull { it.vaultId == personalVaultId && !it.deleted && it.isEntry }
+                        if (sample != null) {
+                            composeRule.runOnUiThread { m.startReply(sample) }
+                            pumpFrames(900L)
+                            composeRule.runOnUiThread { m.replyingTo = null }
+                        }
+                        rightClickMiddleBubble()
+                        pumpFrames(600L)
+                        composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick()
+                        pumpFrames(900L)
+                    }
+                }
+                else -> error("Unknown Android emulator video flow: $flowId")
             }
         }
     }
@@ -475,7 +711,8 @@ class EmulatorScreenshotTest {
     private fun captureEmulatorFeatures(
         uiAutomation: UiAutomation,
         m: AppModel,
-        mainVault: String,
+        personalVaultId: String,
+        sampleNoteId: String,
         variantDir: File,
         prefix: String,
         want: (String) -> Boolean,
@@ -483,107 +720,67 @@ class EmulatorScreenshotTest {
         fun saveShot(id: String) {
             Log.i("EmuShots", "Capturing $prefix/$id")
             composeRule.runOnUiThread { m.toast = null }
-            pumpFrames(250L)
+            pumpFrames(200L)
             val bmp = takeScreen(uiAutomation, "$prefix/$id")
             FileOutputStream(File(variantDir, "$id.png")).use { out ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                check(bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG encode failed for $id" }
             }
             bmp.recycle()
         }
 
         fun resetToJournal() {
-            composeRule.runOnUiThread {
-                m.toast = null
-                m.addingAccount = false
-                m.openEntry = null
-                m.panel = null
-                m.replyingTo = null
-                m.settingsRoute = null
-                m.page = Page.Vaults
-            }
-            pumpFrames(300L)
-            composeRule.runOnUiThread {
-                m.page = Page.Journal(StreamFilter(vaultId = mainVault))
-            }
+            navigateClean(m, Page.Journal(StreamFilter(vaultId = personalVaultId)), bounce = true)
             pumpFrames(700L)
         }
 
         var count = 0
 
-        // 1. Entry context menu (right-click a text/todo bubble near its top-left so photos aren't opened).
         if (want("feature-context-menu")) {
             resetToJournal()
-            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
-            if (bubbles.isNotEmpty()) {
-                val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
-                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
-                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
-                pumpFrames(400L)
-            }
+            rightClickMiddleBubble()
+            pumpFrames(400L)
             saveShot("feature-context-menu")
             count++
         }
 
-        // 1b. Entry context menu → More… submenu.
         if (want("feature-context-menu-more")) {
             resetToJournal()
-            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
-            if (bubbles.isNotEmpty()) {
-                val pickIdx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
-                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[pickIdx]
-                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
-                pumpFrames(350L)
-                runCatching {
-                    composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
-                    pumpFrames(350L)
-                }
-            }
+            rightClickMiddleBubble()
+            pumpFrames(350L)
+            composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
+            pumpFrames(350L)
             saveShot("feature-context-menu-more")
             count++
         }
 
-        // 2. Space menu (⋯) sheet.
         if (want("feature-space-menu")) {
             resetToJournal()
-            val personalName = m.vault(mainVault)?.name ?: "Personal"
-            runCatching {
-                composeRule.onNodeWithContentDescription("More in $personalName", useUnmergedTree = true).performClick()
-                pumpFrames(450L)
-            }
+            val personalName = m.vault(personalVaultId)?.name ?: "Personal"
+            composeRule.onNodeWithContentDescription("More in $personalName", useUnmergedTree = true).performClick()
+            pumpFrames(450L)
             saveShot("feature-space-menu")
             count++
         }
 
-        // 2b. Multi-select batch bar.
         if (want("feature-multi-select")) {
             resetToJournal()
-            val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
-            if (bubbles.isNotEmpty()) {
-                val idx1 = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
-                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx1]
-                    .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+            val (idx1, total) = rightClickMiddleBubble()
+            pumpFrames(350L)
+            composeRule.onNodeWithText("Select", useUnmergedTree = true).performClick()
+            pumpFrames(300L)
+            if (total > 1) {
+                val idx2 = if (idx1 > 0) idx1 - 1 else 1
+                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx2].performClick()
                 pumpFrames(350L)
-                runCatching {
-                    composeRule.onNodeWithText("Select", useUnmergedTree = true).performClick()
-                    pumpFrames(300L)
-                }
-                if (bubbles.size > 1) {
-                    val idx2 = if (idx1 > 0) idx1 - 1 else 1
-                    runCatching {
-                        composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx2].performClick()
-                        pumpFrames(350L)
-                    }
-                }
             }
             saveShot("feature-multi-select")
             count++
         }
 
-        // 2c. Reply composer strip.
         if (want("feature-reply-composer")) {
             resetToJournal()
-            val sampleCard = m.cards.firstOrNull { it.vaultId == mainVault && !it.deleted && !it.archived && it.isEntry && it.title.isNotBlank() }
-                ?: m.cards.firstOrNull { it.vaultId == mainVault && !it.deleted && it.isEntry }
+            val sampleCard = m.cards.firstOrNull { it.vaultId == personalVaultId && !it.deleted && !it.archived && it.isEntry && it.title.isNotBlank() }
+                ?: m.cards.firstOrNull { it.vaultId == personalVaultId && !it.deleted && it.isEntry }
             if (sampleCard != null) {
                 composeRule.runOnUiThread { m.startReply(sampleCard) }
                 pumpFrames(400L)
@@ -593,93 +790,164 @@ class EmulatorScreenshotTest {
             count++
         }
 
-        // 2d. Date filter picker.
         if (want("feature-date-picker")) {
             resetToJournal()
-            runCatching {
-                composeRule.onNodeWithText("Date", useUnmergedTree = true).performClick()
-                pumpFrames(450L)
-            }
+            composeRule.onNodeWithText("Date", useUnmergedTree = true).performClick()
+            pumpFrames(450L)
             saveShot("feature-date-picker")
             count++
         }
 
-        // 2e. Todo Due Date picker.
-        if (want("feature-due-date-picker")) {
+        val todoId = m.cards.firstOrNull { it.vaultId == personalVaultId && it.type == CardType.todo && !it.deleted && !it.archived }?.id
+            ?: sampleNoteId
+        val panelSteps = listOf(
+            PanelStep("feature-due-date-picker", EntryPanel.Due(todoId), 450L),
+            PanelStep("feature-tag-picker", EntryPanel.Tags(sampleNoteId), 450L),
+            PanelStep("feature-share-dialog", EntryPanel.Share(sampleNoteId), 450L),
+            PanelStep("feature-place-picker", EntryPanel.Place(sampleNoteId), 1_000L),
+            PanelStep("feature-entry-history", EntryPanel.History(sampleNoteId), 500L),
+        ).filter { want(it.id) }
+        if (panelSteps.isNotEmpty()) {
             resetToJournal()
-            val todo = m.cards.firstOrNull { it.type == CardType.todo && !it.deleted && !it.archived }
-                ?: m.cards.firstOrNull { it.vaultId == mainVault && !it.deleted && it.isEntry }
-            if (todo != null) {
-                composeRule.runOnUiThread { m.panel = EntryPanel.Due(todo.id) }
-                pumpFrames(450L)
+            for (step in panelSteps) {
+                composeRule.runOnUiThread { m.panel = step.panel }
+                pumpFrames(step.settleMs)
+                saveShot(step.id)
+                composeRule.runOnUiThread { m.panel = null }
+                pumpFrames(200L)
+                count++
             }
-            saveShot("feature-due-date-picker")
-            composeRule.runOnUiThread { m.panel = null }
-            count++
         }
 
-        // 2f. Fullscreen Photo / Media viewer.
-        if (want("feature-media-viewer")) {
-            composeRule.runOnUiThread {
-                m.toast = null
-                m.addingAccount = false
-                m.openEntry = null
-                m.panel = null
-                m.replyingTo = null
-                m.settingsRoute = null
-                m.page = Page.Photos()
-            }
+        if (want("feature-media-viewer") || want("feature-photo-info") || want("feature-photo-editor")) {
+            navigateClean(m, Page.Photos(), bounce = true)
             pumpFrames(1_200L)
-            runCatching {
-                composeRule.onAllNodesWithTag("photo-tile", useUnmergedTree = true)[0].performClick()
-                pumpFrames(700L)
+            composeRule.onAllNodesWithTag("photo-tile", useUnmergedTree = true)[0].performClick()
+            pumpFrames(700L)
+            if (want("feature-media-viewer")) {
+                saveShot("feature-media-viewer")
+                count++
             }
-            saveShot("feature-media-viewer")
+            if (want("feature-photo-info")) {
+                composeRule.onNodeWithContentDescription("Details", useUnmergedTree = true).performClick()
+                pumpFrames(450L)
+                saveShot("feature-photo-info")
+                count++
+                composeRule.onNodeWithText("Done", useUnmergedTree = true).performClick()
+                pumpFrames(250L)
+            }
+            if (want("feature-photo-editor")) {
+                composeRule.onNodeWithContentDescription("Edit photo", useUnmergedTree = true).performClick()
+                pumpFrames(550L)
+                saveShot("feature-photo-editor")
+                count++
+            }
+            // Dispose PhotosPage local viewer/editor state before Dark theme or subsequent captures.
+            navigateClean(m, Page.Vaults)
+            pumpFrames(200L)
+        }
+
+        if (want("feature-shared-space")) {
+            val sharedVault = m.vaults.firstOrNull { it.name == "Family" && it.lock != "pin" }
+                ?: m.vaults.firstOrNull { (it.members ?: 1) > 1 && it.lock != "pin" }
+                ?: error("Expected shared demo space (Family) for feature-shared-space")
+            navigateClean(m, Page.Journal(StreamFilter(vaultId = sharedVault.id)), bounce = true)
+            pumpFrames(700L)
+            saveShot("feature-shared-space")
             count++
         }
 
-        // 3. Emoji & Stickers picker tray above the composer.
+        if (want("feature-editor-formatting")) {
+            resetToJournal()
+            composeRule.runOnUiThread { m.openEntry = sampleNoteId }
+            pumpFrames(600L)
+            composeRule.onNodeWithText("Aa", useUnmergedTree = true).performClick()
+            pumpFrames(400L)
+            saveShot("feature-editor-formatting")
+            composeRule.runOnUiThread { m.openEntry = null }
+            count++
+        }
+
+        if (want("feature-reactions")) {
+            resetToJournal()
+            val buttons = composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true).fetchSemanticsNodes()
+            assertTrue("Expected at least one reaction-add button", buttons.isNotEmpty())
+            composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[buttons.lastIndex].performClick()
+            pumpFrames(400L)
+            saveShot("feature-reactions")
+            count++
+        }
+
+        if (want("feature-forward-picker")) {
+            resetToJournal()
+            rightClickMiddleBubble()
+            pumpFrames(350L)
+            composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick()
+            pumpFrames(450L)
+            saveShot("feature-forward-picker")
+            count++
+        }
+
+        if (want("feature-sticker-maker")) {
+            navigateClean(m, Page.Settings, settingsRoute = SettingsRoute.Stickers, bounce = true)
+            pumpFrames(500L)
+            val nodes = composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true).fetchSemanticsNodes()
+            assertTrue("Expected 'Make a sticker' button in Stickers settings", nodes.isNotEmpty())
+            composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true)[nodes.lastIndex].performClick()
+            pumpFrames(500L)
+            saveShot("feature-sticker-maker")
+            navigateClean(m, Page.Vaults)
+            count++
+        }
+
+        if (want("feature-settings-history")) {
+            navigateClean(m, Page.History(), bounce = true)
+            pumpFrames(500L)
+            composeRule.onNodeWithText("Settings", useUnmergedTree = true).performClick()
+            pumpFrames(500L)
+            saveShot("feature-settings-history")
+            navigateClean(m, Page.Vaults)
+            count++
+        }
+
         if (want("feature-sticker-picker")) {
             resetToJournal()
-            runCatching {
-                composeRule.onNodeWithContentDescription("Emoji & stickers", useUnmergedTree = true).performClick()
-                pumpFrames(450L)
-            }
+            composeRule.onNodeWithContentDescription("Emoji & stickers", useUnmergedTree = true).performClick()
+            pumpFrames(450L)
             saveShot("feature-sticker-picker")
             count++
         }
 
-        // 4. Composer Add (+) menu.
         if (want("feature-composer-add")) {
             resetToJournal()
-            runCatching {
-                composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
-                pumpFrames(400L)
-            }
+            composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
+            pumpFrames(400L)
             saveShot("feature-composer-add")
             count++
         }
 
-        // 5. Search results with category filter chips & Archived toggle.
         if (want("feature-search-results")) {
-            composeRule.runOnUiThread {
-                m.toast = null
-                m.addingAccount = false
-                m.openEntry = null
-                m.panel = null
-                m.replyingTo = null
-                m.settingsRoute = null
-                m.page = Page.Search
-            }
+            navigateClean(m, Page.Search, bounce = true)
             pumpFrames(500L)
-            runCatching {
-                composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
-                pumpFrames(450L)
-            }
+            composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
+            pumpFrames(450L)
             saveShot("feature-search-results")
+            navigateClean(m, Page.Vaults)
             count++
         }
         return count
+    }
+
+    private data class PanelStep(val id: String, val panel: EntryPanel, val settleMs: Long)
+
+    private companion object {
+        /** screenrecord clip cap; ~[MAX_FALLBACK_FRAMES] x [FRAME_INTERVAL_MS] covers the same span. */
+        const val SCREENRECORD_LIMIT_SEC = 14
+        /** Fallback frame cadence; must match `-framerate 6` in capture-android-emu.sh. */
+        const val FRAME_INTERVAL_MS = 160L
+        const val MAX_FALLBACK_FRAMES = 90
+        /** Must match `scale='min(720,iw)'` in capture-android-emu.sh. */
+        const val FRAME_MAX_WIDTH_PX = 720
     }
 
     private data class CaptureStep(

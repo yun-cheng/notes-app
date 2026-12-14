@@ -7,6 +7,7 @@ import SwiftUI
 struct EntryOverlay: View {
     @Environment(WindowState.self) private var window
     let id: String
+    var initialTools: Bool = false
     /// The open entry takes the keys from the page under it, so Esc reaches it: before 2026-11-25 the journal kept them,
     /// and Esc never closed an entry opened with a double-click.
     @FocusState private var focused: Bool
@@ -21,7 +22,7 @@ struct EntryOverlay: View {
                     .onTapGesture { window.openEntry = nil }
                     .accessibilityLabel("Close")
                     .accessibilityAddTraits(.isButton)
-                EntrySheet(id: id, maxScrollHeight: min(640, max(160, geo.size.height * 0.88 - 120)))
+                EntrySheet(id: id, maxScrollHeight: min(640, max(160, geo.size.height * 0.88 - 120)), initialTools: initialTools)
                     .id(id)
                     .frame(width: min(660, geo.size.width - 32))
                     .frame(maxHeight: geo.size.height * 0.88)
@@ -54,6 +55,7 @@ struct EntrySheet: View {
     #if os(macOS)
     var maxScrollHeight: CGFloat = 640
     #endif
+    var initialTools: Bool = false
     @State private var page = 0
     /// How tall its content is, so the sheet on a Mac fits it, as the web's does, up to most of the window.
     @State private var contentHeight: CGFloat = 240
@@ -70,12 +72,17 @@ struct EntrySheet: View {
     @State private var original: [String: JSONValue]?
 
     var body: some View {
-        #if os(macOS)
-        // Over the page in an overlay of its own, as the web's dialog (`EntryOverlay`), so no navigation stack.
-        frame
-        #else
-        NavigationStack { frame }
-        #endif
+        Group {
+            #if os(macOS)
+            // Over the page in an overlay of its own, as the web's dialog (`EntryOverlay`), so no navigation stack.
+            frame
+            #else
+            NavigationStack { frame }
+            #endif
+        }
+        .onAppear {
+            if initialTools { tools = true }
+        }
     }
 
     @ViewBuilder

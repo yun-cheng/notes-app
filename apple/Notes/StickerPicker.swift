@@ -239,13 +239,7 @@ struct EmojiStickersTray: View {
                 if Task.isCancelled { return }
                 let end = min(idx + batchSize, unloaded.count)
                 let slice = Array(unloaded[idx..<end])
-                await withTaskGroup(of: Void.self) { group in
-                    for pack in slice {
-                        group.addTask { @MainActor in
-                            await stickers.loadTelegramPack(pack, telegram: telegram)
-                        }
-                    }
-                }
+                await stickers.loadTelegramPacksBatch(slice, telegram: telegram)
                 idx = end
             }
         }

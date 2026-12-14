@@ -365,6 +365,27 @@ final class StickerStore {
         await task.value
     }
 
+    /// Loads a small batch of Telegram sticker packs concurrently on the main actor, cancelling all children if cancelled.
+    func loadTelegramPacksBatch(
+        _ packs: [TelegramMtProtoClient.TelegramStickerSetSummary],
+        telegram: TelegramLiveService
+    ) async {
+        let tasks = packs.map { pack in
+            Task { @MainActor in
+                await self.loadTelegramPack(pack, telegram: telegram)
+            }
+        }
+        await withTaskCancellationHandler {
+            for task in tasks {
+                await task.value
+            }
+        } onCancel: {
+            for task in tasks {
+                task.cancel()
+            }
+        }
+    }
+
     func telegramStickerThumb(_ doc: TelegramMtProtoClient.TelegramStickerDoc, telegram: TelegramLiveService) async -> Data? {
         let loc = doc.thumbLocation ?? (!doc.isAnimated && !doc.isVideo ? doc.fileLocation : nil)
         guard let loc else { return nil }

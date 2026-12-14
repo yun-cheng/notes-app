@@ -209,6 +209,33 @@ class AppModel(private val context: Context, val site: String) {
 
     var phase by mutableStateOf(Phase.loading); private set
     var account by mutableStateOf<Account?>(null); private set
+    /** Resolved developer + user feature flags for the active account, cached per account for offline startup. */
+    var features by mutableStateOf(dev.notesapp.core.FeatureFlags.defaultState()); private set
+
+    fun isFeatureEnabled(key: String): Boolean = features.isEnabled(key)
+
+    fun updateFeatures(overrides: Map<String, Boolean>? = null, goals: List<String>? = null) {
+        val accId = account?.id ?: return
+        val prev = features
+        val optimistic = dev.notesapp.core.FeatureFlags.applyOptimistic(prev, overrides, goals)
+        features = optimistic
+        Settings.saveFeaturesCache(accId, optimistic)
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) { api.updateFeatures(overrides = optimistic.overrides, goals = optimistic.goals) }
+                if (account?.id == accId) {
+                    features = saved
+                    Settings.saveFeaturesCache(accId, saved)
+                }
+            } catch (_: Exception) {
+                if (account?.id == accId) {
+                    features = prev
+                    Settings.saveFeaturesCache(accId, prev)
+                    say("Couldn’t save feature settings. Check your connection.")
+                }
+            }
+        }
+    }
     /** Privacy-first product analytics & crash reporting (first-party + optional PostHog/Sentry). */
     val telemetry: dev.notesapp.core.TelemetryClient = dev.notesapp.core.TelemetryClient(
         appVersion = BuildConfig.VERSION_NAME,
@@ -1158,6 +1185,7 @@ class AppModel(private val context: Context, val site: String) {
         PhotoShapes.clear()
         AttachmentKeeper.trash.value = emptyList()
         spaceEventsCache.clear()
+        features = dev.notesapp.core.FeatureFlags.defaultState()
         loaded = false
         preview = null
         indexed = null
@@ -1291,7 +1319,17 @@ class AppModel(private val context: Context, val site: String) {
         if (engine.status.value.state != SyncEngine.State.signedOut && liveActiveState) liveClient.start()
         startOnlinePolling()
         calls.startPolling()
+        val targetAccountId = account.id
+        features = Settings.loadFeaturesCache(targetAccountId)
         scope.launch(Dispatchers.IO) {
+            runCatching { api.features() }.onSuccess { remote ->
+                withContext(Dispatchers.Main) {
+                    if (this@AppModel.account?.id == targetAccountId) {
+                        features = remote
+                        Settings.saveFeaturesCache(targetAccountId, remote)
+                    }
+                }
+            }
             if (!telemetryConfigured) {
                 runCatching { api.telemetryConfig() }.onSuccess { cfg ->
                     telemetry.configure(cfg)
@@ -1315,6 +1353,7 @@ class AppModel(private val context: Context, val site: String) {
     fun signedIn(info: SessionInfo, token: String) {
         tokens.save(token, info.user.id)
         tokenVersion++
+        info.features?.let { Settings.saveFeaturesCache(info.user.id, it) }
         saveAccounts(listOf(info.user) + accounts.filter { it.id != info.user.id })
         scope.launch {
             open(info.user, token, initialVaults = info.vaults)
@@ -1366,6 +1405,7 @@ class AppModel(private val context: Context, val site: String) {
                 PhotoPeopleStore.forgetAccount(leaving.id)
                 TelegramLiveService.clearStickerDiskCache(leaving.id)
                 Feedback.forget(context, leaving.id)
+                Settings.clearFeaturesCache(leaving.id)
             }
             store?.close()
             store = null

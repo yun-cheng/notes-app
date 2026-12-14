@@ -187,7 +187,7 @@ fun FilterRow(
                             add(FilterPickItem("stack", "Stacks", Icons.Outlined.Layers, checked = type == StreamFilter.EntryType.stack && !filter.template) {
                                 set(filter.copy(type = StreamFilter.EntryType.stack, status = null, template = false))
                             })
-                            if (mode.offerTemplates) {
+                            if (mode.offerTemplates && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) {
                                 add(FilterPickItem("template", "Templates", Icons.Outlined.ContentCopy, checked = filter.template) {
                                     set(filter.copy(type = null, status = null, template = true))
                                 })
@@ -923,7 +923,16 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
     val model = LocalModel.current
     val inSpace = filter.vaultId != null && !filter.across && !filter.archived
     if (!inSpace && current != SpaceLayout.List && current != SpaceLayout.Board) return
-    val shown = if (onlyLists || !inSpace) listOf(SpaceLayout.List, SpaceLayout.Board) else SpaceLayout.entries
+    val boardsOn = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.BOARDS)
+    val planningOn = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)
+    val base = if (onlyLists || !inSpace) listOf(SpaceLayout.List, SpaceLayout.Board) else SpaceLayout.entries
+    val shown = base.filter { layout ->
+        if (layout == current) true
+        else if (layout == SpaceLayout.Board && !boardsOn) false
+        else if ((layout == SpaceLayout.Calendar || layout == SpaceLayout.Timeline) && !planningOn) false
+        else true
+    }
+    if (shown.size <= 1) return
     FilterRowEndButton("Show as", current.label, layoutIcon(current), compact) {
         shown.map { layout ->
             FilterPickItem(

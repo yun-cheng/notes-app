@@ -206,6 +206,25 @@ object Settings {
         prefs?.edit()?.putBoolean("telemetryEnabled", on)?.apply()
     }
 
+    private val featureJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+    fun loadFeaturesCache(accountId: String): dev.notesapp.core.UserFeaturesState {
+        val raw = prefs?.getString("features:$accountId", null) ?: return dev.notesapp.core.FeatureFlags.defaultState()
+        return runCatching { featureJson.decodeFromString(dev.notesapp.core.UserFeaturesState.serializer(), raw) }
+            .getOrDefault(dev.notesapp.core.FeatureFlags.defaultState())
+    }
+
+    fun saveFeaturesCache(accountId: String, state: dev.notesapp.core.UserFeaturesState) {
+        runCatching {
+            val encoded = featureJson.encodeToString(dev.notesapp.core.UserFeaturesState.serializer(), state)
+            prefs?.edit()?.putString("features:$accountId", encoded)?.apply()
+        }
+    }
+
+    fun clearFeaturesCache(accountId: String) {
+        prefs?.edit()?.remove("features:$accountId")?.apply()
+    }
+
     fun unstackPhotoStack(key: String) {
         unstackedPhotoStacks = unstackedPhotoStacks + key
         prefs?.edit()?.putStringSet("unstackedPhotoStacks", unstackedPhotoStacks)?.apply()

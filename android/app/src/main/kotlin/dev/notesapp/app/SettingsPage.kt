@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mood
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -70,6 +71,7 @@ import dev.notesapp.core.ConnectedApp
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.DriveStorage
 import dev.notesapp.core.DriveStorageStatus
+import dev.notesapp.core.FeatureFlags
 import dev.notesapp.core.MarkdownImport
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
@@ -82,7 +84,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-enum class SettingsRoute { Account, Notifications, Appearance, Writing, Stickers, Privacy, Data, Feedback }
+enum class SettingsRoute { Account, Features, Notifications, Appearance, Writing, Stickers, Privacy, Data, Feedback }
 
 /**
  * Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to its
@@ -125,6 +127,7 @@ fun SettingsPage(
         BackHandler(onBack = close)
         when (current) {
             SettingsRoute.Account -> SettingsAccountPage(back = close, openData = { route = SettingsRoute.Data })
+            SettingsRoute.Features -> SettingsFeaturesPage(back = close)
             SettingsRoute.Notifications -> SettingsNotificationsPage(back = close)
             SettingsRoute.Appearance -> SettingsAppearancePage(back = close)
             SettingsRoute.Writing -> SettingsWritingPage(back = close)
@@ -142,6 +145,8 @@ fun SettingsPage(
             model.account?.let { account -> AccountSwitcher(account) }
             FormSection {
                 OpenRow("Account and sync", Icons.Outlined.Settings, "Profile photo, sync now, storage, sign out") { route = SettingsRoute.Account }
+                FormDivider()
+                OpenRow("Features", Icons.Outlined.Tune, "Choose which specialized tools to show — boards, timeline, meeting tools, templates, locks") { route = SettingsRoute.Features }
                 FormDivider()
                 OpenRow("Spaces and folders", Icons.Outlined.Layers, "Who can see a note, locks, people; the folder tabs and their order") { model.page = Page.Vaults }
                 FormDivider()
@@ -275,6 +280,89 @@ private fun ProfileAvatarSection() {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(em, fontSize = 18.sp)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsFeaturesPage(back: () -> Unit) {
+    val model = LocalModel.current
+    val state = model.features
+    val activeGoals = FeatureFlags.activeGoalsFromResolved(state.resolved)
+    val userFeatures = FeatureFlags.META.filter { it.userToggleable }
+
+    fun toggleGoal(goalId: String) {
+        val nextGoals = if (goalId == "simple") {
+            listOf("simple")
+        } else {
+            val current = activeGoals.filter { it != "simple" }
+            val toggled = if (goalId in current) current - goalId else current + goalId
+            toggled.ifEmpty { listOf("simple") }
+        }
+        model.updateFeatures(
+            overrides = FeatureFlags.overridesFromGoals(nextGoals),
+            goals = nextGoals,
+        )
+    }
+
+    fun toggleFeature(key: String, enabled: Boolean) {
+        val nextResolved = state.resolved.toMutableMap().apply { put(key, enabled) }
+        model.updateFeatures(
+            overrides = mapOf(key to enabled),
+            goals = FeatureFlags.activeGoalsFromResolved(nextResolved),
+        )
+    }
+
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Features", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            FormSection(
+                "What do you mainly use Notes for?",
+                "Core basics — Journal, Notes, Todos, Photos, Links, Files, Map, Stickers, and simple Voice/Video Calls — always stay on. Pick your main uses above to turn specialized tools on or off in one tap.",
+            ) {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (goal in FeatureFlags.USAGE_GOALS) {
+                        val active = goal.id in activeGoals
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (active) Theme.accent else Theme.sunken)
+                                .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(18.dp))
+                                .clickable { toggleGoal(goal.id) }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                goal.label,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) Color.White else Theme.text,
+                            )
+                        }
+                    }
+                }
+            }
+
+            FormSection(
+                "Specialized features",
+                "Turning a feature off only hides it from menus and sidebars — your existing notes, todos, and spaces stay completely safe and reappear if you turn it back on.",
+            ) {
+                userFeatures.forEachIndexed { i, meta ->
+                    if (i > 0) FormDivider()
+                    val adminDisabled = !state.isServerAllowed(meta.key)
+                    val on = state.isEnabled(meta.key)
+                    SwitchRow(meta.title, on, enabled = !adminDisabled) { next ->
+                        if (!adminDisabled) toggleFeature(meta.key, next)
+                    }
+                    FormText(
+                        meta.description + if (adminDisabled) " (Currently turned off by the app administrator.)" else "",
+                    )
                 }
             }
         }
@@ -532,31 +620,33 @@ private fun SettingsAppearancePage(back: () -> Unit) {
             }
             FormSection("Photos", "Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos is off unless you turn it on. Photos you add are then read by AI on the app's server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.") {
                 SwitchRow("Stack similar photos", Settings.photoStacks) { Settings.photoStacksAs(it) }
-                FormDivider()
-                SwitchRow("Search inside photos", Settings.photoSearch) { Settings.photoSearchAs(it) }
-                if (Settings.photoSearch && eligible.isNotEmpty()) {
+                if (model.isFeatureEnabled(FeatureFlags.PHOTO_AI)) {
                     FormDivider()
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (vp.running) "Scanning ${vp.done} of ${vp.total} photos…"
-                            else "$indexedCount of ${eligible.size} photos indexed",
-                            fontSize = 13.sp,
-                            color = Theme.muted,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (vp.running) {
-                            OutlinedButton(onClick = { model.stopVisionScan() }) { Text("Stop") }
-                        } else if (missingCount > 0) {
-                            OutlinedButton(onClick = { model.backfillPhotoVision() }) { Text("Scan older photos") }
+                    SwitchRow("Search inside photos", Settings.photoSearch) { Settings.photoSearchAs(it) }
+                    if (Settings.photoSearch && eligible.isNotEmpty()) {
+                        FormDivider()
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (vp.running) "Scanning ${vp.done} of ${vp.total} photos…"
+                                else "$indexedCount of ${eligible.size} photos indexed",
+                                fontSize = 13.sp,
+                                color = Theme.muted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (vp.running) {
+                                OutlinedButton(onClick = { model.stopVisionScan() }) { Text("Stop") }
+                            } else if (missingCount > 0) {
+                                OutlinedButton(onClick = { model.backfillPhotoVision() }) { Text("Scan older photos") }
+                            }
                         }
-                    }
-                    if (vp.limited) {
-                        FormText("Daily photo scan limit reached. Try again tomorrow.")
-                    } else if (vp.unavailable) {
-                        FormText("Photo scanning isn't enabled on this server.")
+                        if (vp.limited) {
+                            FormText("Daily photo scan limit reached. Try again tomorrow.")
+                        } else if (vp.unavailable) {
+                            FormText("Photo scanning isn't enabled on this server.")
+                        }
                     }
                 }
                 FormDivider()
@@ -690,6 +780,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
     var openSettingsHistory by remember { mutableStateOf(false) }
 
     LaunchedEffect(reload) {
+        if (!model.isFeatureEnabled(FeatureFlags.AI_MCP)) return@LaunchedEffect
         model.repo.metaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY)?.let { stored ->
             if (defaultAiAccess == null) defaultAiAccess = stored
         }
@@ -726,13 +817,15 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
         TopBar("Privacy and security", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             ChatPrivacySection()
-            FormSection("Private spaces", "How long a private space stays open on this device with nothing done. It always locks when you leave the app or the screen turns off.") {
-                val options = listOf("1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
-                ChoiceRow("Lock after", options.firstOrNull { it.first == Settings.lockAfter }?.second ?: "5 minutes") { close ->
-                    for ((k, l) in options) MenuCheck(l, Settings.lockAfter == k) {
-                        Settings.lockAfterAs(k)
-                        model.touchVaults()
-                        close()
+            if (model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)) {
+                FormSection("Private spaces", "How long a private space stays open on this device with nothing done. It always locks when you leave the app or the screen turns off.") {
+                    val options = listOf("1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
+                    ChoiceRow("Lock after", options.firstOrNull { it.first == Settings.lockAfter }?.second ?: "5 minutes") { close ->
+                        for ((k, l) in options) MenuCheck(l, Settings.lockAfter == k) {
+                            Settings.lockAfterAs(k)
+                            model.touchVaults()
+                            close()
+                        }
                     }
                 }
             }
@@ -745,10 +838,12 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                     if (!on) model.telemetry.clearPending()
                 }
             }
-            FormSection("Hidden spaces", "A hidden space stays out of the app until its PIN is entered.") {
-                OpenRow("Open a hidden space", Icons.Outlined.Lock) { openHidden = true }
+            if (model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)) {
+                FormSection("Hidden spaces", "A hidden space stays out of the app until its PIN is entered.") {
+                    OpenRow("Open a hidden space", Icons.Outlined.Lock) { openHidden = true }
+                }
             }
-            FormSection("AI apps", "Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.") {
+            if (model.isFeatureEnabled(FeatureFlags.AI_MCP)) FormSection("AI apps", "Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.") {
                 FormRow("Connector address")
                 SelectionContainer { Text(model.api.mcpUrl, Modifier.padding(horizontal = 16.dp), fontFamily = Theme.mono, fontSize = 13.sp, color = Theme.text) }
                 FormButton("Copy address") { copyToClipboard(context, model.api.mcpUrl, "Connector address"); model.say("Copied") }
@@ -1155,40 +1250,46 @@ private fun SettingsDataPage(back: () -> Unit) {
                 FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
                 FormButton("Quick Markdown export", onClick = ::exportMarkdown)
             }
-            FormSection("Connect & sync", "Keep chats, pages, and photos synced directly from your other accounts. Linked chats and Notion sources stay in sync across all your devices.") {
-                val tgUser = TelegramLiveService.currentUser
-                val tgProblem = TelegramLiveService.problem
-                val tgConnecting = TelegramLiveService.connecting
-                val tgHasSession = TelegramLiveService.hasSavedSession
-                when {
-                    tgUser != null -> {
-                        FormRow("Telegram", "Connected as ${tgUser.displayName}" + (tgUser.phone?.let { " (+$it)" } ?: ""))
-                        if (tgProblem != null) {
+            val showTelegram = model.isFeatureEnabled(FeatureFlags.TELEGRAM_SYNC)
+            val showIntegrations = model.isFeatureEnabled(FeatureFlags.INTEGRATIONS)
+            if (showTelegram || showIntegrations) FormSection("Connect & sync", "Keep chats, pages, and photos synced directly from your other accounts. Linked chats and Notion sources stay in sync across all your devices.") {
+                if (showTelegram) {
+                    val tgUser = TelegramLiveService.currentUser
+                    val tgProblem = TelegramLiveService.problem
+                    val tgConnecting = TelegramLiveService.connecting
+                    val tgHasSession = TelegramLiveService.hasSavedSession
+                    when {
+                        tgUser != null -> {
+                            FormRow("Telegram", "Connected as ${tgUser.displayName}" + (tgUser.phone?.let { " (+$it)" } ?: ""))
+                            if (tgProblem != null) {
+                                FormText(tgProblem)
+                                FormButton("Retry Telegram connection") { TelegramLiveService.retryNow(model) }
+                            }
+                            FormButton("Manage Telegram chats…") { connectingTelegram = true }
+                        }
+                        tgConnecting || (tgHasSession && tgProblem == null) -> {
+                            FormRow("Telegram", "Connecting…")
+                            FormButton("Manage Telegram…") { connectingTelegram = true }
+                        }
+                        tgHasSession && tgProblem != null -> {
                             FormText(tgProblem)
                             FormButton("Retry Telegram connection") { TelegramLiveService.retryNow(model) }
+                            FormButton("Sign in to Telegram again…") { connectingTelegram = true }
                         }
-                        FormButton("Manage Telegram chats…") { connectingTelegram = true }
-                    }
-                    tgConnecting || (tgHasSession && tgProblem == null) -> {
-                        FormRow("Telegram", "Connecting…")
-                        FormButton("Manage Telegram…") { connectingTelegram = true }
-                    }
-                    tgHasSession && tgProblem != null -> {
-                        FormText(tgProblem)
-                        FormButton("Retry Telegram connection") { TelegramLiveService.retryNow(model) }
-                        FormButton("Sign in to Telegram again…") { connectingTelegram = true }
-                    }
-                    else -> {
-                        if (tgProblem != null) FormText(tgProblem)
-                        FormButton("Connect Telegram…") { connectingTelegram = true }
+                        else -> {
+                            if (tgProblem != null) FormText(tgProblem)
+                            FormButton("Connect Telegram…") { connectingTelegram = true }
+                        }
                     }
                 }
-                FormDivider()
-                FormButton("Connect Notion…") { connectingNotion = true }
-                FormDivider()
-                FormButton("Connect Calendar & .ics…") { connectingCalendar = true }
-                FormDivider()
-                FormButton("Pick from Google Photos…") { pickingGooglePhotos = true }
+                if (showIntegrations) {
+                    if (showTelegram) FormDivider()
+                    FormButton("Connect Notion…") { connectingNotion = true }
+                    FormDivider()
+                    FormButton("Connect Calendar & .ics…") { connectingCalendar = true }
+                    FormDivider()
+                    FormButton("Pick from Google Photos…") { pickingGooglePhotos = true }
+                }
             }
             FormSection("Import from another app", "Bring in chats from WhatsApp or Telegram Desktop, notes from Google Keep, Day One, Notion, or Obsidian/Markdown, or a photo library.") {
                 FormButton("Import WhatsApp chat…") { importingWhatsApp = true }

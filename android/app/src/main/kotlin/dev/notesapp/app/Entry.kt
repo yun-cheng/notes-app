@@ -372,7 +372,7 @@ private fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () 
             if (model.canWrite(card) && !model.viewOnly) tool(Icons.Outlined.Visibility, if (card.viewOnly) "Turn off view only" else "View only", on = card.viewOnly) {
                 model.update(card.id) { c -> c.withViewOnly(!card.viewOnly) }
             }
-            if (edit && !card.isStack && !card.template) tool(Icons.Outlined.FileCopy, "Save a copy as a template") { model.saveAsTemplate(card) }
+            if (edit && !card.isStack && !card.template && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) tool(Icons.Outlined.FileCopy, "Save a copy as a template") { model.saveAsTemplate(card) }
             model.index.stackOf[card.id]?.let { stack -> if (edit) tool(Icons.Outlined.Layers, "Take out of the stack") { model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) } } }
             tool(Icons.Outlined.ContentCopy, "Copy") { copyEntry(context, model, card) }
             if (!card.deleted) tool(Icons.Outlined.Link, "Copy link") { copyEntryLink(context, model, card) }
@@ -577,7 +577,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             }
             if (model.canManage(card)) item("Share…") { model.panel = EntryPanel.Share(card.id) }()
             item("Copy link") { copyEntryLink(context, model, card) }()
-            if (!card.template && card.isEntry && edit) item("Save as template") { model.saveAsTemplate(card) }()
+            if (!card.template && card.isEntry && edit && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) item("Save as template") { model.saveAsTemplate(card) }()
             if (model.canWrite(card) && !model.viewOnly) {
                 DropdownMenuItem(
                     text = { Text("View only") },

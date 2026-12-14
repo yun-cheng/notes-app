@@ -449,7 +449,7 @@ private fun SpacesListPage(back: () -> Unit) {
                     OpenRow(v.name, if (v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description, vaultState(model, v, counts[v.id] ?: 0)) { route = VaultsRoute.Space(v.id) }
                 }
                 if (words.isNotEmpty() && shown.isEmpty()) FormText("No space is called that.")
-                if (words.isEmpty()) {
+                if (words.isEmpty() && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)) {
                     FormDivider()
                     OpenRow("Open a hidden space", Icons.Outlined.Lock, quiet = true) { route = VaultsRoute.Hidden }
                 }
@@ -569,8 +569,10 @@ private fun NewSpacePage(back: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             FormSection {
                 FormField(name, { name = it }, "Space name")
-                PinField(pin, { pin = it }, "PIN (optional, makes it private)")
-                if (pin.isNotEmpty()) SwitchRow("Encrypt end to end", encrypt) { encrypt = it }
+                if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)) {
+                    PinField(pin, { pin = it }, "PIN (optional, makes it private)")
+                    if (pin.isNotEmpty()) SwitchRow("Encrypt end to end", encrypt) { encrypt = it }
+                }
                 FormButton(if (working) "Making…" else "Create space", enabled = name.isNotBlank() && !working, onClick = ::create)
             }
             message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = Theme.alert) }
@@ -767,12 +769,21 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                                 saveChat(chat.copy(icon = nextIcon), if (nextIcon != null) "Space icon updated" else "Space icon cleared")
                             }
                             val layoutId = chat.defaultLayout ?: "list"
-                            val layoutLabel = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == layoutId }?.second ?: "List"
-                            ChoiceRow("Default layout", layoutLabel) { close ->
-                                for ((lid, label) in VaultChatSettings.DEFAULT_LAYOUT_OPTIONS) {
-                                    MenuCheck(label, layoutId == lid) {
-                                        close()
-                                        saveChat(chat.copy(defaultLayout = lid.takeIf { it != "list" }), "Default layout: $label")
+                            val allowedLayouts = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.filter { (lid, _) ->
+                                lid == layoutId || when (lid) {
+                                    "board" -> model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.BOARDS)
+                                    "calendar", "timeline" -> model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)
+                                    else -> true
+                                }
+                            }
+                            if (allowedLayouts.size > 1) {
+                                val layoutLabel = allowedLayouts.firstOrNull { it.first == layoutId }?.second ?: "List"
+                                ChoiceRow("Default layout", layoutLabel) { close ->
+                                    for ((lid, label) in allowedLayouts) {
+                                        MenuCheck(label, layoutId == lid) {
+                                            close()
+                                            saveChat(chat.copy(defaultLayout = lid.takeIf { it != "list" }), "Default layout: $label")
+                                        }
                                     }
                                 }
                             }
@@ -845,7 +856,10 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
             }
             VaultPeopleSection(vault)
-            FormSection("Privacy") {
+            val showLockControls = vault.isPrivate || vault.isEncrypted || vault.isWithheld || model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)
+            val showAiAccess = owner && !vault.isEncrypted && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.AI_MCP)
+            if (showLockControls || showAiAccess) FormSection("Privacy") {
+                if (showLockControls) {
                 if (vault.isEncrypted) FormText(
                     if (vault.isMemberCopy) "End-to-end encrypted. Your PIN holds your copy of its key."
                     else "End-to-end encrypted. Only devices where the PIN is entered${if ((vault.members ?: 1) > 1) ", yours or that of someone you let in," else ""} can read this space.",
@@ -939,8 +953,9 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         else -> FormButton("Remove PIN…", enabled = busy == null, color = Theme.alert) { confirmRemove = true }
                     }
                 }
-                if (owner && !vault.isEncrypted) {
-                    FormDivider()
+                }
+                if (showAiAccess) {
+                    if (showLockControls) FormDivider()
                     val aiAccessLabels = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
                     if (vault.isPrivate) {
                         val shown = if (vault.ai_access == "off") "Off (default)" else (aiAccessLabels[vault.ai_access] ?: "Off (default)")

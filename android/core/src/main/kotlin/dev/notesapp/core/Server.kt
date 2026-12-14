@@ -447,6 +447,24 @@ class ServerApi(
         )
     }
 
+    /** Fetches resolved developer + user feature flags (`GET /api/me/features`). */
+    suspend fun features(): UserFeaturesState = json(UserFeaturesState.serializer(), "/me/features")
+
+    /** Saves user feature overrides and/or usage goals (`PUT /api/me/features`). */
+    suspend fun updateFeatures(
+        overrides: Map<String, Boolean>? = null,
+        goals: List<String>? = null,
+    ): UserFeaturesState {
+        val pairs = mutableListOf<Pair<String, JsonElement?>>()
+        if (overrides != null) {
+            pairs.add("overrides" to JsonObject(overrides.mapValues { j(it.value) }))
+        }
+        if (goals != null) {
+            pairs.add("goals" to JsonArray(goals.map { j(it) }))
+        }
+        return json(UserFeaturesState.serializer(), "/me/features", "PUT", jobj(*pairs.toTypedArray()))
+    }
+
     /** Trades the ID token from the device's own Google account picker for this device's session. */
     suspend fun signInWithGoogle(idToken: String): Claim.SignedIn {
         val info = json(SessionInfo.serializer(), "/auth/google", "POST", jobj("credential" to j(idToken), "token" to j(true)))

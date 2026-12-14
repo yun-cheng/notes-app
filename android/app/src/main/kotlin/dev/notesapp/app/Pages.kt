@@ -242,18 +242,22 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (trimmed.isEmpty()) {
                 item {
-                    val quick = listOf(
-                        "Today" to { model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true)) },
-                        "Upcoming" to { model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.upcoming, across = true)) },
-                        "Calendar" to { model.page = Page.Calendar() },
-                        "Timeline" to { model.page = Page.Timeline() },
-                        "Photos" to { model.page = Page.Photos() },
-                        "Links" to { model.page = Page.Links() },
-                        "Files" to { model.page = Page.Files() },
-                        "Map" to { model.page = Page.Map() },
-                        "Archive" to { model.page = Page.Journal(StreamFilter(archived = true, across = true)) },
-                        "Templates" to { model.page = Page.Journal(StreamFilter(template = true, across = true)) },
-                    )
+                    val quick = buildList<Pair<String, () -> Unit>> {
+                        add("Today" to { model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true)) })
+                        add("Upcoming" to { model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.upcoming, across = true)) })
+                        if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)) {
+                            add("Calendar" to { model.page = Page.Calendar() })
+                            add("Timeline" to { model.page = Page.Timeline() })
+                        }
+                        add("Photos" to { model.page = Page.Photos() })
+                        add("Links" to { model.page = Page.Links() })
+                        add("Files" to { model.page = Page.Files() })
+                        add("Map" to { model.page = Page.Map() })
+                        add("Archive" to { model.page = Page.Journal(StreamFilter(archived = true, across = true)) })
+                        if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) {
+                            add("Templates" to { model.page = Page.Journal(StreamFilter(template = true, across = true)) })
+                        }
+                    }
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         SearchPillGroup("Jump to", quick)
                         if (pinnedTags.isNotEmpty()) {

@@ -550,9 +550,20 @@ private fun Sidebar(
             }
             when (activeTab) {
                 "views" -> {
+                    val planningOn = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)
+                    val middle = buildList {
+                        if (planningOn) {
+                            add("calendar")
+                            add("timeline")
+                        }
+                        add("map")
+                        add("photos")
+                        add("links")
+                        add("files")
+                    }
                     val groups = listOf(
                         listOf("today", "history"),
-                        listOf("calendar", "timeline", "map", "photos", "links", "files"),
+                        middle,
                         listOf("archive", "trash"),
                     )
                     groups.forEachIndexed { gi, keys ->

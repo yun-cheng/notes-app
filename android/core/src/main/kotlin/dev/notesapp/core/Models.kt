@@ -189,7 +189,12 @@ data class Vault(
 data class Account(val id: String, val email: String, val name: String, val picture: String? = null)
 
 @Serializable
-data class SessionInfo(val user: Account, val vaults: List<Vault>, val token: String? = null)
+data class SessionInfo(
+    val user: Account,
+    val vaults: List<Vault>,
+    val token: String? = null,
+    val features: UserFeaturesState? = null,
+)
 
 /** A card shared with this account from outside its vaults. */
 @Serializable

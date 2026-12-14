@@ -115,6 +115,10 @@ export class CallEngine {
   private cameraTrack: MediaStreamTrack | null = null;
   private micTrack: MediaStreamTrack | null = null;
   private screenTrack: MediaStreamTrack | null = null;
+  private screenAudioTrack: MediaStreamTrack | null = null;
+  private screenMixCtx: AudioContext | null = null;
+  private screenMixMicGain: GainNode | null = null;
+  private screenMixedAudioTrack: MediaStreamTrack | null = null;
   private localStream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private analysers = new Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode; data: Uint8Array<ArrayBuffer> }>();
@@ -263,8 +267,9 @@ export class CallEngine {
     };
 
     // Attach local tracks (or recvonly transceivers so receive-only peers still negotiate cleanly).
-    if (this.micTrack) {
-      slot.audioSender = pc.addTrack(this.micTrack, this.localStream ?? new MediaStream([this.micTrack]));
+    const activeAudio = this.activeOutgoingAudioTrack();
+    if (activeAudio) {
+      slot.audioSender = pc.addTrack(activeAudio, this.localStream ?? new MediaStream([activeAudio]));
     } else {
       pc.addTransceiver('audio', { direction: 'recvonly' });
     }
@@ -452,7 +457,11 @@ export class CallEngine {
         this.micTrack = s.getAudioTracks()[0] ?? null;
         if (this.micTrack) {
           this.rebuildLocalStream();
-          await this.replaceAudioTrack(this.micTrack);
+          if (this.screenAudioTrack && this.screenAudioTrack.readyState === 'live') {
+            await this.attachScreenAudio(this.screenAudioTrack);
+          } else {
+            await this.replaceAudioTrack(this.micTrack);
+          }
         }
       } catch {
         this.notice = 'Could not access microphone.';
@@ -463,6 +472,7 @@ export class CallEngine {
     if (this.micTrack) {
       this.micTrack.enabled = !next;
       this.muted = next;
+      if (this.screenMixMicGain) this.screenMixMicGain.gain.value = next ? 0 : 1;
     } else {
       this.muted = true;
     }
@@ -523,11 +533,31 @@ export class CallEngine {
       return false;
     }
     try {
-      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       const track = display.getVideoTracks()[0];
-      if (!track) return false;
+      if (!track) {
+        for (const t of display.getTracks()) {
+          try {
+            t.stop();
+          } catch {
+            // Ignore.
+          }
+        }
+        return false;
+      }
       this.screenTrack = track;
       this.screen = true;
+      const tabAudio = display.getAudioTracks()[0] ?? null;
+      if (tabAudio) {
+        this.screenAudioTrack = tabAudio;
+        tabAudio.onended = () => {
+          if (this.screenAudioTrack === tabAudio) {
+            this.teardownScreenAudioMix(true);
+            void this.replaceAudioTrack(this.micTrack && this.micTrack.readyState === 'live' ? this.micTrack : null);
+          }
+        };
+        await this.attachScreenAudio(tabAudio);
+      }
       track.onended = () => {
         if (this.screenTrack === track) this.stopScreenShare();
       };
@@ -540,6 +570,77 @@ export class CallEngine {
     }
   }
 
+  private activeOutgoingAudioTrack(): MediaStreamTrack | null {
+    if (this.screenMixedAudioTrack && this.screenMixedAudioTrack.readyState === 'live') {
+      return this.screenMixedAudioTrack;
+    }
+    if (this.screenAudioTrack && this.screenAudioTrack.readyState === 'live' && !this.micTrack) {
+      return this.screenAudioTrack;
+    }
+    return this.micTrack;
+  }
+
+  private teardownScreenAudioMix(stopSource: boolean): void {
+    if (stopSource) {
+      try {
+        this.screenAudioTrack?.stop();
+      } catch {
+        // Ignore.
+      }
+      this.screenAudioTrack = null;
+    }
+    try {
+      this.screenMixedAudioTrack?.stop();
+    } catch {
+      // Ignore.
+    }
+    if (this.screenMixCtx) {
+      void this.screenMixCtx.close().catch(() => undefined);
+    }
+    this.screenMixedAudioTrack = null;
+    this.screenMixMicGain = null;
+    this.screenMixCtx = null;
+  }
+
+  private async attachScreenAudio(tabAudio: MediaStreamTrack): Promise<void> {
+    this.teardownScreenAudioMix(false);
+    if (!this.micTrack) {
+      await this.replaceAudioTrack(tabAudio);
+      return;
+    }
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        : undefined;
+    if (!AudioCtx) {
+      await this.replaceAudioTrack(tabAudio);
+      return;
+    }
+    try {
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+      const dest = ctx.createMediaStreamDestination();
+      const micSrc = ctx.createMediaStreamSource(new MediaStream([this.micTrack]));
+      const micGain = ctx.createGain();
+      micGain.gain.value = this.muted ? 0 : 1;
+      micSrc.connect(micGain);
+      micGain.connect(dest);
+      const tabSrc = ctx.createMediaStreamSource(new MediaStream([tabAudio]));
+      tabSrc.connect(dest);
+      const mixed = dest.stream.getAudioTracks()[0];
+      if (mixed) {
+        this.screenMixCtx = ctx;
+        this.screenMixMicGain = micGain;
+        this.screenMixedAudioTrack = mixed;
+        await this.replaceAudioTrack(mixed);
+      } else {
+        void ctx.close().catch(() => undefined);
+      }
+    } catch {
+      // Fall back to keeping microphone audio if Web Audio mixing fails.
+    }
+  }
+
   private stopScreenShare(): void {
     if (!this.screenTrack) return;
     const t = this.screenTrack;
@@ -549,6 +650,10 @@ export class CallEngine {
       t.stop();
     } catch {
       // Ignore.
+    }
+    if (this.screenAudioTrack || this.screenMixCtx || this.screenMixedAudioTrack) {
+      this.teardownScreenAudioMix(true);
+      void this.replaceAudioTrack(this.micTrack && this.micTrack.readyState === 'live' ? this.micTrack : null);
     }
     this.rebuildLocalStream();
     void this.replaceVideoTrack(this.cameraTrack && this.cameraTrack.readyState === 'live' ? this.cameraTrack : null);
@@ -580,7 +685,11 @@ export class CallEngine {
         this.micTrack = track;
         this.selectedAudioIn = deviceId;
         this.rebuildLocalStream();
-        await this.replaceAudioTrack(track);
+        if (this.screenAudioTrack && this.screenAudioTrack.readyState === 'live') {
+          await this.attachScreenAudio(this.screenAudioTrack);
+        } else {
+          await this.replaceAudioTrack(track);
+        }
         this.emit();
       } catch {
         this.notice = 'Could not switch microphone.';
@@ -880,6 +989,7 @@ export class CallEngine {
     this.micTrack?.stop();
     this.cameraTrack?.stop();
     this.screenTrack?.stop();
+    this.teardownScreenAudioMix(true);
     this.micTrack = null;
     this.cameraTrack = null;
     this.screenTrack = null;

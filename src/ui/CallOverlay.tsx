@@ -8,11 +8,13 @@ function StreamVideo({
   stream,
   muted,
   mirror,
+  fit,
   className,
 }: {
   stream: MediaStream | null;
   muted?: boolean;
   mirror?: boolean;
+  fit?: boolean;
   className?: string;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
@@ -25,7 +27,7 @@ function StreamVideo({
   return (
     <video
       ref={ref}
-      className={`${className ?? 'call-tile__video'}${mirror ? ' is-mirrored' : ''}`}
+      className={`${className ?? 'call-tile__video'}${mirror ? ' is-mirrored' : ''}${fit ? ' is-fit' : ''}`}
       autoPlay
       playsInline
       muted={muted}
@@ -195,6 +197,9 @@ function PeerTile({
   connectionState,
   isLocal,
   mirror,
+  isPinned,
+  compact,
+  onTogglePin,
   volume,
   onVolumeChange,
   onKick,
@@ -205,6 +210,9 @@ function PeerTile({
   connectionState?: RTCPeerConnectionState;
   isLocal?: boolean;
   mirror?: boolean;
+  isPinned?: boolean;
+  compact?: boolean;
+  onTogglePin?: () => void;
   volume?: number;
   onVolumeChange?: (next: number) => void;
   onKick?: () => void;
@@ -229,14 +237,25 @@ function PeerTile({
       : connectionState === 'disconnected'
         ? 'Reconnecting…'
         : null;
+  const hasTools = Boolean(onTogglePin || (!isLocal && (onVolumeChange || onKick)));
 
   return (
-    <div className={`call-tile${speaking ? ' is-speaking' : ''}${showVideo ? ' has-video' : ''}${showVolume ? ' has-popover' : ''}`}>
+    <div
+      className={`call-tile${speaking ? ' is-speaking' : ''}${showVideo ? ' has-video' : ''}${participant.screen ? ' is-screen' : ''}${compact ? ' call-tile--compact' : ''}${isPinned ? ' is-pinned' : ''}${showVolume ? ' has-popover' : ''}`}
+      onDoubleClick={
+        onTogglePin
+          ? (e) => {
+              if ((e.target as HTMLElement).closest('button, input')) return;
+              onTogglePin();
+            }
+          : undefined
+      }
+    >
       {showVideo ? (
-        <StreamVideo stream={stream} muted mirror={mirror && !participant.screen} />
+        <StreamVideo stream={stream} muted mirror={mirror && !participant.screen} fit={participant.screen} />
       ) : (
         <div className="call-tile__avatar-wrap">
-          <AvatarCircle name={participant.name} picture={participant.picture} size={84} />
+          <AvatarCircle name={participant.name} picture={participant.picture} size={compact ? 52 : 84} />
           {statusLabel && <span className="call-tile__status">{statusLabel}</span>}
         </div>
       )}
@@ -259,9 +278,21 @@ function PeerTile({
           </span>
         ) : null}
       </div>
-      {!isLocal && (onVolumeChange || onKick) && (
+      {hasTools && (
         <div className="call-tile__tools">
-          {onVolumeChange && (
+          {onTogglePin && (
+            <button
+              type="button"
+              className={`call-tile__tool${isPinned ? ' is-pinned' : ''}`}
+              aria-pressed={isPinned}
+              aria-label={isPinned ? `Unpin ${isLocal ? 'yourself' : participant.name}` : `Pin ${isLocal ? 'yourself' : participant.name}`}
+              title={isPinned ? 'Unpin' : 'Pin to spotlight'}
+              onClick={onTogglePin}
+            >
+              <Icon name="pin" size={14} />
+            </button>
+          )}
+          {!isLocal && onVolumeChange && (
             <div className="call-popover-anchor">
               <button
                 type="button"
@@ -297,7 +328,7 @@ function PeerTile({
               )}
             </div>
           )}
-          {onKick && (
+          {!isLocal && onKick && (
             <button
               type="button"
               className="call-tile__tool call-tile__tool--kick"
@@ -371,6 +402,13 @@ export default function CallOverlay() {
   const [showDevices, setShowDevices] = useState(false);
   const [capturingPtt, setCapturingPtt] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const [dismissedAutoSpot, setDismissedAutoSpot] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPinnedId(null);
+    setDismissedAutoSpot(null);
+  }, [currentCall?.id]);
 
   // Capture a custom Push-to-Talk keybinding when requested.
   useEffect(() => {
@@ -434,6 +472,15 @@ export default function CallOverlay() {
   );
   const remotePeers = useMemo(() => joinedPeers.filter((p) => p.peerId !== peerId), [joinedPeers, peerId]);
   const selfPeer = useMemo(() => joinedPeers.find((p) => p.peerId === peerId), [joinedPeers, peerId]);
+  const autoSpotId = useMemo(
+    () => remotePeers.find((p) => p.screen)?.peerId ?? (media.screen ? 'local' : null),
+    [media.screen, remotePeers],
+  );
+  useEffect(() => {
+    if (!autoSpotId || (dismissedAutoSpot && dismissedAutoSpot !== autoSpotId)) {
+      setDismissedAutoSpot(null);
+    }
+  }, [autoSpotId, dismissedAutoSpot]);
 
   const remoteAudioElements = (
     <div className="sr-only" aria-hidden="true">
@@ -549,7 +596,7 @@ export default function CallOverlay() {
             onClick={() => setMinimized(false)}
           >
             {primaryHasVideo ? (
-              <StreamVideo stream={primaryStream} muted className="call-pip__thumb" />
+              <StreamVideo stream={primaryStream} muted fit={primary?.screen} className="call-pip__thumb" />
             ) : (
               <AvatarCircle
                 name={primary?.name ?? currentCall.vaultName}
@@ -619,6 +666,56 @@ export default function CallOverlay() {
   const showSelfPip = !isGroup && (media.video || media.screen) && hasLiveVideo(media.localStream);
   const gridCount = joinedPeers.length;
   const gridClass = gridCount <= 2 ? 'call-grid--2' : gridCount <= 4 ? 'call-grid--4' : 'call-grid--many';
+  const validPinnedId =
+    pinnedId && (pinnedId === 'local' || remotePeers.some((p) => p.peerId === pinnedId)) ? pinnedId : null;
+  const spotlightId =
+    isGroup && remotePeers.length >= 1
+      ? (validPinnedId ?? (autoSpotId && autoSpotId !== dismissedAutoSpot ? autoSpotId : null))
+      : null;
+  const togglePin = (id: string) => {
+    if (spotlightId === id) {
+      setPinnedId(null);
+      if (autoSpotId === id) setDismissedAutoSpot(id);
+    } else {
+      setPinnedId(id);
+    }
+  };
+  const renderStageTile = (id: string, options?: { isPinned?: boolean; compact?: boolean; allowPin?: boolean }) => {
+    const onTogglePin = options?.allowPin ? () => togglePin(id) : undefined;
+    if (id === 'local') {
+      return (
+        <PeerTile
+          key="local"
+          participant={localParticipant}
+          stream={media.localStream}
+          speaking={media.speakingPeers.has('local')}
+          isLocal
+          mirror
+          isPinned={options?.isPinned}
+          compact={options?.compact}
+          onTogglePin={onTogglePin}
+        />
+      );
+    }
+    const p = remotePeers.find((peer) => peer.peerId === id);
+    if (!p) return null;
+    return (
+      <PeerTile
+        key={p.peerId}
+        participant={p}
+        stream={media.remoteStreams.get(p.peerId) ?? null}
+        speaking={media.speakingPeers.has(p.peerId)}
+        connectionState={media.connectionStates.get(p.peerId)}
+        isPinned={options?.isPinned}
+        compact={options?.compact}
+        onTogglePin={onTogglePin}
+        volume={peerVolumes[p.userId] ?? 1}
+        onVolumeChange={options?.compact ? undefined : (v) => setPeerVolume(p.userId, v)}
+        onKick={isHost && !options?.compact ? () => void kickParticipant(p.peerId) : undefined}
+      />
+    );
+  };
+  const groupTileIds = [...remotePeers.map((p) => p.peerId), 'local'];
   const headingTitle = currentCall.dropIn
     ? `${currentCall.roomName ?? 'Voice Room'} · ${currentCall.vaultName}`
     : currentCall.vaultName;
@@ -775,33 +872,32 @@ export default function CallOverlay() {
                 onKick={isHost ? () => void kickParticipant(remotePeers[0].peerId) : undefined}
               />
             </div>
+          ) : spotlightId ? (
+            <div className="call-spotlight">
+              <div className="call-spotlight__main">
+                {renderStageTile(spotlightId, { isPinned: true, allowPin: true })}
+              </div>
+              <div className="call-strip">
+                {groupTileIds
+                  .filter((id) => id !== spotlightId)
+                  .map((id) => renderStageTile(id, { compact: true, allowPin: true }))}
+              </div>
+            </div>
           ) : (
             <div className={`call-grid ${gridClass}`}>
-              {remotePeers.map((p) => (
-                <PeerTile
-                  key={p.peerId}
-                  participant={p}
-                  stream={media.remoteStreams.get(p.peerId) ?? null}
-                  speaking={media.speakingPeers.has(p.peerId)}
-                  connectionState={media.connectionStates.get(p.peerId)}
-                  volume={peerVolumes[p.userId] ?? 1}
-                  onVolumeChange={(v) => setPeerVolume(p.userId, v)}
-                  onKick={isHost ? () => void kickParticipant(p.peerId) : undefined}
-                />
-              ))}
-              <PeerTile
-                participant={localParticipant}
-                stream={media.localStream}
-                speaking={media.speakingPeers.has('local')}
-                isLocal
-                mirror
-              />
+              {groupTileIds.map((id) => renderStageTile(id, { allowPin: remotePeers.length >= 1 }))}
             </div>
           )}
 
           {showSelfPip && (
             <div className={`call-self-pip${media.speakingPeers.has('local') ? ' is-speaking' : ''}`}>
-              <StreamVideo stream={media.localStream} muted mirror={!media.screen} className="call-self-pip__video" />
+              <StreamVideo
+                stream={media.localStream}
+                muted
+                mirror={!media.screen}
+                fit={media.screen}
+                className="call-self-pip__video"
+              />
               <span className="call-self-pip__tag">{media.screen ? 'Sharing screen' : 'You'}</span>
             </div>
           )}

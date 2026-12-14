@@ -820,9 +820,7 @@ class WebRtcCallEngine(
                 recoverCameraCapture()
             }
             override fun onCameraOpening(cameraName: String?) {}
-            override fun onFirstFrameAvailable() {
-                cameraRecoveries = 0
-            }
+            override fun onFirstFrameAvailable() {}
             override fun onCameraClosed() {}
         }
 
@@ -830,9 +828,8 @@ class WebRtcCallEngine(
         object : CapturerObserver {
             override fun onCapturerStarted(success: Boolean) {
                 if (success) {
-                    val now = System.currentTimeMillis()
-                    cameraStartedAtMs = now
-                    lastCameraFrameMs = now
+                    cameraStartedAtMs = System.currentTimeMillis()
+                    lastCameraFrameMs = 0L
                 }
                 delegate.onCapturerStarted(success)
             }
@@ -843,12 +840,49 @@ class WebRtcCallEngine(
 
             override fun onFrameCaptured(frame: VideoFrame?) {
                 if (frame != null) {
-                    lastCameraFrameMs = System.currentTimeMillis()
-                    cameraRecoveries = 0
+                    val now = System.currentTimeMillis()
+                    lastCameraFrameMs = now
+                    // Only clear the recovery counter after sustained healthy streaming so repeated 3-5s
+                    // Camera2 stalls still escalate to a SurfaceTextureHelper rebuild and Camera1 fallback.
+                    if (cameraRecoveries > 0 && cameraStartedAtMs > 0L && now - cameraStartedAtMs >= 15_000L) {
+                        cameraRecoveries = 0
+                    }
                 }
                 delegate.onFrameCaptured(frame)
             }
         }
+
+    private fun attachCameraCapturerLocked(src: VideoSource, egl: EglBase, useCamera1: Boolean): Boolean {
+        val enumerator = if (useCamera1) Camera1Enumerator(false) else createCameraEnumerator()
+        val names = enumerator.deviceNames
+        val chosen = names.firstOrNull { if (frontCamera) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it) }
+            ?: names.firstOrNull { enumerator.isFrontFacing(it) }
+            ?: names.firstOrNull()
+            ?: return false
+        frontCamera = enumerator.isFrontFacing(chosen)
+        val (w, h, fps) = pickCameraFormat(enumerator, chosen)
+        val nextCap = enumerator.createCapturer(chosen, makeCameraEventsHandler()) ?: return false
+        var nextHelper: SurfaceTextureHelper? = null
+        return try {
+            nextHelper = SurfaceTextureHelper.create("NotesCallCap", egl.eglBaseContext)
+            nextCap.initialize(nextHelper, context.applicationContext, wrapCameraObserver(src.capturerObserver))
+            captureWidth = w
+            captureHeight = h
+            captureFps = fps
+            cameraStartedAtMs = System.currentTimeMillis()
+            lastCameraFrameMs = 0L
+            nextCap.startCapture(w, h, fps)
+            cameraCapturer = nextCap
+            surfaceHelper = nextHelper
+            cameraCapturing = true
+            true
+        } catch (_: Throwable) {
+            runCatching { nextCap.stopCapture() }
+            runCatching { nextCap.dispose() }
+            runCatching { nextHelper?.dispose() }
+            false
+        }
+    }
 
     private fun checkCameraWatchdog() {
         if (destroyed || !video || screen || !cameraCapturing) return
@@ -881,9 +915,8 @@ class WebRtcCallEngine(
                 if (destroyed || !video || screen || cameraGen != gen || cameraCapturer !== cap) return@launch
                 if (attempt <= 1) {
                     runCatching {
-                        val t = System.currentTimeMillis()
-                        cameraStartedAtMs = t
-                        lastCameraFrameMs = t
+                        cameraStartedAtMs = System.currentTimeMillis()
+                        lastCameraFrameMs = 0L
                         cap.startCapture(captureWidth, captureHeight, captureFps)
                         cameraCapturing = true
                     }
@@ -899,28 +932,7 @@ class WebRtcCallEngine(
                 cameraCapturer = null
                 surfaceHelper = null
                 cameraCapturing = false
-                runCatching {
-                    val enumerator = if (attempt >= 3) Camera1Enumerator(false) else createCameraEnumerator()
-                    val names = enumerator.deviceNames
-                    val chosen = names.firstOrNull { if (frontCamera) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it) }
-                        ?: names.firstOrNull { enumerator.isFrontFacing(it) }
-                        ?: names.firstOrNull()
-                        ?: return@runCatching
-                    val (w, h, fps) = pickCameraFormat(enumerator, chosen)
-                    captureWidth = w
-                    captureHeight = h
-                    captureFps = fps
-                    val nextCap = enumerator.createCapturer(chosen, makeCameraEventsHandler()) ?: return@runCatching
-                    val nextHelper = SurfaceTextureHelper.create("NotesCallCap", egl.eglBaseContext)
-                    nextCap.initialize(nextHelper, context.applicationContext, wrapCameraObserver(src.capturerObserver))
-                    val t = System.currentTimeMillis()
-                    cameraStartedAtMs = t
-                    lastCameraFrameMs = t
-                    nextCap.startCapture(w, h, fps)
-                    cameraCapturer = nextCap
-                    surfaceHelper = nextHelper
-                    cameraCapturing = true
-                }
+                attachCameraCapturerLocked(src, egl, useCamera1 = attempt >= 3)
             }
         }
     }
@@ -930,36 +942,30 @@ class WebRtcCallEngine(
         val egl = eglBase ?: return@synchronized false
         if (!hasPermission(Manifest.permission.CAMERA)) return@synchronized false
         cameraGen++
-        runCatching {
-            val enumerator = createCameraEnumerator()
-            val names = enumerator.deviceNames
-            val chosen = names.firstOrNull { enumerator.isFrontFacing(it) }
-                ?: names.firstOrNull { enumerator.isBackFacing(it) }
-                ?: return@synchronized false
-            frontCamera = enumerator.isFrontFacing(chosen)
-            val (w, h, fps) = pickCameraFormat(enumerator, chosen)
-            captureWidth = w
-            captureHeight = h
-            captureFps = fps
-            cameraRecoveries = 0
-            val capturer = enumerator.createCapturer(chosen, makeCameraEventsHandler()) ?: return@synchronized false
-            val src = f.createVideoSource(capturer.isScreencast)
-            val helper = SurfaceTextureHelper.create("NotesCallCap", egl.eglBaseContext)
-            capturer.initialize(helper, context.applicationContext, wrapCameraObserver(src.capturerObserver))
-            val now = System.currentTimeMillis()
-            cameraStartedAtMs = now
-            lastCameraFrameMs = now
-            capturer.startCapture(w, h, fps)
+        cameraRecoveries = 0
+        var src: VideoSource? = null
+        try {
+            src = f.createVideoSource(false)
+            if (!attachCameraCapturerLocked(src, egl, useCamera1 = false)) {
+                runCatching { src.dispose() }
+                return@synchronized false
+            }
             val track = f.createVideoTrack("notes-video-$myPeerId", src).apply { setEnabled(true) }
-            cameraCapturer = capturer
-            surfaceHelper = helper
             videoSource = src
             cameraTrack = track
-            cameraCapturing = true
             video = true
             if (notice?.contains("Camera", ignoreCase = true) == true) notice = null
             true
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            runCatching { cameraCapturer?.stopCapture() }
+            runCatching { cameraCapturer?.dispose() }
+            cameraCapturer = null
+            runCatching { surfaceHelper?.dispose() }
+            surfaceHelper = null
+            cameraCapturing = false
+            runCatching { src?.dispose() }
+            false
+        }
     }
 
     /** Synchronizes active peer connections with the server's joined participants list. */
@@ -1352,18 +1358,32 @@ class WebRtcCallEngine(
                     return false
                 }
             } else {
-                synchronized(cameraLock) {
-                    if (!cameraCapturing) {
+                val restarted = synchronized(cameraLock) {
+                    if (cameraCapturing) {
+                        true
+                    } else {
                         cameraGen++
-                        runCatching {
-                            cameraRecoveries = 0
-                            val now = System.currentTimeMillis()
-                            cameraStartedAtMs = now
-                            lastCameraFrameMs = now
-                            cameraCapturer?.startCapture(captureWidth, captureHeight, captureFps)
-                            cameraCapturing = true
+                        cameraRecoveries = 0
+                        val cap = cameraCapturer
+                        if (cap != null) {
+                            runCatching {
+                                cameraStartedAtMs = System.currentTimeMillis()
+                                lastCameraFrameMs = 0L
+                                cap.startCapture(captureWidth, captureHeight, captureFps)
+                                cameraCapturing = true
+                                true
+                            }.getOrDefault(false)
+                        } else {
+                            val src = videoSource
+                            val egl = eglBase
+                            src != null && egl != null && attachCameraCapturerLocked(src, egl, useCamera1 = false)
                         }
                     }
+                }
+                if (!restarted) {
+                    notice = "Camera permission or hardware unavailable."
+                    emit()
+                    return false
                 }
             }
             val cam = cameraTrack

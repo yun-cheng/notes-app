@@ -703,7 +703,6 @@ fun CallOverlayHost() {
                             track = localTrack,
                             eglContext = egl,
                             mirror = calls.media.frontCamera && !calls.media.screen,
-                            zOrderMediaOverlay = true,
                             fit = calls.media.screen,
                         )
                         if (calls.media.video && !calls.media.screen) {
@@ -1381,7 +1380,7 @@ private class CallTextureViewRenderer(context: Context) : TextureView(context), 
     private val eglRenderer = EglRenderer("CallTex")
     @Volatile private var initialized = false
     private var mirror = false
-    private var fit = false
+    @Volatile private var fit = false
     @Volatile private var rotatedWidth = 0
     @Volatile private var rotatedHeight = 0
 
@@ -1493,7 +1492,6 @@ private fun CallVideoSurface(
     track: VideoTrack,
     eglContext: EglBase.Context,
     mirror: Boolean,
-    @Suppress("UNUSED_PARAMETER") zOrderMediaOverlay: Boolean = false,
     fit: Boolean = false,
 ) {
     var rendererRef by remember(eglContext) { mutableStateOf<CallTextureViewRenderer?>(null) }

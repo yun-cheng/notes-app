@@ -45,7 +45,7 @@ public struct DocText: Sendable {
     public static let bodyFont = Font.body
     /// The tint hidden words have while editing.
     public static let hiddenTint = Color.gray.opacity(0.35)
-    static func headingFont(_ level: Int) -> Font {
+    public static func headingFont(_ level: Int) -> Font {
         switch level {
         case 1: .title.bold()
         case 2: .title2.bold()

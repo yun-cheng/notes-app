@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.outlined.CallMissed
 import androidx.compose.material.icons.outlined.CallReceived
 import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Headset
 import androidx.compose.material.icons.outlined.HeadsetOff
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -53,6 +57,7 @@ import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.StopScreenShare
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material.icons.outlined.VolumeOff
@@ -692,6 +697,56 @@ fun CallOverlayHost() {
                 }
             }
 
+            // Live Captions & Live Translation panel
+            var showTranscriptDialog by remember { mutableStateOf(false) }
+            if (calls.captionsEnabled) {
+                CallCaptionsPanel(
+                    calls = calls,
+                    onOpenTranscript = { showTranscriptDialog = true },
+                )
+            }
+            if (showTranscriptDialog) {
+                val finals = calls.captions.filter { it.final && it.text.isNotBlank() }
+                AlertDialog(
+                    onDismissRequest = { showTranscriptDialog = false },
+                    title = { Text("Call Transcript") },
+                    text = {
+                        if (finals.isEmpty()) {
+                            Text("Spoken captions will appear here automatically.")
+                        } else {
+                            Column(
+                                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                finals.takeLast(50).forEach { line ->
+                                    val hasTr = !line.translated.isNullOrBlank() && line.translated != line.text
+                                    Column {
+                                        Text(
+                                            if (line.isLocal) "You" else line.speaker,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = CallGreen,
+                                        )
+                                        Text(if (hasTr) line.translated!! else line.text, fontSize = 13.sp)
+                                        if (hasTr) {
+                                            Text(line.text, fontSize = 11.sp, color = Color.Gray)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showTranscriptDialog = false }) { Text("Done") }
+                    },
+                    dismissButton = {
+                        if (finals.isNotEmpty()) {
+                            TextButton(onClick = { calls.copyTranscript() }) { Text("Copy") }
+                        }
+                    },
+                )
+            }
+
             // Bottom call control bar
             val ctx = LocalContext.current
             val screenShareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -757,6 +812,12 @@ fun CallOverlayHost() {
                         }
                     },
                 )
+                CallControlCircle(
+                    icon = Icons.Outlined.ClosedCaption,
+                    label = if (calls.captionsEnabled) "Captions off" else "Live captions",
+                    active = calls.captionsEnabled,
+                    onClick = { calls.toggleCaptions() },
+                )
                 var showAudioMenu by remember { mutableStateOf(false) }
                 val activeRoute = calls.media.selectedAudioRoute
                 val audioIcon = when (activeRoute?.kind) {
@@ -798,6 +859,136 @@ fun CallOverlayHost() {
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Outlined.CallEnd, "End call", Modifier.size(24.dp), tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+private val CAPTION_LANG_OPTIONS = listOf(
+    "" to "Original",
+    "en" to "English",
+    "zh" to "中文 (简体)",
+    "zh-Hant" to "中文 (繁體)",
+    "ja" to "日本語",
+    "ko" to "한국어",
+    "es" to "Español",
+    "fr" to "Français",
+    "de" to "Deutsch",
+    "pt" to "Português",
+    "it" to "Italiano",
+    "ru" to "Русский",
+    "hi" to "हिन्दी",
+    "ar" to "العربية",
+)
+
+@Composable
+private fun CallCaptionsPanel(
+    calls: CallController,
+    onOpenTranscript: () -> Unit,
+) {
+    var langMenuOpen by remember { mutableStateOf(false) }
+    val currentLabel = CAPTION_LANG_OPTIONS.firstOrNull { it.first == calls.captionTranslateTo }?.second ?: "Original"
+    val recent = calls.captions.takeLast(3)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "CC",
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(CallGreen.copy(alpha = 0.25f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                color = CallGreen,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Box {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .clickable { langMenuOpen = true }
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.Translate, "Translate captions", Modifier.size(12.dp), tint = Color.White)
+                    Text(
+                        if (calls.captionTranslateTo.isBlank()) "Original" else "→ $currentLabel",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                    )
+                }
+                DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
+                    CAPTION_LANG_OPTIONS.forEach { (code, label) ->
+                        DropdownMenuItem(
+                            text = { Text(if (code == calls.captionTranslateTo) "✓ $label" else label) },
+                            onClick = {
+                                langMenuOpen = false
+                                calls.updateCaptionTranslateTo(code)
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            val count = calls.captions.count { it.final }
+            Text(
+                if (count > 0) "Transcript ($count)" else "Transcript",
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .clickable(onClick = onOpenTranscript)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 11.sp,
+            )
+        }
+        calls.captionNotice?.let { err ->
+            Text(err, color = Color(0xFFFBBF24), fontSize = 11.sp)
+        }
+        if (recent.isEmpty()) {
+            Text(
+                if (calls.captionTranslateTo.isBlank()) "Listening for speech…" else "Listening… live translation ready",
+                color = Color.White.copy(alpha = 0.62f),
+                fontSize = 12.sp,
+            )
+        } else {
+            recent.forEach { line ->
+                val hasTr = !line.translated.isNullOrBlank() && line.translated != line.text
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        if (line.isLocal) "You" else line.speaker,
+                        color = CallGreen,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        if (hasTr) line.translated!! else line.text,
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (hasTr) {
+                        Text(
+                            line.text,
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
             }
         }

@@ -17,8 +17,14 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.IceServerEntry
 import dev.notesapp.core.PublicCallSession
 import dev.notesapp.core.Vault
+import dev.notesapp.core.bool
+import dev.notesapp.core.j
 import dev.notesapp.core.joinedPeerIds
 import dev.notesapp.core.jobj
+import dev.notesapp.core.long
+import dev.notesapp.core.obj
+import dev.notesapp.core.str
+import kotlinx.serialization.json.JsonElement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,6 +33,19 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+
+data class CallCaptionEntry(
+    val id: String,
+    val peerId: String,
+    val speaker: String,
+    val isLocal: Boolean,
+    val text: String,
+    val lang: String?,
+    val translated: String? = null,
+    val translatedTo: String? = null,
+    val final: Boolean = true,
+    val at: Long = System.currentTimeMillis(),
+)
 
 /**
  * Coordinates voice, video, and group calls across shared spaces, Telegram invite-to-call chats,
@@ -39,6 +58,10 @@ class CallController(private val model: AppModel, private val context: Context) 
     var minimized by mutableStateOf(false)
     var deafened by mutableStateOf(false); private set
     var peerVolumes by mutableStateOf<Map<String, Float>>(loadPeerVolumes(context)); private set
+    var captionsEnabled by mutableStateOf(false); private set
+    var captionTranslateTo by mutableStateOf(loadCaptionTranslateTo(context)); private set
+    var captions by mutableStateOf<List<CallCaptionEntry>>(emptyList()); private set
+    var captionNotice by mutableStateOf<String?>(null); private set
     var busy by mutableStateOf(false); private set
 
     /** Pending or joined guest invite call opened via `/call/:token` deep link. */
@@ -272,6 +295,9 @@ class CallController(private val model: AppModel, private val context: Context) 
         CallForegroundService.cancelIncomingNotification(context)
         prevRemotePeers = emptySet()
         deafened = false
+        captionsEnabled = false
+        captions = emptyList()
+        captionNotice = null
         media = CallMediaSnapshot()
         minimized = false
     }
@@ -502,7 +528,15 @@ class CallController(private val model: AppModel, private val context: Context) 
                     rtc.syncParticipants(next.joinedPeerIds)
                 }
             },
-            onSignal = { sig -> rtc.handleSignal(sig) },
+            onSignal = { sig ->
+                if (sig.kind == "caption") {
+                    model.scope.launch(Dispatchers.Main) {
+                        if (gen == sessionGen) handleIncomingCaption(sig.fromPeer, sig.payload)
+                    }
+                } else {
+                    rtc.handleSignal(sig)
+                }
+            },
         )
         stream = evStream
         evStream.start()
@@ -643,7 +677,15 @@ class CallController(private val model: AppModel, private val context: Context) 
                     rtc.syncParticipants(next.joinedPeerIds)
                 }
             },
-            onSignal = { sig -> rtc.handleSignal(sig) },
+            onSignal = { sig ->
+                if (sig.kind == "caption") {
+                    model.scope.launch(Dispatchers.Main) {
+                        if (gen == sessionGen) handleIncomingCaption(sig.fromPeer, sig.payload)
+                    }
+                } else {
+                    rtc.handleSignal(sig)
+                }
+            },
         )
         stream = evStream
         evStream.start()
@@ -698,6 +740,191 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun persistPeerVolumes() {
         savePeerVolumes(context, peerVolumes)
+    }
+
+    fun toggleCaptions() {
+        val next = !captionsEnabled
+        captionsEnabled = next
+        captionNotice = null
+        val rtc = engine ?: return
+        if (next) {
+            val gen = sessionGen
+            rtc.setCaptionChunkListener { wav -> handleLocalCaptionWav(gen, wav) }
+            val target = captionTranslateTo
+            if (target.isNotBlank()) {
+                val recent = captions.filter { it.final && it.translatedTo != target }.takeLast(5)
+                for (entry in recent) {
+                    translateCaptionEntry(gen, entry.id, entry.text, entry.lang, target)
+                }
+            }
+        } else {
+            rtc.setCaptionChunkListener(null)
+        }
+    }
+
+    fun updateCaptionTranslateTo(lang: String) {
+        captionTranslateTo = lang
+        saveCaptionTranslateTo(context, lang)
+        // Always clear stale translations from any previous target language first.
+        captions = captions.map {
+            if (it.translated != null || it.translatedTo != null) it.copy(translated = null, translatedTo = null) else it
+        }
+        if (lang.isBlank() || !captionsEnabled) return
+        val gen = sessionGen
+        val recent = captions.filter { it.final }.takeLast(5)
+        for (entry in recent) {
+            translateCaptionEntry(gen, entry.id, entry.text, entry.lang, lang)
+        }
+    }
+
+    fun copyTranscript() {
+        val finals = captions.filter { it.final && it.text.isNotBlank() }
+        if (finals.isEmpty()) return
+        val text = finals.joinToString("\n") { line ->
+            if (!line.translated.isNullOrBlank() && line.translated != line.text) {
+                "${line.speaker}: ${line.translated} (${line.text})"
+            } else {
+                "${line.speaker}: ${line.text}"
+            }
+        }
+        copyToClipboard("Call transcript", text)
+        model.say("Transcript copied.")
+    }
+
+    private suspend fun handleLocalCaptionWav(gen: Int, wav: ByteArray) {
+        val call = currentCall
+        val tok = guestToken
+        val myPeer = peerId
+        val res = runCatching {
+            when {
+                call != null -> model.api.transcribeCallChunk(call.id, wav)
+                tok != null && guestCall != null -> model.api.transcribePublicCallChunk(tok, myPeer, wav)
+                else -> return
+            }
+        }.getOrElse { err ->
+            withContext(Dispatchers.Main) {
+                if (gen == sessionGen && captionsEnabled) {
+                    captionNotice = err.message ?: "Live captions unavailable"
+                }
+            }
+            return
+        }
+        val text = res.text.trim()
+        if (text.isEmpty()) return
+        val rawId = "c-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(4)}"
+        val fullId = "$myPeer:$rawId"
+        val at = System.currentTimeMillis()
+        val payload = jobj(
+            "id" to j(rawId),
+            "text" to j(text),
+            "lang" to j(res.language),
+            "final" to j(true),
+            "at" to j(at),
+        )
+        // Broadcast to all peers in the call so everyone sees our captions in real time.
+        runCatching {
+            when {
+                call != null -> model.api.postCallSignal(call.id, myPeer, null, "caption", payload)
+                tok != null -> model.api.postPublicCallSignal(tok, myPeer, null, "caption", payload)
+            }
+        }
+        withContext(Dispatchers.Main) {
+            if (gen != sessionGen) return@withContext
+            captionNotice = null
+            val myName = call?.participants?.firstOrNull { it.peerId == myPeer }?.name
+                ?: guestCall?.participants?.firstOrNull { it.peerId == myPeer }?.name
+                ?: "You"
+            upsertCaption(
+                CallCaptionEntry(
+                    id = fullId,
+                    peerId = myPeer,
+                    speaker = myName,
+                    isLocal = true,
+                    text = text,
+                    lang = res.language,
+                    final = true,
+                    at = at,
+                ),
+            )
+            val target = captionTranslateTo
+            if (captionsEnabled && target.isNotBlank()) {
+                translateCaptionEntry(gen, fullId, text, res.language, target)
+            }
+        }
+    }
+
+    private fun handleIncomingCaption(fromPeer: String, payload: JsonElement) {
+        val obj = payload.obj ?: return
+        val text = obj["text"].str?.trim().orEmpty()
+        if (text.isEmpty()) return
+        val rawId = obj["id"].str?.takeIf { it.isNotBlank() } ?: "${System.currentTimeMillis()}"
+        val fullId = "$fromPeer:$rawId"
+        val lang = obj["lang"].str?.takeIf { it.isNotBlank() }
+        val isFinal = obj["final"].bool ?: true
+        val at = obj["at"].long ?: System.currentTimeMillis()
+        val speaker = currentCall?.participants?.firstOrNull { it.peerId == fromPeer }?.name
+            ?: guestCall?.participants?.firstOrNull { it.peerId == fromPeer }?.name
+            ?: "Participant"
+        upsertCaption(
+            CallCaptionEntry(
+                id = fullId,
+                peerId = fromPeer,
+                speaker = speaker,
+                isLocal = false,
+                text = text,
+                lang = lang,
+                final = isFinal,
+                at = at,
+            ),
+        )
+        val target = captionTranslateTo
+        if (captionsEnabled && isFinal && target.isNotBlank()) {
+            translateCaptionEntry(sessionGen, fullId, text, lang, target)
+        }
+    }
+
+    private fun translateCaptionEntry(gen: Int, id: String, text: String, fromLang: String?, toLang: String) {
+        if (toLang.isBlank()) return
+        if (!fromLang.isNullOrBlank() && normLang(fromLang) == normLang(toLang)) return
+        val call = currentCall
+        val tok = guestToken
+        val myPeer = peerId
+        model.scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                when {
+                    call != null -> model.api.translateCallCaption(call.id, text, toLang, fromLang)
+                    tok != null && guestCall != null -> model.api.translatePublicCallCaption(tok, myPeer, text, toLang, fromLang)
+                    else -> return@launch
+                }
+            }.getOrNull() ?: return@launch
+            model.scope.launch(Dispatchers.Main) {
+                if (gen != sessionGen || captionTranslateTo != toLang) return@launch
+                captions = captions.map { e ->
+                    if (e.id != id) e
+                    else if (res.unchanged) e.copy(lang = res.from.ifBlank { e.lang })
+                    else e.copy(lang = res.from.ifBlank { e.lang }, translated = res.text, translatedTo = toLang)
+                }
+            }
+        }
+    }
+
+    private fun upsertCaption(entry: CallCaptionEntry) {
+        val idx = captions.indexOfFirst { it.id == entry.id }
+        val updated = if (idx >= 0) {
+            captions.toMutableList().apply { this[idx] = this[idx].copy(text = entry.text, lang = entry.lang ?: this[idx].lang, final = entry.final, at = entry.at) }
+        } else {
+            (captions + entry).takeLast(200)
+        }
+        captions = updated
+    }
+
+    private fun normLang(code: String): String {
+        val lower = code.trim().lowercase()
+        return when {
+            lower.startsWith("zh-tw") || lower.startsWith("zh-hk") || lower.startsWith("zh-mo") || lower.startsWith("zh-hant") -> "zh-hant"
+            lower.startsWith("zh") -> "zh"
+            else -> lower.substringBefore('-')
+        }
     }
 
     fun toggleVideo() {
@@ -875,6 +1102,21 @@ class CallController(private val model: AppModel, private val context: Context) 
         const val INCOMING_RING_VOLUME = 55
         const val OUTGOING_RING_VOLUME = 25
         const val PREFS_NAME = "notes_call_prefs"
+        const val CAPTION_PREFS_NAME = "notes_call_caption_prefs"
+        const val KEY_TRANSLATE_TO = "translate_to"
+
+        fun loadCaptionTranslateTo(context: Context): String = runCatching {
+            context.getSharedPreferences(CAPTION_PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_TRANSLATE_TO, "").orEmpty()
+        }.getOrDefault("")
+
+        fun saveCaptionTranslateTo(context: Context, lang: String) {
+            runCatching {
+                context.getSharedPreferences(CAPTION_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TRANSLATE_TO, lang)
+                    .apply()
+            }
+        }
 
         fun loadPeerVolumes(context: Context): Map<String, Float> = runCatching {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

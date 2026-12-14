@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import dev.notesapp.core.CallSignalEvent
 import dev.notesapp.core.Calls
 import dev.notesapp.core.IceServerEntry
+import dev.notesapp.core.Voice
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
 import dev.notesapp.core.long
@@ -193,6 +194,15 @@ class WebRtcCallEngine(
     private var soloRecorder: AudioRecord? = null
     private var soloMicJob: Job? = null
     private var audioMeterJob: Job? = null
+
+    // Live-caption VAD audio chunker fed directly by WebRTC mic PCM frames (zero extra AudioRecord conflict).
+    private val captionBufLock = Any()
+    @Volatile private var captionChunkListener: (suspend (ByteArray) -> Unit)? = null
+    private val captionSamples = ArrayList<Float>(Voice.RATE * 5)
+    private var captionHasSpeech = false
+    private var captionFirstSpeechMs = 0L
+    private var captionLastSpeechMs = 0L
+    @Volatile private var captionUploadInFlight = false
     @Volatile private var quality: String? = null
     @Volatile private var rttMs: Int? = null
     @Volatile private var frontCamera = true
@@ -286,6 +296,81 @@ class WebRtcCallEngine(
         return muted to video
     }
 
+    fun setCaptionChunkListener(listener: (suspend (ByteArray) -> Unit)?) {
+        captionChunkListener = listener
+        if (listener == null) {
+            synchronized(captionBufLock) {
+                captionSamples.clear()
+                captionHasSpeech = false
+                captionFirstSpeechMs = 0L
+                captionLastSpeechMs = 0L
+            }
+        }
+    }
+
+    private fun feedCaptionMonoSamples(mono: FloatArray, sampleRate: Int, rms: Float) {
+        val listener = captionChunkListener ?: return
+        if (destroyed || muted || audioInterrupted) {
+            synchronized(captionBufLock) {
+                if (captionHasSpeech) flushCaptionChunkLocked(listener)
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val speaking = rms > 0.015f
+        synchronized(captionBufLock) {
+            if (speaking) {
+                if (!captionHasSpeech) {
+                    captionHasSpeech = true
+                    captionFirstSpeechMs = now
+                }
+                captionLastSpeechMs = now
+            }
+            if (!captionHasSpeech) return
+            if (sampleRate == Voice.RATE) {
+                for (s in mono) captionSamples.add(s)
+            } else if (sampleRate > 0) {
+                val ratio = sampleRate.toDouble() / Voice.RATE.toDouble()
+                val outLen = maxOf(1, (mono.size / ratio).toInt())
+                for (i in 0 until outLen) {
+                    val pos = i * ratio
+                    val idx = pos.toInt().coerceIn(0, mono.size - 1)
+                    val next = (idx + 1).coerceAtMost(mono.size - 1)
+                    val frac = (pos - idx).toFloat()
+                    captionSamples.add(mono[idx] + (mono[next] - mono[idx]) * frac)
+                }
+            }
+            val silenceMs = now - captionLastSpeechMs
+            val spanMs = now - captionFirstSpeechMs
+            if (silenceMs >= 850L || spanMs >= 4_800L || captionSamples.size >= Voice.RATE * 6) {
+                flushCaptionChunkLocked(listener)
+            }
+        }
+    }
+
+    private fun flushCaptionChunkLocked(listener: suspend (ByteArray) -> Unit) {
+        val count = captionSamples.size
+        val copy = if (count >= (Voice.RATE * 35) / 100 && !captionUploadInFlight && !destroyed) {
+            FloatArray(count) { captionSamples[it] }
+        } else null
+        captionSamples.clear()
+        captionHasSpeech = false
+        captionFirstSpeechMs = 0L
+        captionLastSpeechMs = 0L
+        if (copy == null) return
+        captionUploadInFlight = true
+        scope.launch(Dispatchers.IO) {
+            try {
+                val wav = Voice.wav(copy, 0, copy.size, Voice.RATE)
+                listener(wav)
+            } catch (_: Throwable) {
+                // Ignore transient caption upload errors.
+            } finally {
+                captionUploadInFlight = false
+            }
+        }
+    }
+
     private fun onWebRtcMicSamples(samples: JavaAudioDeviceModule.AudioSamples) {
         if (destroyed || muted) {
             rawMicRms = 0f
@@ -295,17 +380,27 @@ class WebRtcCallEngine(
         val bytes = samples.data
         val count = bytes.size / 2
         if (count <= 0) return
+        val channels = samples.channelCount.coerceAtLeast(1)
+        val frames = count / channels
+        val needCaption = captionChunkListener != null && frames > 0
+        val mono = if (needCaption) FloatArray(frames) else null
         var sumSq = 0.0
         var i = 0
+        var fIdx = 0
         while (i + 1 < bytes.size) {
             val lo = bytes[i].toInt() and 0xFF
             val hi = bytes[i + 1].toInt()
             val sample = ((hi shl 8) or lo).toDouble() / 32768.0
             sumSq += sample * sample
+            if (mono != null && fIdx < frames && ((i / 2) % channels == 0)) {
+                mono[fIdx++] = sample.toFloat()
+            }
             i += 2
         }
-        rawMicRms = sqrt(sumSq / count).toFloat()
+        val rms = sqrt(sumSq / count).toFloat()
+        rawMicRms = rms
         lastWebRtcMicSampleAtMs = System.currentTimeMillis()
+        if (mono != null) feedCaptionMonoSamples(mono, samples.sampleRate, rms)
     }
 
     private fun startSoloMicMonitor() {
@@ -349,12 +444,16 @@ class WebRtcCallEngine(
                         continue
                     }
                     var sumSq = 0.0
+                    val mono = if (captionChunkListener != null) FloatArray(read) else null
                     for (j in 0 until read) {
                         val s = buf[j].toDouble() / 32768.0
                         sumSq += s * s
+                        if (mono != null) mono[j] = s.toFloat()
                     }
-                    rawMicRms = sqrt(sumSq / read).toFloat()
+                    val rms = sqrt(sumSq / read).toFloat()
+                    rawMicRms = rms
                     lastWebRtcMicSampleAtMs = System.currentTimeMillis()
+                    if (mono != null) feedCaptionMonoSamples(mono, sampleRate, rms)
                 }
             }
         }
@@ -1348,6 +1447,7 @@ class WebRtcCallEngine(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        setCaptionChunkListener(null)
         stopSoloMicMonitor()
         runCatching {
             proximityLock?.let { lock ->

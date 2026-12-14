@@ -938,6 +938,32 @@ class ServerApi(
     suspend fun postCallSignal(callId: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long =
         json(CallSignalPostResponse.serializer(), "/calls/${part(callId)}/signal", "POST", callSignalBody(fromPeer, toPeer, kind, payload)).id
 
+    data class CallTranscribeResult(val text: String, val language: String?)
+    data class CallTranslateResult(val text: String, val from: String, val to: String, val unchanged: Boolean)
+
+    suspend fun transcribeCallChunk(callId: String, wav: ByteArray, lang: String? = null): CallTranscribeResult {
+        val qs = if (!lang.isNullOrBlank()) "?lang=" + part(lang) else ""
+        val r = ok(send("/calls/${part(callId)}/transcribe$qs", "POST", wav, "audio/wav"))
+        val o = parseJson(r.body.decodeToString())
+        return CallTranscribeResult(o["text"].str.orEmpty(), o["language"].str)
+    }
+
+    suspend fun translateCallCaption(callId: String, text: String, to: String, from: String? = null): CallTranslateResult {
+        val pairs = buildList {
+            add("text" to j(text))
+            add("to" to j(to))
+            if (!from.isNullOrBlank()) add("from" to j(from))
+        }
+        val r = ok(send("/calls/${part(callId)}/translate", "POST", jobj(*pairs.toTypedArray())))
+        val o = parseJson(r.body.decodeToString())
+        return CallTranslateResult(
+            text = o["text"].str ?: text,
+            from = o["from"].str ?: from.orEmpty(),
+            to = o["to"].str ?: to,
+            unchanged = o["unchanged"].bool ?: false,
+        )
+    }
+
     suspend fun publicCall(token: String): Pair<PublicCallSession, List<IceServerEntry>> {
         val res = jsonPublic(PublicCallGetResponse.serializer(), "/public/calls/${part(token)}")
         return res.call to res.iceServers
@@ -969,6 +995,39 @@ class ServerApi(
 
     suspend fun postPublicCallSignal(token: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long =
         jsonPublic(CallSignalPostResponse.serializer(), "/public/calls/${part(token)}/signal", "POST", callSignalBody(fromPeer, toPeer, kind, payload)).id
+
+    suspend fun transcribePublicCallChunk(token: String, peerId: String, wav: ByteArray, lang: String? = null): CallTranscribeResult {
+        val params = buildList {
+            add("peer" to peerId)
+            if (!lang.isNullOrBlank()) add("lang" to lang)
+        }
+        val req = HttpRequest("POST", site.trimEnd('/') + "/api/public/calls/${part(token)}/transcribe" + query(params), mapOf("Content-Type" to "audio/wav"), wav)
+        val response = try {
+            withContext(Dispatchers.IO) { transport.send(req) }
+        } catch (_: IOException) {
+            throw ApiError.Offline()
+        }
+        val r = ok(response)
+        val o = parseJson(r.body.decodeToString())
+        return CallTranscribeResult(o["text"].str.orEmpty(), o["language"].str)
+    }
+
+    suspend fun translatePublicCallCaption(token: String, peerId: String, text: String, to: String, from: String? = null): CallTranslateResult {
+        val pairs = buildList {
+            add("peer_id" to j(peerId))
+            add("text" to j(text))
+            add("to" to j(to))
+            if (!from.isNullOrBlank()) add("from" to j(from))
+        }
+        val r = sendPublic("/public/calls/${part(token)}/translate", "POST", jobj(*pairs.toTypedArray()))
+        val o = parseJson(r.body.decodeToString())
+        return CallTranslateResult(
+            text = o["text"].str ?: text,
+            from = o["from"].str ?: from.orEmpty(),
+            to = o["to"].str ?: to,
+            unchanged = o["unchanged"].bool ?: false,
+        )
+    }
 
     /** Deletes this account and everything it owns. Throws a sentence saying what went wrong. */
     suspend fun deleteAccount(email: String) {

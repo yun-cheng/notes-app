@@ -72,6 +72,7 @@ const PATHS = {
   feedback: 'M4 5h16v12h-9l-4 4v-4H4ZM12 8v4M12 14.5h.01',
   template: 'M5 4h10l4 4v12H5ZM15 4v4h4M8 12h8M8 16h5',
   translate: 'M4 5h8M8 3v2M10 5c-1 4-3.5 7-6 8.5M6 9c1 2 3 3.5 5 4.5M13 21l4-10 4 10M14.5 17.5h5',
+  captions: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6ZM10.5 10.2a2.2 2.2 0 1 0 0 3.6M16.5 10.2a2.2 2.2 0 1 0 0 3.6',
   timeline: 'M4 5v14M8 7h7M10 12h10M7 17h6',
   stack: 'M4 9l8-4 8 4-8 4-8-4ZM4 13l8 4 8-4M4 17l8 4 8-4',
   // An open book: an entry with more than one page.

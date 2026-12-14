@@ -1,4 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CAPTION_SPOKEN_LANGUAGES,
+  CAPTION_TRANSLATE_LANGUAGES,
+  captionLangBadge,
+} from '../calls/captions';
 import type { CallParticipant } from '../calls/protocol';
 import { formatCallTimer } from '../domain/calls';
 import { useCalls } from '../state/CallContext';
@@ -373,6 +378,13 @@ export default function CallOverlay() {
     pttActive,
     pttKey,
     peerVolumes,
+    captionsEnabled,
+    captionTranslateTo,
+    captionSpokenLang,
+    captionShowOriginal,
+    captions,
+    captionNotice,
+    savingTranscript,
     busy,
     error,
     inviteLink,
@@ -396,10 +408,18 @@ export default function CallOverlay() {
     setPeerVolume,
     setPttEnabled,
     setPttKey,
+    toggleCaptions,
+    setCaptionTranslateTo,
+    setCaptionSpokenLang,
+    setCaptionShowOriginal,
+    saveTranscriptToSpace,
   } = useCalls();
 
   const [showSafety, setShowSafety] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
+  const [showTranscript, setShowTranscript] = useState(false);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
+  const [savedTranscript, setSavedTranscript] = useState(false);
   const [capturingPtt, setCapturingPtt] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
@@ -408,6 +428,7 @@ export default function CallOverlay() {
   useEffect(() => {
     setPinnedId(null);
     setDismissedAutoSpot(null);
+    setShowTranscript(false);
   }, [currentCall?.id]);
 
   // Capture a custom Push-to-Talk keybinding when requested.
@@ -442,9 +463,10 @@ export default function CallOverlay() {
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (showSafety || showDevices) {
+        if (showSafety || showDevices || showTranscript) {
           setShowSafety(false);
           setShowDevices(false);
+          setShowTranscript(false);
         } else {
           setMinimized(true);
         }
@@ -460,11 +482,14 @@ export default function CallOverlay() {
       } else if (k === 'v') {
         e.preventDefault();
         void toggleVideo();
+      } else if (k === 'c') {
+        e.preventDefault();
+        toggleCaptions();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [capturingPtt, currentCall, minimized, pttEnabled, pttKey, setMinimized, showDevices, showSafety, toggleDeafen, toggleMute, toggleVideo]);
+  }, [capturingPtt, currentCall, minimized, pttEnabled, pttKey, setMinimized, showDevices, showSafety, showTranscript, toggleCaptions, toggleDeafen, toggleMute, toggleVideo]);
 
   const joinedPeers = useMemo(
     () => (currentCall ? currentCall.participants.filter((p) => p.state === 'joined') : []),
@@ -901,7 +926,197 @@ export default function CallOverlay() {
               <span className="call-self-pip__tag">{media.screen ? 'Sharing screen' : 'You'}</span>
             </div>
           )}
+
+          {showTranscript && (
+            <div className="call-transcript" role="dialog" aria-label="Call transcript">
+              <div className="call-transcript__head">
+                <strong>Call Transcript</strong>
+                <button
+                  type="button"
+                  className="call-tile__tool"
+                  aria-label="Close transcript"
+                  onClick={() => setShowTranscript(false)}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+              <div className="call-transcript__controls">
+                <label className="call-device-field">
+                  <span>Translate to</span>
+                  <select value={captionTranslateTo} onChange={(e) => setCaptionTranslateTo(e.target.value)}>
+                    {CAPTION_TRANSLATE_LANGUAGES.map((opt) => (
+                      <option key={opt.code || 'off'} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="call-device-field">
+                  <span>My spoken language</span>
+                  <select value={captionSpokenLang} onChange={(e) => setCaptionSpokenLang(e.target.value)}>
+                    {CAPTION_SPOKEN_LANGUAGES.map((opt) => (
+                      <option key={opt.code || 'auto'} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {captionTranslateTo && (
+                  <label className="call-device-toggle">
+                    <input
+                      type="checkbox"
+                      checked={captionShowOriginal}
+                      onChange={(e) => setCaptionShowOriginal(e.target.checked)}
+                    />
+                    <span>Show original below translation</span>
+                  </label>
+                )}
+              </div>
+              <div className="call-transcript__list">
+                {captions.filter((c) => c.final).length === 0 ? (
+                  <div className="call-captions__empty">Spoken captions will appear here automatically.</div>
+                ) : (
+                  captions
+                    .filter((c) => c.final)
+                    .map((line) => (
+                      <div key={line.id} className="call-transcript__row">
+                        <div className="call-transcript__row-meta">
+                          <strong>{line.isLocal ? 'You' : line.speaker}</strong>
+                          <span>{new Date(line.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                        </div>
+                        <div className="call-transcript__row-text">
+                          {line.translated && line.translated !== line.text ? line.translated : line.text}
+                        </div>
+                        {line.translated && line.translated !== line.text && (
+                          <div className="call-transcript__row-orig">{line.text}</div>
+                        )}
+                      </div>
+                    ))
+                )}
+              </div>
+              <div className="call-transcript__foot">
+                <button
+                  type="button"
+                  className="call-captions__btn"
+                  disabled={captions.filter((c) => c.final).length === 0}
+                  onClick={() => {
+                    const text = captions
+                      .filter((c) => c.final)
+                      .map((c) =>
+                        c.translated && c.translated !== c.text
+                          ? `${c.speaker}: ${c.translated} (${c.text})`
+                          : `${c.speaker}: ${c.text}`,
+                      )
+                      .join('\n');
+                    void navigator.clipboard?.writeText(text).then(() => {
+                      setCopiedTranscript(true);
+                      setTimeout(() => setCopiedTranscript(false), 2000);
+                    });
+                  }}
+                >
+                  <Icon name={copiedTranscript ? 'check' : 'copy'} size={13} />
+                  <span>{copiedTranscript ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="call-captions__btn"
+                  disabled={savingTranscript || captions.filter((c) => c.final).length === 0}
+                  onClick={async () => {
+                    const ok = await saveTranscriptToSpace(false);
+                    if (ok) {
+                      setSavedTranscript(true);
+                      setTimeout(() => setSavedTranscript(false), 2500);
+                    }
+                  }}
+                >
+                  <Icon name={savedTranscript ? 'check' : 'note'} size={13} />
+                  <span>{savedTranscript ? 'Saved!' : 'Save note'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="call-captions__btn call-captions__btn--primary"
+                  disabled={savingTranscript || captions.filter((c) => c.final).length === 0}
+                  onClick={async () => {
+                    const ok = await saveTranscriptToSpace(true);
+                    if (ok) {
+                      setSavedTranscript(true);
+                      setTimeout(() => setSavedTranscript(false), 2500);
+                    }
+                  }}
+                >
+                  <span>{savingTranscript ? 'Summarizing…' : 'AI Summary + Save'}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
+
+        {captionsEnabled && (
+          <div className="call-captions" role="region" aria-label="Live captions" aria-live="polite">
+            <div className="call-captions__bar">
+              <span className="call-captions__pill">
+                <Icon name="captions" size={13} />
+                <span>CC</span>
+              </span>
+              <label className="call-captions__lang">
+                <Icon name="translate" size={13} />
+                <select
+                  aria-label="Translate captions to"
+                  value={captionTranslateTo}
+                  onChange={(e) => setCaptionTranslateTo(e.target.value)}
+                >
+                  {CAPTION_TRANSLATE_LANGUAGES.map((opt) => (
+                    <option key={opt.code || 'off'} value={opt.code}>
+                      {opt.code ? `→ ${opt.label}` : 'Original'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className={`call-captions__btn${showTranscript ? ' is-on' : ''}`}
+                aria-expanded={showTranscript}
+                title="Open full transcript & AI summary"
+                onClick={() => setShowTranscript((v) => !v)}
+              >
+                <Icon name="transcript" size={13} />
+                <span>Transcript{captions.length > 0 ? ` (${captions.filter((c) => c.final).length})` : ''}</span>
+              </button>
+            </div>
+            {captionNotice && <div className="call-captions__notice">{captionNotice}</div>}
+            <div className="call-captions__lines">
+              {captions.length === 0 ? (
+                <div className="call-captions__empty">
+                  {captionTranslateTo
+                    ? `Listening… live translation (${captionLangBadge(captionTranslateTo)}) ready`
+                    : 'Listening for speech…'}
+                </div>
+              ) : (
+                captions.slice(-3).map((line) => {
+                  const hasTranslation = Boolean(line.translated && line.translated !== line.text);
+                  const fromBadge = captionLangBadge(line.lang);
+                  const toBadge = hasTranslation ? captionLangBadge(line.translatedTo) : '';
+                  return (
+                    <div key={line.id} className={`call-captions__line${line.final ? '' : ' is-draft'}`}>
+                      <div className="call-captions__meta">
+                        <strong>{line.isLocal ? 'You' : line.speaker}</strong>
+                        {fromBadge && (
+                          <span className="call-captions__badge">
+                            {toBadge ? `${fromBadge} → ${toBadge}` : fromBadge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="call-captions__text">{hasTranslation ? line.translated : line.text}</div>
+                      {hasTranslation && captionShowOriginal && (
+                        <div className="call-captions__orig">{line.text}</div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
 
         <footer className="call-controls">
           <button
@@ -963,6 +1178,18 @@ export default function CallOverlay() {
           >
             <Icon name="screenShare" size={22} />
             <span>{media.screen ? 'Stop share' : 'Share'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`call-ctrl${captionsEnabled ? ' is-active' : ''}`}
+            aria-pressed={captionsEnabled}
+            aria-label={captionsEnabled ? 'Turn off live captions' : 'Turn on live captions'}
+            title={captionsEnabled ? 'Captions off (C)' : 'Live captions & translate (C)'}
+            onClick={toggleCaptions}
+          >
+            <Icon name="captions" size={22} />
+            <span>{captionsEnabled ? 'CC on' : 'Captions'}</span>
           </button>
 
           <div className="call-popover-anchor">

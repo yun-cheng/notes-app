@@ -6,8 +6,16 @@ import {
   joinPublicCall,
   leavePublicCall,
   postPublicCallSignal,
+  transcribePublicCallChunk,
+  translatePublicCallCaption,
   updatePublicCallState,
 } from '../../calls/api';
+import {
+  CAPTION_TRANSLATE_LANGUAGES,
+  captionLangBadge,
+  type CallCaptionEntry,
+  type CallCaptionsEngine,
+} from '../../calls/captions';
 import type { IceServerEntry, PublicCallParticipant, PublicCallSession } from '../../calls/protocol';
 import type { CallEngine, CallMediaSnapshot } from '../../calls/webrtc';
 import { formatCallTimer } from '../../domain/calls';
@@ -232,11 +240,17 @@ export function GuestCallPage() {
   const [media, setMedia] = useState<CallMediaSnapshot>(EMPTY_MEDIA);
   const [showSafety, setShowSafety] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
+  const [captionsEnabled, setCaptionsEnabled] = useState(false);
+  const [captionTranslateTo, setCaptionTranslateTo] = useState('');
+  const [captions, setCaptions] = useState<CallCaptionEntry[]>([]);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [dismissedAutoSpot, setDismissedAutoSpot] = useState<string | null>(null);
 
   const peerIdRef = useRef<string>(makePeerId());
   const engineRef = useRef<CallEngine | null>(null);
+  const captionsEngineRef = useRef<CallCaptionsEngine | null>(null);
+  const callRef = useRef<PublicCallSession | null>(null);
+  callRef.current = call;
   const streamRef = useRef<CallEventStream<PublicCallSession> | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const inCallRef = useRef(false);
@@ -255,6 +269,12 @@ export function GuestCallPage() {
       engineRef.current.destroy();
       engineRef.current = null;
     }
+    if (captionsEngineRef.current) {
+      captionsEngineRef.current.destroy();
+      captionsEngineRef.current = null;
+    }
+    setCaptionsEnabled(false);
+    setCaptions([]);
     setMedia(EMPTY_MEDIA);
   }, []);
 
@@ -312,7 +332,10 @@ export function GuestCallPage() {
       setCall(session);
       setPhase('incall');
 
-      const { CallEngine } = await import('../../calls/webrtc');
+      const [{ CallEngine }, { CallCaptionsEngine }] = await Promise.all([
+        import('../../calls/webrtc'),
+        import('../../calls/captions'),
+      ]);
       const webrtc = new CallEngine(
         myPeer,
         iceServers,
@@ -322,6 +345,18 @@ export function GuestCallPage() {
         (snap) => setMedia(snap),
       );
       engineRef.current = webrtc;
+
+      const capEngine = new CallCaptionsEngine({
+        myPeerId: myPeer,
+        myName: cleanName,
+        sendCaption: async (payload) => {
+          await postPublicCallSignal(token, { fromPeer: myPeer, kind: 'caption', payload });
+        },
+        transcribeChunk: (wav, lang) => transcribePublicCallChunk(token, myPeer, wav, lang),
+        translateText: (text, to, from) => translatePublicCallCaption(token, myPeer, { text, to, from }),
+        onChange: (entries) => setCaptions(entries),
+      });
+      captionsEngineRef.current = capEngine;
 
       const actual = await webrtc.initMedia(joinWithVideo);
       void updatePublicCallState(token, myPeer, { muted: actual.muted, video: actual.video, screen: false }).catch(() => undefined);
@@ -341,6 +376,11 @@ export function GuestCallPage() {
           webrtc.syncParticipants(next.participants);
         },
         (sig) => {
+          if (sig.kind === 'caption') {
+            const speaker = callRef.current?.participants.find((p) => p.peerId === sig.fromPeer)?.name ?? 'Participant';
+            captionsEngineRef.current?.handleIncomingCaption(sig.fromPeer, speaker, sig.payload);
+            return;
+          }
           void webrtc.handleSignal(sig);
         },
       );
@@ -391,6 +431,18 @@ export function GuestCallPage() {
   const elapsed = useElapsedSeconds(call?.answeredAt);
   const joinedPeers = useMemo(() => (call ? call.participants.filter((p) => p.state === 'joined') : []), [call]);
   const remotePeers = useMemo(() => joinedPeers.filter((p) => p.peerId !== peerIdRef.current), [joinedPeers]);
+
+  useEffect(() => {
+    const cap = captionsEngineRef.current;
+    if (!cap) return;
+    cap.setMuted(media.muted);
+    const remotes = new Map<string, { stream: MediaStream; speaker: string }>();
+    for (const [pid, stream] of media.remoteStreams) {
+      const speaker = call?.participants.find((p) => p.peerId === pid)?.name ?? 'Participant';
+      remotes.set(pid, { stream, speaker });
+    }
+    cap.updateStreams(media.localStream, remotes);
+  }, [call, media.localStream, media.muted, media.remoteStreams]);
   const autoSpotId = useMemo(
     () => remotePeers.find((p) => p.screen)?.peerId ?? (media.screen ? 'local' : null),
     [media.screen, remotePeers],
@@ -659,6 +711,57 @@ export function GuestCallPage() {
         )}
       </div>
 
+      {captionsEnabled && (
+        <div className="call-captions" role="region" aria-label="Live captions" aria-live="polite">
+          <div className="call-captions__bar">
+            <span className="call-captions__pill">
+              <Icon name="captions" size={13} />
+              <span>CC</span>
+            </span>
+            <label className="call-captions__lang">
+              <Icon name="translate" size={13} />
+              <select
+                aria-label="Translate captions to"
+                value={captionTranslateTo}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCaptionTranslateTo(next);
+                  captionsEngineRef.current?.setTranslateTo(next);
+                }}
+              >
+                {CAPTION_TRANSLATE_LANGUAGES.map((opt) => (
+                  <option key={opt.code || 'off'} value={opt.code}>
+                    {opt.code ? `→ ${opt.label}` : 'Original'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="call-captions__lines">
+            {captions.length === 0 ? (
+              <div className="call-captions__empty">
+                {captionTranslateTo
+                  ? `Listening… live translation (${captionLangBadge(captionTranslateTo)}) ready`
+                  : 'Listening for speech…'}
+              </div>
+            ) : (
+              captions.slice(-3).map((line) => {
+                const hasTranslation = Boolean(line.translated && line.translated !== line.text);
+                return (
+                  <div key={line.id} className={`call-captions__line${line.final ? '' : ' is-draft'}`}>
+                    <div className="call-captions__meta">
+                      <strong>{line.isLocal ? 'You' : line.speaker}</strong>
+                    </div>
+                    <div className="call-captions__text">{hasTranslation ? line.translated : line.text}</div>
+                    {hasTranslation && <div className="call-captions__orig">{line.text}</div>}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
       <footer className="call-controls">
         <button
           type="button"
@@ -698,6 +801,23 @@ export function GuestCallPage() {
         >
           <Icon name="screenShare" size={22} />
           <span>{media.screen ? 'Stop share' : 'Share'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`call-ctrl${captionsEnabled ? ' is-active' : ''}`}
+          aria-pressed={captionsEnabled}
+          aria-label={captionsEnabled ? 'Turn off live captions' : 'Turn on live captions'}
+          onClick={() => {
+            setCaptionsEnabled((prev) => {
+              const next = !prev;
+              captionsEngineRef.current?.setEnabled(next);
+              return next;
+            });
+          }}
+        >
+          <Icon name="captions" size={22} />
+          <span>{captionsEnabled ? 'CC on' : 'Captions'}</span>
         </button>
 
         <div className="call-popover-anchor">

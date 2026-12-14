@@ -1,5 +1,14 @@
 import type { CallKind } from '../domain/calls';
-import type { CallSession, CallSignalEvent, CallSignalKind, IceServerEntry, PublicCallSession } from './protocol';
+import type {
+  CallSession,
+  CallSignalEvent,
+  CallSignalKind,
+  CallSummaryResponse,
+  CallTranscribeResponse,
+  CallTranslateResponse,
+  IceServerEntry,
+  PublicCallSession,
+} from './protocol';
 
 /** HTTP + SSE client for `/api/calls/*` (signed-in) and `/api/public/calls/:token/*` (guest invite links). */
 
@@ -164,6 +173,48 @@ export const postCallSignal = async (
     })
   ).id;
 
+export const transcribeCallChunk = async (
+  accountId: string,
+  callId: string,
+  wav: Uint8Array<ArrayBuffer>,
+  lang?: string,
+): Promise<CallTranscribeResponse> => {
+  const qs = lang ? `?lang=${encodeURIComponent(lang)}` : '';
+  const headers: Record<string, string> = { 'content-type': 'audio/wav' };
+  if (accountId) headers['x-account'] = accountId;
+  const res = await fetch(`/api/calls/${encodeURIComponent(callId)}/transcribe${qs}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: wav,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error || `Request failed (${res.status})`);
+  }
+  return (await res.json()) as CallTranscribeResponse;
+};
+
+export const translateCallCaption = async (
+  accountId: string,
+  callId: string,
+  req: { text: string; to: string; from?: string | null },
+): Promise<CallTranslateResponse> =>
+  callFetch<CallTranslateResponse>(accountId, `/calls/${encodeURIComponent(callId)}/translate`, {
+    method: 'POST',
+    body: JSON.stringify({ text: req.text, to: req.to, ...(req.from ? { from: req.from } : {}) }),
+  });
+
+export const summarizeCallTranscript = async (
+  accountId: string,
+  callId: string,
+  req: { lines: { speaker: string; text: string }[]; language?: string },
+): Promise<CallSummaryResponse> =>
+  callFetch<CallSummaryResponse>(accountId, `/calls/${encodeURIComponent(callId)}/summarize`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+  });
+
 // --- Public guest call endpoints (`/api/public/calls/:token/*`) ---
 
 export const fetchPublicCall = async (
@@ -232,6 +283,36 @@ export const postPublicCallSignal = async (
       }),
     })
   ).id;
+
+export const transcribePublicCallChunk = async (
+  token: string,
+  peerId: string,
+  wav: Uint8Array<ArrayBuffer>,
+  lang?: string,
+): Promise<CallTranscribeResponse> => {
+  const params = new URLSearchParams({ peer: peerId });
+  if (lang) params.set('lang', lang);
+  const res = await fetch(`/api/public/calls/${encodeURIComponent(token)}/transcribe?${params.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'audio/wav' },
+    body: wav,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error || `Request failed (${res.status})`);
+  }
+  return (await res.json()) as CallTranscribeResponse;
+};
+
+export const translatePublicCallCaption = async (
+  token: string,
+  peerId: string,
+  req: { text: string; to: string; from?: string | null },
+): Promise<CallTranslateResponse> =>
+  publicCallFetch<CallTranslateResponse>(`/public/calls/${encodeURIComponent(token)}/translate`, {
+    method: 'POST',
+    body: JSON.stringify({ peer_id: peerId, text: req.text, to: req.to, ...(req.from ? { from: req.from } : {}) }),
+  });
 
 /**
  * Reconnecting SSE stream for one active call (supports both authenticated and public guest URLs).

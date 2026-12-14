@@ -12,13 +12,18 @@ import {
   postCallSignal,
   revokeCallInvite,
   startCallSession,
+  summarizeCallTranscript,
+  transcribeCallChunk,
+  translateCallCaption,
   updateCallMediaState,
 } from '../calls/api';
+import type { CallCaptionEntry, CallCaptionsEngine } from '../calls/captions';
 import type { CallSession } from '../calls/protocol';
 import { playCallCue } from '../calls/sounds';
 import type { CallEngine, CallMediaSnapshot, CallRingtone } from '../calls/webrtc';
 import { canWriteIn } from '../domain/access';
 import { callCardId, callPresentation, type CallInfo, type CallKind, type CallOutcome } from '../domain/calls';
+import type { JSONNode } from '../domain/types';
 import { useCardsSelect, useServices } from './CardsContext';
 import { trackEvent } from './telemetry';
 
@@ -26,7 +31,29 @@ const HEARTBEAT_MS = 12_000;
 const ACTIVE_POLL_MS = 15_000;
 const PEER_VOLUMES_KEY = 'notes.call.peerVolumes';
 const PTT_KEY_STORAGE = 'notes.call.pttKey';
+const CAPTION_TRANSLATE_KEY = 'notes.call.captionTranslateTo';
+const CAPTION_SPOKEN_KEY = 'notes.call.captionSpokenLang';
+const CAPTION_SHOW_ORIG_KEY = 'notes.call.captionShowOriginal';
 const PTT_RELEASE_TAIL_MS = 150;
+
+function loadStorageString(key: string, fallback = ''): string {
+  try {
+    return (typeof localStorage !== 'undefined' && localStorage.getItem(key)) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function loadStorageBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function loadPeerVolumes(): Record<string, number> {
   try {
@@ -105,6 +132,20 @@ export interface CallContextValue {
   pttKey: string;
   /** Per-participant volume multipliers (0.0 to 2.0) keyed by `userId`. */
   peerVolumes: Readonly<Record<string, number>>;
+  /** Whether live captions (CC) are currently active for this tab. */
+  captionsEnabled: boolean;
+  /** Target translation language code (`""` = off / original only). */
+  captionTranslateTo: string;
+  /** Optional spoken language hint for Web Speech API (`""` = auto). */
+  captionSpokenLang: string;
+  /** Show subtle original text below translated captions. */
+  captionShowOriginal: boolean;
+  /** Rolling live captions + full in-call transcript. */
+  captions: readonly CallCaptionEntry[];
+  /** Optional status notice from captions (e.g., encrypted space AI notice). */
+  captionNotice: string | null;
+  /** Busy flag while saving transcript / AI summary to Space. */
+  savingTranscript: boolean;
   /** Busy flag while initiating/joining a call. */
   busy: boolean;
   /** Transient error message (e.g., network failure starting a call). */
@@ -138,6 +179,11 @@ export interface CallContextValue {
   setPeerVolume: (userId: string, volume: number) => void;
   setPttEnabled: (enabled: boolean) => void;
   setPttKey: (code: string) => void;
+  toggleCaptions: () => void;
+  setCaptionTranslateTo: (lang: string) => void;
+  setCaptionSpokenLang: (lang: string) => void;
+  setCaptionShowOriginal: (show: boolean) => void;
+  saveTranscriptToSpace: (withAiSummary: boolean) => Promise<boolean>;
   /** Active/ringing call in a given space, if any. */
   activeCallForVault: (vaultId: string) => CallSession | null;
   /** All active calls and drop-in voice rooms in a given space. */
@@ -192,6 +238,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [pttActive, setPttActive] = useState(false);
   const [pttKey, setPttKeyState] = useState<string>(loadPttKey);
   const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>(loadPeerVolumes);
+  const [captionsEnabled, setCaptionsEnabled] = useState(false);
+  const [captionTranslateTo, setCaptionTranslateToState] = useState<string>(() => loadStorageString(CAPTION_TRANSLATE_KEY));
+  const [captionSpokenLang, setCaptionSpokenLangState] = useState<string>(() => loadStorageString(CAPTION_SPOKEN_KEY));
+  const [captionShowOriginal, setCaptionShowOriginalState] = useState<boolean>(() => loadStorageBool(CAPTION_SHOW_ORIG_KEY, true));
+  const [captions, setCaptions] = useState<CallCaptionEntry[]>([]);
+  const [captionNotice, setCaptionNotice] = useState<string | null>(null);
+  const [savingTranscript, setSavingTranscript] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [declinedIds, setDeclinedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -199,6 +252,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const peerIdRef = useRef<string>(makePeerId());
   const sessionGenRef = useRef(0);
   const engineRef = useRef<CallEngine | null>(null);
+  const captionsEngineRef = useRef<CallCaptionsEngine | null>(null);
+  const captionsEnabledRef = useRef(false);
+  captionsEnabledRef.current = captionsEnabled;
+  const captionTranslateToRef = useRef(captionTranslateTo);
+  captionTranslateToRef.current = captionTranslateTo;
+  const captionSpokenLangRef = useRef(captionSpokenLang);
+  captionSpokenLangRef.current = captionSpokenLang;
+  const captionsRef = useRef<CallCaptionEntry[]>(captions);
+  captionsRef.current = captions;
   const streamRef = useRef<CallEventStream | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const ringtoneRef = useRef<CallRingtone | null>(null);
@@ -295,9 +357,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
       engineRef.current.destroy();
       engineRef.current = null;
     }
+    if (captionsEngineRef.current) {
+      captionsEngineRef.current.destroy();
+      captionsEngineRef.current = null;
+    }
     prevRemotePeersRef.current = new Set();
     stopRingtone();
     setMedia(EMPTY_MEDIA);
+    setCaptionsEnabled(false);
+    setCaptions([]);
+    setCaptionNotice(null);
     setMinimized(false);
     setDocked(false);
     setDeafened(false);
@@ -395,11 +464,32 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setMinimized(false);
       setError(null);
 
-      const [{ CallEngine }, iceServers] = await Promise.all([
+      const [{ CallEngine }, { CallCaptionsEngine }, iceServers] = await Promise.all([
         import('../calls/webrtc'),
+        import('../calls/captions'),
         fetchIceServers(accountId).catch(() => [{ urls: 'stun:stun.cloudflare.com:3478' }]),
       ]);
       if (gen !== sessionGenRef.current) return;
+
+      const selfParticipant = session.participants.find((p) => p.peerId === myPeer);
+      const captionsEngine = new CallCaptionsEngine({
+        myPeerId: myPeer,
+        myName: selfParticipant?.name ?? 'You',
+        sendCaption: async (payload) => {
+          await postCallSignal(accountId, session.id, { fromPeer: myPeer, kind: 'caption', payload });
+        },
+        transcribeChunk: (wav, lang) => transcribeCallChunk(accountId, session.id, wav, lang),
+        translateText: (text, to, from) => translateCallCaption(accountId, session.id, { text, to, from }),
+        onChange: (entries) => {
+          if (gen === sessionGenRef.current) setCaptions(entries);
+        },
+        onNotice: (msg) => {
+          if (gen === sessionGenRef.current) setCaptionNotice(msg);
+        },
+      });
+      captionsEngine.setTranslateTo(captionTranslateToRef.current);
+      captionsEngine.setSpokenLang(captionSpokenLangRef.current);
+      captionsEngineRef.current = captionsEngine;
 
       const webrtc = new CallEngine(
         myPeer,
@@ -465,6 +555,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
           webrtc.syncParticipants(next.participants);
         },
         (sig) => {
+          if (sig.kind === 'caption') {
+            const call = currentCallRef.current;
+            const speaker = call?.participants.find((p) => p.peerId === sig.fromPeer)?.name ?? 'Participant';
+            captionsEngineRef.current?.handleIncomingCaption(sig.fromPeer, speaker, sig.payload);
+            return;
+          }
           void webrtc.handleSignal(sig);
         },
       );
@@ -825,6 +921,155 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [activeCalls],
   );
 
+  // Keep live caption engine synchronized with active local/remote WebRTC audio streams and mute state.
+  useEffect(() => {
+    const cap = captionsEngineRef.current;
+    if (!cap) return;
+    cap.setMuted(media.muted || deafened);
+    const remotes = new Map<string, { stream: MediaStream; speaker: string }>();
+    for (const [pid, stream] of media.remoteStreams) {
+      const speaker = currentCall?.participants.find((p) => p.peerId === pid)?.name ?? 'Participant';
+      remotes.set(pid, { stream, speaker });
+    }
+    cap.updateStreams(media.localStream, remotes);
+  }, [currentCall, deafened, media.localStream, media.muted, media.remoteStreams]);
+
+  const toggleCaptions = useCallback(() => {
+    setCaptionNotice(null);
+    setCaptionsEnabled((prev) => {
+      const next = !prev;
+      captionsEngineRef.current?.setEnabled(next);
+      return next;
+    });
+  }, []);
+
+  const setCaptionTranslateTo = useCallback((lang: string) => {
+    setCaptionTranslateToState(lang);
+    try {
+      localStorage.setItem(CAPTION_TRANSLATE_KEY, lang);
+    } catch {
+      // Ignore storage errors.
+    }
+    captionsEngineRef.current?.setTranslateTo(lang);
+  }, []);
+
+  const setCaptionSpokenLang = useCallback((lang: string) => {
+    setCaptionSpokenLangState(lang);
+    try {
+      localStorage.setItem(CAPTION_SPOKEN_KEY, lang);
+    } catch {
+      // Ignore storage errors.
+    }
+    captionsEngineRef.current?.setSpokenLang(lang);
+  }, []);
+
+  const setCaptionShowOriginal = useCallback((show: boolean) => {
+    setCaptionShowOriginalState(show);
+    try {
+      localStorage.setItem(CAPTION_SHOW_ORIG_KEY, show ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
+
+  const saveTranscriptToSpace = useCallback(
+    async (withAiSummary: boolean): Promise<boolean> => {
+      const call = currentCallRef.current;
+      const finals = captionsRef.current.filter((c) => c.final && c.text.trim());
+      if (!call || finals.length === 0 || savingTranscript) return false;
+      let cards;
+      try {
+        cards = latest();
+      } catch {
+        return false;
+      }
+      const vault = cards.vaults.find((v) => v.id === call.vaultId);
+      if (!vault || !canWriteIn(vault, cards.locked)) {
+        setCaptionNotice('You do not have write permission in this Space.');
+        return false;
+      }
+      setSavingTranscript(true);
+      setCaptionNotice(null);
+      try {
+        const blocks: JSONNode[] = [];
+        const para = (text: string): JSONNode => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+        const heading = (text: string): JSONNode => ({ type: 'heading', attrs: { level: 3 }, content: [{ type: 'text', text }] });
+
+        if (withAiSummary) {
+          try {
+            const summary = await summarizeCallTranscript(accountId, call.id, {
+              lines: finals.map((c) => ({ speaker: c.speaker, text: c.translated || c.text })),
+              language: captionTranslateToRef.current || undefined,
+            });
+            if (summary.summary) {
+              blocks.push(heading('Summary'));
+              blocks.push(para(summary.summary));
+            }
+            if (summary.keyPoints.length > 0) {
+              blocks.push(heading('Key Points'));
+              blocks.push({
+                type: 'bulletList',
+                content: summary.keyPoints.map((pt) => ({ type: 'listItem', content: [para(pt)] })),
+              });
+            }
+            if (summary.actionItems.length > 0) {
+              blocks.push(heading('Action Items'));
+              blocks.push({
+                type: 'taskList',
+                content: summary.actionItems.map((it) => ({
+                  type: 'taskItem',
+                  attrs: { checked: false },
+                  content: [para(it)],
+                })),
+              });
+            }
+          } catch (err) {
+            setCaptionNotice(err instanceof Error ? `${err.message} — saved raw transcript instead.` : 'AI summary unavailable — saved transcript.');
+          }
+        }
+
+        blocks.push(heading('Transcript'));
+        for (const line of finals) {
+          const time = new Date(line.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const body =
+            line.translated && line.translated !== line.text
+              ? `${line.translated} (${line.text})`
+              : line.text;
+          blocks.push(para(`[${time}] ${line.speaker}: ${body}`));
+        }
+
+        const dateLabel = new Date(call.createdAt).toLocaleString([], {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        const label = call.dropIn ? call.roomName ?? 'Voice Room' : 'Call';
+        const self = call.participants.find((p) => p.userId === accountId);
+        repo.action({ auto: true });
+        await repo.createNote({
+          title: `${label} Notes — ${dateLabel}`,
+          content: { type: 'doc', content: blocks },
+          tags: ['call-notes'],
+          vaultId: call.vaultId,
+          author: {
+            id: accountId,
+            name: self?.name ?? call.creatorName,
+            ...(self?.picture ? { picture: self.picture } : {}),
+          },
+        });
+        void syncEngine.sync().catch(() => undefined);
+        return true;
+      } catch {
+        setCaptionNotice('Could not save transcript to Space.');
+        return false;
+      } finally {
+        setSavingTranscript(false);
+      }
+    },
+    [accountId, latest, repo, savingTranscript, syncEngine],
+  );
+
   const inviteLink = currentCall?.inviteToken ? callInviteUrl(currentCall.inviteToken) : null;
   const isHost = !!currentCall && currentCall.createdBy === accountId;
 
@@ -842,6 +1087,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       pttActive,
       pttKey,
       peerVolumes,
+      captionsEnabled,
+      captionTranslateTo,
+      captionSpokenLang,
+      captionShowOriginal,
+      captions,
+      captionNotice,
+      savingTranscript,
       busy,
       error,
       inviteLink,
@@ -867,6 +1119,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setPeerVolume,
       setPttEnabled,
       setPttKey,
+      toggleCaptions,
+      setCaptionTranslateTo,
+      setCaptionSpokenLang,
+      setCaptionShowOriginal,
+      saveTranscriptToSpace,
       activeCallForVault,
       activeCallsForVault,
     }),
@@ -882,6 +1139,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       pttActive,
       pttKey,
       peerVolumes,
+      captionsEnabled,
+      captionTranslateTo,
+      captionSpokenLang,
+      captionShowOriginal,
+      captions,
+      captionNotice,
+      savingTranscript,
       busy,
       error,
       inviteLink,
@@ -904,6 +1168,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setPeerVolume,
       setPttEnabled,
       setPttKey,
+      toggleCaptions,
+      setCaptionTranslateTo,
+      setCaptionSpokenLang,
+      setCaptionShowOriginal,
+      saveTranscriptToSpace,
       activeCallForVault,
       activeCallsForVault,
     ],

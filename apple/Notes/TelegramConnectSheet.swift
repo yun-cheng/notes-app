@@ -24,6 +24,7 @@ struct TelegramConnectSheet: View {
     @State private var selectedDialogIds: Set<TelegramLiveChat.ID> = []
     @State private var modeByDialogId: [TelegramLiveChat.ID: TelegramSyncMode] = [:]
     @State private var confirmSignOut = false
+    @State private var forceSignIn = false
 
     private var tg: TelegramLiveService { model.telegram }
 
@@ -36,6 +37,8 @@ struct TelegramConnectSheet: View {
                     connectedView
                 } else if tg.state == .needs2FA {
                     passwordView
+                } else if tg.hasSavedSession && !forceSignIn {
+                    reconnectingView
                 } else {
                     signInView
                 }
@@ -83,6 +86,39 @@ struct TelegramConnectSheet: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - Reconnecting Saved Session
+
+    private var reconnectingView: some View {
+        Form {
+            Section {
+                if case .error(let msg) = tg.state {
+                    Text(msg)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.alert)
+                    HStack(spacing: 10) {
+                        Button("Try again") { tg.retryReconnectNow() }
+                            .buttonStyle(.borderedProminent)
+                        Button("Sign in again") { forceSignIn = true }
+                            .buttonStyle(.bordered)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Reconnecting to Telegram…")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    Button("Sign in again") { forceSignIn = true }
+                        .buttonStyle(.bordered)
+                }
+            } footer: {
+                Text("Your Telegram session is already saved on this device. Waiting to reconnect before asking you to sign in again.")
+            }
+        }
+        .formStyle(.grouped)
+        .task { tg.ensureConnectedOnForeground() }
     }
 
     // MARK: - Sign In (QR / Phone)

@@ -146,6 +146,9 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
 
   const signedIn = async (who: NonNullable<Me>) => {
     signIn.current?.abort();
+    if (client.current && live.current) {
+      await live.current.flushTelegramStorage(client.current);
+    }
     setMe(who);
     setTelegramOn(accountId, true);
     setStatus(accountId, { kind: 'on', name: who.displayName, ...(who.phoneNumber ? { phone: who.phoneNumber } : {}) });
@@ -193,28 +196,33 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
       });
   };
 
+  const checkExisting = async (isGone?: () => boolean) => {
+    setStage('checking');
+    setProblem('');
+    try {
+      live.current = await import('../telegram/telegramLive');
+      client.current = live.current.telegramClient(accountId);
+      const who = await live.current.signedInAs(client.current!);
+      if (isGone?.()) return;
+      if (who) {
+        setMe(who);
+        setTelegramOn(accountId, true);
+        setStatus(accountId, { kind: 'on', name: who.displayName, ...(who.phoneNumber ? { phone: who.phoneNumber } : {}) });
+        setStage('chats');
+        await loadChats(who);
+      } else startQr();
+    } catch (err) {
+      if (!isGone?.()) {
+        setProblem(problemText(err));
+      }
+    }
+  };
+
   // Connects, and goes on from where this device is: signed in, its chats; else signing in.
   useEffect(() => {
     if (!keys) return;
     let gone = false;
-    void (async () => {
-      try {
-        live.current = await import('../telegram/telegramLive');
-        client.current = live.current.telegramClient(accountId);
-        const who = await live.current.signedInAs(client.current!);
-        if (gone) return;
-        if (who) {
-          setMe(who);
-          setStage('chats');
-          await loadChats(who);
-        } else startQr();
-      } catch (err) {
-        if (!gone) {
-          setProblem(problemText(err));
-          setStage('qr');
-        }
-      }
-    })();
+    void checkExisting(() => gone);
     return () => void (gone = true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -412,9 +420,32 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
 
         {keys && stage === 'checking' && (
           <div className="photo-import__body">
-            <p className="photo-import__reading" role="status">
-              {problem || 'Connecting to Telegram…'}
-            </p>
+            {problem ? (
+              <>
+                <p className="telegram-connect__problem" role="alert">
+                  {problem}
+                </p>
+                <div className="photo-import__actions">
+                  <button
+                    type="button"
+                    className="btn btn--quiet"
+                    onClick={() => {
+                      if (client.current) startQr();
+                      else void checkExisting();
+                    }}
+                  >
+                    Sign in again
+                  </button>
+                  <button type="button" className="btn btn--primary" onClick={() => void checkExisting()}>
+                    Try again
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="photo-import__reading" role="status">
+                Connecting to Telegram…
+              </p>
+            )}
           </div>
         )}
 

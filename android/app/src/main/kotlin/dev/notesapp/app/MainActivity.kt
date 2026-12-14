@@ -143,7 +143,10 @@ class MainActivity : FragmentActivity() {
         model.scope.launch { Updates.look(applicationContext) }
         model.scope.launch { Feedback.look(applicationContext, model) }
         // Initial launch already runs refresh() + sync() in AppModel.begin(); avoid contending with it on first resume.
-        if (model.loaded) model.scope.launchSync(model)
+        if (model.loaded) {
+            model.scope.launchSync(model)
+            TelegramLiveService.ensureConnected(model)
+        }
     }
 
     /** A reminder opens its todo; a chat notification opens its shared vault; shared text/media/files go into the journal box; Google Drive's answer is said. */

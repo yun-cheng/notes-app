@@ -61,6 +61,7 @@ struct NotesApp: App {
         if phase == .active {
             model.newDay()
             model.setLiveActive(true)
+            model.telegram.ensureConnectedOnForeground()
             Task { await model.sync?.sync() }
             VaultActivity.watch(model)
             Task { await Feedback.shared.look(model) }

@@ -11,6 +11,7 @@ import { useAutoArchive } from './autoArchive';
 import { useNotionAutoSync } from './useNotionAutoSync';
 import { useCalendarAutoSync } from './useCalendarAutoSync';
 import { useTelegramLive } from './useTelegramLive';
+import { flushActiveTelegramStorage } from '../telegram/status';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
 import { Icon } from './Icon';
@@ -182,6 +183,8 @@ function Layout() {
     // copy of the app, so the next Reload could fail to open the page at all. With nothing left waiting (another tab
     // took it), a plain reload.
     const reload = async () => {
+      // Flush any buffered @mtcute IndexedDB state (e.g. dc_main) before the service worker reloads the page.
+      await Promise.race([flushActiveTelegramStorage(), new Promise<void>((done) => window.setTimeout(done, 1_500))]);
       const installing = registered?.installing;
       if (installing)
         await new Promise<void>((done) => {

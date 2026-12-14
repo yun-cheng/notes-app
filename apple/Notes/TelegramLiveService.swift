@@ -148,6 +148,10 @@ final class TelegramLiveService {
     @ObservationIgnored private var unsentReasons: [String: String] = [:]
     @ObservationIgnored private var justSentSecondaryIds: [String: Set<Int64>] = [:]
     @ObservationIgnored private var savedAuthKey: String?
+    /// Isolated MTProto client used during interactive QR/phone sign-in so an abandoned handshake never overwrites a saved session.
+    @ObservationIgnored private var loginClient: TelegramMtProtoClient?
+    /// Consecutive `getSelf() == nil` responses during reconnect before surfacing a session-expired message.
+    @ObservationIgnored private var nullSelfStreak = 0
     /// Seconds before the next reconnect try after a failed one; doubles up to 5 minutes, back to 5 s once connected.
     @ObservationIgnored private var reconnectBackoff = 5
     /// The last queued state-file write; each write waits for the one before, so the newest state lands last.
@@ -194,6 +198,10 @@ final class TelegramLiveService {
         return false
     }
 
+    var hasSavedSession: Bool {
+        session.authKeyBase64?.isEmpty == false && session.userId != nil
+    }
+
     var connectedName: String? {
         if case .connected(_, let name) = state { return name }
         return session.displayName
@@ -232,6 +240,7 @@ final class TelegramLiveService {
         self.linked = []
         resetWriteBackQueues()
         self.reconnectBackoff = 5
+        self.nullSelfStreak = 0
         clearLivePresence()
 
         guard !accountId.isEmpty else { return }
@@ -355,6 +364,11 @@ final class TelegramLiveService {
         }
     }
 
+    private func persistNow() async {
+        persist()
+        await storageTask?.value
+    }
+
     private func stopBackgroundTasks() {
         loadTask?.cancel()
         loadTask = nil
@@ -403,11 +417,12 @@ final class TelegramLiveService {
         let old = client
         client = nil
         if let old { Task { await old.close() } }
+        let oldLogin = loginClient
+        loginClient = nil
+        if let oldLogin { Task { await oldLogin.close() } }
     }
 
-    private func ensureClient() async throws -> TelegramMtProtoClient {
-        if let inFlight = clientSetupTask { return try await inFlight.value }
-        if let existing = client { return existing }
+    private func makeClient() throws -> TelegramMtProtoClient {
         guard let keys = AppBuild.telegramKeys else {
             throw TelegramLiveError.notConfigured
         }
@@ -418,45 +433,69 @@ final class TelegramLiveService {
         let device = "iPhone"
         let sys = "iOS"
         #endif
-        let c = TelegramMtProtoClient(
+        return TelegramMtProtoClient(
             apiId: keys.id,
             apiHash: keys.hash,
             deviceModel: device,
             systemVersion: sys,
             appVersion: AppBuild.version.isEmpty ? "1.0" : AppBuild.version
         )
+    }
+
+    private func ensureLoginClient() throws -> TelegramMtProtoClient {
+        if let existing = loginClient { return existing }
+        let fresh = try makeClient()
+        loginClient = fresh
+        return fresh
+    }
+
+    private func attachLiveCallbacks(to c: TelegramMtProtoClient, expectedAccount: String) async {
+        await c.setCallbacks(
+            onSessionChanged: { @MainActor [weak self, weak c] snap in
+                guard let self, let c, self.accountId == expectedAccount, self.client === c else { return }
+                // Never overwrite an existing authorized key with a different unauthorized handshake key.
+                if let existingKey = self.session.authKeyBase64, !existingKey.isEmpty,
+                   self.session.userId != nil,
+                   snap.authKeyBase64 != existingKey {
+                    return
+                }
+                self.session.dcId = snap.dcId
+                self.session.authKeyBase64 = snap.authKeyBase64
+                self.session.serverSalt = snap.serverSalt
+                self.session.timeOffset = snap.timeOffset
+                self.persist()
+            },
+            onUpdate: { @MainActor [weak self, weak c] update in
+                guard let self, let c, self.client === c else { return }
+                self.enqueueIncomingUpdate(update, expectedAccount: expectedAccount)
+            },
+            onDisconnect: { @MainActor [weak self, weak c] authInvalidated in
+                guard let self, let c, self.accountId == expectedAccount, self.client === c else { return }
+                self.cancelPendingEdits(clearHashes: authInvalidated)
+                if authInvalidated {
+                    self.stopBackgroundTasks()
+                    self.session.authKeyBase64 = nil
+                    self.session.userId = nil
+                    self.resetWriteBackQueues()
+                    self.persist()
+                    self.state = .disconnected
+                    self.boundModel?.say("Telegram session ended on another device. Connect Telegram again.")
+                } else if self.isConnected {
+                    self.scheduleReconnect(delaySeconds: 5)
+                }
+            }
+        )
+    }
+
+    private func ensureClient() async throws -> TelegramMtProtoClient {
+        if let inFlight = clientSetupTask { return try await inFlight.value }
+        if let existing = client { return existing }
+        let c = try makeClient()
         let currentSession = self.session
         let expectedAccount = self.accountId
         let setup = Task<TelegramMtProtoClient, Error> {
             await c.restoreSession(currentSession)
-            await c.setCallbacks(
-                onSessionChanged: { @MainActor [weak self] snap in
-                    guard let self, self.accountId == expectedAccount else { return }
-                    self.session.dcId = snap.dcId
-                    self.session.authKeyBase64 = snap.authKeyBase64
-                    self.session.serverSalt = snap.serverSalt
-                    self.session.timeOffset = snap.timeOffset
-                    self.persist()
-                },
-                onUpdate: { @MainActor [weak self] update in
-                    self?.enqueueIncomingUpdate(update, expectedAccount: expectedAccount)
-                },
-                onDisconnect: { @MainActor [weak self] authInvalidated in
-                    guard let self, self.accountId == expectedAccount else { return }
-                    self.cancelPendingEdits(clearHashes: authInvalidated)
-                    if authInvalidated {
-                        self.stopBackgroundTasks()
-                        self.session.authKeyBase64 = nil
-                        self.session.userId = nil
-                        self.resetWriteBackQueues()
-                        self.persist()
-                        self.state = .disconnected
-                        self.boundModel?.say("Telegram session ended on another device. Connect Telegram again.")
-                    } else if self.isConnected {
-                        self.scheduleReconnect(delaySeconds: 5)
-                    }
-                }
-            )
+            await self.attachLiveCallbacks(to: c, expectedAccount: expectedAccount)
             return c
         }
         // Hand the client out only once its session and callbacks are in place.
@@ -480,47 +519,131 @@ final class TelegramLiveService {
         }
     }
 
+    func ensureConnectedOnForeground() {
+        guard isConfigured, hasSavedSession, !isConnected else { return }
+        guard state != .needs2FA, loginClient == nil, qrPollTask == nil else { return }
+        if case .connecting = state { return }
+        reconnectBackoff = 5
+        nullSelfStreak = 0
+        scheduleReconnect(delaySeconds: 0)
+    }
+
+    func retryReconnectNow() {
+        guard isConfigured, hasSavedSession else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectBackoff = 5
+        nullSelfStreak = 0
+        let existing = client
+        let targetAccount = accountId
+        reconnectTask = Task {
+            await existing?.resetTransport()
+            guard !Task.isCancelled, self.accountId == targetAccount else { return }
+            await self.reconnectIfPossible()
+        }
+    }
+
     func reconnectIfPossible() async {
         guard isConfigured, session.authKeyBase64 != nil else { return }
         let targetAccount = accountId
         state = .connecting
+        var attemptedClient: TelegramMtProtoClient?
         do {
             let c = try await ensureClient()
+            attemptedClient = c
             try await c.connect()
-            guard accountId == targetAccount else { return }
+            guard !Task.isCancelled, accountId == targetAccount, self.client === c else { return }
             if let me = try await c.getSelf() {
-                guard accountId == targetAccount else { return }
-                finishAuth(user: me)
+                guard !Task.isCancelled, accountId == targetAccount, self.client === c else { return }
+                await finishAuth(user: me, from: c)
             } else {
-                state = .disconnected
+                guard !Task.isCancelled, accountId == targetAccount, self.client === c else { return }
+                await c.resetTransport()
+                guard !Task.isCancelled, accountId == targetAccount, self.client === c, hasSavedSession else { return }
+                nullSelfStreak += 1
+                if nullSelfStreak < 3 {
+                    state = .error("Reconnecting to Telegram…")
+                    let delay = reconnectBackoff
+                    reconnectBackoff = min(reconnectBackoff * 2, 300)
+                    scheduleReconnect(delaySeconds: delay)
+                } else {
+                    state = .error("Telegram session expired. Try again or sign in again.")
+                }
             }
         } catch is CancellationError {
             return
         } catch {
-            guard accountId == targetAccount else { return }
+            guard !Task.isCancelled, accountId == targetAccount else { return }
+            if let attempted = attemptedClient, self.client !== attempted { return }
+            let rpc = error as? TelegramRpcError
+            let revokedMessages: Set<String> = [
+                "AUTH_KEY_UNREGISTERED",
+                "SESSION_REVOKED",
+                "USER_DEACTIVATED",
+                "USER_DEACTIVATED_BAN",
+            ]
+            let revoked = rpc.map { revokedMessages.contains($0.rpcMessage) } ?? false
+            if revoked {
+                stopBackgroundTasks()
+                closeClient()
+                session.authKeyBase64 = nil
+                session.userId = nil
+                resetWriteBackQueues()
+                await persistNow()
+                state = .disconnected
+                boundModel?.say("Telegram session ended on another device. Connect Telegram again.")
+                return
+            }
+            await attemptedClient?.resetTransport()
+            guard !Task.isCancelled, accountId == targetAccount, hasSavedSession else { return }
+            if let attempted = attemptedClient, self.client !== attempted { return }
             state = .error(error.localizedDescription)
             // Keep trying while signed in (the network may come back); a revoked key won't, so stop there.
-            let revoked = (error as? TelegramRpcError)?.code == 401
-            if !revoked, session.authKeyBase64 != nil, session.userId != nil {
-                let delay = reconnectBackoff
-                reconnectBackoff = min(reconnectBackoff * 2, 300)
-                scheduleReconnect(delaySeconds: delay)
-            }
+            let delay = reconnectBackoff
+            reconnectBackoff = min(reconnectBackoff * 2, 300)
+            scheduleReconnect(delaySeconds: delay)
         }
     }
 
-    private func finishAuth(user: TelegramLiveUser) {
+    private func finishAuth(user: TelegramLiveUser, from activeClient: TelegramMtProtoClient? = nil) async {
+        let targetAccount = accountId
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        if let adopted = activeClient, adopted !== self.client {
+            clientSetupTask?.cancel()
+            clientSetupTask = nil
+            let old = self.client
+            if self.loginClient === adopted { self.loginClient = nil }
+            self.client = adopted
+            if let old { Task { await old.close() } }
+            await attachLiveCallbacks(to: adopted, expectedAccount: targetAccount)
+            guard self.accountId == targetAccount else { return }
+        }
+        // Close any leftover interactive login client if background reconnect succeeded first.
+        if let unusedLogin = self.loginClient, unusedLogin !== self.client {
+            self.loginClient = nil
+            Task { await unusedLogin.close() }
+        }
+        if let c = self.client {
+            let snap = await c.snapshotSession(userId: user.id, displayName: user.displayName, phone: user.phone)
+            guard self.accountId == targetAccount else { return }
+            session.dcId = snap.dcId
+            session.authKeyBase64 = snap.authKeyBase64
+            session.serverSalt = snap.serverSalt
+            session.timeOffset = snap.timeOffset
+        }
         reconnectBackoff = 5
+        nullSelfStreak = 0
         session.userId = user.id
         session.displayName = user.displayName
         session.phone = user.phone
-        persist()
+        await persistNow()
+        guard self.accountId == targetAccount else { return }
         state = .connected(userId: user.id, name: user.displayName)
         qrPollTask?.cancel()
         qrPollTask = nil
         qrImage = nil
         startUploadLeaseLoop()
-        let targetAccount = accountId
         Task {
             await self.reconcileSyncedLinks(user: user, expectedAccount: targetAccount)
             guard self.accountId == targetAccount, self.isConnected else { return }
@@ -639,6 +762,10 @@ final class TelegramLiveService {
 
     func resetAuthFlow() {
         stopQRLogin()
+        if let lc = loginClient {
+            loginClient = nil
+            Task { await lc.close() }
+        }
         state = .disconnected
     }
 
@@ -647,11 +774,15 @@ final class TelegramLiveService {
     func startQRLogin() {
         qrPollTask?.cancel()
         qrImage = nil
-        state = .connecting
+        if !hasSavedSession {
+            state = .connecting
+        } else if case .error = state {
+            state = .disconnected
+        }
         let targetAccount = accountId
         qrPollTask = Task {
             do {
-                let c = try await ensureClient()
+                let c = try ensureLoginClient()
                 try await c.connect()
                 while !Task.isCancelled && self.accountId == targetAccount {
                     let res = try await c.exportLoginToken()
@@ -670,13 +801,13 @@ final class TelegramLiveService {
                         if let dc = res.int("dc_id"), let token = res.bytes("token") {
                             let imported = try await c.importLoginToken(dc: Int(dc), token: token)
                             if imported.name == "auth.loginTokenSuccess", let me = try await c.getSelf() {
-                                finishAuth(user: me)
+                                await finishAuth(user: me, from: c)
                                 return
                             }
                         }
                     case "auth.loginTokenSuccess":
                         if let me = try await c.getSelf() {
-                            finishAuth(user: me)
+                            await finishAuth(user: me, from: c)
                             return
                         }
                     default:
@@ -684,11 +815,12 @@ final class TelegramLiveService {
                     }
                 }
             } catch let rpc as TelegramRpcError where rpc.rpcMessage == "SESSION_PASSWORD_NEEDED" {
+                guard !Task.isCancelled, self.accountId == targetAccount, !self.isConnected else { return }
                 state = .needs2FA
             } catch is CancellationError {
                 return
             } catch {
-                if self.accountId == targetAccount {
+                if !Task.isCancelled, self.accountId == targetAccount, !self.isConnected {
                     state = .error(error.localizedDescription)
                 }
             }
@@ -698,7 +830,11 @@ final class TelegramLiveService {
     func stopQRLogin() {
         qrPollTask?.cancel()
         qrPollTask = nil
-        if case .connecting = state { state = .disconnected }
+        if state != .needs2FA, let lc = loginClient {
+            loginClient = nil
+            Task { await lc.close() }
+        }
+        if case .connecting = state, !hasSavedSession { state = .disconnected }
     }
 
     private static func makeQRImage(_ text: String) -> PlatformImage? {
@@ -719,7 +855,7 @@ final class TelegramLiveService {
     // MARK: - Auth: Phone + Code + 2FA
 
     func sendPhoneCode(phone: String) async throws -> String {
-        let c = try await ensureClient()
+        let c = try ensureLoginClient()
         try await c.connect()
         let res = try await c.sendCode(phone: phone)
         guard let hash = res.str("phone_code_hash") else {
@@ -729,11 +865,11 @@ final class TelegramLiveService {
     }
 
     func verifyPhoneCode(phone: String, phoneCodeHash: String, code: String) async throws {
-        let c = try await ensureClient()
+        let c = try ensureLoginClient()
         do {
             _ = try await c.signIn(phone: phone, phoneCodeHash: phoneCodeHash, code: code)
             if let me = try await c.getSelf() {
-                finishAuth(user: me)
+                await finishAuth(user: me, from: c)
             }
         } catch let rpc as TelegramRpcError where rpc.rpcMessage == "SESSION_PASSWORD_NEEDED" {
             state = .needs2FA
@@ -741,10 +877,10 @@ final class TelegramLiveService {
     }
 
     func verifyPassword(_ password: String) async throws {
-        let c = try await ensureClient()
+        let c = try ensureLoginClient()
         _ = try await c.checkPassword(password)
         if let me = try await c.getSelf() {
-            finishAuth(user: me)
+            await finishAuth(user: me, from: c)
         }
     }
 
@@ -755,12 +891,17 @@ final class TelegramLiveService {
         client = nil
         clientSetupTask?.cancel()
         clientSetupTask = nil
+        let oldLogin = loginClient
+        loginClient = nil
+        if let oldLogin { Task { await oldLogin.close() } }
         if let c { await c.logOut() }
         session = TelegramSessionState()
+        reconnectBackoff = 5
+        nullSelfStreak = 0
         resetWriteBackQueues()
         dialogs = []
         state = .disconnected
-        persist()
+        await persistNow()
         boundModel?.say("Signed out of Telegram")
     }
 

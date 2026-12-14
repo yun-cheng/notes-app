@@ -1,4 +1,5 @@
 import {
+  IdbStorage,
   TelegramClient,
   type ChatPhotoSize,
   type DeleteMessageUpdate,
@@ -17,6 +18,7 @@ import { reconcileSyncedLinks, startTelegramCoordinator } from './coordinator';
 import { LINKED_KEY } from './deleting';
 import { exportChat, exportChatId, exportMessage, exportPeerId, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
+import { registerTelegramFlusher } from './status';
 import {
   clearTelegramPresence,
   registerTelegramPresenceActions,
@@ -132,14 +134,54 @@ const wakeFiles = () => wakers.forEach((wake) => wake());
 let writing: WriteBack | null = null;
 
 const clients = new Map<string, TelegramClient>();
+const clientStorages = new WeakMap<TelegramClient, IdbStorage>();
+
+/**
+ * Forces `@mtcute/web`'s buffered `IdbKvRepository` writes (`dc_main`, `self`, salts) to commit to IndexedDB.
+ * Without this, non-DC2 accounts that reload or take a PWA update before an incoming update triggers a save
+ * lose `dc_main`, fall back to DC 2, and appear signed out (`AUTH_KEY_UNREGISTERED`).
+ */
+export async function flushTelegramStorage(client: TelegramClient): Promise<void> {
+  const storage = clientStorages.get(client);
+  if (storage) {
+    await Promise.resolve(storage.driver.save()).catch(() => undefined);
+    return;
+  }
+  const fallback = (client as unknown as { tg?: { mt?: { storage?: { save?: () => Promise<void> } } }; mt?: { storage?: { save?: () => Promise<void> } } });
+  await Promise.resolve(fallback.tg?.mt?.storage?.save?.() ?? fallback.mt?.storage?.save?.()).catch(() => undefined);
+}
+
+export async function flushAllTelegramStorage(): Promise<void> {
+  await Promise.all([...clients.values()].map(flushTelegramStorage));
+}
+
+let flushHooksBound = false;
+function bindFlushHooks(): void {
+  if (flushHooksBound) return;
+  flushHooksBound = true;
+  registerTelegramFlusher(flushAllTelegramStorage);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') void flushAllTelegramStorage();
+    });
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', () => {
+      void flushAllTelegramStorage();
+    });
+  }
+}
 
 /** This account's Telegram connection on this device, made the first time it's asked for. Null with no app keys. */
 export function telegramClient(accountId: string): TelegramClient | null {
   const keys = telegramKeys();
   if (!keys) return null;
+  bindFlushHooks();
   let client = clients.get(accountId);
   if (!client) {
-    client = new TelegramClient({ apiId: keys.id, apiHash: keys.hash, storage: `telegram-${accountId}`, logLevel: 1 });
+    const storage = new IdbStorage(`telegram-${accountId}`);
+    client = new TelegramClient({ apiId: keys.id, apiHash: keys.hash, storage, logLevel: 1 });
+    clientStorages.set(client, storage);
     clients.set(accountId, client);
   }
   return client;
@@ -152,9 +194,10 @@ export async function signedInAs(client: TelegramClient): Promise<User | null> {
   try {
     const me = await client.getMe();
     await client.notifyLoggedIn(me.raw);
+    await flushTelegramStorage(client);
     return me;
   } catch (err) {
-    if (['AUTH_KEY_UNREGISTERED', 'SESSION_REVOKED', 'USER_DEACTIVATED', 'USER_DEACTIVATED_BAN', 'SESSION_PASSWORD_NEEDED'].includes(rpcText(err))) return null;
+    if (['AUTH_KEY_UNREGISTERED', 'SESSION_REVOKED', 'USER_DEACTIVATED', 'USER_DEACTIVATED_BAN'].includes(rpcText(err))) return null;
     throw err;
   }
 }

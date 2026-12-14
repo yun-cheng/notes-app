@@ -1195,6 +1195,8 @@ public actor TelegramMtProtoClient {
     private var seqNo: Int32 = 0
     private var lastMsgId: Int64 = 0
     private var layerInitialized = false
+    /// Tracks whether we already retried once after an MTProto `-404` transport error; reset on any valid encrypted frame.
+    private var triedReconnectOn404 = false
 
     private var socket: TcpFrameSocket?
     private var connectTask: Task<Void, Error>?
@@ -1251,6 +1253,7 @@ public actor TelegramMtProtoClient {
         }
         serverSalt = s.serverSalt
         timeOffset = s.timeOffset
+        triedReconnectOn404 = false
     }
 
     public func snapshotSession(userId: Int64? = nil, displayName: String? = nil, phone: String? = nil) -> TelegramSessionState {
@@ -1276,7 +1279,7 @@ public actor TelegramMtProtoClient {
             try await self.performConnect(dc: dc)
         }
         connectTask = task
-        defer { connectTask = nil }
+        defer { if connectTask == task { connectTask = nil } }
         try await task.value
     }
 
@@ -1287,6 +1290,7 @@ public actor TelegramMtProtoClient {
             authKey = nil
             authKeyId = 0
             serverSalt = 0
+            triedReconnectOn404 = false
         }
         guard let hostPort = Self.productionDCs[dc] ?? Self.productionDCs[2] else {
             throw MtProtoError.unknownDC(dc)
@@ -1311,9 +1315,19 @@ public actor TelegramMtProtoClient {
         startReader()
     }
 
+    /// Tears down the TCP transport and reader/ping tasks while preserving the persisted auth key and DC state.
+    public func resetTransport() {
+        connectTask?.cancel()
+        connectTask = nil
+        disconnectSocket()
+    }
+
     public func close() {
         connectTask?.cancel()
         connectTask = nil
+        onSessionChanged = nil
+        onUpdate = nil
+        onDisconnect = nil
         disconnectSocket()
         let pool = mediaClients
         mediaClients.removeAll()
@@ -1551,23 +1565,22 @@ public actor TelegramMtProtoClient {
         pingTask?.cancel()
         guard let sock = socket else { return }
         readerTask = Task { [weak self] in
-            var authInvalidated = false
             while !Task.isCancelled {
                 guard let self else { break }
                 do {
                     let frame = try await self.readFrameRaw(sock)
                     await self.handleEncryptedFrame(frame)
+                } catch is CancellationError {
+                    return
                 } catch let rpc as TelegramRpcError where rpc.code == Self.transportAuthKeyNotFound {
-                    authInvalidated = true
-                    await self.handleReaderExit(error: rpc, authInvalidated: true)
+                    await self.handleTransport404(error: rpc, socket: sock)
                     return
                 } catch {
-                    await self.handleReaderExit(error: error, authInvalidated: false)
+                    if !Task.isCancelled {
+                        await self.handleReaderExit(error: error, authInvalidated: false, socket: sock)
+                    }
                     return
                 }
-            }
-            if !authInvalidated, let self {
-                await self.handleReaderExit(error: nil, authInvalidated: false)
             }
         }
         pingTask = Task { [weak self] in
@@ -1583,7 +1596,20 @@ public actor TelegramMtProtoClient {
         }
     }
 
-    private func handleReaderExit(error: Error?, authInvalidated: Bool) async {
+    /// Tolerates one transient MTProto `-404` by dropping the socket without wiping the auth key so the next
+    /// reconnect opens a fresh session; only a second consecutive `-404` (with no valid frame in between) invalidates auth.
+    private func handleTransport404(error: TelegramRpcError, socket sock: TcpFrameSocket) async {
+        guard self.socket === sock else { return }
+        if !triedReconnectOn404 {
+            triedReconnectOn404 = true
+            await handleReaderExit(error: error, authInvalidated: false, socket: sock)
+            return
+        }
+        await handleReaderExit(error: error, authInvalidated: true, socket: sock)
+    }
+
+    private func handleReaderExit(error: Error?, authInvalidated: Bool, socket sock: TcpFrameSocket) async {
+        guard self.socket === sock else { return }
         if authInvalidated {
             authKey = nil
             authKeyId = 0
@@ -1660,6 +1686,7 @@ public actor TelegramMtProtoClient {
         guard MtProtoCrypto.constantTimeEquals(msgKey, expectedMsgKey) else { return }
         let frameSessionId = plain.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(fromByteOffset: 8, as: Int64.self)) }
         guard frameSessionId == sessionId else { return }
+        triedReconnectOn404 = false
         let msgId = plain.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(fromByteOffset: 16, as: Int64.self)) }
         let seq = plain.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 24, as: Int32.self)) }
         let len = plain.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 28, as: Int32.self)) }
@@ -1781,9 +1808,18 @@ public actor TelegramMtProtoClient {
                 layerInitialized = true
                 return res
             } catch let retry as MtProtoRetry {
-                guard attempts < 3 else { throw retry.asRpcError }
-                if case .badSeq = retry {
+                guard attempts < 5 else { throw retry.asRpcError }
+                switch retry {
+                case .badSeq:
                     startFreshSession()
+                case .badMsg(let code) where code == BadMsgErrorCode.msgIdTooHigh:
+                    startFreshSession()
+                case .badServerSalt where !layerInitialized:
+                    // A cold-start BAD_SERVER_SALT consumed seq=1 without initializing the layer; reset session
+                    // state so the retry does not send seq=3 and deadlock on BAD_MSG_33.
+                    startFreshSession()
+                default:
+                    break
                 }
                 continue
             } catch let rpc as TelegramRpcError {
@@ -1806,6 +1842,7 @@ public actor TelegramMtProtoClient {
     private func startFreshSession() {
         sessionId = Self.randomInt64()
         seqNo = 0
+        lastMsgId = 0
         seenServerMsgIds.removeAll()
         seenServerMsgSet.removeAll()
         layerInitialized = false

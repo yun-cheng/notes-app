@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -394,6 +395,9 @@ data class TelegramSessionState(
 
 class TelegramRpcException(val code: Int, val rpcMessage: String) : Exception("Telegram RPC $code: $rpcMessage")
 
+/** Non-cancellation timeout exception so coroutine `catch (e: CancellationException)` blocks never confuse an RPC timeout with job cancellation. */
+class TelegramTimeoutException(message: String = "Telegram request timed out") : Exception(message)
+
 data class TelegramLiveUser(
     val id: Long,
     val displayName: String,
@@ -435,6 +439,8 @@ class TelegramMtProtoClient(
         private const val AES_BLOCK_BYTES = 16
         private const val BAD_MSG_TIME_TOO_LOW = 16
         private const val BAD_MSG_TIME_TOO_HIGH = 17
+        private const val BAD_MSG_SEQ_TOO_LOW = 32
+        private const val BAD_MSG_SEQ_TOO_HIGH = 33
         private const val BAD_SERVER_SALT_CODE = 48
         private const val PING_INTERVAL_MS = 45_000L
         private const val PING_DISCONNECT_DELAY_SEC = 75
@@ -472,6 +478,7 @@ class TelegramMtProtoClient(
     private var savedUserId: Long? = null
     private var savedDisplayName: String? = null
     private var savedPhone: String? = null
+    private var triedReconnectOn404: Boolean = false
     private val dcWorkerLock = Mutex()
     private var readerJob: Job? = null
     private var pingJob: Job? = null
@@ -507,7 +514,18 @@ class TelegramMtProtoClient(
         )
     }
 
-    // MTProto 2.0 requires client msg_id to be strictly monotonic and congruent to 0 (mod 4).
+    /** Closes the active socket and clears session state so the next RPC opens a clean TCP + MTProto session. */
+    fun resetTransport() {
+        closeInternal()
+    }
+
+    /** Generates a fresh MTProto session_id and resets seqno/msg_id counters after seqno/time/salt rejection. */
+    private fun startFreshSession() {
+        sessionId = ByteBuffer.wrap(MtProtoCrypto.randomBytes(8)).long
+        seqNo = 0
+        lastMsgId = 0L
+        layerInitialized = false
+    }
     private fun nextMsgId(): Long {
         val nowSec = System.currentTimeMillis() / 1000L + timeOffset
         val ms = System.currentTimeMillis() % 1000L
@@ -725,6 +743,24 @@ class TelegramMtProtoClient(
             while (isActive) {
                 val frame = try {
                     readFrameRaw(myInput)
+                } catch (e: TelegramRpcException) {
+                    val is404 = e.code == -404 || e.code == 404
+                    if (is404 && !triedReconnectOn404) {
+                        // Match @mtcute: retry once on a fresh session before classifying -404 as revoked auth key.
+                        triedReconnectOn404 = true
+                        val err = IllegalStateException("Telegram transport -404 (retrying)", e)
+                        val closedCurrent = closeTransportOnly(err, onlyIfSocket = mySocket)
+                        if (isActive && closedCurrent) onDisconnect?.invoke(err)
+                    } else if (is404) {
+                        val revoked = TelegramRpcException(401, "AUTH_KEY_UNREGISTERED")
+                        val closedCurrent = closeTransportOnly(revoked, onlyIfSocket = mySocket)
+                        if (isActive && closedCurrent) onDisconnect?.invoke(revoked)
+                    } else {
+                        val err = IllegalStateException("Disconnected from Telegram", e)
+                        val closedCurrent = closeTransportOnly(err, onlyIfSocket = mySocket)
+                        if (isActive && closedCurrent) onDisconnect?.invoke(err)
+                    }
+                    break
                 } catch (e: Exception) {
                     val err = IllegalStateException("Disconnected from Telegram", e)
                     val closedCurrent = closeTransportOnly(err, onlyIfSocket = mySocket)
@@ -733,6 +769,7 @@ class TelegramMtProtoClient(
                 }
                 try {
                     handleEncryptedFrame(frame, scope)
+                    triedReconnectOn404 = false
                 } catch (_: Exception) {
                     // Keep reader alive for subsequent messages
                 }
@@ -803,6 +840,7 @@ class TelegramMtProtoClient(
             "mt_bad_server_salt" -> {
                 serverSalt = tl.long("new_server_salt") ?: serverSalt
                 val badId = tl.long("bad_msg_id") ?: return
+                if (!layerInitialized) startFreshSession()
                 onSessionChanged(snapshotSession())
                 synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(BAD_SERVER_SALT_CODE, "BAD_SERVER_SALT"))
             }
@@ -813,7 +851,10 @@ class TelegramMtProtoClient(
                     val serverSec = frameMsgId ushr 32
                     timeOffset = serverSec - (System.currentTimeMillis() / 1000L)
                     lastMsgId = 0L
+                    if (code == BAD_MSG_TIME_TOO_HIGH) startFreshSession()
                     onSessionChanged(snapshotSession())
+                } else if (code == BAD_MSG_SEQ_TOO_LOW || code == BAD_MSG_SEQ_TOO_HIGH) {
+                    startFreshSession()
                 }
                 synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(code, "BAD_MSG_$code"))
             }
@@ -900,17 +941,22 @@ class TelegramMtProtoClient(
                     registeredId = mid
                     synchronized(pending) { pending[mid] = deferred }
                 }
-                val res = withTimeout(RPC_TIMEOUT_MS) { deferred.await() }
+                val res = try {
+                    withTimeout(RPC_TIMEOUT_MS) { deferred.await() }
+                } catch (e: TimeoutCancellationException) {
+                    closeTransportOnly(TelegramTimeoutException())
+                    throw TelegramTimeoutException()
+                }
                 layerInitialized = true
                 return res
             } catch (e: TelegramRpcException) {
                 val migrate = Regex("""^(PHONE|USER|NETWORK)_MIGRATE_(\d+)$""").find(e.rpcMessage)
-                if (allowDcMigrate && migrate != null && attempts < 3) {
+                if (allowDcMigrate && migrate != null && attempts < 4) {
                     val nextDc = migrate.groupValues[2].toInt()
                     connect(scope, nextDc)
                     continue
                 }
-                if ((e.rpcMessage == "BAD_SERVER_SALT" || e.rpcMessage.startsWith("BAD_MSG_")) && attempts < 3) {
+                if ((e.rpcMessage == "BAD_SERVER_SALT" || e.rpcMessage.startsWith("BAD_MSG_")) && attempts < 5) {
                     continue
                 }
                 throw e

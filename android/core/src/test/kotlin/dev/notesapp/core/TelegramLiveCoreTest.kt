@@ -207,4 +207,20 @@ class TelegramLiveCoreTest {
         val h1 = MtProtoCrypto.newNonceHash(ByteArray(32) { 1 }, 1, ByteArray(256) { 2 })
         assertEquals(16, h1.size)
     }
+
+    @Test fun timeoutExceptionIsNotCancellationAndResetTransportPreservesAuthKey() {
+        val timeout: Throwable = TelegramTimeoutException()
+        assertTrue(timeout !is kotlinx.coroutines.CancellationException)
+
+        val keyBytes = ByteArray(256) { (it * 7 + 3).toByte() }
+        val keyB64 = java.util.Base64.getEncoder().encodeToString(keyBytes)
+        val client = TelegramMtProtoClient(apiId = 1, apiHash = "hash")
+        client.loadSession(TelegramSessionState(dcId = 5, authKeyBase64 = keyB64, serverSalt = 42L, timeOffset = -3L, userId = 99L))
+        client.resetTransport()
+        val snap = client.snapshotSession()
+        assertEquals(5, snap.dcId)
+        assertEquals(keyB64, snap.authKeyBase64)
+        assertEquals(42L, snap.serverSalt)
+        assertEquals(-3L, snap.timeOffset)
+    }
 }

@@ -1158,10 +1158,21 @@ private fun SettingsDataPage(back: () -> Unit) {
             FormSection("Connect & sync", "Keep chats, pages, and photos synced directly from your other accounts. Linked chats and Notion sources stay in sync across all your devices.") {
                 val tgUser = TelegramLiveService.currentUser
                 val tgProblem = TelegramLiveService.problem
+                val tgConnecting = TelegramLiveService.connecting
+                val tgHasSession = TelegramLiveService.hasSavedSession
                 when {
                     tgUser != null -> {
                         FormRow("Telegram", "Connected as ${tgUser.displayName}" + (tgUser.phone?.let { " (+$it)" } ?: ""))
                         FormButton("Manage Telegram chats…") { connectingTelegram = true }
+                    }
+                    tgConnecting || (tgHasSession && tgProblem == null) -> {
+                        FormRow("Telegram", "Connecting…")
+                        FormButton("Manage Telegram…") { connectingTelegram = true }
+                    }
+                    tgHasSession && tgProblem != null -> {
+                        FormText(tgProblem)
+                        FormButton("Retry Telegram connection") { TelegramLiveService.retryNow(model) }
+                        FormButton("Sign in to Telegram again…") { connectingTelegram = true }
                     }
                     else -> {
                         if (tgProblem != null) FormText(tgProblem)

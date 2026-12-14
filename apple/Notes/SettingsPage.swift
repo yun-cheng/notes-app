@@ -975,6 +975,19 @@ private struct SettingsDataPage: View {
                         Button("Manage Telegram chats…") { connectingTelegram = true }.buttonStyle(.bordered)
                         Button("Sign out of Telegram", role: .destructive) { confirmTelegramSignOut = true }
                     }
+                } else if model.telegram.hasSavedSession {
+                    if case .error(let msg) = model.telegram.state {
+                        LabeledContent("Telegram", value: "Connection paused")
+                        Text(msg)
+                            .font(.caption).foregroundStyle(Theme.alert)
+                        HStack(spacing: 10) {
+                            Button("Retry connection") { model.telegram.retryReconnectNow() }.buttonStyle(.borderedProminent)
+                            Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                        }
+                    } else {
+                        LabeledContent("Telegram", value: "Connecting…")
+                        Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                    }
                 } else {
                     Button("Connect Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
                 }

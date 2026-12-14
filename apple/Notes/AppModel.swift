@@ -102,10 +102,12 @@ final class AppModel {
 
     /// Resolved developer + user feature flags for the active account, cached per account for offline startup.
     private(set) var features = FeatureFlags.defaultState()
+    @ObservationIgnored private var featuresVersion = 0
 
     private static func featuresKey(for accountId: String) -> String { "features:\(accountId)" }
 
     private func loadFeaturesCache() {
+        featuresVersion += 1
         guard let id = account?.id else { features = FeatureFlags.defaultState(); return }
         if let data = UserDefaults.standard.data(forKey: Self.featuresKey(for: id)),
            let decoded = try? JSONDecoder().decode(UserFeaturesState.self, from: data) {
@@ -123,7 +125,10 @@ final class AppModel {
 
     private func forgetFeaturesCache(accountId: String) {
         UserDefaults.standard.removeObject(forKey: Self.featuresKey(for: accountId))
-        if account?.id == accountId { features = FeatureFlags.defaultState() }
+        if account?.id == accountId {
+            featuresVersion += 1
+            features = FeatureFlags.defaultState()
+        }
     }
 
     func isFeatureEnabled(_ key: String) -> Bool { features.isEnabled(key) }
@@ -131,6 +136,8 @@ final class AppModel {
     func updateFeatures(overrides: [String: Bool]? = nil, goals: [String]? = nil) {
         guard let accId = account?.id else { return }
         let prev = features
+        featuresVersion += 1
+        let reqVersion = featuresVersion
         let optimistic = FeatureFlags.applyOptimistic(current: prev, overridesPatch: overrides, goalsPatch: goals)
         features = optimistic
         saveFeaturesCache(optimistic, for: accId)
@@ -138,12 +145,12 @@ final class AppModel {
         Task {
             do {
                 let saved = try await sessionApi.updateFeatures(overrides: optimistic.overrides, goals: optimistic.goals)
-                if self.account?.id == accId {
+                if self.account?.id == accId && self.featuresVersion == reqVersion {
                     self.features = saved
                     self.saveFeaturesCache(saved, for: accId)
                 }
             } catch {
-                if self.account?.id == accId {
+                if self.account?.id == accId && self.featuresVersion == reqVersion {
                     self.features = prev
                     self.saveFeaturesCache(prev, for: accId)
                     self.say("Couldn’t save feature settings. Check your connection.")
@@ -988,8 +995,11 @@ final class AppModel {
         ensureQuickNotes()
         autoArchiveIfDue()
         let syncAccountId = account.id
+        let fetchVersion = featuresVersion
         Task {
-            if let remoteFeatures = try? await sessionApi.features(), self.account?.id == syncAccountId {
+            if let remoteFeatures = try? await sessionApi.features(),
+               self.account?.id == syncAccountId,
+               self.featuresVersion == fetchVersion {
                 self.features = remoteFeatures
                 self.saveFeaturesCache(remoteFeatures, for: syncAccountId)
             }

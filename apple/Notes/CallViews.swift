@@ -618,7 +618,7 @@ struct CallStageView: View {
                             .padding(14)
                             .frame(width: 210)
                         }
-                        if model.calls.isHost(for: model) {
+                        if model.calls.isHost(for: model) && model.isFeatureEnabled(FeatureFlags.meetings) {
                             Button {
                                 Task { await model.calls.kickParticipant(peerId: peer.id, model: model) }
                             } label: {
@@ -648,7 +648,8 @@ struct CallStageView: View {
         let micLevel = model.calls.muted ? 0.0 : (localSpeaking ? max(model.calls.engine.localAudioLevel, 0.35) : model.calls.engine.localAudioLevel)
         let leaveLabel = model.calls.currentCall?.dropIn == true ? "Leave voice room" : "End call"
         #if os(iOS)
-        let moreHasActive = model.calls.captionsEnabled || model.calls.screenOn || model.calls.deafened
+        let meetingsOn = model.isFeatureEnabled(FeatureFlags.meetings)
+        let moreHasActive = (meetingsOn && (model.calls.captionsEnabled || model.calls.screenOn)) || model.calls.deafened
         return HStack(spacing: 14) {
             callControlButton(
                 icon: model.calls.muted ? "mic.slash.fill" : "mic.fill",

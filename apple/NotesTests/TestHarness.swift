@@ -39,6 +39,7 @@ final class FakeNotesHttpServer: Sendable {
         var seq: Int64 = 0
         var requests: [(method: String, path: String)] = []
         var callsById: [String: CallSession] = [:]
+        var features: UserFeaturesState = FeatureFlags.defaultState()
         var forceStatusOnSync: Int? = nil
         var conflictOnNextPush = false
         var closed = false
@@ -309,6 +310,23 @@ final class FakeNotesHttpServer: Sendable {
                     vaults: isSam ? s.samVaults : s.vaults
                 )
                 return encodeJSON(info)
+            }
+
+            if path == "/api/me/features" {
+                if method == "PUT" {
+                    struct UpdateBody: Decodable {
+                        let overrides: [String: Bool]?
+                        let goals: [String]?
+                    }
+                    if let parsed = try? JSONDecoder().decode(UpdateBody.self, from: body) {
+                        s.features = FeatureFlags.applyOptimistic(
+                            current: s.features,
+                            overridesPatch: parsed.overrides,
+                            goalsPatch: parsed.goals
+                        )
+                    }
+                }
+                return encodeJSON(s.features)
             }
 
             if path == "/api/shared" {

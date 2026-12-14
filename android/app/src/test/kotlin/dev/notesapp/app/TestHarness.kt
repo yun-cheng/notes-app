@@ -145,6 +145,7 @@ class FakeNotesHttpServer : AutoCloseable {
     val commentsByCard = linkedMapOf<String, MutableList<CardComment>>()
     val chatFolders = mutableListOf<ChatFolder>()
     val reports = mutableListOf<Report>()
+    var features = dev.notesapp.core.FeatureFlags.defaultState()
     var seq = 0L
     @Volatile var forceStatusOnSync: Int? = null
     @Volatile var conflictOnNextPush = false
@@ -233,8 +234,18 @@ class FakeNotesHttpServer : AutoCloseable {
             val (activeAccount, activeVaults) = bearerToken?.let { sessionsByToken[it] } ?: (account to vaults.toList())
             return when {
                 purePath == "/api/me" -> {
-                    val info = SessionInfo(user = activeAccount, vaults = activeVaults)
+                    val info = SessionInfo(user = activeAccount, vaults = activeVaults, features = features)
                     Triple(200, "application/json", json.encodeToString(SessionInfo.serializer(), info))
+                }
+                purePath == "/api/me/features" && method == "GET" -> {
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.UserFeaturesState.serializer(), features))
+                }
+                purePath == "/api/me/features" && method == "PUT" -> {
+                    val reqObj = parseJson(body).obj
+                    val overridesPatch = reqObj?.get("overrides")?.obj?.mapNotNull { (k, v) -> v.bool?.let { k to it } }?.toMap()
+                    val goalsPatch = reqObj?.get("goals")?.arr?.mapNotNull { it.str }
+                    features = dev.notesapp.core.FeatureFlags.applyOptimistic(features, overridesPatch, goalsPatch)
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.UserFeaturesState.serializer(), features))
                 }
                 purePath == "/api/shared" -> {
                     Triple(200, "application/json", """{"cards":[],"vault_shares":[]}""")

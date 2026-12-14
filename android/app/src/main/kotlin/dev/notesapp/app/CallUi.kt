@@ -783,7 +783,8 @@ fun CallOverlayHost() {
                 "earpiece" -> Icons.Outlined.VolumeOff
                 else -> if (calls.media.speakerOn) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff
             }
-            val moreHasActive = calls.captionsEnabled || calls.media.screen || calls.deafened
+            val meetingsEnabled = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)
+            val moreHasActive = (meetingsEnabled && (calls.captionsEnabled || calls.media.screen)) || calls.deafened
 
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
@@ -1318,7 +1319,7 @@ private fun CallPeerTile(
                             tint = Color.White,
                         )
                     }
-                    if (calls.isHost) {
+                    if (calls.isHost && LocalModel.current.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)) {
                         IconButton(
                             onClick = { calls.kickParticipant(p.peerId) },
                             modifier = Modifier

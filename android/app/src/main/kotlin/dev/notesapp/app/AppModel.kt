@@ -211,24 +211,26 @@ class AppModel(private val context: Context, val site: String) {
     var account by mutableStateOf<Account?>(null); private set
     /** Resolved developer + user feature flags for the active account, cached per account for offline startup. */
     var features by mutableStateOf(dev.notesapp.core.FeatureFlags.defaultState()); private set
+    private var featuresVersion = 0
 
     fun isFeatureEnabled(key: String): Boolean = features.isEnabled(key)
 
     fun updateFeatures(overrides: Map<String, Boolean>? = null, goals: List<String>? = null) {
         val accId = account?.id ?: return
         val prev = features
+        val reqVersion = ++featuresVersion
         val optimistic = dev.notesapp.core.FeatureFlags.applyOptimistic(prev, overrides, goals)
         features = optimistic
         Settings.saveFeaturesCache(accId, optimistic)
         scope.launch {
             try {
                 val saved = withContext(Dispatchers.IO) { api.updateFeatures(overrides = optimistic.overrides, goals = optimistic.goals) }
-                if (account?.id == accId) {
+                if (account?.id == accId && featuresVersion == reqVersion) {
                     features = saved
                     Settings.saveFeaturesCache(accId, saved)
                 }
             } catch (_: Exception) {
-                if (account?.id == accId) {
+                if (account?.id == accId && featuresVersion == reqVersion) {
                     features = prev
                     Settings.saveFeaturesCache(accId, prev)
                     say("Couldn’t save feature settings. Check your connection.")
@@ -1185,6 +1187,7 @@ class AppModel(private val context: Context, val site: String) {
         PhotoShapes.clear()
         AttachmentKeeper.trash.value = emptyList()
         spaceEventsCache.clear()
+        featuresVersion++
         features = dev.notesapp.core.FeatureFlags.defaultState()
         loaded = false
         preview = null
@@ -1320,11 +1323,12 @@ class AppModel(private val context: Context, val site: String) {
         startOnlinePolling()
         calls.startPolling()
         val targetAccountId = account.id
+        val fetchVersion = ++featuresVersion
         features = Settings.loadFeaturesCache(targetAccountId)
         scope.launch(Dispatchers.IO) {
             runCatching { api.features() }.onSuccess { remote ->
                 withContext(Dispatchers.Main) {
-                    if (this@AppModel.account?.id == targetAccountId) {
+                    if (this@AppModel.account?.id == targetAccountId && featuresVersion == fetchVersion) {
                         features = remote
                         Settings.saveFeaturesCache(targetAccountId, remote)
                     }

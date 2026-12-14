@@ -203,17 +203,19 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
 
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
-    val commands = remember(model.index, model.vaults, model.lockedVaults, model.viewOnly, Settings.sidebarHidden) {
+    val commands = remember(model.index, model.vaults, model.lockedVaults, model.viewOnly, model.features, Settings.sidebarHidden) {
         buildList {
             add(PaletteCommand("new-note", "Write", "New note", icon = Icons.Outlined.Add, keywords = "create add quick") {
                 val target = model.quickNotesVault?.id ?: model.homeSpace
                 if (target != null) model.page = Page.Journal(StreamFilter(vaultId = target))
                 model.focusBox++
             })
-            for (t in model.index.live.filter { it.template }) {
-                add(PaletteCommand("tpl-${t.id}", "Write", "New from template: ${t.displayTitle}", icon = Icons.Outlined.FileCopy, keywords = "template reuse") {
-                    model.startFrom(t)
-                })
+            if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) {
+                for (t in model.index.live.filter { it.template }) {
+                    add(PaletteCommand("tpl-${t.id}", "Write", "New from template: ${t.displayTitle}", icon = Icons.Outlined.FileCopy, keywords = "template reuse") {
+                        model.startFrom(t)
+                    })
+                }
             }
             add(PaletteCommand("go-today", "Go to", "Today", icon = Icons.Outlined.Today, keywords = "due tasks todos") {
                 model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true))
@@ -221,12 +223,14 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             add(PaletteCommand("go-history", "Go to", "History", icon = Icons.Outlined.History, keywords = "changes activity log") {
                 model.page = Page.History()
             })
-            add(PaletteCommand("go-calendar", "Go to", "Calendar", icon = Icons.Outlined.CalendarMonth, keywords = "month day date") {
-                model.page = Page.Calendar()
-            })
-            add(PaletteCommand("go-timeline", "Go to", "Timeline", icon = Icons.Outlined.ViewTimeline, keywords = "gantt weeks plan") {
-                model.page = Page.Timeline()
-            })
+            if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)) {
+                add(PaletteCommand("go-calendar", "Go to", "Calendar", icon = Icons.Outlined.CalendarMonth, keywords = "month day date") {
+                    model.page = Page.Calendar()
+                })
+                add(PaletteCommand("go-timeline", "Go to", "Timeline", icon = Icons.Outlined.ViewTimeline, keywords = "gantt weeks plan") {
+                    model.page = Page.Timeline()
+                })
+            }
             add(PaletteCommand("go-map", "Go to", "Map", icon = Icons.Outlined.Map, keywords = "places location travel heat") {
                 model.page = Page.Map()
             })
@@ -245,9 +249,11 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             add(PaletteCommand("go-trash", "Go to", "Trash", icon = Icons.Outlined.Delete, keywords = "deleted bin restore") {
                 model.page = Page.Trash()
             })
-            add(PaletteCommand("go-templates", "Go to", "Templates", icon = Icons.Outlined.FileCopy, keywords = "reuse checklist") {
-                model.page = Page.Journal(StreamFilter(template = true, across = true))
-            })
+            if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) {
+                add(PaletteCommand("go-templates", "Go to", "Templates", icon = Icons.Outlined.FileCopy, keywords = "reuse checklist") {
+                    model.page = Page.Journal(StreamFilter(template = true, across = true))
+                })
+            }
             add(PaletteCommand("go-search", "Go to", "Search", icon = Icons.Outlined.Search, keywords = "find") {
                 model.page = Page.Search
             })

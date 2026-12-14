@@ -57,6 +57,11 @@ final class WebRtcCallEngine {
     @ObservationIgnored private var remoteAudioTracks: [String: RTCAudioTrack] = [:]
     @ObservationIgnored private var peerVolumes: [String: Double] = [:]
     @ObservationIgnored private var deafened = false
+    @ObservationIgnored private var userMuted = false
+    @ObservationIgnored private var audioInterrupted = false
+    @ObservationIgnored private var desiredSpeakerOn = true
+    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var audioSessionConfigured = false
 
@@ -112,8 +117,12 @@ final class WebRtcCallEngine {
         let decoder = RTCDefaultVideoDecoderFactory()
         let f = RTCPeerConnectionFactory(encoderFactory: encoder, decoderFactory: decoder)
         self.factory = f
+        self.userMuted = startMuted
+        self.desiredSpeakerOn = speakerOn
+        self.audioInterrupted = false
 
         configureAudioSession(speakerOn: speakerOn)
+        installAudioSessionObservers()
 
         let audioAllowed = await requestMediaPermission(for: .audio)
         guard isActive, self.factory != nil else { return }
@@ -133,11 +142,14 @@ final class WebRtcCallEngine {
         if hasLocalAudio && !startMuted && peers.isEmpty {
             startSoloMicMonitor()
         }
+        updateProximityMonitoring()
         startStatsMonitor()
     }
 
     func stop() {
         isActive = false
+        removeAudioSessionObservers()
+        audioInterrupted = false
         stopSoloMicMonitor()
         statsTask?.cancel()
         statsTask = nil
@@ -177,10 +189,12 @@ final class WebRtcCallEngine {
         if audioSessionConfigured {
             deactivateAudioSession()
         }
+        updateProximityMonitoring()
     }
 
     func setMuted(_ muted: Bool) {
-        localAudioTrack?.isEnabled = !muted
+        userMuted = muted
+        localAudioTrack?.isEnabled = !muted && !audioInterrupted
         if muted {
             localAudioLevel = 0
             localSpeakUntil = 0
@@ -215,8 +229,9 @@ final class WebRtcCallEngine {
     }
 
     private func applyRemoteAudio(_ track: RTCAudioTrack, peerId: String) {
-        track.isEnabled = !deafened
-        let vol = deafened ? 0.0 : (peerVolumes[peerId] ?? 1.0)
+        let silenced = deafened || audioInterrupted
+        track.isEnabled = !silenced
+        let vol = silenced ? 0.0 : (peerVolumes[peerId] ?? 1.0)
         track.source.volume = vol
     }
 
@@ -239,6 +254,7 @@ final class WebRtcCallEngine {
             localVideoActive = false
             if !screenShareActive { attachVideoTrackToExistingPeers(nil) }
         }
+        updateProximityMonitoring()
     }
 
     func setScreenShareEnabled(_ enabled: Bool) async -> Bool {
@@ -258,6 +274,7 @@ final class WebRtcCallEngine {
             screenVideoTrack = track
             screenShareActive = true
             attachVideoTrackToExistingPeers(track)
+            updateProximityMonitoring()
             return true
         } else {
             if let cap = screenCapturer {
@@ -268,6 +285,7 @@ final class WebRtcCallEngine {
             screenVideoTrack = nil
             screenShareActive = false
             attachVideoTrackToExistingPeers(localVideoActive ? localVideoTrack : nil)
+            updateProximityMonitoring()
             return false
         }
     }
@@ -286,7 +304,9 @@ final class WebRtcCallEngine {
     }
 
     func setSpeaker(_ on: Bool) {
+        desiredSpeakerOn = on
         configureAudioSession(speakerOn: on)
+        updateProximityMonitoring()
     }
 
     /// Synchronizes our mesh peer connections with the currently joined remote peer IDs.
@@ -735,6 +755,75 @@ final class WebRtcCallEngine {
         #endif
     }
 
+    private func installAudioSessionObservers() {
+        #if os(iOS)
+        removeAudioSessionObservers()
+        let nc = NotificationCenter.default
+        interruptionObserver = nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let typeRaw = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive, let typeRaw,
+                      let kind = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+                switch kind {
+                case .began:
+                    self.audioInterrupted = true
+                    self.localAudioTrack?.isEnabled = false
+                    for (pid, track) in self.remoteAudioTracks {
+                        self.applyRemoteAudio(track, peerId: pid)
+                    }
+                case .ended:
+                    self.audioInterrupted = false
+                    self.configureAudioSession(speakerOn: self.desiredSpeakerOn)
+                    self.localAudioTrack?.isEnabled = !self.userMuted
+                    for (pid, track) in self.remoteAudioTracks {
+                        self.applyRemoteAudio(track, peerId: pid)
+                    }
+                    self.updateProximityMonitoring()
+                @unknown default:
+                    break
+                }
+            }
+        }
+        routeChangeObserver = nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updateProximityMonitoring()
+            }
+        }
+        #endif
+    }
+
+    private func removeAudioSessionObservers() {
+        #if os(iOS)
+        let nc = NotificationCenter.default
+        if let obs = interruptionObserver { nc.removeObserver(obs) }
+        if let obs = routeChangeObserver { nc.removeObserver(obs) }
+        interruptionObserver = nil
+        routeChangeObserver = nil
+        #endif
+    }
+
+    private func updateProximityMonitoring() {
+        #if os(iOS)
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let usingExternal = outputs.contains {
+            $0.portType == .bluetoothHFP || $0.portType == .bluetoothA2DP || $0.portType == .bluetoothLE ||
+                $0.portType == .headphones || $0.portType == .headsetMic || $0.portType == .usbAudio
+        }
+        let usingSpeaker = desiredSpeakerOn || outputs.contains { $0.portType == .builtInSpeaker }
+        let wantProximity = isActive && !localVideoActive && !screenShareActive && !usingSpeaker && !usingExternal
+        UIDevice.current.isProximityMonitoringEnabled = wantProximity
+        UIApplication.shared.isIdleTimerDisabled = isActive && !wantProximity
+        #endif
+    }
+
     // MARK: - Async Wrappers for RTCPeerConnection Completion APIs
 
     private func createOffer(_ pc: RTCPeerConnection) async throws -> RTCSessionDescription {
@@ -891,6 +980,7 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
 struct WebRtcVideoView: UIViewRepresentable {
     let track: RTCVideoTrack?
     var mirrored: Bool = false
+    var fit: Bool = false
 
     final class Coordinator {
         var attachedTrack: RTCVideoTrack?
@@ -900,7 +990,7 @@ struct WebRtcVideoView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> RTCMTLVideoView {
         let view = RTCMTLVideoView()
-        view.videoContentMode = .scaleAspectFill
+        view.videoContentMode = fit ? .scaleAspectFit : .scaleAspectFill
         view.clipsToBounds = true
         if let track {
             track.add(view)
@@ -916,6 +1006,7 @@ struct WebRtcVideoView: UIViewRepresentable {
             track?.add(uiView)
             context.coordinator.attachedTrack = track
         }
+        uiView.videoContentMode = fit ? .scaleAspectFit : .scaleAspectFill
         uiView.transform = mirrored ? CGAffineTransform(scaleX: -1, y: 1) : .identity
     }
 
@@ -928,6 +1019,7 @@ struct WebRtcVideoView: UIViewRepresentable {
 struct WebRtcVideoView: NSViewRepresentable {
     let track: RTCVideoTrack?
     var mirrored: Bool = false
+    var fit: Bool = false
 
     final class Coordinator {
         var attachedTrack: RTCVideoTrack?

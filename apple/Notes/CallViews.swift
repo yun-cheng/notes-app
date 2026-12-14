@@ -237,6 +237,8 @@ struct CallStageView: View {
     }
 
     @State private var volumePopoverPeerId: String?
+    @State private var pinnedPeerId: String?
+    @State private var dismissedAutoSpotPeerId: String?
 
     private var stageSubtitle: String {
         let state: CallSessionState = model.calls.currentCall?.state ?? model.calls.currentGuestCall?.session.state ?? .ringing
@@ -286,6 +288,14 @@ struct CallStageView: View {
         return []
     }
 
+    private var activeCallKey: String {
+        model.calls.currentCall?.id ?? model.calls.currentGuestCall?.session.id ?? ""
+    }
+
+    private var activeScreenSharerId: String? {
+        remoteTiles.first { $0.screen }?.id
+    }
+
     var body: some View {
         ZStack {
             Color(red: 0.08, green: 0.09, blue: 0.12).ignoresSafeArea()
@@ -315,6 +325,15 @@ struct CallStageView: View {
         #if os(macOS)
         .frame(minWidth: 560, minHeight: 460)
         #endif
+        .onChange(of: activeCallKey) { _, _ in
+            pinnedPeerId = nil
+            dismissedAutoSpotPeerId = nil
+        }
+        .onChange(of: activeScreenSharerId) { _, newId in
+            if newId == nil || (dismissedAutoSpotPeerId != nil && dismissedAutoSpotPeerId != newId) {
+                dismissedAutoSpotPeerId = nil
+            }
+        }
     }
 
     private var topBar: some View {
@@ -409,120 +428,39 @@ struct CallStageView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                let cols = remoteTiles.count <= 1
-                    ? [GridItem(.flexible())]
-                    : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-                LazyVGrid(columns: cols, spacing: 10) {
-                    ForEach(remoteTiles) { peer in
-                        let speaking = model.calls.engine.speakingPeers.contains(peer.id)
-                        ZStack(alignment: .bottomLeading) {
-                            RoundedRectangle(cornerRadius: 16)
-                                .fill(.white.opacity(0.08))
-                            if let track = model.calls.engine.remoteVideoTracks[peer.id], peer.video || peer.screen {
-                                WebRtcVideoView(track: track)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                            } else {
-                                PersonAvatar(id: peer.id, name: peer.name, picture: peer.picture, size: 68)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
-                            HStack(spacing: 5) {
-                                Text(peer.name).font(.caption.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                                if peer.screen {
-                                    Text("Screen")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(.green))
-                                }
-                                if peer.deafened {
-                                    Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.red)
-                                }
-                                if peer.muted {
-                                    Image(systemName: "mic.slash.fill").font(.caption2).foregroundStyle(.red)
-                                } else if speaking {
-                                    Image(systemName: "mic.fill").font(.caption2).foregroundStyle(.green)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(.black.opacity(0.55)))
-                            .padding(10)
-                            VStack {
-                                HStack(spacing: 6) {
-                                    Spacer()
-                                    let currentVol = model.calls.peerVolumes[peer.userId] ?? 1.0
-                                    let isCustomVol = abs(currentVol - 1.0) > 0.02
-                                    Button {
-                                        volumePopoverPeerId = (volumePopoverPeerId == peer.id) ? nil : peer.id
-                                    } label: {
-                                        Image(systemName: currentVol < 0.02 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                            .font(.caption.weight(.bold))
-                                            .foregroundStyle(.white)
-                                            .frame(width: 26, height: 26)
-                                            .background(Circle().fill(isCustomVol ? Color.green.opacity(0.75) : .black.opacity(0.55)))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Volume for \(peer.name)")
-                                    .popover(
-                                        isPresented: Binding(
-                                            get: { volumePopoverPeerId == peer.id },
-                                            set: { if !$0 && volumePopoverPeerId == peer.id { volumePopoverPeerId = nil } }
-                                        )
-                                    ) {
-                                        let pct = Int((currentVol * 100.0).rounded())
-                                        VStack(alignment: .leading, spacing: 10) {
-                                            HStack {
-                                                Text("\(peer.name) volume").font(.caption.weight(.semibold))
-                                                Spacer()
-                                                Text("\(pct)%").font(.caption.monospacedDigit())
-                                            }
-                                            Slider(
-                                                value: Binding(
-                                                    get: { model.calls.peerVolumes[peer.userId] ?? 1.0 },
-                                                    set: { model.calls.setPeerVolume($0, userId: peer.userId, peerId: peer.id, persist: false) }
-                                                ),
-                                                in: 0.0...2.0,
-                                                onEditingChanged: { editing in
-                                                    if !editing { model.calls.persistPeerVolumes() }
-                                                }
-                                            )
-                                            if pct != 100 {
-                                                Button("Reset to 100%") {
-                                                    model.calls.setPeerVolume(1.0, userId: peer.userId, peerId: peer.id, persist: true)
-                                                }
-                                                .font(.caption)
-                                            }
-                                        }
-                                        .padding(14)
-                                        .frame(width: 210)
-                                    }
-                                    if model.calls.isHost(for: model) {
-                                        Button {
-                                            Task { await model.calls.kickParticipant(peerId: peer.id, model: model) }
-                                        } label: {
-                                            Image(systemName: "xmark")
-                                                .font(.caption.weight(.bold))
-                                                .foregroundStyle(.red)
-                                                .frame(width: 26, height: 26)
-                                                .background(Circle().fill(.black.opacity(0.55)))
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityLabel("Remove \(peer.name)")
+                let screenSharer = remoteTiles.first { $0.screen }
+                let spotlightPeer = remoteTiles.first { $0.id == pinnedPeerId }
+                    ?? ((screenSharer != nil && screenSharer?.id != dismissedAutoSpotPeerId) ? screenSharer : nil)
+                if let spot = spotlightPeer {
+                    let others = remoteTiles.filter { $0.id != spot.id }
+                    VStack(spacing: 10) {
+                        remotePeerTileView(spot, isPinned: true, compact: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if !others.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(others) { peer in
+                                        remotePeerTileView(peer, isPinned: false, compact: true)
+                                            .frame(width: 128, height: 96)
                                     }
                                 }
-                                .padding(8)
-                                Spacer()
                             }
+                            .frame(height: 100)
                         }
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16)
-                                .stroke(speaking ? Color.green : Color.clear, lineWidth: 2.5)
-                        )
-                        .frame(minHeight: remoteTiles.count == 1 ? 280 : 180)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    let cols = remoteTiles.count <= 1
+                        ? [GridItem(.flexible())]
+                        : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                    LazyVGrid(columns: cols, spacing: 10) {
+                        ForEach(remoteTiles) { peer in
+                            remotePeerTileView(peer, isPinned: false, compact: false)
+                                .frame(minHeight: remoteTiles.count == 1 ? 280 : 180)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             if model.calls.videoOn, let localTrack = model.calls.engine.localVideoTrack {
@@ -537,6 +475,144 @@ struct CallStageView: View {
                     .padding(10)
             }
         }
+    }
+
+    @ViewBuilder
+    private func remotePeerTileView(_ peer: PeerTile, isPinned: Bool, compact: Bool) -> some View {
+        let speaking = model.calls.engine.speakingPeers.contains(peer.id)
+        let corner: CGFloat = compact ? 12 : 16
+        ZStack(alignment: .bottomLeading) {
+            RoundedRectangle(cornerRadius: corner)
+                .fill(peer.screen ? Color.black : .white.opacity(0.08))
+            if let track = model.calls.engine.remoteVideoTracks[peer.id], peer.video || peer.screen {
+                WebRtcVideoView(track: track, fit: peer.screen)
+                    .clipShape(RoundedRectangle(cornerRadius: corner))
+            } else {
+                PersonAvatar(id: peer.id, name: peer.name, picture: peer.picture, size: compact ? 40 : 68)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            HStack(spacing: 5) {
+                Text(peer.name)
+                    .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if peer.screen {
+                    Text("Screen")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(.green))
+                }
+                if peer.deafened {
+                    Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.red)
+                }
+                if peer.muted {
+                    Image(systemName: "mic.slash.fill").font(.caption2).foregroundStyle(.red)
+                } else if speaking {
+                    Image(systemName: "mic.fill").font(.caption2).foregroundStyle(.green)
+                }
+            }
+            .padding(.horizontal, compact ? 6 : 8)
+            .padding(.vertical, compact ? 2 : 4)
+            .background(Capsule().fill(.black.opacity(0.55)))
+            .padding(compact ? 6 : 10)
+
+            VStack {
+                HStack(spacing: 6) {
+                    Spacer()
+                    if remoteTiles.count > 1 || pinnedPeerId == peer.id {
+                        Button {
+                            if isPinned {
+                                pinnedPeerId = nil
+                                if remoteTiles.first(where: { $0.screen })?.id == peer.id {
+                                    dismissedAutoSpotPeerId = peer.id
+                                }
+                            } else {
+                                pinnedPeerId = peer.id
+                                dismissedAutoSpotPeerId = nil
+                            }
+                        } label: {
+                            Image(systemName: isPinned ? "pin.slash.fill" : "pin.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: compact ? 22 : 26, height: compact ? 22 : 26)
+                                .background(Circle().fill(isPinned ? Color.green.opacity(0.8) : .black.opacity(0.55)))
+                        }
+                        .buttonStyle(.plain)
+                        .help(isPinned ? "Unpin" : "Pin to spotlight")
+                        .accessibilityLabel(isPinned ? "Unpin \(peer.name)" : "Pin \(peer.name)")
+                    }
+                    if !compact {
+                        let currentVol = model.calls.peerVolumes[peer.userId] ?? 1.0
+                        let isCustomVol = abs(currentVol - 1.0) > 0.02
+                        Button {
+                            volumePopoverPeerId = (volumePopoverPeerId == peer.id) ? nil : peer.id
+                        } label: {
+                            Image(systemName: currentVol < 0.02 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(isCustomVol ? Color.green.opacity(0.75) : .black.opacity(0.55)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Volume for \(peer.name)")
+                        .popover(
+                            isPresented: Binding(
+                                get: { volumePopoverPeerId == peer.id },
+                                set: { if !$0 && volumePopoverPeerId == peer.id { volumePopoverPeerId = nil } }
+                            )
+                        ) {
+                            let pct = Int((currentVol * 100.0).rounded())
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("\(peer.name) volume").font(.caption.weight(.semibold))
+                                    Spacer()
+                                    Text("\(pct)%").font(.caption.monospacedDigit())
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { model.calls.peerVolumes[peer.userId] ?? 1.0 },
+                                        set: { model.calls.setPeerVolume($0, userId: peer.userId, peerId: peer.id, persist: false) }
+                                    ),
+                                    in: 0.0...2.0,
+                                    onEditingChanged: { editing in
+                                        if !editing { model.calls.persistPeerVolumes() }
+                                    }
+                                )
+                                if pct != 100 {
+                                    Button("Reset to 100%") {
+                                        model.calls.setPeerVolume(1.0, userId: peer.userId, peerId: peer.id, persist: true)
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                            .padding(14)
+                            .frame(width: 210)
+                        }
+                        if model.calls.isHost(for: model) {
+                            Button {
+                                Task { await model.calls.kickParticipant(peerId: peer.id, model: model) }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.red)
+                                    .frame(width: 26, height: 26)
+                                    .background(Circle().fill(.black.opacity(0.55)))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(peer.name)")
+                        }
+                    }
+                }
+                .padding(compact ? 5 : 8)
+                Spacer()
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: corner)
+                .stroke(speaking ? Color.green : Color.clear, lineWidth: 2.5)
+        )
     }
 
     private var controlBar: some View {

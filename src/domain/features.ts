@@ -138,6 +138,8 @@ export type ResolvedFeatures = Record<FeatureKey, boolean>;
 
 export interface UserFeaturesState {
   resolved: ResolvedFeatures;
+  /** Whether each feature is permitted by server developer flags for this user (independent of user opt-outs). */
+  serverAllowed: ResolvedFeatures;
   serverFlags: ServerFeatureFlags;
   overrides: UserFeatureOverrides;
   goals: UsageGoalId[];
@@ -181,15 +183,26 @@ export function isAllowedByServer(mode: DeveloperFlagMode | undefined, isOwner: 
   return true;
 }
 
+/** Computes which features are permitted by server developer flags for this user. */
+export function resolveServerAllowed(serverFlags: Partial<ServerFeatureFlags>, isOwner: boolean): ResolvedFeatures {
+  const out = defaultResolvedFeatures();
+  for (const key of ALL_FEATURE_KEYS) {
+    out[key] = isAllowedByServer(serverFlags[key], isOwner);
+  }
+  if (!out.calls) out.meetings = false;
+  return out;
+}
+
 /** Resolves effective on/off booleans for every feature given server developer flags and user overrides. */
 export function resolveFeatures(
   serverFlags: Partial<ServerFeatureFlags>,
   overrides: UserFeatureOverrides,
   isOwner: boolean,
 ): ResolvedFeatures {
+  const allowed = resolveServerAllowed(serverFlags, isOwner);
   const out = defaultResolvedFeatures();
   for (const key of ALL_FEATURE_KEYS) {
-    if (!isAllowedByServer(serverFlags[key], isOwner)) {
+    if (!allowed[key]) {
       out[key] = false;
       continue;
     }
@@ -200,9 +213,23 @@ export function resolveFeatures(
       out[key] = true;
     }
   }
-  // If calling is killed globally, meeting tools are automatically off too.
   if (!out.calls) out.meetings = false;
   return out;
+}
+
+/** Derives currently active usage goal IDs directly from effective user-toggleable feature booleans. */
+export function activeGoalsFromResolved(resolved: ResolvedFeatures): UsageGoalId[] {
+  const active: UsageGoalId[] = [];
+  for (const goal of USAGE_GOALS) {
+    if (goal.id === 'simple') continue;
+    if (goal.enables.length > 0 && goal.enables.every((k) => resolved[k])) {
+      active.push(goal.id);
+    }
+  }
+  if (active.length === 0 && USER_FEATURE_KEYS.every((k) => !resolved[k])) {
+    return ['simple'];
+  }
+  return active;
 }
 
 /** Computes user feature overrides from a set of selected usage goals. */

@@ -3,6 +3,7 @@ import {
   defaultResolvedFeatures,
   defaultServerFeatureFlags,
   resolveFeatures,
+  resolveServerAllowed,
   sanitizeUsageGoals,
   sanitizeUserOverrides,
   type FeatureKey,
@@ -22,6 +23,7 @@ const STORAGE_PREFIX = 'notes:features:';
 function defaultState(): UserFeaturesState {
   return {
     resolved: defaultResolvedFeatures(),
+    serverAllowed: defaultResolvedFeatures(),
     serverFlags: defaultServerFeatureFlags(),
     overrides: {},
     goals: [],
@@ -44,8 +46,11 @@ function loadCached(accountId: string): UserFeaturesState {
     const serverFlags = { ...defaultServerFeatureFlags(), ...(parsed.serverFlags ?? {}) };
     const overrides = sanitizeUserOverrides(parsed.overrides);
     const goals = sanitizeUsageGoals(parsed.goals);
+    const serverAllowed = parsed.serverAllowed
+      ? { ...defaultResolvedFeatures(), ...parsed.serverAllowed }
+      : resolveServerAllowed(serverFlags, false);
     const resolved = parsed.resolved ? { ...defaultResolvedFeatures(), ...parsed.resolved } : resolveFeatures(serverFlags, overrides, false);
-    return { resolved, serverFlags, overrides, goals };
+    return { resolved, serverAllowed, serverFlags, overrides, goals };
   } catch {
     return defaultState();
   }
@@ -58,6 +63,17 @@ function saveCached(accountId: string, state: UserFeaturesState) {
     }
   } catch {
     // Storage unavailable or full.
+  }
+}
+
+/** Removes cached feature state from localStorage (e.g. when deleting an account). */
+export function forgetFeaturesCache(accountId: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(`${STORAGE_PREFIX}${accountId}`);
+    }
+  } catch {
+    // Ignore storage errors.
   }
 }
 
@@ -105,12 +121,10 @@ export async function saveFeaturePreferences(patch: {
   const prev = currentState;
   const mergedOverrides = patch.overrides !== undefined ? { ...prev.overrides, ...patch.overrides } : prev.overrides;
   const nextGoals = patch.goals !== undefined ? sanitizeUsageGoals(patch.goals) : prev.goals;
-  // Preserve whether this account currently sees owner-only flags by checking previous resolution.
   const optimisticResolved = { ...prev.resolved };
   for (const [k, v] of Object.entries(mergedOverrides)) {
     const key = k as FeatureKey;
-    const mode = prev.serverFlags[key];
-    if (mode !== 'off' && !(mode === 'owner' && !prev.resolved[key] && prev.overrides[key as keyof UserFeatureOverrides] !== false)) {
+    if (prev.serverAllowed[key]) {
       optimisticResolved[key] = v !== false;
     }
   }

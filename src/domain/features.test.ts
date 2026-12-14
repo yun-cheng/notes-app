@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  activeGoalsFromResolved,
+  defaultResolvedFeatures,
   defaultServerFeatureFlags,
   overridesFromGoals,
   resolveFeatures,
+  resolveServerAllowed,
   sanitizeUsageGoals,
   sanitizeUserOverrides,
 } from './features';
@@ -33,6 +36,20 @@ describe('feature flags domain', () => {
     const noCalls = resolveFeatures({ ...defaultServerFeatureFlags(), calls: 'off' }, { meetings: true }, true);
     expect(noCalls.calls).toBe(false);
     expect(noCalls.meetings).toBe(false);
+    expect(resolveServerAllowed({ ...defaultServerFeatureFlags(), calls: 'off' }, true).meetings).toBe(false);
+    expect(resolveServerAllowed(flags, false).boards).toBe(false);
+    expect(resolveServerAllowed(flags, true).boards).toBe(true);
+  });
+
+  it('derives active goal chips from resolved features so toggling a single goal only changes that goal', () => {
+    const allOn = defaultResolvedFeatures();
+    expect(activeGoalsFromResolved(allOn)).toEqual(['projects', 'meetings', 'templates', 'private']);
+
+    const onlySimple = { ...allOn, boards: false, planning: false, meetings: false, templates: false, private_spaces: false };
+    expect(activeGoalsFromResolved(onlySimple)).toEqual(['simple']);
+
+    const withoutProjects = { ...allOn, boards: false, planning: false };
+    expect(activeGoalsFromResolved(withoutProjects)).toEqual(['meetings', 'templates', 'private']);
   });
 
   it('maps multi-select usage goals cleanly to user overrides', () => {

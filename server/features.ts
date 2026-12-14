@@ -4,6 +4,7 @@ import {
   defaultServerFeatureFlags,
   DEVELOPER_FLAG_MODE_SET,
   resolveFeatures,
+  resolveServerAllowed,
   sanitizeUsageGoals,
   sanitizeUserOverrides,
   type DeveloperFlagMode,
@@ -67,6 +68,7 @@ export async function loadUserFeatureState(
   const owner = isOwner(env, user);
   return {
     resolved: resolveFeatures(serverFlags, overrides, owner),
+    serverAllowed: resolveServerAllowed(serverFlags, owner),
     serverFlags,
     overrides,
     goals,
@@ -100,6 +102,7 @@ export async function saveUserFeaturePrefs(
   const owner = isOwner(env, user);
   return {
     resolved: resolveFeatures(current.serverFlags, nextOverrides, owner),
+    serverAllowed: resolveServerAllowed(current.serverFlags, owner),
     serverFlags: current.serverFlags,
     overrides: nextOverrides,
     goals: nextGoals,

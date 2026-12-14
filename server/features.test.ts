@@ -65,12 +65,16 @@ describe('feature flags API (/api/me/features & /api/admin/features)', () => {
 
     // Owner sees boards, regular user does not.
     expect(annState.resolved.boards).toBe(true);
+    expect(annState.serverAllowed.boards).toBe(true);
     expect(benState.resolved.boards).toBe(false);
+    expect(benState.serverAllowed.boards).toBe(false);
 
     // Global calls kill switch disables both calls and meetings for everyone.
     expect(annState.resolved.calls).toBe(false);
     expect(annState.resolved.meetings).toBe(false);
+    expect(annState.serverAllowed.meetings).toBe(false);
     expect(benState.resolved.calls).toBe(false);
     expect(benState.resolved.meetings).toBe(false);
+    expect(benState.serverAllowed.meetings).toBe(false);
   });
 });

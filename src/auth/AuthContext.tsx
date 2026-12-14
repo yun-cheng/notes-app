@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { claimLegacyNotes } from '../storage/legacy';
 import { CardsProvider, forgetAccountStorage, hasUnsent, openAccountStorage } from '../state/CardsContext';
-import { hydrateFeatures, setFeaturesAccount } from '../state/features';
+import { forgetFeaturesCache, hydrateFeatures, setFeaturesAccount } from '../state/features';
 import { leavePushHere } from '../reminders/push';
 import { deleteAccountOnServer, fetchSignedInAccounts, setRequestAccount, signInWithGoogle, signOutOfServer } from '../sync/http';
 import type { Account, SessionInfo } from '../sync/protocol';
@@ -144,6 +144,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setSignedIn(rest);
       open(rest[0] ?? null);
       // Once its notes are closed, which opening another account does.
+      forgetFeaturesCache(account.id);
       await forgetAccountStorage(account.id);
     },
     [account, open],

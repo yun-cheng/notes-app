@@ -4,6 +4,7 @@ import { displayPhotoId, mediaItems } from '../domain/content';
 import { onEveryPage } from '../domain/library';
 import type { RailSpacingChoice } from '../domain/rail';
 import { useCards, useServices } from '../state/CardsContext';
+import { useFeature } from '../state/features';
 import { Section } from './components';
 import {
   LINK_STYLES,
@@ -34,6 +35,7 @@ import { usePhotoVision, usePhotoVisionProgress } from './photoVision';
 /** Settings, Appearance: the theme and text size, the journal's previews and rail, photo stacks, map style and the calendar's weeks. */
 export function LookSection() {
   const prefs = useDisplayPrefs();
+  const photoAiOn = useFeature('photo_ai');
   return (
     <>
       <Section title="Look">
@@ -48,11 +50,15 @@ export function LookSection() {
         <p className="prose-note">
           Automatically group similar shots taken close together into a single tile on the Photos page, showing the top pick first.
         </p>
-        <Choice label="Search inside photos" options={PHOTO_SEARCH} value={prefs.photoSearch} onPick={(photoSearch: PhotoSearchPref) => setDisplayPrefs({ photoSearch })} />
-        <p className="prose-note">
-          Off unless you turn it on. Photos you add are then read by AI on the app’s server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.
-        </p>
-        <PhotoSearchStatus enabled={prefs.photoSearch === 'on'} />
+        {photoAiOn && (
+          <>
+            <Choice label="Search inside photos" options={PHOTO_SEARCH} value={prefs.photoSearch} onPick={(photoSearch: PhotoSearchPref) => setDisplayPrefs({ photoSearch })} />
+            <p className="prose-note">
+              Off unless you turn it on. Photos you add are then read by AI on the app’s server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.
+            </p>
+            <PhotoSearchStatus enabled={prefs.photoSearch === 'on'} />
+          </>
+        )}
         <PeopleScanStatus />
       </Section>
       <Section title="Map">

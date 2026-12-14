@@ -371,17 +371,21 @@ function VaultSettings({ vault }: { vault: Vault }) {
   };
 
   const lockStatus = !isPrivate ? 'Unlocked' : encrypted ? 'Locked and end-to-end encrypted' : 'Locked with a PIN';
+  const privateSpacesOn = useFeature('private_spaces');
+  const aiMcpOn = useFeature('ai_mcp');
+  const showLockControls = isPrivate || encrypted || privateSpacesOn;
+  if (!showLockControls && (!owner || !aiMcpOn || encrypted)) return null;
 
   return (
     // Who can see it and how it's locked: the owner's to change, but each member's lock their own.
     <Section title="Privacy">
 
-      {!owner && (
+      {!owner && showLockControls && (
         <p className="prose-note">
           {isPrivate ? 'You lock this space with a PIN of your own, on your devices. No one else in it needs it.' : 'Lock this space with a PIN of your own, on your devices. No one else in it needs it, and theirs don’t lock it for you.'}
         </p>
       )}
-      {!(owner && isDefaultVault(vault)) && (
+      {showLockControls && !(owner && isDefaultVault(vault)) && (
         editingPin ? (
           <>
             <form className={`lock-panel__row${owner ? ' vault-gap' : ''}`} onSubmit={(e) => void submitPin(e)}>
@@ -511,7 +515,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
       {busy && <p className="prose-note vault-gap" role="status">{busy}</p>}
       {recoveryKey && <RecoveryKeyDialog recoveryKey={recoveryKey} onClose={() => setRecoveryKey(null)} />}
 
-      {!encrypted && owner && (
+      {!encrypted && owner && aiMcpOn && (
         <div className="vault-gap">
           <AiAccessField vault={vault} />
         </div>
@@ -642,6 +646,8 @@ const layoutLabel = (id: SpaceLayout) => SPACE_LAYOUT_OPTIONS.find((o) => o.id =
  * Files for documents, Map for places, and so on. Owners and admins set it; other members see it when non-default.
  */
 function DefaultLayoutField({ vault }: { vault: Vault }) {
+  const boardsOn = useFeature('boards');
+  const planningOn = useFeature('planning');
   const save = useVaultSaver();
   const current: SpaceLayout = vault.chat?.defaultLayout ?? 'list';
   if (!isVaultAdmin(vault.role)) {
@@ -657,7 +663,12 @@ function DefaultLayoutField({ vault }: { vault: Vault }) {
       <label className="field-row">
         <span className="field-row__label">Default layout</span>
         <select aria-label="Default layout" value={current} onChange={(e) => set(e.target.value as SpaceLayout)}>
-          {SPACE_LAYOUT_OPTIONS.map((o) => (
+          {SPACE_LAYOUT_OPTIONS.filter((o) => {
+            if (o.id === current) return true;
+            if (o.id === 'board' && !boardsOn) return false;
+            if ((o.id === 'calendar' || o.id === 'timeline') && !planningOn) return false;
+            return true;
+          }).map((o) => (
             <option key={o.id} value={o.id}>
               {o.label}
             </option>

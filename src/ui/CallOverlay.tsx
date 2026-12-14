@@ -484,14 +484,14 @@ export default function CallOverlay() {
       } else if (k === 'v') {
         e.preventDefault();
         void toggleVideo();
-      } else if (k === 'c') {
+      } else if (k === 'c' && meetingsOn) {
         e.preventDefault();
         toggleCaptions();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [capturingPtt, currentCall, minimized, pttEnabled, pttKey, setMinimized, showDevices, showSafety, showTranscript, toggleCaptions, toggleDeafen, toggleMute, toggleVideo]);
+  }, [capturingPtt, currentCall, meetingsOn, minimized, pttEnabled, pttKey, setMinimized, showDevices, showSafety, showTranscript, toggleCaptions, toggleDeafen, toggleMute, toggleVideo]);
 
   const joinedPeers = useMemo(
     () => (currentCall ? currentCall.participants.filter((p) => p.state === 'joined') : []),
@@ -879,7 +879,7 @@ export default function CallOverlay() {
                     ? 'Ringing…'
                     : 'Waiting for others to join…'}
               </div>
-              {inviteLink && (
+              {meetingsOn && inviteLink && (
                 <div className="call-waiting__invite">
                   <code className="call-waiting__link">{inviteLink}</code>
                   <button type="button" className="call-btn call-btn--accept" onClick={() => void onCopyInvite()}>

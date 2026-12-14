@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import { count } from '../../domain/plural';
 import { formatClock } from '../../domain/dates';
 import { makeBackup, markdownFiles, parseBackup, zipMarkdown } from '../../domain/backup';
-import { FEATURE_META, overridesFromGoals, USAGE_GOALS, type UsageGoalId, type UserFeatureKey } from '../../domain/features';
+import { activeGoalsFromResolved, FEATURE_META, overridesFromGoals, USAGE_GOALS, type UsageGoalId, type UserFeatureKey } from '../../domain/features';
 import { saveFeaturePreferences, useFeature, useFeatures } from '../../state/features';
 import { makeWebClipperBookmarklet } from '../../domain/richExport';
 import { isDemoAccount } from '../../auth/account';
@@ -478,6 +478,8 @@ function FeaturesSettings() {
   const toast = useToast();
   const [saving, setSaving] = useState(false);
 
+  const activeGoals = activeGoalsFromResolved(state.resolved);
+
   const toggleGoal = async (goalId: UsageGoalId) => {
     setSaving(true);
     try {
@@ -485,7 +487,7 @@ function FeaturesSettings() {
       if (goalId === 'simple') {
         nextGoals = ['simple'];
       } else {
-        const current = state.goals.filter((g) => g !== 'simple');
+        const current = activeGoals.filter((g) => g !== 'simple');
         nextGoals = current.includes(goalId) ? current.filter((g) => g !== goalId) : [...current, goalId];
         if (nextGoals.length === 0) nextGoals = ['simple'];
       }
@@ -501,7 +503,8 @@ function FeaturesSettings() {
   const toggleFeature = async (key: UserFeatureKey, enabled: boolean) => {
     setSaving(true);
     try {
-      await saveFeaturePreferences({ overrides: { [key]: enabled }, goals: [] });
+      const nextResolved = { ...state.resolved, [key]: enabled };
+      await saveFeaturePreferences({ overrides: { [key]: enabled }, goals: activeGoalsFromResolved(nextResolved) });
     } catch {
       toast('Could not save feature preference.');
     } finally {
@@ -520,10 +523,7 @@ function FeaturesSettings() {
         </p>
         <div className="button-row" role="group" aria-label="Main usage goals" style={{ flexWrap: 'wrap', gap: 8 }}>
           {USAGE_GOALS.map((goal) => {
-            const active =
-              goal.id === 'simple'
-                ? userFeatures.every((f) => !state.resolved[f.key])
-                : state.goals.includes(goal.id) || (goal.enables.length > 0 && goal.enables.every((k) => state.resolved[k]));
+            const active = activeGoals.includes(goal.id);
             return (
               <button
                 key={goal.id}
@@ -549,11 +549,7 @@ function FeaturesSettings() {
         <div className="stack">
           {userFeatures.map((meta) => {
             const key = meta.key as UserFeatureKey;
-            const mode = state.serverFlags[key];
-            const adminDisabled =
-              mode === 'off' ||
-              (key === 'meetings' && state.serverFlags.calls === 'off') ||
-              (mode === 'owner' && !state.resolved[key] && state.overrides[key] !== false);
+            const adminDisabled = !state.serverAllowed[key];
             const on = state.resolved[key];
             return (
               <div key={key} className="feature-row" style={{ paddingBottom: 12, borderBottom: '1px solid var(--border)' }}>

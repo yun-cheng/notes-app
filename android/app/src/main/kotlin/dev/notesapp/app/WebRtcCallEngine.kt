@@ -159,6 +159,7 @@ class WebRtcCallEngine(
     private val peerVolumes = ConcurrentHashMap<String, Double>()
     @Volatile private var deafened = false
     private var eglBase: EglBase? = null
+    private var eglContext: EglBase.Context? = null
     private var audioDeviceModule: AudioDeviceModule? = null
     private var factory: PeerConnectionFactory? = null
     private var audioSource: AudioSource? = null
@@ -252,7 +253,7 @@ class WebRtcCallEngine(
         hasMic = micTrack != null,
         hasCamera = cameraTrack != null,
         safetyEmojis = safetyEmojis,
-        eglContext = eglBase?.eglBaseContext,
+        eglContext = eglContext,
         notice = notice,
     )
 
@@ -270,6 +271,7 @@ class WebRtcCallEngine(
             ensureInit(context)
             val egl = EglBase.create()
             eglBase = egl
+            eglContext = egl.eglBaseContext
             // Pass null shared EGL context and disable H.264 High Profile so MediaCodec encodes from I420
             // buffers instead of holding SurfaceTextureHelper's single OES texture (prevents 3-5s camera stalls).
             val enc = DefaultVideoEncoderFactory(null, true, false)
@@ -905,10 +907,10 @@ class WebRtcCallEngine(
         }
     }
 
-    /** Prefers Camera1 3-buffer NV21 capture (no SurfaceTexture OES lockups) with automatic Camera2 fallback. */
+    /** Prefers Camera2 for native autofocus/exposure/fps, with automatic Camera1 NV21 fallback. */
     private fun attachPreferredCameraLocked(src: VideoSource, egl: EglBase): Boolean =
-        attachCameraCapturerLocked(src, egl, useCamera1 = true) ||
-            attachCameraCapturerLocked(src, egl, useCamera1 = false)
+        attachCameraCapturerLocked(src, egl, useCamera1 = false) ||
+            attachCameraCapturerLocked(src, egl, useCamera1 = true)
 
     private fun checkCameraWatchdog() {
         if (destroyed || !video || screen || !cameraCapturing) return
@@ -1764,6 +1766,7 @@ class WebRtcCallEngine(
         audioDeviceModule = null
         runCatching { eglBase?.release() }
         eglBase = null
+        eglContext = null
         if (audioConfigured) {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             runCatching {

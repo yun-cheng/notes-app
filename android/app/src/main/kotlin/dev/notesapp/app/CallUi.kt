@@ -1393,6 +1393,7 @@ private class CallTextureViewRenderer(
 ) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink {
     private val eglRenderer = EglRenderer("CallTex")
     @Volatile private var initialized = false
+    private var boundTrack: VideoTrack? = null
     private var mirror = false
     @Volatile private var fit = false
     @Volatile private var rotatedWidth = 0
@@ -1515,9 +1516,20 @@ private class CallTextureViewRenderer(
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
         drawnFrames.incrementAndGet()
         lastDrawMs = System.currentTimeMillis()
+        callVideoDrawnFramesCounter.incrementAndGet()
+    }
+
+    fun bindTrack(track: VideoTrack?) {
+        if (boundTrack === track) return
+        boundTrack?.let { runCatching { it.removeSink(this) } }
+        boundTrack = track
+        if (track != null && initialized) {
+            runCatching { track.addSink(this) }
+        }
     }
 
     fun release() {
+        bindTrack(null)
         if (!initialized) return
         initialized = false
         surfaceReadyAtMs = 0L
@@ -1688,9 +1700,12 @@ private fun CallBitmapVideoSurface(
     }
 }
 
+/** Monotonic count of GPU frames drawn by `CallTextureViewRenderer` (verified by instrumented video tests). */
+internal val callVideoDrawnFramesCounter = AtomicLong(0L)
+
 /** Wraps WebRTC `CallTextureViewRenderer` safely inside Compose with automatic pure-Bitmap fallback if EGL stalls. */
 @Composable
-private fun CallVideoSurface(
+internal fun CallVideoSurface(
     track: VideoTrack,
     eglContext: EglBase.Context,
     mirror: Boolean,
@@ -1701,33 +1716,30 @@ private fun CallVideoSurface(
         CallBitmapVideoSurface(track = track, mirror = mirror, fit = fit)
         return
     }
-    var rendererRef by remember(eglContext) { mutableStateOf<CallTextureViewRenderer?>(null) }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        AndroidView(
-            factory = { ctx ->
-                CallTextureViewRenderer(ctx, onRenderStall = { useBitmapFallback = true }).apply {
-                    setMirrorEnabled(mirror)
-                    setFitEnabled(fit)
-                    init(eglContext)
-                    rendererRef = this
-                }
-            },
-            update = { view ->
-                view.setMirrorEnabled(mirror)
-                view.setFitEnabled(fit)
-            },
-            onRelease = { view ->
-                runCatching { view.release() }
-                if (rendererRef === view) rendererRef = null
-            },
-            modifier = if (fit) Modifier.wrapContentSize() else Modifier.fillMaxSize(),
-        )
-    }
-    DisposableEffect(track, rendererRef) {
-        val r = rendererRef
-        if (r != null) runCatching { track.addSink(r) }
-        onDispose {
-            if (r != null) runCatching { track.removeSink(r) }
+    androidx.compose.runtime.key(eglContext) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            AndroidView(
+                factory = { ctx ->
+                    CallTextureViewRenderer(ctx, onRenderStall = { useBitmapFallback = true }).apply {
+                        setMirrorEnabled(mirror)
+                        setFitEnabled(fit)
+                        init(eglContext)
+                        bindTrack(track)
+                    }
+                },
+                update = { view ->
+                    view.setMirrorEnabled(mirror)
+                    view.setFitEnabled(fit)
+                    view.bindTrack(track)
+                },
+                onReset = { view ->
+                    view.bindTrack(null)
+                },
+                onRelease = { view ->
+                    runCatching { view.release() }
+                },
+                modifier = if (fit) Modifier.wrapContentSize() else Modifier.fillMaxSize(),
+            )
         }
     }
 }

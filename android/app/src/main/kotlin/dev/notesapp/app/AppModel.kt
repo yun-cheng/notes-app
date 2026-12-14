@@ -52,6 +52,7 @@ import dev.notesapp.core.VisionAnalyzeResult
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
 import dev.notesapp.core.json
+import dev.notesapp.core.str
 import dev.notesapp.core.with
 
 import kotlinx.coroutines.CancellationException
@@ -943,6 +944,11 @@ class AppModel(private val context: Context, val site: String) {
             try {
                 val raw = Attachments.data(sticker.id, this@AppModel)
                 if (raw == null) {
+                    val tgDoc = TelegramLiveService.findStickerDoc(sticker)
+                    if (tgDoc != null) {
+                        sendTelegramSticker(tgDoc, filter, replyTo, onDone)
+                        return@launch
+                    }
                     say("That sticker isn’t available offline yet.")
                     return@launch
                 }
@@ -968,6 +974,84 @@ class AppModel(private val context: Context, val site: String) {
                 }
                 val ids = savePureMedia(
                     items = listOf(Triple(if (isVid) "video" else "photo", node, "")),
+                    vaultId = filter.vaultId,
+                    tags = listOfNotNull(filter.tagId),
+                    replyTo = replyTo,
+                    toastPrefix = "Sent",
+                )
+                if (ids.isNotEmpty()) {
+                    trackEvent("sticker_sent")
+                    onDone()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Attachments.AddError) {
+                say(e.message ?: "Couldn’t send that sticker.")
+            } catch (_: Exception) {
+                say("Couldn’t send that sticker.")
+            }
+        }
+    }
+
+    /** Downloads and sends a Telegram sticker pack / favorite sticker as a pure sticker entry. */
+    fun sendTelegramSticker(
+        doc: dev.notesapp.core.TelegramMtProtoClient.TelegramStickerDoc,
+        filter: StreamFilter,
+        replyTo: CardReply? = null,
+        onDone: () -> Unit = {},
+    ) {
+        val targetVaultId = filter.vaultId ?: quickNotesVault?.id ?: return
+        scope.launch {
+            try {
+                val full = TelegramLiveService.downloadStickerFull(this@AppModel, doc)
+                if (full == null) {
+                    say("Couldn’t download that Telegram sticker.")
+                    return@launch
+                }
+                val stickerKey = "tg:${doc.id}"
+                val node: JsonElement = when {
+                    doc.isVideo -> {
+                        var extra = jobj("look" to j("sticker"), "stickerKey" to j(stickerKey))
+                        if (doc.emoji.isNotEmpty()) extra = extra.with("emoji", j(doc.emoji))
+                        val thumb = TelegramLiveService.downloadStickerThumb(this@AppModel, doc)
+                        if (thumb != null) {
+                            val posterNode = Attachments.addPhoto(thumb, targetVaultId, this@AppModel, keepOriginal = false)
+                            ((posterNode as? JsonObject)?.get("attrs") as? JsonObject)?.get("id")?.str?.let {
+                                extra = extra.with("poster", j(it))
+                            }
+                        }
+                        Attachments.addFile(full, "sticker.webm", "video/webm", targetVaultId, this@AppModel, extra = extra)
+                    }
+                    doc.isAnimated -> {
+                        val thumb = TelegramLiveService.downloadStickerThumb(this@AppModel, doc)
+                        if (thumb == null) {
+                            say("Couldn’t load preview for that animated sticker.")
+                            return@launch
+                        }
+                        val base = Attachments.addPhoto(
+                            thumb,
+                            targetVaultId,
+                            this@AppModel,
+                            keepOriginal = false,
+                            motionVideo = full to StickerFile.MIME,
+                        )
+                        val obj = base as JsonObject
+                        var attrs = obj["attrs"] as JsonObject
+                        attrs = attrs.with("look", j("sticker")).with("stickerKey", j(stickerKey))
+                        if (doc.emoji.isNotEmpty()) attrs = attrs.with("emoji", j(doc.emoji))
+                        obj.with("attrs", attrs)
+                    }
+                    else -> {
+                        val base = Attachments.addPhoto(full, targetVaultId, this@AppModel, keepOriginal = false)
+                        val obj = base as JsonObject
+                        var attrs = obj["attrs"] as JsonObject
+                        attrs = attrs.with("look", j("sticker")).with("stickerKey", j(stickerKey))
+                        if (doc.emoji.isNotEmpty()) attrs = attrs.with("emoji", j(doc.emoji))
+                        obj.with("attrs", attrs)
+                    }
+                }
+                val ids = savePureMedia(
+                    items = listOf(Triple(if (doc.isVideo) "video" else "photo", node, "")),
                     vaultId = filter.vaultId,
                     tags = listOfNotNull(filter.tagId),
                     replyTo = replyTo,

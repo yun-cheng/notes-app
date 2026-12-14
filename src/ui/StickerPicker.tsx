@@ -596,13 +596,16 @@ export function StickerPicker({
   const [tgFaved, setTgFaved] = useState<TelegramStickerItem[]>([]);
   const [tgLoading, setTgLoading] = useState(false);
   const [tgError, setTgError] = useState<string | null>(null);
+  const [tgReloadTick, setTgReloadTick] = useState(0);
   const [tgItems, setTgItems] = useState<Record<string, TelegramStickerItem[]>>({});
+  const [tgPackError, setTgPackError] = useState<Record<string, boolean>>({});
   const [tgPackLoading, setTgPackLoading] = useState(false);
   const [tgSearchLoading, setTgSearchLoading] = useState(false);
 
   const activeVault = vaultId ? vaults.find((v) => v.id === vaultId) : undefined;
   const tgChatId = activeVault?.chat?.telegram?.chat;
-  const allowTelegramStickers = isLinkedTelegram || (tgEverywhere && tgConnected);
+  const isTelegramSpace = Boolean(tgChatId) || isLinkedTelegram;
+  const allowTelegramStickers = isTelegramSpace || (tgEverywhere && (tgConnected || tgStatus.kind === 'problem'));
 
   const rawRecents = useMemo(() => recentStickers(index.live, accountId, locked), [index.live, accountId, locked]);
   const [dedupedRecentIds, setDedupedRecentIds] = useState<Set<string> | null>(null);
@@ -730,22 +733,26 @@ export function StickerPicker({
     };
   }, [repo, drafts]);
 
-  // Check if the current space is an actively linked Telegram chat.
+  // Check if the current space is an actively linked Telegram chat, subscribing to meta updates for synced-link reconciliation.
   useEffect(() => {
     let alive = true;
     setIsLinkedTelegram(false);
     if (!tgChatId) return;
-    void repo.getMeta(LINKED_KEY).then((raw) => {
-      const linked = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-      if (alive && linked[tgChatId]) setIsLinkedTelegram(true);
-    });
+    const read = () =>
+      void repo.getMeta(LINKED_KEY).then((raw) => {
+        const linked = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+        if (alive) setIsLinkedTelegram(Boolean(linked[tgChatId]));
+      });
+    read();
+    const unsub = repo.subscribeMeta(read);
     return () => {
       alive = false;
+      unsub();
     };
   }, [tgChatId, repo]);
 
   // Load installed Telegram sticker packs + Telegram faved stickers lazily whenever allowed in this space.
-  // Re-runs when Telegram transitions from `starting` -> `on` so packs & favorites never get stuck empty after page load.
+  // Re-runs when Telegram transitions from `starting` -> `on` or when the user taps Retry.
   useEffect(() => {
     let alive = true;
     setTgError(null);
@@ -768,19 +775,25 @@ export function StickerPicker({
         alive = false;
       };
     }
+    if (tgStatus.kind === 'problem') {
+      setTgLoading(false);
+      setTgError(tgStatus.message || 'Can’t reach Telegram right now.');
+      return;
+    }
     if (tgStatus.kind !== 'on') {
       setTgPacks([]);
       setTgFaved([]);
       setTgLoading(false);
-      if (isLinkedTelegram) setTgError('Connect Telegram in Settings to load your sticker packs.');
+      if (isTelegramSpace) setTgError('Connect Telegram in Settings → Your data to load your sticker packs.');
       return;
     }
+    const forceRefresh = tgReloadTick > 0;
     setTgLoading(true);
     void (async () => {
       try {
         const mod = await import('../telegram/stickers');
-        const cachedPacks = mod.cachedTelegramStickerPacks(accountId);
-        const cachedFaved = mod.cachedTelegramFavedStickers(accountId);
+        const cachedPacks = forceRefresh ? null : mod.cachedTelegramStickerPacks(accountId);
+        const cachedFaved = forceRefresh ? null : mod.cachedTelegramFavedStickers(accountId);
         if (cachedPacks && cachedFaved && alive) {
           setTgPacks(cachedPacks);
           setTgFaved(cachedFaved);
@@ -788,13 +801,13 @@ export function StickerPicker({
           return;
         }
         const [packs, faved] = await Promise.all([
-          cachedPacks ? Promise.resolve(cachedPacks) : mod.listTelegramStickerPacks(accountId),
-          cachedFaved ? Promise.resolve(cachedFaved) : mod.listTelegramFavedStickers(accountId).catch(() => []),
+          cachedPacks ? Promise.resolve(cachedPacks) : mod.listTelegramStickerPacks(accountId, forceRefresh),
+          cachedFaved ? Promise.resolve(cachedFaved) : mod.listTelegramFavedStickers(accountId, forceRefresh).catch(() => []),
         ]);
         if (!alive) return;
         setTgPacks(packs ?? []);
         setTgFaved(faved ?? []);
-        if (packs === null && isLinkedTelegram) setTgError('Connect Telegram in Settings to load your sticker packs.');
+        if (packs === null && isTelegramSpace) setTgError('Connect Telegram in Settings → Your data to load your sticker packs.');
       } catch (err) {
         console.warn('Telegram stickers:', err);
         if (alive) {
@@ -808,7 +821,7 @@ export function StickerPicker({
     return () => {
       alive = false;
     };
-  }, [allowTelegramStickers, isLinkedTelegram, tgStatus.kind, accountId]);
+  }, [allowTelegramStickers, isTelegramSpace, tgStatus.kind, tgStatus.kind === 'problem' ? tgStatus.message : '', tgReloadTick, accountId]);
 
   const shownFavorites = useMemo(() => visibleSavedStickers(favorites, allowTelegramStickers), [favorites, allowTelegramStickers]);
   const shownCollections = useMemo(() => visibleStickerCollections(collections, allowTelegramStickers), [collections, allowTelegramStickers]);
@@ -837,6 +850,7 @@ export function StickerPicker({
     if (!pack) return;
     let alive = true;
     setTgPackLoading(true);
+    setTgPackError((prev) => (prev[packId] ? { ...prev, [packId]: false } : prev));
     void import('../telegram/stickers')
       .then(({ loadTelegramStickerPack }) => loadTelegramStickerPack(accountId, pack))
       .then((items) => {
@@ -844,7 +858,7 @@ export function StickerPicker({
       })
       .catch((err) => {
         console.warn('Telegram sticker pack:', err);
-        if (alive) setTgItems((prev) => ({ ...prev, [packId]: [] }));
+        if (alive) setTgPackError((prev) => ({ ...prev, [packId]: true }));
       })
       .finally(() => {
         if (alive) setTgPackLoading(false);
@@ -852,7 +866,7 @@ export function StickerPicker({
     return () => {
       alive = false;
     };
-  }, [tab, tgPacks, tgItems, accountId]);
+  }, [tab, tgPacks, tgItems, tgReloadTick, accountId]);
 
   // When searching with Telegram packs available, lazily load any unloaded packs so search covers EVERY installed pack.
   const trimmedQuery = query.trim();
@@ -2017,13 +2031,37 @@ export function StickerPicker({
                     </div>
                     {!tgEverywhere && <p className="sticker-picker__note">Telegram packs stay in linked Telegram chats.</p>}
                   </>
+                ) : tgPackError[activeTgPackId] ? (
+                  <div className="sticker-picker__empty">
+                    <p>Couldn’t load this Telegram sticker pack.</p>
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      onClick={() => {
+                        setTgPackError((prev) => ({ ...prev, [activeTgPackId]: false }));
+                        setTgReloadTick((n) => n + 1);
+                      }}
+                    >
+                      Try again
+                    </button>
+                  </div>
                 ) : (
                   <div className="sticker-picker__empty"><p>This pack has no stickers.</p></div>
                 )
               )}
 
               {allowTelegramStickers && tgError && !activeTgPackId && (
-                <p className="sticker-picker__note">{tgError}</p>
+                <p className="sticker-picker__note">
+                  {tgError}{' '}
+                  {tgStatus.kind === 'on' && (
+                    <button type="button" className="btn btn--quiet" onClick={() => setTgReloadTick((n) => n + 1)}>
+                      Try again
+                    </button>
+                  )}
+                </p>
+              )}
+              {!allowTelegramStickers && tgConnected && !tgEverywhere && !activeTgPackId && (
+                <p className="sticker-picker__note">Telegram stickers are set to Linked chats only (Settings → Stickers).</p>
               )}
             </>
           )}

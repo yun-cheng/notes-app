@@ -644,6 +644,15 @@ fun JournalBox(
                             onSent()
                         }
                     },
+                    onPickTelegramSticker = { doc ->
+                        val (target, reply) = currentReply()
+                        pickerOpen = false
+                        model.sendTelegramSticker(doc, filter, replyTo = reply) {
+                            if (model.replyingTo?.card?.id == target?.card?.id) model.replyingTo = null
+                            stopTyping()
+                            onSent()
+                        }
+                    },
                     onClose = { pickerOpen = false },
                 )
             }

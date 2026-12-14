@@ -2786,14 +2786,10 @@ final class TelegramLiveService {
 
     // MARK: - Telegram Sticker Packs
 
-    func fetchStickerPacks() async -> [TelegramMtProtoClient.TelegramStickerSetSummary] {
+    func fetchStickerPacks() async throws -> [TelegramMtProtoClient.TelegramStickerSetSummary] {
         guard isConnected else { return [] }
-        do {
-            let c = try await ensureClient()
-            return try await c.getAllStickers()
-        } catch {
-            return []
-        }
+        let c = try await ensureClient()
+        return try await c.getAllStickers()
     }
 
     func fetchFavedStickers() async -> [TelegramMtProtoClient.TelegramStickerDoc] {

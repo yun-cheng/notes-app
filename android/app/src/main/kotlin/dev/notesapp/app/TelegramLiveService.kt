@@ -81,6 +81,7 @@ import dev.notesapp.core.CardType
 import dev.notesapp.core.ComingChatQueue
 import dev.notesapp.core.Doc
 import dev.notesapp.core.ExternalImporters
+import dev.notesapp.core.FavoriteSticker
 import dev.notesapp.core.LiveMediaRef
 import dev.notesapp.core.Repository
 import dev.notesapp.core.StreamFilter
@@ -203,6 +204,20 @@ object TelegramLiveService {
     val comingCounts = mutableStateMapOf<String, Int>()
     /** Live Telegram presence, read receipts (`readOutboxMaxId`), and typing state per vault ID. */
     val presenceByVault = mutableStateMapOf<String, dev.notesapp.core.TelegramChatPresence>()
+    /** Cached Telegram sticker packs & faved stickers loaded lazily when the sticker tray opens. */
+    var stickerPacks by mutableStateOf<List<TelegramMtProtoClient.StickerSetSummary>>(emptyList())
+        private set
+    var favedStickers by mutableStateOf<List<TelegramMtProtoClient.TelegramStickerDoc>>(emptyList())
+        private set
+    val stickerPackDocs = mutableStateMapOf<Long, List<TelegramMtProtoClient.TelegramStickerDoc>>()
+    var loadingStickerPacks by mutableStateOf(false)
+        private set
+    var stickerPacksError by mutableStateOf<String?>(null)
+        private set
+    val loadingStickerPackIds = mutableStateMapOf<Long, Boolean>()
+    private val stickerBytesCache = object : android.util.LruCache<String, ByteArray>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
     private val lastMarkedRead = mutableMapOf<String, Int>()
     private val knownUserNames = mutableMapOf<Long, String>()
 
@@ -461,7 +476,124 @@ object TelegramLiveService {
         hasSavedSession = false
         savedAuthKeyBase64 = null
         problem = "Telegram sign-in ended elsewhere. Connect Telegram again."
+        clearStickerState()
         updateBridge()
+    }
+
+    private fun clearStickerState() {
+        stickerPacks = emptyList()
+        favedStickers = emptyList()
+        stickerPackDocs.clear()
+        loadingStickerPacks = false
+        stickerPacksError = null
+        loadingStickerPackIds.clear()
+        stickerBytesCache.evictAll()
+    }
+
+    /** Loads the signed-in Telegram account's installed sticker packs and favorited stickers (cached per session). */
+    suspend fun loadStickerPacks(model: AppModel, force: Boolean = false) {
+        val c = client ?: return
+        if (currentUser == null || activeAccountId != model.accountId) return
+        if (loadingStickerPacks) return
+        if (!force && (stickerPacks.isNotEmpty() || favedStickers.isNotEmpty())) return
+        val expectedAccount = model.accountId
+        loadingStickerPacks = true
+        stickerPacksError = null
+        try {
+            val packs = c.getAllStickers(model.scope)
+            val faved = runCatching { c.getFavedStickers(model.scope) }.getOrDefault(emptyList())
+            if (activeAccountId != expectedAccount || client !== c) return
+            stickerPacks = packs
+            favedStickers = faved
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (activeAccountId == expectedAccount) {
+                stickerPacksError = describeRpcError(e)
+            }
+        } finally {
+            if (activeAccountId == expectedAccount) loadingStickerPacks = false
+        }
+    }
+
+    /** Loads all stickers in one installed Telegram sticker pack (cached per session). */
+    suspend fun loadStickerPack(model: AppModel, pack: TelegramMtProtoClient.StickerSetSummary, force: Boolean = false) {
+        val c = client ?: return
+        if (currentUser == null || activeAccountId != model.accountId) return
+        if (loadingStickerPackIds[pack.id] == true) return
+        if (!force && stickerPackDocs.containsKey(pack.id)) return
+        val expectedAccount = model.accountId
+        loadingStickerPackIds[pack.id] = true
+        try {
+            val docs = c.getStickerSet(model.scope, pack.id, pack.accessHash)
+            if (activeAccountId != expectedAccount || client !== c) return
+            stickerPackDocs[pack.id] = docs
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Leave uncached so tapping the pack again retries.
+        } finally {
+            loadingStickerPackIds.remove(pack.id)
+        }
+    }
+
+    private fun stickerCacheFile(accountId: String, key: String): java.io.File? {
+        val ctx = appContext ?: return null
+        val safeAccount = accountId.replace('/', '_').replace("..", "_")
+        val dir = java.io.File(java.io.File(ctx.cacheDir, "tg-stickers"), safeAccount)
+        return java.io.File(dir, key.replace(':', '_'))
+    }
+
+    private suspend fun downloadStickerCached(
+        model: AppModel,
+        cacheKey: String,
+        ref: LiveMediaRef,
+        maxBytes: Long,
+    ): ByteArray? {
+        val c = client ?: return null
+        if (currentUser == null || activeAccountId != model.accountId) return null
+        val memKey = "${model.accountId}:$cacheKey"
+        stickerBytesCache.get(memKey)?.let { return it }
+        val file = stickerCacheFile(model.accountId, cacheKey)
+        if (file != null) {
+            val disk = withContext(Dispatchers.IO) { runCatching { if (file.isFile) file.readBytes() else null }.getOrNull() }
+            if (disk != null && disk.isNotEmpty()) {
+                stickerBytesCache.put(memKey, disk)
+                return disk
+            }
+        }
+        val bytes = runCatching { c.downloadFile(model.scope, ref, maxBytes = maxBytes) }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        stickerBytesCache.put(memKey, bytes)
+        if (file != null) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    file.parentFile?.mkdirs()
+                    file.writeBytes(bytes)
+                }
+            }
+        }
+        return bytes
+    }
+
+    suspend fun downloadStickerThumb(model: AppModel, doc: TelegramMtProtoClient.TelegramStickerDoc): ByteArray? {
+        val ref = doc.thumbRef() ?: if (!doc.isAnimated && !doc.isVideo) doc.fileRef() else null
+        if (ref == null) return null
+        return downloadStickerCached(model, "thumb:${doc.id}", ref, maxBytes = 2L * 1024L * 1024L)
+    }
+
+    suspend fun downloadStickerFull(model: AppModel, doc: TelegramMtProtoClient.TelegramStickerDoc): ByteArray? =
+        downloadStickerCached(model, "full:${doc.id}", doc.fileRef(), maxBytes = 6L * 1024L * 1024L)
+
+    /** Resolves a synced Telegram favorite (`sourceId == "tg:<docId>"` or `id == "tg:<docId>"`) against loaded stickers. */
+    fun findStickerDoc(saved: FavoriteSticker): TelegramMtProtoClient.TelegramStickerDoc? {
+        val raw = saved.sourceId?.takeIf { it.startsWith("tg:") } ?: saved.id.takeIf { it.startsWith("tg:") } ?: return null
+        val docId = raw.removePrefix("tg:").toLongOrNull() ?: return null
+        favedStickers.firstOrNull { it.id == docId }?.let { return it }
+        for (docs in stickerPackDocs.values) {
+            docs.firstOrNull { it.id == docId }?.let { return it }
+        }
+        return null
     }
 
     fun stop() {
@@ -500,11 +632,13 @@ object TelegramLiveService {
         boundModel = null
         scrollState.clear()
         comingCounts.clear()
+        clearStickerState()
         presenceByVault.clear()
         lastMarkedRead.clear()
         knownUserNames.clear()
         justSent.clear()
         retryAt.clear()
+        clearStickerState()
         updateBridge()
     }
 
@@ -713,6 +847,7 @@ object TelegramLiveService {
         retryAt.clear()
         scrollState.clear()
         comingCounts.clear()
+        clearStickerState()
         updateBridge()
     }
 

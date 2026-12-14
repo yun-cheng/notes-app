@@ -161,6 +161,10 @@ export function StickersSettingsSection() {
             'Your Telegram sticker packs appear only in linked Telegram chats. Turn on All spaces to also send them from your connected Telegram account in your own notes and shared spaces.'
           ) : tgConnected ? (
             'Your installed Telegram sticker packs and saved Telegram stickers are available in every space on this device. Others see sent stickers normally without needing Telegram.'
+          ) : tgStatus.kind === 'problem' ? (
+            <>
+              Enabled — Telegram is reconnecting ({tgStatus.message}). Check <Link to="/settings/data">Your data</Link> if it keeps failing.
+            </>
           ) : (
             <>
               Enabled — connect your Telegram account in <Link to="/settings/data">Your data</Link> to load your sticker packs on this device.

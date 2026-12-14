@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +86,7 @@ import dev.notesapp.core.FavoriteSticker
 import dev.notesapp.core.StickerCollection
 import dev.notesapp.core.Stickers
 import dev.notesapp.core.StreamFilter
+import dev.notesapp.core.TelegramMtProtoClient
 import dev.notesapp.core.get
 import dev.notesapp.core.str
 import kotlinx.coroutines.Dispatchers
@@ -102,11 +105,13 @@ enum class StickerCutoutMode(val label: String) {
 
 private enum class TrayTab(val title: String) { Emoji("Emoji"), Stickers("Stickers") }
 
-/** Which sticker list the tray shows: Favorites, Recent, or one custom collection. */
+/** Which sticker list the tray shows: Favorites, Recent, a custom collection, Telegram faves, or a Telegram pack. */
 private sealed interface StickerTab {
     data object Favorites : StickerTab
     data object Recent : StickerTab
     data class Collection(val id: String) : StickerTab
+    data object TgFaved : StickerTab
+    data class TgPack(val id: Long) : StickerTab
 }
 
 private const val RECENT_EMOJI_KEY = "recent"
@@ -432,9 +437,11 @@ private fun StickerThumbTile(
     val poster = sticker.poster
     val thumbId = if (sticker.isVideo == true && !poster.isNullOrBlank()) poster else sticker.id
     val cached = remember(thumbId) { StickerThumbCache.get(thumbId) }
-    val bmp by produceState<ImageBitmap?>(cached, thumbId) {
+    val bmp by produceState<ImageBitmap?>(cached, thumbId, TelegramLiveService.favedStickers, TelegramLiveService.stickerPackDocs.size) {
         if (value != null) return@produceState
-        val bytes = Attachments.data(thumbId, model) ?: return@produceState
+        val bytes = Attachments.data(thumbId, model)
+            ?: TelegramLiveService.findStickerDoc(sticker)?.let { TelegramLiveService.downloadStickerThumb(model, it) }
+            ?: return@produceState
         val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 180)?.asImageBitmap() }
         if (img != null) {
             StickerThumbCache.put(thumbId, img)
@@ -464,6 +471,59 @@ private fun StickerThumbTile(
     }
 }
 
+/** Thumbnail cell for one Telegram sticker from a connected pack or Telegram favorites. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TelegramStickerThumbTile(
+    doc: TelegramMtProtoClient.TelegramStickerDoc,
+    label: String?,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val model = LocalModel.current
+    val cacheKey = "tg-thumb:${doc.id}"
+    val cached = remember(cacheKey) { StickerThumbCache.get(cacheKey) }
+    val bmp by produceState<ImageBitmap?>(cached, doc.id) {
+        if (value != null) return@produceState
+        val bytes = TelegramLiveService.downloadStickerThumb(model, doc) ?: return@produceState
+        val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 180)?.asImageBitmap() }
+        if (img != null) {
+            StickerThumbCache.put(cacheKey, img)
+            value = img
+        }
+    }
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Theme.sunken.copy(alpha = 0.55f))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+            val img = bmp
+            if (img != null) {
+                Image(img, label ?: doc.emoji.ifEmpty { "Sticker" }, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            } else {
+                Text(doc.emoji.ifEmpty { "✨" }, fontSize = 26.sp)
+            }
+        }
+        if (!label.isNullOrBlank()) {
+            Text(label, fontSize = 10.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+private fun tgFavoriteOf(doc: TelegramMtProtoClient.TelegramStickerDoc): FavoriteSticker = FavoriteSticker(
+    id = "tg:${doc.id}",
+    emoji = doc.emoji.ifEmpty { null },
+    isVideo = doc.isVideo.takeIf { it },
+    tgPackId = doc.packId,
+    sourceId = "tg:${doc.id}",
+    addedAt = System.currentTimeMillis(),
+)
+
 /** A wrapping grid of tappable emoji. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -487,6 +547,7 @@ fun EmojiStickerTray(
     filter: StreamFilter,
     onPickEmoji: (String) -> Unit,
     onPickSticker: (FavoriteSticker) -> Unit,
+    onPickTelegramSticker: (TelegramMtProtoClient.TelegramStickerDoc) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val model = LocalModel.current
@@ -501,7 +562,31 @@ fun EmojiStickerTray(
     var renamingCol by remember { mutableStateOf<StickerCollection?>(null) }
 
     val vault = filter.vaultId?.let { model.vault(it) }
-    val allowTelegram = vault?.chat?.telegram != null || model.tgStickersEverywhere
+    val isTelegramSpace = vault?.chat?.telegram != null
+    val tgConnected = TelegramLiveService.currentUser != null
+    val allowTelegram = (isTelegramSpace || model.tgStickersEverywhere) && tgConnected
+    val tgPacks = TelegramLiveService.stickerPacks
+    val tgFaved = TelegramLiveService.favedStickers
+    val tgLoading = TelegramLiveService.loadingStickerPacks
+    val tgError = TelegramLiveService.stickerPacksError
+
+    LaunchedEffect(trayTab, allowTelegram) {
+        if (trayTab == TrayTab.Stickers && allowTelegram) {
+            TelegramLiveService.loadStickerPacks(model)
+        }
+    }
+    LaunchedEffect(stickerTab, allowTelegram, tgPacks) {
+        if (!allowTelegram) {
+            if (stickerTab is StickerTab.TgFaved || stickerTab is StickerTab.TgPack) {
+                stickerTab = StickerTab.Favorites
+            }
+            return@LaunchedEffect
+        }
+        val packId = (stickerTab as? StickerTab.TgPack)?.id ?: return@LaunchedEffect
+        val pack = tgPacks.firstOrNull { it.id == packId } ?: return@LaunchedEffect
+        TelegramLiveService.loadStickerPack(model, pack)
+    }
+
     val favs = remember(model.favoriteStickers, allowTelegram) {
         Stickers.visibleSavedStickers(model.favoriteStickers, allowTelegram)
     }
@@ -613,6 +698,17 @@ fun EmojiStickerTray(
                 for (col in collections) {
                     subChip(StickerTab.Collection(col.id), col.name)
                 }
+                if (allowTelegram) {
+                    if (tgFaved.isNotEmpty()) {
+                        subChip(StickerTab.TgFaved, "✈ TG Faves")
+                    }
+                    if (tgLoading && tgPacks.isEmpty()) {
+                        CircularProgressIndicator(Modifier.size(16.dp).padding(horizontal = 2.dp), strokeWidth = 2.dp)
+                    }
+                    for (pack in tgPacks) {
+                        subChip(StickerTab.TgPack(pack.id), pack.title)
+                    }
+                }
             }
 
             val activeCol = (stickerTab as? StickerTab.Collection)
@@ -662,10 +758,87 @@ fun EmojiStickerTray(
                     StickerTab.Recent -> recents
                     is StickerTab.Collection -> activeCol?.stickers.orEmpty()
                     StickerTab.Favorites -> favs
+                    StickerTab.TgFaved, is StickerTab.TgPack -> emptyList()
                 }
             }
+            val tgSearchHits: List<TelegramMtProtoClient.TelegramStickerDoc> = remember(
+                q, allowTelegram, tgFaved, tgPacks, TelegramLiveService.stickerPackDocs.size, labels,
+            ) {
+                if (q.isEmpty() || !allowTelegram) return@remember emptyList()
+                val seen = HashSet<Long>()
+                val out = mutableListOf<TelegramMtProtoClient.TelegramStickerDoc>()
+                for (doc in tgFaved) {
+                    if (seen.add(doc.id) && Stickers.matchesQuery(tgFavoriteOf(doc), q, labels["tg:${doc.id}"], "Telegram")) {
+                        out.add(doc)
+                    }
+                }
+                for (pack in tgPacks) {
+                    for (doc in TelegramLiveService.stickerPackDocs[pack.id].orEmpty()) {
+                        if (seen.add(doc.id) && Stickers.matchesQuery(tgFavoriteOf(doc), q, labels["tg:${doc.id}"], pack.title)) {
+                            out.add(doc)
+                        }
+                    }
+                }
+                out
+            }
 
-            if (shownList.isEmpty()) {
+            if (q.isEmpty() && stickerTab is StickerTab.TgFaved) {
+                if (tgFaved.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text("No favorited Telegram stickers.", fontSize = 12.5.sp, color = Theme.muted, textAlign = TextAlign.Center)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(tgFaved, key = { "tgf:${it.id}" }) { doc ->
+                            TelegramStickerThumbTile(
+                                doc = doc,
+                                label = labels["tg:${doc.id}"],
+                                onClick = { onPickTelegramSticker(doc) },
+                                onLongClick = { organizing = tgFavoriteOf(doc) },
+                            )
+                        }
+                    }
+                }
+            } else if (q.isEmpty() && stickerTab is StickerTab.TgPack) {
+                val packId = (stickerTab as StickerTab.TgPack).id
+                val docs = TelegramLiveService.stickerPackDocs[packId]
+                val packLoading = TelegramLiveService.loadingStickerPackIds[packId] == true
+                when {
+                    packLoading && docs == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    }
+                    !docs.isNullOrEmpty() -> LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(docs, key = { "tgp:$packId:${it.id}" }) { doc ->
+                            TelegramStickerThumbTile(
+                                doc = doc,
+                                label = labels["tg:${doc.id}"],
+                                onClick = { onPickTelegramSticker(doc) },
+                                onLongClick = { organizing = tgFavoriteOf(doc) },
+                            )
+                        }
+                    }
+                    else -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Couldn’t load this Telegram sticker pack.", fontSize = 12.5.sp, color = Theme.muted, textAlign = TextAlign.Center)
+                            tgPacks.firstOrNull { it.id == packId }?.let { pack ->
+                                OutlinedButton(onClick = { model.scope.launch { TelegramLiveService.loadStickerPack(model, pack, force = true) } }) {
+                                    Text("Try again")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (shownList.isEmpty() && tgSearchHits.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -673,6 +846,7 @@ fun EmojiStickerTray(
                                 q.isNotEmpty() -> "No stickers match “$q”."
                                 stickerTab == StickerTab.Recent -> "Stickers you send will appear here."
                                 activeCol != null -> "No stickers in ${activeCol.name} yet. Long-press any sticker to add it."
+                                allowTelegram && tgLoading -> "Loading Telegram sticker packs…"
                                 else -> "No favorite stickers yet. Make one from a photo or star any sticker."
                             },
                             fontSize = 12.5.sp,
@@ -699,7 +873,37 @@ fun EmojiStickerTray(
                             onLongClick = { organizing = st },
                         )
                     }
+                    items(tgSearchHits, key = { "tgs:${it.id}" }) { doc ->
+                        TelegramStickerThumbTile(
+                            doc = doc,
+                            label = labels["tg:${doc.id}"],
+                            onClick = { onPickTelegramSticker(doc) },
+                            onLongClick = { organizing = tgFavoriteOf(doc) },
+                        )
+                    }
                 }
+            }
+
+            if (allowTelegram && tgError != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(tgError, Modifier.weight(1f), fontSize = 11.5.sp, color = Theme.alert, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { model.scope.launch { TelegramLiveService.loadStickerPacks(model, force = true) } }) {
+                        Text("Retry", fontSize = 11.5.sp)
+                    }
+                }
+            } else if (isTelegramSpace && !tgConnected) {
+                Text(
+                    if (TelegramLiveService.connecting || TelegramLiveService.hasSavedSession) "Reconnecting to Telegram to load your sticker packs…"
+                    else "Connect Telegram in Settings → Your data to load your sticker packs.",
+                    fontSize = 11.5.sp,
+                    color = Theme.muted,
+                )
+            } else if (!isTelegramSpace && tgConnected && !model.tgStickersEverywhere) {
+                Text(
+                    "Telegram stickers are set to Linked chats only (Settings → Stickers).",
+                    fontSize = 11.5.sp,
+                    color = Theme.muted,
+                )
             }
         }
     }
@@ -858,12 +1062,16 @@ fun SettingsStickersPage(back: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Stickers", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            val tgConnected = TelegramLiveService.currentUser != null || TelegramLiveService.connecting || TelegramLiveService.hasSavedSession
             FormSection(
                 "Telegram stickers",
-                if (!model.tgStickersEverywhere) {
-                    "Your Telegram sticker packs appear only in linked Telegram chats. Turn on All spaces to also send them from your connected Telegram account in your own notes and shared spaces."
-                } else {
-                    "Your Telegram stickers are available in every space on this device. Others see sent stickers normally without needing Telegram."
+                when {
+                    !model.tgStickersEverywhere ->
+                        "Your Telegram sticker packs appear only in linked Telegram chats. Turn on All spaces to also send them from your connected Telegram account in your own notes and shared spaces."
+                    tgConnected ->
+                        "Your Telegram stickers are available in every space on this device. Others see sent stickers normally without needing Telegram."
+                    else ->
+                        "Enabled — connect your Telegram account in Settings → Your data to load your sticker packs on this device."
                 },
             ) {
                 ChoiceRow(

@@ -50,6 +50,7 @@ const MAX_PERSISTED_BLOBS = 400;
 const packsCache = new Map<string, TelegramStickerPack[]>();
 const favedCache = new Map<string, TelegramStickerItem[]>();
 const packItemsCache = new Map<string, Promise<TelegramStickerItem[]>>();
+const signInChecks = new Map<string, Promise<boolean>>();
 const thumbCache = new Map<string, Promise<Blob | null>>();
 const fullCache = new Map<string, Promise<Blob | null>>();
 const jsonCache = new Map<string, Promise<string | null>>();
@@ -215,13 +216,26 @@ export function clearTelegramStickerCache(accountId: string): void {
   if (typeof caches !== 'undefined') void caches.delete(CACHE_NAME).catch(() => undefined);
 }
 
+/** Deduplicates concurrent `signedInAs` calls when packs and favorites load in parallel. */
+function ensureSignedIn(accountId: string, client: NonNullable<ReturnType<typeof telegramClient>>): Promise<boolean> {
+  const existing = signInChecks.get(accountId);
+  if (existing) return existing;
+  const p = signedInAs(client)
+    .then((me) => Boolean(me))
+    .catch(() => false)
+    .finally(() => {
+      if (signInChecks.get(accountId) === p) signInChecks.delete(accountId);
+    });
+  signInChecks.set(accountId, p);
+  return p;
+}
+
 /** Lists the user's favorite stickers from Telegram (`messages.getFavedStickers`), or null if not connected. */
 export async function listTelegramFavedStickers(accountId: string, refresh = false): Promise<TelegramStickerItem[] | null> {
   if (!refresh && favedCache.has(accountId)) return favedCache.get(accountId)!;
   const client = telegramClient(accountId);
   if (!client) return null;
-  const me = await signedInAs(client).catch(() => null);
-  if (!me) return null;
+  if (!(await ensureSignedIn(accountId, client))) return null;
   const res = await client.call({ _: 'messages.getFavedStickers', hash: Long.ZERO });
   if (res._ !== 'messages.favedStickers') return favedCache.get(accountId) ?? [];
   const items: TelegramStickerItem[] = [];
@@ -267,8 +281,7 @@ export async function listTelegramStickerPacks(accountId: string, refresh = fals
   if (!refresh && packsCache.has(accountId)) return packsCache.get(accountId)!;
   const client = telegramClient(accountId);
   if (!client) return null;
-  const me = await signedInAs(client).catch(() => null);
-  if (!me) return null;
+  if (!(await ensureSignedIn(accountId, client))) return null;
   const sets = await client.getInstalledStickers();
   const packs: TelegramStickerPack[] = sets
     .filter((s) => s.type === 'sticker' && !s.isArchived)
@@ -306,10 +319,14 @@ export async function listTelegramStickerPacks(accountId: string, refresh = fals
 }
 
 /** Loads all stickers inside one installed Telegram sticker pack (deduplicated & cached per session). */
-export function loadTelegramStickerPack(accountId: string, pack: TelegramStickerPack): Promise<TelegramStickerItem[]> {
+export function loadTelegramStickerPack(accountId: string, pack: TelegramStickerPack, refresh = false): Promise<TelegramStickerItem[]> {
   const key = `${accountId}:${pack.id}`;
-  const cached = packItemsCache.get(key);
-  if (cached) return cached;
+  if (!refresh) {
+    const cached = packItemsCache.get(key);
+    if (cached) return cached;
+  } else {
+    packItemsCache.delete(key);
+  }
   const client = telegramClient(accountId);
   if (!client) return Promise.resolve([]);
   const p = client

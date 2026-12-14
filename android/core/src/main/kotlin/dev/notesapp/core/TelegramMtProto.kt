@@ -1557,12 +1557,100 @@ class TelegramMtProtoClient(
 
     data class StickerSetSummary(val id: Long, val accessHash: Long, val shortName: String, val title: String, val count: Int)
 
-    /** Lists the user's installed Telegram sticker sets. */
+    data class TelegramStickerDoc(
+        val id: Long,
+        val accessHash: Long,
+        val fileReference: ByteArray,
+        val dcId: Int,
+        val mimeType: String,
+        val emoji: String,
+        val isAnimated: Boolean,
+        val isVideo: Boolean,
+        val width: Int,
+        val height: Int,
+        val packId: String?,
+        val thumbSizeType: String?,
+    ) {
+        fun fileRef(): LiveMediaRef = LiveMediaRef(
+            path = "tg-sticker-$id",
+            dcId = dcId,
+            location = TlObject(
+                "inputDocumentFileLocation",
+                mapOf(
+                    "id" to id,
+                    "access_hash" to accessHash,
+                    "file_reference" to fileReference,
+                    "thumb_size" to "",
+                ),
+            ),
+        )
+
+        fun thumbRef(): LiveMediaRef? {
+            val t = thumbSizeType?.takeIf { it.isNotEmpty() } ?: return null
+            return LiveMediaRef(
+                path = "tg-sticker-thumb-$id",
+                dcId = dcId,
+                location = TlObject(
+                    "inputDocumentFileLocation",
+                    mapOf(
+                        "id" to id,
+                        "access_hash" to accessHash,
+                        "file_reference" to fileReference,
+                        "thumb_size" to t,
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun parseStickerDoc(doc: TlObject, packIdHint: String? = null): TelegramStickerDoc? {
+        if (doc.name != "document") return null
+        val did = doc.long("id") ?: return null
+        val hash = doc.long("access_hash") ?: return null
+        val ref = doc.bytes("file_reference") ?: return null
+        val dc = doc.int("dc_id") ?: return null
+        val mime = doc.str("mime_type") ?: "image/webp"
+        val attrs = doc.objList("attributes")
+        val stickerAttr = attrs.firstOrNull { it.name == "documentAttributeSticker" }
+        val emoji = stickerAttr?.str("alt").orEmpty()
+        val imgSize = attrs.firstOrNull { it.name == "documentAttributeImageSize" }
+        val vidAttr = attrs.firstOrNull { it.name == "documentAttributeVideo" }
+        val w = vidAttr?.int("w") ?: imgSize?.int("w") ?: 512
+        val h = vidAttr?.int("h") ?: imgSize?.int("h") ?: 512
+        val isAnimated = mime == "application/x-tgsticker"
+        val isVideo = mime.startsWith("video/")
+        val packId = packIdHint ?: stickerAttr?.obj("stickerset")
+            ?.takeIf { it.name == "inputStickerSetID" }
+            ?.long("id")
+            ?.toString()
+        val thumbs = doc.objList("thumbs")
+        val rasterThumb = thumbs.firstOrNull { t ->
+            (t.name == "photoSize" || t.name == "photoSizeProgressive") &&
+                (t.str("type") == "s" || t.str("type") == "m")
+        } ?: thumbs.firstOrNull { it.name == "photoSize" }
+        return TelegramStickerDoc(
+            id = did,
+            accessHash = hash,
+            fileReference = ref,
+            dcId = dc,
+            mimeType = mime,
+            emoji = emoji,
+            isAnimated = isAnimated,
+            isVideo = isVideo,
+            width = maxOf(64, w),
+            height = maxOf(64, h),
+            packId = packId,
+            thumbSizeType = rasterThumb?.str("type"),
+        )
+    }
+
+    /** Lists the user's installed regular (non-archived, non-mask, non-emoji) Telegram sticker sets. */
     suspend fun getAllStickers(scope: CoroutineScope): List<StickerSetSummary> {
         val res = invoke(scope, TlObject("messages.getAllStickers", mapOf("hash" to 0L))) as? TlObject ?: return emptyList()
         if (res.name != "messages.allStickers") return emptyList()
         return res.objList("sets").mapNotNull { s ->
             val id = s.long("id") ?: return@mapNotNull null
+            if (s.bool("archived") || s.bool("masks") || s.bool("emojis")) return@mapNotNull null
             StickerSetSummary(
                 id = id,
                 accessHash = s.long("access_hash") ?: 0L,
@@ -1573,18 +1661,19 @@ class TelegramMtProtoClient(
         }
     }
 
-    /** Fetches documents inside one installed Telegram sticker set. */
-    suspend fun getStickerSet(scope: CoroutineScope, setId: Long, accessHash: Long): List<TlObject> {
+    /** Fetches sticker documents inside one installed Telegram sticker set. */
+    suspend fun getStickerSet(scope: CoroutineScope, setId: Long, accessHash: Long): List<TelegramStickerDoc> {
         val input = TlObject("inputStickerSetID", mapOf("id" to setId, "access_hash" to accessHash))
         val res = invoke(scope, TlObject("messages.getStickerSet", mapOf("stickerset" to input, "hash" to 0))) as? TlObject ?: return emptyList()
         if (res.name != "messages.stickerSet") return emptyList()
-        return res.objList("documents")
+        val packId = setId.toString()
+        return res.objList("documents").mapNotNull { parseStickerDoc(it, packIdHint = packId) }
     }
 
     /** Fetches the user's favorited Telegram sticker documents. */
-    suspend fun getFavedStickers(scope: CoroutineScope): List<TlObject> {
+    suspend fun getFavedStickers(scope: CoroutineScope): List<TelegramStickerDoc> {
         val res = invoke(scope, TlObject("messages.getFavedStickers", mapOf("hash" to 0L))) as? TlObject ?: return emptyList()
         if (res.name != "messages.favedStickers") return emptyList()
-        return res.objList("stickers")
+        return res.objList("stickers").mapNotNull { parseStickerDoc(it) }
     }
 }

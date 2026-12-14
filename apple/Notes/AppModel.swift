@@ -1849,7 +1849,8 @@ final class AppModel {
         let targetVaultId = vaultId ?? quickNotesVault?.id ?? ""
         guard !targetVaultId.isEmpty else { return false }
         if sticker.isTelegram {
-            let allowed = stickers.telegramStickersEverywhere || activeTelegramLink(forVault: targetVaultId) != nil
+            let isTelegramSpace = activeTelegramLink(forVault: targetVaultId) != nil || vault(targetVaultId)?.chat?.telegram != nil
+            let allowed = stickers.telegramStickersEverywhere || isTelegramSpace
             guard allowed else {
                 say("Telegram stickers are only allowed in linked Telegram chats (enable in Settings → Stickers).")
                 return false
@@ -1911,7 +1912,8 @@ final class AppModel {
         }
         let targetVaultId = vaultId ?? quickNotesVault?.id ?? ""
         guard !targetVaultId.isEmpty else { return false }
-        let allowed = stickers.telegramStickersEverywhere || activeTelegramLink(forVault: targetVaultId) != nil
+        let isTelegramSpace = activeTelegramLink(forVault: targetVaultId) != nil || vault(targetVaultId)?.chat?.telegram != nil
+        let allowed = stickers.telegramStickersEverywhere || isTelegramSpace
         guard allowed else {
             say("Telegram stickers are only allowed in linked Telegram chats (enable in Settings → Stickers).")
             return false

@@ -42,11 +42,15 @@ struct EmojiStickersTray: View {
     @State private var renameText = ""
     @State private var recentStickers: [Stickers.FavoriteSticker] = []
 
+    private var isTelegramSpace: Bool {
+        guard let vaultId else { return false }
+        return model.activeTelegramLink(forVault: vaultId) != nil || model.vault(vaultId)?.chat?.telegram != nil
+    }
+
     private var allowTelegramStickers: Bool {
         guard model.telegram.isConnected else { return false }
         if model.stickers.telegramStickersEverywhere { return true }
-        if let vaultId, model.activeTelegramLink(forVault: vaultId) != nil { return true }
-        return false
+        return isTelegramSpace
     }
 
     private var telegramVaultIds: Set<String> {
@@ -333,6 +337,9 @@ struct EmojiStickersTray: View {
                             stickerTab = .tgFaved
                         }
                     }
+                    if model.stickers.loadingTelegramPacks && model.stickers.telegramPacks.isEmpty {
+                        ProgressView().controlSize(.small).padding(.horizontal, 4)
+                    }
                     ForEach(model.stickers.telegramPacks) { pack in
                         tabPill(title: pack.title, icon: nil, active: stickerTab == .tgPack(pack.id)) {
                             stickerTab = .tgPack(pack.id)
@@ -424,9 +431,43 @@ struct EmojiStickersTray: View {
                             }
                         }
                     } else {
-                        emptyStickersView("Couldn’t load this Telegram sticker pack.")
+                        VStack(spacing: 8) {
+                            Text("Couldn’t load this Telegram sticker pack.")
+                                .font(.callout)
+                                .foregroundStyle(Theme.muted)
+                            if let pack = model.stickers.telegramPacks.first(where: { $0.id == packId }) {
+                                Button("Try again") {
+                                    Task { await model.stickers.loadTelegramPack(pack, telegram: model.telegram, force: true) }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 140)
                     }
                 }
+            }
+            if allowTelegramStickers, let err = model.stickers.telegramPacksError {
+                HStack(spacing: 8) {
+                    Text(err).font(.caption).foregroundStyle(Theme.alert)
+                    Button("Retry") {
+                        Task { await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram, force: true) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.top, 4)
+            } else if isTelegramSpace && !model.telegram.isConnected {
+                Text(model.telegram.hasSavedSession
+                     ? "Reconnecting to Telegram to load your sticker packs…"
+                     : "Connect Telegram in Settings → Your data to load your sticker packs.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.top, 4)
+            } else if !isTelegramSpace && model.telegram.isConnected && !model.stickers.telegramStickersEverywhere {
+                Text("Telegram stickers are set to Linked chats only (Settings → Stickers).")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.top, 4)
             }
         }
     }
@@ -767,7 +808,13 @@ struct SettingsStickersPage: View {
             } header: {
                 Text("Telegram stickers")
             } footer: {
-                Text("Off by default: connected Telegram sticker packs only appear inside linked Telegram chats unless you opt in here.")
+                if !model.stickers.telegramStickersEverywhere {
+                    Text("Off by default: connected Telegram sticker packs only appear inside linked Telegram chats unless you opt in here.")
+                } else if model.telegram.isConnected || model.telegram.hasSavedSession {
+                    Text("Your Telegram sticker packs are available in every space on this device. Others see sent stickers normally without needing Telegram.")
+                } else {
+                    Text("Enabled — connect your Telegram account in Settings → Your data to load your sticker packs on this device.")
+                }
             }
 
             Section("Collections") {

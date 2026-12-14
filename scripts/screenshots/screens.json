@@ -61,10 +61,10 @@
     { "id": "flow-multi-select", "title": "Multi-Select & Undo", "group": "Flows", "description": "Selects multiple entries to reveal the batch action bar, archives them, and clicks Undo." },
     { "id": "flow-board-drag", "title": "Kanban Board Workflow", "group": "Flows", "description": "Switches to the space's Kanban Board and moves a todo across status columns." },
     { "id": "flow-editor-rich", "title": "Rich Note Editing", "group": "Flows", "description": "Opens an entry, toggles the Aa formatting bar, updates content, and saves." },
-    { "id": "flow-wiki-links", "title": "[[ Wiki-Links & Autocomplete", "group": "Flows", "description": "Types [[ in the composer to trigger note link autocomplete and links to an existing note." },
+    { "id": "flow-wiki-links", "title": "[[ Wiki-Links & Autocomplete", "group": "Flows", "description": "Opens a note and types [[ to trigger wiki-link autocomplete and link to an existing note." },
     { "id": "flow-photo-viewer", "title": "Photos → Viewer → EXIF Info", "group": "Flows", "description": "Opens a photo from the Photos gallery, views fullscreen, and expands the Details/EXIF panel." },
-    { "id": "flow-space-switcher", "title": "Spaces, Folders & Privacy", "group": "Flows", "description": "Filters spaces by folder tabs, visits a shared space (Family), and checks a PIN-locked space (Diary)." },
-    { "id": "flow-reactions-translate", "title": "Reactions & Quick Tools", "group": "Flows", "description": "Adds an emoji reaction to a note and toggles quick bubble tools." },
+    { "id": "flow-space-switcher", "title": "Spaces & Privacy", "group": "Flows", "description": "Switches from Personal to a shared space (Family) and a PIN-locked private space (Diary)." },
+    { "id": "flow-reactions-translate", "title": "Emoji Reactions", "group": "Flows", "description": "Opens the emoji reaction picker on a note and reacts directly in the stream." },
     { "id": "flow-reply-forward", "title": "Reply & Forward Across Spaces", "group": "Flows", "description": "Starts a reply with quoted context, then opens Forward to… to pick a destination space." }
   ],
   "variants": [

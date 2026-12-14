@@ -1150,6 +1150,8 @@ struct ViewerRequest: Identifiable {
     var entries: [String: (card: String, day: String)] = [:]
     /// Non-nil when opened from a collapsed Photo Stack tile on Photos.
     var stackKey: String? = nil
+    /// Optional override for the Details/EXIF panel initial visibility (used by automated captures).
+    var initialInfoOpen: Bool? = nil
 }
 
 /// Photos and videos over the whole window, as the web's viewer: the one shown in the middle, zoomed with a pinch, the
@@ -1493,10 +1495,17 @@ struct MediaViewer: View {
         #endif
         .onAppear {
             current = request.start
-            #if os(macOS)
-            infoOpen = storedInfoOpen
-            #endif
+            if let forced = request.initialInfoOpen {
+                infoOpen = forced
+            } else {
+                #if os(macOS)
+                infoOpen = storedInfoOpen
+                #endif
+            }
             focused = true
+        }
+        .onChange(of: request.initialInfoOpen) { _, next in
+            if let next { infoOpen = next }
         }
         .sheet(isPresented: $editingPhoto) {
             if let m = currentMedia, case .photo(let pid) = m, let card = currentCard {

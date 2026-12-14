@@ -1,22 +1,28 @@
 #!/usr/bin/env node
 /**
- * Records short interaction flow videos (MP4/WebM) on the Web app across Desktop (1440x900)
+ * Records short interaction flow videos (MP4/WebM) on the Web app across Desktop (1280x800)
  * and Mobile (390x844) using Playwright's built-in video recording.
  *
  * Usage:
  *   node scripts/screenshots/capture-web-videos.mjs --out screenshots-web --base-url http://localhost:5191 --videos all
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 import { resolveVideos } from './resolve-screens.mjs';
-
-function arg(name, fallback = '') {
-  const idx = process.argv.indexOf(name);
-  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : fallback;
-}
+import {
+  arg,
+  clickMenuItem,
+  openContextMenu,
+  openReactionsPicker,
+  pickPlainBubble,
+  settle,
+  signInDemo,
+  systemChrome,
+  waitForSyncedFeed,
+} from './web-helpers.mjs';
 
 const outDir = resolve(arg('--out', 'screenshots-out/web'));
 const baseURL = arg('--base-url', process.env.E2E_BASE_URL ?? 'http://localhost:5191').replace(/\/$/, '');
@@ -26,15 +32,6 @@ if (flows.length === 0) {
   console.log('No video flows requested; skipping Web video capture.');
   process.exit(0);
 }
-
-const systemChrome = process.env.CI
-  ? undefined
-  : [
-      '/usr/bin/google-chrome',
-      '/usr/bin/chromium',
-      '/usr/bin/chromium-browser',
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    ].find((p) => existsSync(p));
 
 const viewportArg = arg('--viewports', process.env.CAPTURE_VIEWPORTS ?? '');
 const VIEWPORTS = [
@@ -51,132 +48,39 @@ function hasFfmpeg() {
   }
 }
 
-async function settle(page, extraMs = 450) {
-  await page
-    .waitForFunction(
-      () => {
-        if (document.querySelectorAll('.boot').length > 0) return false;
-        const main = document.querySelector('#root main');
-        return !!main && (main.textContent?.trim().length ?? 0) > 0;
-      },
-      { timeout: 20_000 },
-    )
-    .catch(() => {});
-  await page.waitForTimeout(extraMs);
-}
-
-async function signInDemo(page) {
-  await page.goto(`${baseURL}/demo`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-  await page.waitForURL((u) => !u.pathname.startsWith('/demo'), { timeout: 20_000 });
-  await settle(page, 600);
-  const demoMeta = await page.evaluate(async () => {
-    const me = await fetch('/api/me').then((r) => r.json()).catch(() => ({ vaults: [] }));
-    const vaults = Array.isArray(me?.vaults) ? me.vaults : [];
-    const personal = vaults.find((v) => v.name === 'Personal' && v.lock !== 'pin') ?? vaults.find((v) => v.lock !== 'pin');
-    const shared = vaults.find((v) => v.name === 'Family' && v.lock !== 'pin') ?? vaults.find((v) => (v.members ?? 1) > 1 && v.lock !== 'pin') ?? personal;
-    const locked = vaults.find((v) => v.name === 'Diary' && v.lock === 'pin') ?? vaults.find((v) => v.lock === 'pin');
-    return {
-      personalVaultId: personal?.id ?? null,
-      sharedVaultId: shared?.id ?? null,
-      lockedVaultId: locked?.id ?? null,
-    };
-  });
-  return demoMeta;
-}
-
-async function waitForSyncIdle(page) {
-  await page.waitForFunction(
-    () => !!document.querySelector('.sync-badge.is-synced') && document.querySelectorAll('.bubble').length >= 3,
-    { timeout: 35_000 },
-  );
-  // Give the feed a brief moment to settle after initial sync before recording.
-  await page.waitForTimeout(1200);
-}
-
-async function waitForStableFeed(page) {
-  await page.waitForFunction(
-    () => !!document.querySelector('.sync-badge.is-synced') && document.querySelectorAll('.bubble').length >= 3,
-    { timeout: 25_000 },
-  );
-  await page.waitForTimeout(600);
-}
-
-async function pickPlainBubble(page, offsetFromEnd = 1) {
-  const plainBubbles = page.locator('.bubble:not(:has(.voice)):not(:has(img)):not(:has(.file-chip))');
-  const plainCount = await plainBubbles.count();
-  const list = plainCount >= offsetFromEnd ? plainBubbles : page.locator('.bubble');
-  const target = offsetFromEnd === 1 ? list.last() : list.nth(-offsetFromEnd);
-  await target.scrollIntoViewIfNeeded().catch(() => {});
-  await page.waitForTimeout(300);
-  return target;
-}
-
-async function openContextMenu(page, offsetFromEnd = 1) {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const bubble = await pickPlainBubble(page, offsetFromEnd);
-    await bubble.click({ button: 'right', position: { x: 24, y: 18 } });
-    try {
-      await page.waitForSelector('.context-menu[aria-label="Entry"]', { state: 'visible', timeout: 4_000 });
-      return bubble;
-    } catch {
-      await page.waitForTimeout(600);
-    }
-  }
-  await page.waitForSelector('.context-menu[aria-label="Entry"]', { state: 'visible', timeout: 6_000 });
-  return pickPlainBubble(page, offsetFromEnd);
-}
-
-/** Clicks a menu item inside a position:fixed context menu without triggering scroll-to-close. */
-async function clickMenuItem(page, name, offsetFromEnd = 1) {
-  const loc = page.getByRole('menuitem', { name }).first();
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      await loc.waitFor({ state: 'visible', timeout: 4_000 });
-      await loc.dispatchEvent('click', undefined, { timeout: 4_000 });
-      return;
-    } catch {
-      await openContextMenu(page, offsetFromEnd);
-    }
-  }
-  await loc.waitFor({ state: 'visible', timeout: 4_000 });
-  await loc.dispatchEvent('click', undefined, { timeout: 4_000 });
-}
-
 /**
- * Runs a single demo flow and returns the number of seconds of initial setup/navigation
- * to trim from the start of the recording so the final MP4 opens directly on the live UI.
+ * Computes how many seconds of initial page-load/sync footage to trim from the start of a clip,
+ * preserving 0.35s of settled lead-in (minimum 0.4s trim) so videos open cleanly on live UI.
  */
-async function runFlow(page, flowId, demoMeta, flowStartMs) {
-  const { personalVaultId, sharedVaultId, lockedVaultId } = demoMeta;
-  const vaultParam = encodeURIComponent(personalVaultId);
-  const markReady = () => Math.max(0.4, (Date.now() - flowStartMs) / 1000 - 0.35);
+function trimSecondsSince(flowStartMs) {
+  return Math.max(0.4, (Date.now() - flowStartMs) / 1000 - 0.35);
+}
 
-  if (flowId === 'flow-context-menu') {
+const FLOW_HANDLERS = {
+  async 'flow-context-menu'(page, { vaultParam }, flowStartMs) {
     await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    await waitForStableFeed(page);
-    const trimSec = markReady();
+    await waitForSyncedFeed(page);
+    const trimSec = trimSecondsSince(flowStartMs);
     await openContextMenu(page, 1);
     await page.waitForTimeout(850);
-    if (!(await page.getByRole('menuitem', { name: 'More…' }).first().isVisible().catch(() => false))) {
-      await openContextMenu(page, 1);
-    }
-    await clickMenuItem(page, 'More…');
+    await clickMenuItem(page, 'More…', 1);
+    await page.waitForSelector('.context-menu[aria-label="More"]', { state: 'visible', timeout: 5_000 });
     await page.waitForTimeout(950);
     const backBtn = page.locator('button[aria-label="Back to the menu"]').first();
     if (await backBtn.isVisible().catch(() => false)) {
-      await backBtn.dispatchEvent('click').catch(() => {});
+      await backBtn.dispatchEvent('click');
     }
     await page.waitForTimeout(750);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(400);
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-compose-send') {
+  async 'flow-compose-send'(page, { vaultParam }, flowStartMs) {
     await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
     await page.waitForSelector('.composer__prose', { state: 'visible', timeout: 15_000 });
-    await waitForStableFeed(page);
-    const trimSec = markReady();
+    await waitForSyncedFeed(page);
+    const trimSec = trimSecondsSince(flowStartMs);
     const composer = page.locator('.composer__prose').first();
     await composer.click();
     await page.waitForTimeout(300);
@@ -185,13 +89,13 @@ async function runFlow(page, flowId, demoMeta, flowStartMs) {
     await composer.press('Enter');
     await page.waitForTimeout(1100);
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-search-filter') {
+  async 'flow-search-filter'(page, _meta, flowStartMs) {
     await page.goto(`${baseURL}/search`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
     await page.waitForSelector('.search-box__input', { state: 'visible', timeout: 15_000 });
     await settle(page, 600);
-    const trimSec = markReady();
+    const trimSec = trimSecondsSince(flowStartMs);
     const input = page.locator('.search-box__input').first();
     await input.click();
     await input.pressSequentially('plan', { delay: 90 });
@@ -205,21 +109,18 @@ async function runFlow(page, flowId, demoMeta, flowStartMs) {
       }
     }
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-multi-select') {
+  async 'flow-multi-select'(page, { vaultParam }, flowStartMs) {
     await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    await waitForStableFeed(page);
-    const trimSec = markReady();
+    await waitForSyncedFeed(page);
+    const trimSec = trimSecondsSince(flowStartMs);
     await openContextMenu(page, 1);
     await page.waitForTimeout(500);
-    if (!(await page.getByRole('menuitem', { name: 'Select' }).first().isVisible().catch(() => false))) {
-      await openContextMenu(page, 1);
-    }
-    await clickMenuItem(page, 'Select');
+    await clickMenuItem(page, 'Select', 1);
     await page.waitForTimeout(550);
     const b2 = await pickPlainBubble(page, 2);
-    await b2.click({ position: { x: 16, y: 16 }, force: true });
+    await b2.click({ position: { x: 24, y: 18 }, force: true });
     await page.waitForTimeout(800);
     const archiveBtn = page.locator('button[aria-label="Archive"]').first();
     if (await archiveBtn.isVisible().catch(() => false)) {
@@ -235,133 +136,149 @@ async function runFlow(page, flowId, demoMeta, flowStartMs) {
       await page.waitForTimeout(400);
     }
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-board-drag') {
+  async 'flow-board-drag'(page, { vaultParam }, flowStartMs) {
     await page.goto(`${baseURL}/journal?vault=${vaultParam}&board=state`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    await settle(page, 1000);
-    const trimSec = markReady();
+    await page.waitForSelector('.board__column', { state: 'visible', timeout: 15_000 });
+    await settle(page, 850);
+    const trimSec = trimSecondsSince(flowStartMs);
     const cols = page.locator('.board__column');
-    const card = page.locator('.board__card').first();
+    const sourceCol = cols.nth(0);
+    const targetCol = cols.nth(1);
+    const card = sourceCol.locator('.board__card').first();
     if ((await cols.count()) >= 2 && (await card.isVisible().catch(() => false))) {
-      await card.hover().catch(() => {});
-      await page.waitForTimeout(500);
-      await card.dragTo(cols.nth(1)).catch(() => {});
-      await page.waitForTimeout(900);
+      // Hover and drag via pointer on desktop; on narrow viewports where column 2 sits off-screen,
+      // scroll column 2 into view so the flow visibly showcases both status columns.
+      const targetBox = await targetCol.boundingBox();
+      const vpSize = page.viewportSize();
+      if (targetBox && vpSize && targetBox.x + targetBox.width / 2 < vpSize.width) {
+        await card.hover();
+        await page.waitForTimeout(450);
+        await card.dragTo(targetCol, { targetPosition: { x: 40, y: 60 } }).catch(() => {});
+        await page.waitForTimeout(900);
+      } else {
+        await page.waitForTimeout(600);
+        await targetCol.scrollIntoViewIfNeeded().catch(() => {});
+        await page.waitForTimeout(1000);
+      }
     } else {
       await page.waitForTimeout(900);
     }
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-editor-rich') {
+  async 'flow-editor-rich'(page, { vaultParam }, flowStartMs) {
     await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    await waitForStableFeed(page);
-    const trimSec = markReady();
-    const b = await pickPlainBubble(page, 1);
-    await b.click({ position: { x: 16, y: 16 } });
-    await page.waitForSelector('.note-sheet', { state: 'visible', timeout: 10_000 }).catch(() => {});
+    await waitForSyncedFeed(page);
+    const trimSec = trimSecondsSince(flowStartMs);
+    const b = await pickPlainBubble(page, 1, { excludeTodo: true });
+    const box = await b.boundingBox();
+    // On Web, double-clicking a bubble (or ContextMenu -> Edit) opens the full note sheet.
+    await b.dblclick(box ? { position: { x: Math.floor(box.width / 2), y: Math.floor(box.height / 2) } } : undefined);
+    await page.waitForSelector('.note-sheet', { state: 'visible', timeout: 10_000 });
     await page.waitForTimeout(600);
-    await page.locator('button[aria-label="Formatting"]').first().click().catch(() => {});
+    await page.locator('button[aria-label="Formatting"]').first().click();
     await page.waitForTimeout(900);
-    await page.locator('button[aria-label="Tags"]').first().click().catch(() => {});
+    await page.locator('button[aria-label="Tags"]').first().click();
     await page.waitForTimeout(800);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(400);
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-wiki-links') {
-    await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    await page.waitForSelector('.composer__prose', { state: 'visible', timeout: 15_000 });
-    await waitForStableFeed(page);
-    const trimSec = markReady();
-    const composer = page.locator('.composer__prose').first();
-    await composer.click();
-    await page.waitForTimeout(300);
-    await composer.pressSequentially('Related to [[plan', { delay: 65 });
-    await page.waitForTimeout(900);
+  async 'flow-wiki-links'(page, { sampleCardId }, flowStartMs) {
+    // Wiki-link (`[[`) autocomplete lives in the full note editor (`.note-sheet`), not `.composer__prose`.
+    await page.goto(`${baseURL}/journal/${encodeURIComponent(sampleCardId)}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+    await page.waitForSelector('.note-sheet .ProseMirror', { state: 'visible', timeout: 15_000 });
+    await settle(page, 600);
+    const trimSec = trimSecondsSince(flowStartMs);
+    const editor = page.locator('.note-sheet .ProseMirror').first();
+    await editor.click();
+    await page.keyboard.press('End');
     await page.keyboard.press('Enter');
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(250);
+    await editor.pressSequentially('Related to [[plan', { delay: 65 });
+    await page.waitForTimeout(950);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(950);
+    // Close without saving so the demo note stays clean across desktop & mobile passes.
+    await page.locator('.note-sheet button', { hasText: 'Discard' }).first().click().catch(() => page.keyboard.press('Escape'));
+    await page.waitForTimeout(300);
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-photo-viewer') {
+  async 'flow-photo-viewer'(page, _meta, flowStartMs) {
     await page.goto(`${baseURL}/photos`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
     await page.waitForSelector('.photo-tile__open', { state: 'visible', timeout: 15_000 });
-    await settle(page, 800);
-    const trimSec = markReady();
-    await page.locator('.photo-tile__open').first().click();
-    await page.waitForTimeout(900);
-    await page.locator('button[aria-label="Details"]').first().click().catch(() => {});
+    await settle(page, 800, { waitForImages: true });
+    const trimSec = trimSecondsSince(flowStartMs);
+    const photoTiles = page.locator('.photo-tile__open[aria-label^="Photo "]');
+    const tile = (await photoTiles.count()) > 0 ? photoTiles.first() : page.locator('.photo-tile__open').first();
+    await tile.click();
+    await page.waitForSelector('button[aria-label="Details"]', { state: 'visible', timeout: 10_000 });
+    await page.waitForTimeout(800);
+    await page.locator('button[aria-label="Details"]').first().click();
+    await page.waitForSelector('.viewer__info', { state: 'visible', timeout: 6_000 });
     await page.waitForTimeout(1000);
-    await page.locator('button[aria-label="Details"]').first().click().catch(() => {});
+    await page.locator('button[aria-label="Details"]').first().click();
     await page.waitForTimeout(400);
     await page.keyboard.press('ArrowRight');
     await page.waitForTimeout(800);
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-space-switcher') {
+  async 'flow-space-switcher'(page, { vaultParam, sharedVaultId, lockedVaultId }, flowStartMs) {
     await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    await waitForStableFeed(page);
-    const trimSec = markReady();
+    await waitForSyncedFeed(page);
+    const trimSec = trimSecondsSince(flowStartMs);
     await page.waitForTimeout(500);
-    if (sharedVaultId) {
-      await page.goto(`${baseURL}/journal?vault=${encodeURIComponent(sharedVaultId)}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-      await settle(page, 900);
-    }
+    if (!sharedVaultId) throw new Error('Could not find shared demo space (Family) for flow-space-switcher');
+    await page.goto(`${baseURL}/journal?vault=${encodeURIComponent(sharedVaultId)}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+    await settle(page, 900);
     if (lockedVaultId) {
       await page.goto(`${baseURL}/journal?vault=${encodeURIComponent(lockedVaultId)}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
       await settle(page, 900);
     }
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-reactions-translate') {
+  async 'flow-reactions-translate'(page, { vaultParam }, flowStartMs) {
     await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    await waitForStableFeed(page);
-    const trimSec = markReady();
-    const bubble = await pickPlainBubble(page, 1);
-    await bubble.hover().catch(() => {});
-    await page.waitForTimeout(200);
-    const reactBtn = bubble.locator('button[aria-label="Add a reaction"]').first();
-    const fallbackBtn = page.locator('button[aria-label="Add a reaction"]').last();
-    if (await reactBtn.count()) {
-      await reactBtn.click({ force: true });
-    } else {
-      await fallbackBtn.scrollIntoViewIfNeeded().catch(() => {});
-      await fallbackBtn.click({ force: true }).catch(() => {});
-    }
-    await page.waitForSelector('.reaction-menu', { state: 'visible', timeout: 5_000 }).catch(() => {});
+    await waitForSyncedFeed(page);
+    const trimSec = trimSecondsSince(flowStartMs);
+    await openReactionsPicker(page, 1);
     await page.waitForTimeout(800);
-    const cell = page.locator('.reaction-menu .emoji-cell').first();
-    if (await cell.isVisible().catch(() => false)) {
-      await cell.click();
-      await page.waitForTimeout(900);
-    }
+    // Pick an emoji not yet reacted by this account so Desktop and Mobile both visibly add a reaction.
+    const unpicked = page.locator('.reaction-menu .emoji-cell:not(.is-mine)').first();
+    const cell = (await unpicked.count()) > 0 ? unpicked : page.locator('.reaction-menu .emoji-cell').first();
+    await cell.click();
+    await page.waitForTimeout(900);
     return trimSec;
-  }
+  },
 
-  if (flowId === 'flow-reply-forward') {
+  async 'flow-reply-forward'(page, { vaultParam }, flowStartMs) {
     await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    await waitForStableFeed(page);
-    const trimSec = markReady();
+    await waitForSyncedFeed(page);
+    const trimSec = trimSecondsSince(flowStartMs);
     await openContextMenu(page, 1);
     await page.waitForTimeout(500);
-    if (!(await page.getByRole('menuitem', { name: 'Reply' }).first().isVisible().catch(() => false))) {
-      await openContextMenu(page, 1);
-    }
-    await clickMenuItem(page, 'Reply');
+    await clickMenuItem(page, 'Reply', 1);
     await page.waitForTimeout(850);
     await openContextMenu(page, 1);
-    await clickMenuItem(page, 'Forward to…');
+    await clickMenuItem(page, 'Forward to…', 1);
+    await page.waitForSelector('.context-menu[aria-label="Forward to"]', { state: 'visible', timeout: 5_000 });
     await page.waitForTimeout(950);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(300);
     return trimSec;
-  }
-  return 0.6;
+  },
+};
+
+async function runFlow(page, flowId, demoMeta, flowStartMs) {
+  const handler = FLOW_HANDLERS[flowId];
+  if (!handler) throw new Error(`Unknown Web video flow: ${flowId}`);
+  return handler(page, { ...demoMeta, vaultParam: encodeURIComponent(demoMeta.personalVaultId) }, flowStartMs);
 }
 
 async function main() {
@@ -381,7 +298,7 @@ async function main() {
       const recDir = join(workTmp, vp.name);
       mkdirSync(recDir, { recursive: true });
 
-      // Reuse one BrowserContext per viewport so all 11 flows share the already-synced IndexedDB.
+      // Reuse one BrowserContext per viewport so all flows share the already-synced IndexedDB.
       // Playwright records a separate video file for each `ctx.newPage()` when `page.close()` runs.
       const ctx = await browser.newContext({
         viewport: { width: vp.width, height: vp.height },
@@ -391,51 +308,55 @@ async function main() {
 
       const warmupPage = await ctx.newPage();
       const warmupVideo = warmupPage.video();
-      const demoMeta = await signInDemo(warmupPage);
+      const demoMeta = await signInDemo(warmupPage, baseURL);
       if (!demoMeta.personalVaultId) throw new Error('Could not discover Personal demo vault for video capture');
+      if (!demoMeta.sampleCardId) throw new Error('Could not discover sample demo card for video capture');
       await warmupPage.goto(`${baseURL}/journal?vault=${encodeURIComponent(demoMeta.personalVaultId)}`, {
         waitUntil: 'domcontentloaded',
         timeout: 25_000,
       });
-      await waitForSyncIdle(warmupPage);
+      await waitForSyncedFeed(warmupPage, { timeoutMs: 35_000, settleMs: 1200 });
       await warmupPage.close();
       const warmupRaw = await warmupVideo?.path().catch(() => null);
       if (warmupRaw && existsSync(warmupRaw)) rmSync(warmupRaw, { force: true });
 
       for (const flowId of flows) {
         console.log(`Recording web-${vp.name}-light/${flowId}...`);
-        const flowStartMs = Date.now();
         const page = await ctx.newPage();
+        const flowStartMs = Date.now();
         const video = page.video();
         const trimSec = await runFlow(page, flowId, demoMeta, flowStartMs);
         await page.close();
         const rawPath = await video?.path();
-        if (rawPath && existsSync(rawPath)) {
-          if (canTranscode) {
-            const mp4Out = join(variantDir, `${flowId}.mp4`);
-            // Trim initial navigation frames and encode compact web-ready H.264 MP4.
-            execFileSync(
-              'ffmpeg',
-              [
-                '-y',
-                '-ss', trimSec.toFixed(2),
-                '-i', rawPath,
-                '-vf', 'fps=20,scale=trunc(iw/2)*2:trunc(ih/2)*2',
-                '-c:v', 'libx264',
-                '-preset', 'veryfast',
-                '-crf', '28',
-                '-pix_fmt', 'yuv420p',
-                '-movflags', '+faststart',
-                '-an',
-                mp4Out,
-              ],
-              { stdio: 'ignore' },
-            );
-          } else {
-            copyFileSync(rawPath, join(variantDir, `${flowId}.webm`));
-          }
-          rmSync(rawPath, { force: true });
+        if (!rawPath || !existsSync(rawPath)) {
+          throw new Error(`Playwright did not produce a raw recording for web-${vp.name}-light/${flowId}`);
         }
+        if (canTranscode) {
+          const mp4Out = join(variantDir, `${flowId}.mp4`);
+          execFileSync(
+            'ffmpeg',
+            [
+              '-y',
+              '-ss', trimSec.toFixed(2),
+              '-i', rawPath,
+              '-vf', 'fps=20,scale=trunc(iw/2)*2:trunc(ih/2)*2',
+              '-c:v', 'libx264',
+              '-preset', 'veryfast',
+              '-crf', '28',
+              '-pix_fmt', 'yuv420p',
+              '-movflags', '+faststart',
+              '-an',
+              mp4Out,
+            ],
+            { stdio: 'ignore' },
+          );
+          if (!existsSync(mp4Out) || statSync(mp4Out).size < 1024) {
+            throw new Error(`Transcoded video is missing or empty for web-${vp.name}-light/${flowId}`);
+          }
+        } else {
+          copyFileSync(rawPath, join(variantDir, `${flowId}.webm`));
+        }
+        rmSync(rawPath, { force: true });
       }
       await ctx.close();
     }

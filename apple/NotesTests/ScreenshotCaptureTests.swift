@@ -19,12 +19,13 @@ private enum CaptureMode: Equatable {
     case contextMenuMoreOverlay(String)
     case spaceMenuOverlay(String, Bool)
     case multiSelectOverlay([String])
+    case editorFormattingOverlay(String)
     case reactionsOverlay
     case entryPanelOverlay(EntryPanel)
     case datePickerOverlay(String)
     case photoEditorOverlay(String, String)
     case stickerMakerOverlay
-    case settingsHistoryOverlay
+    case settingsHistory
     case stickerPickerOverlay(String)
     case composerAddOverlay
 }
@@ -80,12 +81,38 @@ final class ScreenshotCaptureTests: XCTestCase {
             }
             .id(model.accountId)
             .overlay { if let id = window.openEntry { EntryOverlay(id: id) } }
-            .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil } } }
+            .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil }.id(request.id) } }
             .overlay(alignment: .bottom) { ToastView() }
             .tint(Theme.accent)
             #else
             MainView()
             #endif
+        }
+
+        @ViewBuilder
+        private func modalCardOverlay<Content: View>(
+            scrim: Double = 0.26,
+            cornerRadius: CGFloat = 16,
+            alignment: Alignment = .center,
+            cardPadding: EdgeInsets = EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16),
+            @ViewBuilder content: () -> Content
+        ) -> some View {
+            mainContent
+                .overlay(alignment: alignment) {
+                    ZStack(alignment: alignment) {
+                        Color.black.opacity(scrim)
+                            .ignoresSafeArea()
+                        content()
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                    .stroke(Theme.line, lineWidth: 1)
+                            )
+                            .shadow(color: Color.black.opacity(0.24), radius: 24, y: 10)
+                            .padding(cardPadding)
+                    }
+                }
         }
 
         private func spaceMenuItems(includeCalls: Bool) -> [FilterPickItem] {
@@ -151,91 +178,49 @@ final class ScreenshotCaptureTests: XCTestCase {
                         }
                 case .searchResultsOverlay(let query):
                     #if os(macOS)
-                    mainContent
-                        .overlay {
-                            ZStack {
-                                Color.black.opacity(0.32)
-                                    .ignoresSafeArea()
-                                CommandPalette(initialQuery: query)
-                                    .frame(width: 580, height: 540)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.25), radius: 28, y: 12)
-                            }
-                        }
+                    modalCardOverlay(scrim: 0.32, cornerRadius: 14) {
+                        CommandPalette(initialQuery: query)
+                            .id(query)
+                            .frame(width: 580, height: 540)
+                    }
                     #else
                     CommandPalette(initialQuery: query)
+                        .id(query)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.bg)
                     #endif
                 case .contextMenuOverlay(let cardId):
-                    mainContent
-                        .overlay {
-                            ZStack {
-                                Color.black.opacity(0.26)
-                                    .ignoresSafeArea()
-                                if let card = model.index.byId[cardId] ?? model.cards.first(where: { $0.id == cardId }) {
-                                    List {
-                                        EntryMenu(card: card, picked: false, onPick: {})
-                                    }
-                                    #if os(iOS)
-                                    .listStyle(.insetGrouped)
-                                    #else
-                                    .listStyle(.sidebar)
-                                    #endif
-                                    .scrollContentBackground(.hidden)
-                                    .background(Theme.surface)
-                                    .frame(maxWidth: 320, maxHeight: 540)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.22), radius: 24, y: 10)
-                                    .padding(20)
-                                }
+                    modalCardOverlay(cornerRadius: 14) {
+                        if let card = model.index.byId[cardId] ?? model.cards.first(where: { $0.id == cardId }) {
+                            List {
+                                EntryMenu(card: card, picked: false, onPick: {})
                             }
+                            #if os(iOS)
+                            .listStyle(.insetGrouped)
+                            #else
+                            .listStyle(.sidebar)
+                            #endif
+                            .scrollContentBackground(.hidden)
+                            .frame(maxWidth: 320, maxHeight: 540)
                         }
+                    }
                 case .contextMenuMoreOverlay:
-                    mainContent
-                        .overlay {
-                            ZStack {
-                                Color.black.opacity(0.26)
-                                    .ignoresSafeArea()
-                                PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: contextMenuMoreItems, close: {})
-                                    .frame(width: 280, height: 460)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.22), radius: 24, y: 10)
-                                    .padding(20)
-                            }
-                        }
+                    modalCardOverlay(cornerRadius: 14) {
+                        PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: contextMenuMoreItems, close: {})
+                            .frame(width: 280, height: 460)
+                    }
                 case .spaceMenuOverlay(let vaultId, let includeCalls):
-                    mainContent
-                        .overlay(alignment: .topTrailing) {
-                            ZStack(alignment: .topTrailing) {
-                                Color.black.opacity(0.24)
-                                    .ignoresSafeArea()
-                                if let vault = model.vault(vaultId) {
-                                    PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: spaceMenuItems(includeCalls: includeCalls), close: {})
-                                        .frame(width: 260, height: includeCalls ? 380 : 280)
-                                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                .stroke(Theme.line, lineWidth: 1)
-                                        )
-                                        .shadow(color: Color.black.opacity(0.22), radius: 22, y: 10)
-                                        .padding(.top, 56)
-                                        .padding(.trailing, 16)
-                                }
-                            }
+                    modalCardOverlay(
+                        scrim: 0.24,
+                        cornerRadius: 14,
+                        alignment: .topTrailing,
+                        cardPadding: EdgeInsets(top: 56, leading: 16, bottom: 16, trailing: 16)
+                    ) {
+                        if let vault = model.vault(vaultId) {
+                            PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: spaceMenuItems(includeCalls: includeCalls), close: {})
+                                .frame(width: 260, height: includeCalls ? 380 : 280)
                         }
+                    }
                 case .multiSelectOverlay(let ids):
                     mainContent
                         .overlay(alignment: .bottom) {
@@ -243,56 +228,38 @@ final class ScreenshotCaptureTests: XCTestCase {
                                 .background(Theme.surface)
                                 .shadow(color: Color.black.opacity(0.18), radius: 14, y: -4)
                         }
+                case .editorFormattingOverlay(let cardId):
+                    #if os(macOS)
+                    mainContent
+                        .overlay {
+                            EntryOverlay(id: cardId, initialTools: true)
+                        }
+                    #else
+                    EntrySheet(id: cardId, initialTools: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.bg)
+                    #endif
                 case .reactionsOverlay:
-                    mainContent
-                        .overlay {
-                            ZStack {
-                                Color.black.opacity(0.22)
-                                    .ignoresSafeArea()
-                                ReactionPicker(mine: { _ in false }) { _ in }
-                                    .padding(14)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.22), radius: 22, y: 10)
-                            }
-                        }
+                    modalCardOverlay(scrim: 0.22) {
+                        ReactionPicker(mine: { _ in false }) { _ in }
+                            .padding(14)
+                    }
                 case .entryPanelOverlay(let panel):
-                    mainContent
-                        .overlay {
-                            ZStack {
-                                Color.black.opacity(0.26)
-                                    .ignoresSafeArea()
-                                EntryPanelView(panel: panel)
-                                    .frame(maxWidth: 440, maxHeight: 560)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.24), radius: 26, y: 10)
-                                    .padding(16)
-                            }
+                    modalCardOverlay {
+                        if case .place = panel {
+                            // PlacePicker specifies minWidth 560 / idealWidth 640 on macOS.
+                            EntryPanelView(panel: panel)
+                                .frame(maxWidth: 640, maxHeight: 600)
+                        } else {
+                            EntryPanelView(panel: panel)
+                                .frame(maxWidth: 440, maxHeight: 560)
                         }
+                    }
                 case .datePickerOverlay(let vaultId):
-                    mainContent
-                        .overlay {
-                            ZStack {
-                                Color.black.opacity(0.26)
-                                    .ignoresSafeArea()
-                                DatesDialog(filter: .constant(StreamFilter(vaultId: vaultId)))
-                                    .frame(maxWidth: 420, maxHeight: 540)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.24), radius: 26, y: 10)
-                                    .padding(16)
-                            }
-                        }
+                    modalCardOverlay {
+                        DatesDialog(filter: .constant(StreamFilter(vaultId: vaultId)))
+                            .frame(maxWidth: 420, maxHeight: 540)
+                    }
                 case .photoEditorOverlay(let photoId, let cardId):
                     mainContent
                         .overlay {
@@ -303,23 +270,11 @@ final class ScreenshotCaptureTests: XCTestCase {
                             }
                         }
                 case .stickerMakerOverlay:
-                    mainContent
-                        .overlay {
-                            ZStack {
-                                Color.black.opacity(0.26)
-                                    .ignoresSafeArea()
-                                StickerMakerSheet(targetVaultId: nil)
-                                    .frame(maxWidth: 460, maxHeight: 620)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.24), radius: 26, y: 10)
-                                    .padding(16)
-                            }
-                        }
-                case .settingsHistoryOverlay:
+                    modalCardOverlay {
+                        StickerMakerSheet(targetVaultId: nil)
+                            .frame(maxWidth: 460, maxHeight: 620)
+                    }
+                case .settingsHistory:
                     NavigationStack {
                         SettingsHistoryView(vaultId: nil)
                     }
@@ -464,6 +419,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             hostState.mode = .main
             windowState.showPalette = false
             windowState.openEntry = nil
+            windowState.panel = nil
             windowState.viewer = nil
             windowState.replyingTo = nil
             m.addingAccount = false
@@ -512,15 +468,10 @@ final class ScreenshotCaptureTests: XCTestCase {
                 go(.tags, nil)
             },
             CaptureStep("search", settleMs: 700) {
-                windowState.openEntry = nil
-                windowState.settingsRoute = nil
-                m.addingAccount = false
-                windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId))
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 #if os(macOS)
-                windowState.showPalette = false
                 hostState.mode = .macSearchOverlay
                 #else
-                hostState.mode = .main
                 windowState.showPalette = true
                 #endif
             },
@@ -584,16 +535,16 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
             CaptureStep("feature-editor-formatting", settleMs: 750) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
-                windowState.openEntry = prepared.sampleNoteId
+                hostState.mode = .editorFormattingOverlay(prepared.sampleNoteId)
             },
             CaptureStep("feature-multi-select", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
-                let pickIds = m.cards.filter { $0.vaultId == prepared.personalVaultId && !$0.deleted && !$0.archived && $0.isEntry }.prefix(2).map { $0.id }
+                let pickIds = m.index.live.filter { $0.vaultId == prepared.personalVaultId && !$0.archived && $0.isEntry }.prefix(2).map { $0.id }
                 hostState.mode = .multiSelectOverlay(pickIds.isEmpty ? [prepared.sampleNoteId] : pickIds)
             },
             CaptureStep("feature-reply-composer", settleMs: 650) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
-                if let sample = m.card(prepared.sampleNoteId) ?? m.cards.first(where: { $0.vaultId == prepared.personalVaultId && !$0.deleted && $0.isEntry }) {
+                if let sample = m.card(prepared.sampleNoteId) ?? m.index.live.first(where: { $0.vaultId == prepared.personalVaultId && $0.isEntry }) {
                     windowState.startReply(to: sample)
                 }
             },
@@ -611,8 +562,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
             CaptureStep("feature-due-date-picker", settleMs: 650) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
-                let todoId = m.cards.first(where: { $0.type == .todo && !$0.deleted && !$0.archived })?.id ?? prepared.sampleNoteId
-                hostState.mode = .entryPanelOverlay(.due(todoId))
+                hostState.mode = .entryPanelOverlay(.due(prepared.firstTodoId))
             },
             CaptureStep("feature-forward-picker", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
@@ -631,31 +581,30 @@ final class ScreenshotCaptureTests: XCTestCase {
                 hostState.mode = .entryPanelOverlay(.history(prepared.sampleNoteId))
             },
             CaptureStep("feature-media-viewer", settleMs: 900) {
-                UserDefaults.standard.set(false, forKey: "photoInfoOpen")
                 go(.photos(), nil)
-                let photoCard = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty })
-                if let card = photoCard, let firstMedia = Doc.media(card.content).first {
-                    windowState.viewer = ViewerRequest(media: [firstMedia], start: firstMedia.id, vaultId: card.vaultId)
+                if let photo = prepared.firstPhoto {
+                    windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, initialInfoOpen: false)
+                } else if liveDemo {
+                    XCTFail("Expected an unlocked demo photo for feature-media-viewer")
                 }
             },
             CaptureStep("feature-photo-info", settleMs: 900) {
-                UserDefaults.standard.set(true, forKey: "photoInfoOpen")
                 go(.photos(), nil)
-                let photoCard = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty })
-                if let card = photoCard, let firstMedia = Doc.media(card.content).first {
-                    windowState.viewer = ViewerRequest(media: [firstMedia], start: firstMedia.id, vaultId: card.vaultId)
+                if let photo = prepared.firstPhoto {
+                    windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, initialInfoOpen: true)
+                } else if liveDemo {
+                    XCTFail("Expected an unlocked demo photo for feature-photo-info")
                 }
             },
             CaptureStep("feature-photo-editor", settleMs: 900) {
-                UserDefaults.standard.set(false, forKey: "photoInfoOpen")
                 go(.photos(), nil)
-                let photoCard = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty })
-                if let card = photoCard, let firstMedia = Doc.media(card.content).first {
-                    hostState.mode = .photoEditorOverlay(firstMedia.id, card.id)
+                if let photo = prepared.firstPhoto {
+                    hostState.mode = .photoEditorOverlay(photo.media.id, photo.cardId)
+                } else if liveDemo {
+                    XCTFail("Expected an unlocked demo photo for feature-photo-editor")
                 }
             },
             CaptureStep("feature-sticker-picker", settleMs: 700) {
-                UserDefaults.standard.set(false, forKey: "photoInfoOpen")
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 hostState.mode = .stickerPickerOverlay(prepared.personalVaultId)
             },
@@ -665,7 +614,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
             CaptureStep("feature-settings-history", settleMs: 700) {
                 go(.history(), nil)
-                hostState.mode = .settingsHistoryOverlay
+                hostState.mode = .settingsHistory
             },
             CaptureStep("feature-composer-add", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
@@ -679,18 +628,11 @@ final class ScreenshotCaptureTests: XCTestCase {
                 go(.journal(StreamFilter(vaultId: prepared.lockedVaultId)), nil)
             },
             CaptureStep("entry-sheet", settleMs: liveDemo ? 1_400 : 700) {
-                hostState.mode = .main
-                windowState.showPalette = false
-                windowState.settingsRoute = nil
-                m.addingAccount = false
-                windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId))
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 windowState.openEntry = prepared.sampleNoteId
             },
             CaptureStep("sign-in", settleMs: 600) {
-                windowState.showPalette = false
-                windowState.openEntry = nil
-                windowState.settingsRoute = nil
-                m.addingAccount = false
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 hostState.mode = .signIn
             },
         ]
@@ -737,6 +679,9 @@ final class ScreenshotCaptureTests: XCTestCase {
             // Reset modal & navigation state between Light and Dark passes cleanly.
             windowState.showPalette = false
             windowState.openEntry = nil
+            windowState.panel = nil
+            windowState.viewer = nil
+            windowState.replyingTo = nil
             windowState.settingsRoute = nil
             hostState.mode = .main
             await pumpRunLoop(milliseconds: 300)
@@ -756,6 +701,8 @@ final class ScreenshotCaptureTests: XCTestCase {
             try assertDistinct("settings", "settings-appearance")
             try assertDistinct("settings-account", "settings-appearance")
             try assertDistinct("settings-appearance", "settings-privacy")
+            try assertDistinct("entry-sheet", "feature-editor-formatting")
+            try assertDistinct("feature-media-viewer", "feature-photo-info")
         }
 
         XCTAssertEqual(totalWritten, activeSteps.count * 2, "Expected all requested Light + Dark Apple screenshots")
@@ -851,7 +798,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         case "flow-board-drag":
             windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId, board: "state"))
             await pumpRunLoop(milliseconds: 1_300)
-            if let todo = m.cards.first(where: { $0.vaultId == prepared.personalVaultId && $0.type == .todo && !$0.deleted && !$0.archived && !$0.waiting }) {
+            if let todo = m.index.live.first(where: { $0.vaultId == prepared.personalVaultId && $0.type == .todo && !$0.archived && !$0.isDone && !$0.waiting }) {
                 m.update(todo.id) { $0.waiting = true }
                 await pumpRunLoop(milliseconds: 1_200)
                 m.update(todo.id) { $0.waiting = false }
@@ -860,31 +807,35 @@ final class ScreenshotCaptureTests: XCTestCase {
 
         case "flow-editor-rich":
             windowState.openEntry = prepared.sampleNoteId
-            await pumpRunLoop(milliseconds: 1_400)
-            hostState.mode = .entryPanelOverlay(.tags(prepared.sampleNoteId))
-            await pumpRunLoop(milliseconds: 1_000)
-            hostState.mode = .main
+            await pumpRunLoop(milliseconds: 1_200)
+            // Presenting via `windowState.panel` layers Tags above `EntrySheet` on iOS/iPadOS.
+            windowState.panel = .tags(prepared.sampleNoteId)
+            await pumpRunLoop(milliseconds: 1_100)
+            windowState.panel = nil
             windowState.openEntry = nil
             await pumpRunLoop(milliseconds: 500)
 
         case "flow-wiki-links":
+            let targetTitle = m.card(prepared.sampleNoteId)?.title ?? "Welcome"
+            let doc = Doc.fromText("Related to ")
             m.perform { repo in
-                _ = try await repo.createNote(title: "Related to [[Welcome to Notes]]", content: Doc.empty, vaultId: prepared.personalVaultId)
+                _ = try await repo.createNote(title: "Linked note → \(targetTitle)", content: doc, vaultId: prepared.personalVaultId)
             }
             await pumpRunLoop(milliseconds: 1_500)
 
         case "flow-photo-viewer":
-            UserDefaults.standard.set(false, forKey: "photoInfoOpen")
             windowState.page = .photos()
             await pumpRunLoop(milliseconds: 1_000)
-            if let card = m.cards.first(where: { !$0.deleted && !Doc.media($0.content).isEmpty }),
-               let firstMedia = Doc.media(card.content).first {
-                windowState.viewer = ViewerRequest(media: [firstMedia], start: firstMedia.id, vaultId: card.vaultId)
+            if let photo = prepared.firstPhoto {
+                windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, initialInfoOpen: false)
                 await pumpRunLoop(milliseconds: 1_000)
-                UserDefaults.standard.set(true, forKey: "photoInfoOpen")
+                windowState.viewer?.initialInfoOpen = true
                 await pumpRunLoop(milliseconds: 1_200)
-                UserDefaults.standard.set(false, forKey: "photoInfoOpen")
+                windowState.viewer?.initialInfoOpen = false
+                await pumpRunLoop(milliseconds: 400)
                 windowState.viewer = nil
+            } else {
+                XCTFail("Expected an unlocked demo photo for flow-photo-viewer")
             }
 
         case "flow-space-switcher":
@@ -918,6 +869,12 @@ final class ScreenshotCaptureTests: XCTestCase {
 
     // MARK: - Model preparation
 
+    private struct DemoPhoto {
+        let cardId: String
+        let vaultId: String
+        let media: Doc.Media
+    }
+
     private struct PreparedModel {
         let model: AppModel
         let fakeServer: FakeNotesHttpServer?
@@ -925,6 +882,19 @@ final class ScreenshotCaptureTests: XCTestCase {
         let personalVaultId: String
         let lockedVaultId: String
         let sampleNoteId: String
+        let firstTodoId: String
+        let firstPhoto: DemoPhoto?
+    }
+
+    private func findFirstPhoto(in model: AppModel) -> DemoPhoto? {
+        for card in model.index.live where !card.archived {
+            for media in Doc.media(card.content) {
+                if case .photo = media {
+                    return DemoPhoto(cardId: card.id, vaultId: card.vaultId, media: media)
+                }
+            }
+        }
+        return nil
     }
 
     private func prepareModel(demoURLString: String) async throws -> PreparedModel {
@@ -965,13 +935,19 @@ final class ScreenshotCaptureTests: XCTestCase {
                 "Could not find canonical demo note"
             )
 
+            let firstTodoId = m.index.live.first(where: { $0.vaultId == personal.id && $0.type == .todo && !$0.archived && !$0.isDone })?.id
+                ?? m.index.live.first(where: { $0.type == .todo && !$0.archived })?.id
+                ?? sample.id
+
             return PreparedModel(
                 model: m,
                 fakeServer: nil,
                 accountId: info.user.id,
                 personalVaultId: personal.id,
                 lockedVaultId: locked.id,
-                sampleNoteId: sample.id
+                sampleNoteId: sample.id,
+                firstTodoId: firstTodoId,
+                firstPhoto: findFirstPhoto(in: m)
             )
         }
 
@@ -1013,7 +989,9 @@ final class ScreenshotCaptureTests: XCTestCase {
             accountId: acctId,
             personalVaultId: personalId,
             lockedVaultId: lockedId,
-            sampleNoteId: sampleId
+            sampleNoteId: sampleId,
+            firstTodoId: sampleId,
+            firstPhoto: nil
         )
     }
 

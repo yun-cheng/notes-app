@@ -242,7 +242,7 @@ const html = `<!doctype html>
     .pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
     .pill-muted { color: var(--muted); }
     main { padding: 20px; display: flex; flex-direction: column; gap: 24px; }
-    .screen-section { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+    .screen-section { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; scroll-margin-top: 112px; content-visibility: auto; contain-intrinsic-size: auto 600px; }
     .screen-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; background: var(--sunken); }
     .screen-head-title { display: flex; flex-direction: column; gap: 3px; }
     .screen-head h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
@@ -307,7 +307,7 @@ const html = `<!doctype html>
         <button data-theme="light">Light</button>
         <button data-theme="dark">Dark</button>
       </div>
-      <input id="search" type="search" placeholder="Filter features & screens…" />
+      <input id="searchInput" type="search" placeholder="Filter features & screens…" />
     </div>
   </header>
   <div class="demo-hero">
@@ -335,6 +335,7 @@ const html = `<!doctype html>
       </div>
     </div>
     <div class="filter-group" id="groupBar"></div>
+    <button class="pill pill-muted" id="resetFiltersBtn" style="display:none">Reset filters</button>
   </div>
   <div class="toolbar-row qa-only" id="variantBar"></div>
   <main id="gallery"></main>
@@ -350,11 +351,12 @@ const html = `<!doctype html>
   </div>
   <script>
     window.__MANIFEST__ = ${embeddedJson};
+    const initialMode = new URLSearchParams(location.search).get('mode') === 'demo' ? 'demo' : 'qa';
     const state = {
-      mode: new URLSearchParams(location.search).get('mode') === 'demo' ? 'demo' : 'qa',
+      mode: initialMode,
       snapA: '',
       snapB: '',
-      theme: new URLSearchParams(location.search).get('mode') === 'demo' ? 'light' : 'both',
+      theme: initialMode === 'demo' ? 'light' : 'both',
       formFactor: 'all',
       platform: 'all',
       group: 'all',
@@ -362,8 +364,19 @@ const html = `<!doctype html>
       disabledDevices: new Set(),
       lbScrollMode: false,
     };
+    // Representative devices shown in Feature Demo mode (android-jvm-phone is used only as a fallback when no emulator phone exists).
     const DEMO_PREFERRED_BASES = new Set(['web-desktop', 'macos-desktop', 'ios-iphone', 'android-emu-phone', 'android-jvm-phone']);
+    const DEMO_TABLET_BASES = new Set(['web-tablet', 'ipados-ipad', 'android-emu-tablet', 'android-jvm-tablet']);
     let manifest = window.__MANIFEST__;
+
+    function esc(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
 
     function snapLabel(s) {
       const parts = [s.id];
@@ -377,7 +390,7 @@ const html = `<!doctype html>
     }
 
     function activeVariantsForSnap(snap) {
-      const present = new Set(Object.keys(snap?.files || {}));
+      const present = new Set([...Object.keys(snap?.files || {}), ...Object.keys(snap?.videoFiles || {})]);
       return manifest.variants.filter((v) => present.has(v.id));
     }
 
@@ -385,6 +398,33 @@ const html = `<!doctype html>
       if (state.formFactor !== 'all' && v.formFactor !== state.formFactor) return false;
       if (state.platform !== 'all' && v.platform !== state.platform) return false;
       return true;
+    }
+
+    function matchesQuery(item, group) {
+      if (!state.query) return true;
+      return (
+        item.title.toLowerCase().includes(state.query) ||
+        item.id.toLowerCase().includes(state.query) ||
+        group.toLowerCase().includes(state.query) ||
+        (item.description || '').toLowerCase().includes(state.query)
+      );
+    }
+
+    function syncModeUI() {
+      document.body.classList.toggle('demo-mode', state.mode === 'demo');
+      document.querySelectorAll('#modeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
+      document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.theme === state.theme));
+    }
+
+    function syncResetButton() {
+      const hasFilters =
+        state.disabledDevices.size > 0 ||
+        state.formFactor !== 'all' ||
+        state.platform !== 'all' ||
+        state.group !== 'all' ||
+        Boolean(state.query);
+      const btn = document.getElementById('resetFiltersBtn');
+      if (btn) btn.style.display = hasFilters ? '' : 'none';
     }
 
     function init() {
@@ -401,20 +441,32 @@ const html = `<!doctype html>
       state.snapA = manifest.snapshots[0]?.id || '';
       selA.value = state.snapA;
 
-      selA.onchange = () => { state.snapA = selA.value; renderVariantBar(); render(); };
+      selA.onchange = () => { state.snapA = selA.value; renderGroupBar(); renderVariantBar(); render(); };
       selB.onchange = () => { state.snapB = selB.value; render(); };
-      document.getElementById('search').oninput = (e) => { state.query = e.target.value.trim().toLowerCase(); render(); };
+      let searchTimer = null;
+      document.getElementById('searchInput').oninput = (e) => {
+        const next = e.target.value.trim().toLowerCase();
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          state.query = next;
+          syncResetButton();
+          render();
+        }, 150);
+      };
 
       document.querySelectorAll('#themeBtns button').forEach((btn) => {
         btn.onclick = () => {
+          if (state.theme === btn.dataset.theme) return;
           state.theme = btn.dataset.theme;
           document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b === btn));
+          renderGroupBar();
           render();
         };
       });
 
       document.querySelectorAll('#sizeBtns button').forEach((btn) => {
         btn.onclick = () => {
+          if (state.formFactor === btn.dataset.size) return;
           state.formFactor = btn.dataset.size;
           document.querySelectorAll('#sizeBtns button').forEach((b) => b.classList.toggle('active', b === btn));
           renderVariantBar();
@@ -424,12 +476,27 @@ const html = `<!doctype html>
 
       document.querySelectorAll('#platformBtns button').forEach((btn) => {
         btn.onclick = () => {
+          if (state.platform === btn.dataset.platform) return;
           state.platform = btn.dataset.platform;
           document.querySelectorAll('#platformBtns button').forEach((b) => b.classList.toggle('active', b === btn));
           renderVariantBar();
           render();
         };
       });
+
+      document.getElementById('resetFiltersBtn').onclick = () => {
+        state.formFactor = 'all';
+        state.platform = 'all';
+        state.group = 'all';
+        state.query = '';
+        state.disabledDevices.clear();
+        document.getElementById('searchInput').value = '';
+        document.querySelectorAll('#sizeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.size === 'all'));
+        document.querySelectorAll('#platformBtns button').forEach((b) => b.classList.toggle('active', b.dataset.platform === 'all'));
+        renderGroupBar();
+        renderVariantBar();
+        render();
+      };
 
       const lb = document.getElementById('lightbox');
       const lbStage = document.getElementById('lbStage');
@@ -446,28 +513,26 @@ const html = `<!doctype html>
       window.__syncLbMode = syncLbMode;
 
       const applyMode = (mode) => {
+        if (state.mode === mode) return;
         state.mode = mode;
-        document.body.classList.toggle('demo-mode', mode === 'demo');
-        document.querySelectorAll('#modeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
         if (mode === 'demo' && state.theme === 'both') {
           state.theme = 'light';
-          document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.theme === 'light'));
         }
+        syncModeUI();
+        renderGroupBar();
         renderVariantBar();
         render();
       };
       document.querySelectorAll('#modeBtns button').forEach((btn) => {
         btn.onclick = () => applyMode(btn.dataset.mode);
       });
-      document.body.classList.toggle('demo-mode', state.mode === 'demo');
-      document.querySelectorAll('#modeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
-      document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.theme === state.theme));
+      syncModeUI();
 
       renderGroupBar();
       renderVariantBar();
       render();
       if (location.hash) {
-        const target = document.getElementById(location.hash.slice(1));
+        const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
         if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     }
@@ -475,16 +540,24 @@ const html = `<!doctype html>
     function renderGroupBar() {
       const bar = document.getElementById('groupBar');
       const snap = manifest.snapshots.find((s) => s.id === state.snapA);
-      const hasVideos = snap && snap.videoFiles && Object.values(snap.videoFiles).some((arr) => arr && arr.length > 0);
+      const hasVideos = Boolean(
+        snap &&
+          snap.videoFiles &&
+          manifest.variants.some(
+            (v) => (state.theme === 'both' || v.theme === state.theme) && (snap.videoFiles[v.id] || []).length > 0,
+          ),
+      );
       const screenGroups = Array.from(new Set(manifest.screens.map((s) => s.group)));
       const videoGroups = hasVideos ? Array.from(new Set((manifest.videos || []).map((v) => v.group || 'Flows'))) : [];
       const groups = ['all', ...screenGroups, ...videoGroups.filter((g) => !screenGroups.includes(g))];
+      if (!groups.includes(state.group)) state.group = 'all';
       bar.innerHTML = '<span class="filter-label">Section</span>';
       for (const g of groups) {
         const btn = document.createElement('button');
         btn.className = 'pill' + (state.group === g ? ' active' : '');
         btn.textContent = g === 'all' ? 'All' : g;
         btn.onclick = () => {
+          if (state.group === g) return;
           state.group = g;
           renderGroupBar();
           render();
@@ -512,31 +585,14 @@ const html = `<!doctype html>
         cb.onchange = () => {
           if (cb.checked) state.disabledDevices.delete(base);
           else state.disabledDevices.add(base);
+          syncResetButton();
           render();
         };
         lbl.appendChild(cb);
         lbl.appendChild(document.createTextNode(info.size ? info.label + ' (' + info.size + ')' : info.label));
         bar.appendChild(lbl);
       }
-      if (state.disabledDevices.size > 0 || state.formFactor !== 'all' || state.platform !== 'all' || state.group !== 'all' || state.query) {
-        const reset = document.createElement('button');
-        reset.className = 'pill pill-muted';
-        reset.textContent = 'Reset filters';
-        reset.onclick = () => {
-          state.formFactor = 'all';
-          state.platform = 'all';
-          state.group = 'all';
-          state.query = '';
-          state.disabledDevices.clear();
-          document.getElementById('search').value = '';
-          document.querySelectorAll('#sizeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.size === 'all'));
-          document.querySelectorAll('#platformBtns button').forEach((b) => b.classList.toggle('active', b.dataset.platform === 'all'));
-          renderGroupBar();
-          renderVariantBar();
-          render();
-        };
-        bar.appendChild(reset);
-      }
+      syncResetButton();
     }
 
     function openLightbox(src, caption, preferScroll) {
@@ -551,6 +607,7 @@ const html = `<!doctype html>
     function render() {
       const root = document.getElementById('gallery');
       root.innerHTML = '';
+      syncResetButton();
       const snapA = manifest.snapshots.find((s) => s.id === state.snapA);
       if (!snapA) {
         root.innerHTML = '<div class="empty">No screenshots captured yet. Run the Screenshots GitHub Actions workflow.</div>';
@@ -558,54 +615,53 @@ const html = `<!doctype html>
         return;
       }
       const snapB = state.mode === 'demo' ? null : (state.snapB ? manifest.snapshots.find((s) => s.id === state.snapB) : null);
-      const hasEmuPhone = manifest.variants.some((v) => v.id.startsWith('android-emu-phone-') && ((snapA.files[v.id] && snapA.files[v.id].length) || (snapA.videoFiles && snapA.videoFiles[v.id] && snapA.videoFiles[v.id].length)));
+      const hasMediaFor = (v) =>
+        Boolean(
+          (snapA.files[v.id] && snapA.files[v.id].length) ||
+            (snapA.videoFiles && snapA.videoFiles[v.id] && snapA.videoFiles[v.id].length) ||
+            (snapB && snapB.files[v.id] && snapB.files[v.id].length),
+        );
+      const hasMatchingEmu = (prefix) =>
+        manifest.variants.some(
+          (v) =>
+            v.id.startsWith(prefix) &&
+            matchesQuickFilters(v) &&
+            (state.theme === 'both' || v.theme === state.theme) &&
+            hasMediaFor(v),
+        );
+      const hasEmuPhone = state.platform !== 'android-jvm' && hasMatchingEmu('android-emu-phone-');
+      const hasEmuTablet = state.platform !== 'android-jvm' && hasMatchingEmu('android-emu-tablet-');
+      const demoBases = state.formFactor === 'tablet' ? DEMO_TABLET_BASES : DEMO_PREFERRED_BASES;
+
       const variants = manifest.variants.filter((v) => {
         if (!matchesQuickFilters(v)) return false;
         if (state.theme !== 'both' && v.theme !== state.theme) return false;
-        const hasAny =
-          (snapA.files[v.id] && snapA.files[v.id].length) ||
-          (snapA.videoFiles && snapA.videoFiles[v.id] && snapA.videoFiles[v.id].length) ||
-          (snapB && snapB.files[v.id] && snapB.files[v.id].length);
-        if (!hasAny) return false;
+        if (!hasMediaFor(v)) return false;
         if (state.mode === 'demo') {
           const base = deviceBase(v);
           if (base === 'android-jvm-phone' && hasEmuPhone) return false;
-          return DEMO_PREFERRED_BASES.has(base);
+          if (base === 'android-jvm-tablet' && hasEmuTablet) return false;
+          return demoBases.has(base);
         }
         return !state.disabledDevices.has(deviceBase(v));
       });
 
+      const filesASets = new Map(variants.map((v) => [v.id, new Set(snapA.files[v.id] || [])]));
+      const filesBSets = snapB ? new Map(variants.map((v) => [v.id, new Set(snapB.files[v.id] || [])])) : null;
+      const videoMaps = new Map(
+        variants.map((v) => [v.id, new Map(((snapA.videoFiles && snapA.videoFiles[v.id]) || []).map((f) => [f.id, f]))]),
+      );
+
       const visibleScreens = manifest.screens.filter((scr) => {
         if (state.group !== 'all' && scr.group !== state.group) return false;
-        if (
-          state.query &&
-          !(
-            scr.title.toLowerCase().includes(state.query) ||
-            scr.id.includes(state.query) ||
-            scr.group.toLowerCase().includes(state.query) ||
-            (scr.description || '').toLowerCase().includes(state.query)
-          )
-        ) {
-          return false;
-        }
-        return true;
+        return matchesQuery(scr, scr.group);
       });
 
       const visibleVideos = (manifest.videos || []).filter((flow) => {
         const g = flow.group || 'Flows';
         if (state.group !== 'all' && g !== state.group) return false;
-        if (
-          state.query &&
-          !(
-            flow.title.toLowerCase().includes(state.query) ||
-            flow.id.includes(state.query) ||
-            g.toLowerCase().includes(state.query) ||
-            (flow.description || '').toLowerCase().includes(state.query)
-          )
-        ) {
-          return false;
-        }
-        return variants.some((v) => ((snapA.videoFiles && snapA.videoFiles[v.id]) || []).some((f) => f.id === flow.id));
+        if (!matchesQuery(flow, g)) return false;
+        return variants.some((v) => videoMaps.get(v.id)?.has(flow.id));
       });
 
       document.getElementById('summaryBadge').textContent =
@@ -617,20 +673,31 @@ const html = `<!doctype html>
         root.innerHTML = '<div class="empty">No variants match the active Size / Platform / Device filters.</div>';
         return;
       }
+      if (visibleScreens.length === 0 && visibleVideos.length === 0) {
+        root.innerHTML = '<div class="empty">No screens or videos match the active Section / Search filter.</div>';
+        return;
+      }
 
       const wideCards = state.formFactor === 'desktop';
+      const frag = document.createDocumentFragment();
 
       for (const flow of visibleVideos) {
-        const flowVariants = variants.filter((v) => ((snapA.videoFiles && snapA.videoFiles[v.id]) || []).some((f) => f.id === flow.id));
+        const flowVariants = variants.filter((v) => videoMaps.get(v.id)?.has(flow.id));
         if (flowVariants.length === 0) continue;
         const sec = document.createElement('section');
         sec.className = 'screen-section';
         sec.id = flow.id;
         const head = document.createElement('div');
         head.className = 'screen-head';
-        const descHtml = flow.description ? '<p class="screen-desc">' + flow.description + '</p>' : '';
+        const descHtml = flow.description ? '<p class="screen-desc">' + esc(flow.description) + '</p>' : '';
         head.innerHTML =
-          '<div class="screen-head-title"><h2>' + flow.title + '<span class="tag-video">Video</span><a class="anchor-link" href="#' + flow.id + '" title="Link to this flow">#</a></h2>' + descHtml + '</div>';
+          '<div class="screen-head-title"><h2>' +
+          esc(flow.title) +
+          '<span class="tag-video">Video</span><a class="anchor-link" href="#' +
+          esc(encodeURIComponent(flow.id)) +
+          '" title="Link to this flow">#</a></h2>' +
+          descHtml +
+          '</div>';
         const right = document.createElement('div');
         right.style.cssText = 'display:flex;align-items:center;gap:10px;';
         const syncBtn = document.createElement('button');
@@ -647,11 +714,11 @@ const html = `<!doctype html>
         grid.className = 'cards' + (wideCards ? ' wide' : '');
         const videoEls = [];
         for (const v of flowVariants) {
-          const entry = (snapA.videoFiles[v.id] || []).find((f) => f.id === flow.id);
+          const entry = videoMaps.get(v.id)?.get(flow.id);
           if (!entry) continue;
           const card = document.createElement('div');
           card.className = 'card';
-          card.innerHTML = '<div class="card-meta"><strong>' + v.label + '</strong><small>' + v.size + '</small></div>';
+          card.innerHTML = '<div class="card-meta"><strong>' + esc(v.label) + '</strong><small>' + esc(v.size) + '</small></div>';
           const wrap = document.createElement('div');
           wrap.className = 'video-wrap';
           const vid = document.createElement('video');
@@ -659,8 +726,9 @@ const html = `<!doctype html>
           vid.loop = true;
           vid.muted = true;
           vid.playsInline = true;
-          vid.preload = 'metadata';
-          vid.src = 'snapshots/' + snapA.id + '/' + v.id + '/' + entry.id + '.' + entry.ext;
+          // Avoid 50+ eager Range requests on initial load; browsers load frames on play or seek.
+          vid.preload = 'none';
+          vid.src = 'snapshots/' + encodeURIComponent(snapA.id) + '/' + encodeURIComponent(v.id) + '/' + encodeURIComponent(entry.id + '.' + entry.ext);
           videoEls.push(vid);
           wrap.appendChild(vid);
           card.appendChild(wrap);
@@ -680,7 +748,7 @@ const html = `<!doctype html>
           }
         };
         sec.appendChild(grid);
-        root.appendChild(sec);
+        frag.appendChild(sec);
       }
 
       for (const scr of visibleScreens) {
@@ -688,27 +756,38 @@ const html = `<!doctype html>
         sec.className = 'screen-section';
         sec.id = scr.id;
         const badge = scr.fullPage ? '<span class="tag-fullpage">Full page</span>' : '';
-        const descHtml = scr.description ? '<p class="screen-desc">' + scr.description + '</p>' : '';
+        const descHtml = scr.description ? '<p class="screen-desc">' + esc(scr.description) + '</p>' : '';
         sec.innerHTML =
-          '<div class="screen-head"><div class="screen-head-title"><h2>' + scr.title + badge + '<a class="anchor-link" href="#' + scr.id + '" title="Link to this feature">#</a></h2>' + descHtml + '</div><span>' + scr.group + ' · ' + scr.id + '</span></div>';
+          '<div class="screen-head"><div class="screen-head-title"><h2>' +
+          esc(scr.title) +
+          badge +
+          '<a class="anchor-link" href="#' +
+          esc(encodeURIComponent(scr.id)) +
+          '" title="Link to this feature">#</a></h2>' +
+          descHtml +
+          '</div><span>' +
+          esc(scr.group) +
+          ' · ' +
+          esc(scr.id) +
+          '</span></div>';
         const grid = document.createElement('div');
         grid.className = 'cards' + (wideCards ? ' wide' : '');
 
         for (const v of variants) {
           const card = document.createElement('div');
           card.className = 'card';
-          card.innerHTML = '<div class="card-meta"><strong>' + v.label + ' · ' + v.theme + '</strong><small>' + v.size + '</small></div>';
-          const hasA = (snapA.files[v.id] || []).includes(scr.id);
-          const hasB = snapB ? (snapB.files[v.id] || []).includes(scr.id) : false;
-          const srcA = 'snapshots/' + snapA.id + '/' + v.id + '/' + scr.id + '.png';
-          const srcB = snapB ? 'snapshots/' + snapB.id + '/' + v.id + '/' + scr.id + '.png' : '';
+          card.innerHTML = '<div class="card-meta"><strong>' + esc(v.label) + ' · ' + esc(v.theme) + '</strong><small>' + esc(v.size) + '</small></div>';
+          const hasA = Boolean(filesASets.get(v.id)?.has(scr.id));
+          const hasB = Boolean(filesBSets?.get(v.id)?.has(scr.id));
+          const srcA = 'snapshots/' + encodeURIComponent(snapA.id) + '/' + encodeURIComponent(v.id) + '/' + encodeURIComponent(scr.id + '.png');
+          const srcB = snapB ? 'snapshots/' + encodeURIComponent(snapB.id) + '/' + encodeURIComponent(v.id) + '/' + encodeURIComponent(scr.id + '.png') : '';
 
           if (snapB && hasA && hasB) {
             const box = document.createElement('div');
             box.className = 'compare-box';
             box.innerHTML =
-              '<img class="base" loading="lazy" src="' + srcA + '" alt="' + scr.title + '" />' +
-              '<div class="overlay" style="clip-path: inset(0 50% 0 0)"><img loading="lazy" src="' + srcB + '" alt="" /></div>' +
+              '<img class="base" loading="lazy" src="' + esc(srcA) + '" alt="' + esc(scr.title) + '" />' +
+              '<div class="overlay" style="clip-path: inset(0 50% 0 0)"><img loading="lazy" src="' + esc(srcB) + '" alt="" /></div>' +
               '<div class="compare-divider" style="left:50%"></div>' +
               '<input type="range" min="0" max="100" value="50" aria-label="Compare slider" />';
             const slider = box.querySelector('input');
@@ -722,7 +801,7 @@ const html = `<!doctype html>
             card.appendChild(box);
             const lbl = document.createElement('div');
             lbl.className = 'compare-labels';
-            lbl.innerHTML = '<span>← ' + snapB.id + '</span><span>' + snapA.id + ' →</span>';
+            lbl.innerHTML = '<span>← ' + esc(snapB.id) + '</span><span>' + esc(snapA.id) + ' →</span>';
             card.appendChild(lbl);
           } else if (hasA) {
             const wrap = document.createElement('div');
@@ -758,8 +837,9 @@ const html = `<!doctype html>
           grid.appendChild(card);
         }
         sec.appendChild(grid);
-        root.appendChild(sec);
+        frag.appendChild(sec);
       }
+      root.appendChild(frag);
     }
 
     init();

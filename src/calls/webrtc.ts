@@ -25,6 +25,7 @@ export interface CallMediaSnapshot {
   quality: CallQuality | null;
   rttMs: number | null;
   muted: boolean;
+  noiseSuppression: boolean;
   video: boolean;
   screen: boolean;
   hasMic: boolean;
@@ -122,6 +123,7 @@ export class CallEngine {
   private quality: CallQuality | null = null;
   private rttMs: number | null = null;
   private muted = false;
+  private noiseSuppression = true;
   private video = false;
   private screen = false;
   private safetyEmojis: string[] | null = null;
@@ -143,13 +145,18 @@ export class CallEngine {
   async initMedia(wantVideo: boolean): Promise<{ muted: boolean; video: boolean }> {
     let stream: MediaStream | null = null;
     this.notice = null;
+    const audioConstraints: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: this.noiseSuppression,
+      autoGainControl: true,
+    };
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       if (wantVideo) {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } });
+          stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } });
         } catch {
           try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
             this.notice = 'Camera unavailable — joined with audio only.';
           } catch {
             this.notice = 'Microphone and camera unavailable — listening in receive-only mode.';
@@ -157,7 +164,7 @@ export class CallEngine {
         }
       } else {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
         } catch {
           this.notice = 'Microphone unavailable — listening in receive-only mode.';
         }
@@ -773,6 +780,23 @@ export class CallEngine {
     }
   }
 
+  async setNoiseSuppression(enabled: boolean): Promise<boolean> {
+    this.noiseSuppression = enabled;
+    if (this.micTrack && typeof this.micTrack.applyConstraints === 'function') {
+      try {
+        await this.micTrack.applyConstraints({
+          noiseSuppression: enabled,
+          echoCancellation: true,
+          autoGainControl: true,
+        });
+      } catch {
+        // Some browsers ignore dynamic constraint updates; keep flag synced for next capture.
+      }
+    }
+    this.emit();
+    return this.noiseSuppression;
+  }
+
   snapshot(): CallMediaSnapshot {
     const remoteStreams = new Map<string, MediaStream>();
     const connectionStates = new Map<string, RTCPeerConnectionState>();
@@ -788,6 +812,7 @@ export class CallEngine {
       quality: this.quality,
       rttMs: this.rttMs,
       muted: this.muted,
+      noiseSuppression: this.noiseSuppression,
       video: this.video,
       screen: this.screen,
       hasMic: !!this.micTrack,

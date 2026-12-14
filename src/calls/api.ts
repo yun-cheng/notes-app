@@ -45,14 +45,23 @@ export const startCallSession = async (
   vaultId: string,
   kind: CallKind,
   peerId: string,
-  invite = false,
-): Promise<CallSession> =>
-  (
+  opts: boolean | { invite?: boolean; dropIn?: boolean; roomName?: string } = false,
+): Promise<CallSession> => {
+  const o = typeof opts === 'boolean' ? { invite: opts } : opts;
+  return (
     await callFetch<{ call: CallSession }>(accountId, '/calls', {
       method: 'POST',
-      body: JSON.stringify({ vault_id: vaultId, kind, peer_id: peerId, ...(invite ? { invite: true } : {}) }),
+      body: JSON.stringify({
+        vault_id: vaultId,
+        kind,
+        peer_id: peerId,
+        ...(o.invite ? { invite: true } : {}),
+        ...(o.dropIn ? { drop_in: true } : {}),
+        ...(o.roomName ? { room_name: o.roomName } : {}),
+      }),
     })
   ).call;
+};
 
 export const createCallInvite = async (
   accountId: string,
@@ -130,7 +139,7 @@ export const updateCallMediaState = async (
   accountId: string,
   callId: string,
   peerId: string,
-  patch: { muted?: boolean; video?: boolean; screen?: boolean },
+  patch: { muted?: boolean; deafened?: boolean; video?: boolean; screen?: boolean },
 ): Promise<void> => {
   await callFetch(accountId, `/calls/${encodeURIComponent(callId)}/state`, {
     method: 'POST',
@@ -200,7 +209,7 @@ export const leavePublicCall = async (
 export const updatePublicCallState = async (
   token: string,
   peerId: string,
-  patch: { muted?: boolean; video?: boolean; screen?: boolean },
+  patch: { muted?: boolean; deafened?: boolean; video?: boolean; screen?: boolean },
 ): Promise<void> => {
   await publicCallFetch(`/public/calls/${encodeURIComponent(token)}/state`, {
     method: 'POST',

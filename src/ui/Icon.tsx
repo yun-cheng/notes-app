@@ -116,6 +116,8 @@ const PATHS = {
   minimize: 'M4 14h6v6M20 10h-6V4M14 10l6-6M10 14l-6 6',
   maximize: 'M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6',
   shield: 'M12 3l7 3v5c0 4.6-3 8.5-7 10-4-1.5-7-5.4-7-10V6l7-3ZM9.5 12l2 2 3.5-4',
+  headphones: 'M3 14v-2a9 9 0 0 1 18 0v2M3 14a2 2 0 0 1 2-2h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2v-3ZM21 14a2 2 0 0 0-2-2h-1a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1a2 2 0 0 0 2-2v-3Z',
+  headphonesOff: 'M3 14v-2a9 9 0 0 1 3.3-7M9.6 3.3A9 9 0 0 1 21 12v2M3 14a2 2 0 0 1 2-2h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2v-3ZM21 14a2 2 0 0 0-2-2h-1a1 1 0 0 0-1 1v1M20.7 18.2A2 2 0 0 1 19 19h-1M3 3l18 18',
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -24,6 +24,7 @@ const EMPTY_MEDIA: CallMediaSnapshot = {
   quality: null,
   rttMs: null,
   muted: false,
+  noiseSuppression: true,
   video: false,
   screen: false,
   hasMic: false,

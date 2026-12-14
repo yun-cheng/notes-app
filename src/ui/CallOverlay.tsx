@@ -33,21 +33,98 @@ function StreamVideo({
   );
 }
 
-/** Dedicated audio element per remote peer so audio keeps playing smoothly across video toggles & PiP minimize. */
-function RemoteAudio({ stream, sinkId }: { stream: MediaStream; sinkId: string }) {
+/** Dedicated audio element per remote peer with Discord-style deafen and 0%–200% per-user volume boost. */
+function RemoteAudio({
+  stream,
+  sinkId,
+  deafened,
+  volume,
+}: {
+  stream: MediaStream;
+  sinkId: string;
+  deafened: boolean;
+  volume: number;
+}) {
   const ref = useRef<HTMLAudioElement | null>(null);
+  const boostRef = useRef<{ ctx: AudioContext; gain: GainNode } | null>(null);
+  const needsBoost = !deafened && volume > 1.01;
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     if (el.srcObject !== stream) el.srcObject = stream;
     void el.play().catch(() => undefined);
   }, [stream]);
+
   useEffect(() => {
     const el = ref.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
     if (el && sinkId && typeof el.setSinkId === 'function') {
       void el.setSinkId(sinkId).catch(() => undefined);
     }
+    const boostCtx = boostRef.current?.ctx as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | undefined;
+    if (boostCtx && sinkId && typeof boostCtx.setSinkId === 'function') {
+      void boostCtx.setSinkId(sinkId).catch(() => undefined);
+    }
   }, [sinkId]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (deafened) {
+      el.muted = true;
+      if (boostRef.current) boostRef.current.gain.gain.value = 0;
+      return;
+    }
+    if (!needsBoost) {
+      el.muted = false;
+      el.volume = Math.max(0, Math.min(1, volume));
+      if (boostRef.current) {
+        void boostRef.current.ctx.close().catch(() => undefined);
+        boostRef.current = null;
+      }
+      return;
+    }
+    // >100% boost via Web Audio GainNode (mute native <audio> element so there is no double playback).
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        : undefined;
+    if (!AudioCtx) {
+      el.muted = false;
+      el.volume = 1;
+      return;
+    }
+    try {
+      if (!boostRef.current || boostRef.current.ctx.state === 'closed') {
+        const ctx = new AudioCtx();
+        const sinkCtx = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+        if (sinkId && typeof sinkCtx.setSinkId === 'function') {
+          void sinkCtx.setSinkId(sinkId).catch(() => undefined);
+        }
+        const src = ctx.createMediaStreamSource(stream);
+        const gain = ctx.createGain();
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        boostRef.current = { ctx, gain };
+      }
+      if (boostRef.current.ctx.state === 'suspended') void boostRef.current.ctx.resume().catch(() => undefined);
+      boostRef.current.gain.gain.value = Math.max(0, Math.min(2, volume));
+      el.muted = true;
+    } catch {
+      el.muted = false;
+      el.volume = 1;
+    }
+  }, [deafened, needsBoost, sinkId, stream, volume]);
+
+  useEffect(() => {
+    return () => {
+      if (boostRef.current) {
+        void boostRef.current.ctx.close().catch(() => undefined);
+        boostRef.current = null;
+      }
+    };
+  }, [stream]);
+
   return <audio ref={ref} autoPlay playsInline />;
 }
 
@@ -80,6 +157,13 @@ function hasLiveVideo(stream: MediaStream | null | undefined): boolean {
   return stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled);
 }
 
+function formatKeyCode(code: string): string {
+  if (code === 'Space') return 'Space';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  return code;
+}
+
 function PeerTile({
   participant,
   stream,
@@ -87,16 +171,33 @@ function PeerTile({
   connectionState,
   isLocal,
   mirror,
+  volume,
+  onVolumeChange,
   onKick,
 }: {
-  participant: Pick<CallParticipant, 'name' | 'picture' | 'muted' | 'video' | 'screen' | 'isGuest'>;
+  participant: Pick<CallParticipant, 'name' | 'picture' | 'muted' | 'deafened' | 'video' | 'screen' | 'isGuest'>;
   stream: MediaStream | null;
   speaking: boolean;
   connectionState?: RTCPeerConnectionState;
   isLocal?: boolean;
   mirror?: boolean;
+  volume?: number;
+  onVolumeChange?: (next: number) => void;
   onKick?: () => void;
 }) {
+  const [showVolume, setShowVolume] = useState(false);
+  useEffect(() => {
+    if (!showVolume) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setShowVolume(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc, { capture: true });
+    return () => window.removeEventListener('keydown', onEsc, { capture: true });
+  }, [showVolume]);
+  const pct = Math.round((volume ?? 1) * 100);
   const showVideo = (participant.video || participant.screen) && hasLiveVideo(stream);
   const statusLabel =
     connectionState === 'connecting' || connectionState === 'new'
@@ -106,7 +207,7 @@ function PeerTile({
         : null;
 
   return (
-    <div className={`call-tile${speaking ? ' is-speaking' : ''}${showVideo ? ' has-video' : ''}`}>
+    <div className={`call-tile${speaking ? ' is-speaking' : ''}${showVideo ? ' has-video' : ''}${showVolume ? ' has-popover' : ''}`}>
       {showVideo ? (
         <StreamVideo stream={stream} muted mirror={mirror && !participant.screen} />
       ) : (
@@ -119,22 +220,67 @@ function PeerTile({
         <span>{isLocal ? 'You' : participant.name}</span>
         {!isLocal && participant.isGuest && <span className="call-tile__badge call-tile__badge--guest">Guest</span>}
         {participant.screen && <span className="call-tile__badge">Screen</span>}
+        {participant.deafened && (
+          <span className="call-tile__muted" aria-label="Deafened" title="Deafened">
+            <Icon name="headphonesOff" size={13} />
+          </span>
+        )}
         {participant.muted && (
           <span className="call-tile__muted" aria-label="Muted" title="Muted">
             <Icon name="micOff" size={13} />
           </span>
         )}
       </div>
-      {onKick && !isLocal && (
-        <button
-          type="button"
-          className="call-tile__kick"
-          aria-label={`Remove ${participant.name} from call`}
-          title={`Remove ${participant.name}`}
-          onClick={onKick}
-        >
-          <Icon name="close" size={14} />
-        </button>
+      {!isLocal && (onVolumeChange || onKick) && (
+        <div className="call-tile__tools">
+          {onVolumeChange && (
+            <div className="call-popover-anchor">
+              <button
+                type="button"
+                className={`call-tile__tool${pct !== 100 ? ' is-custom' : ''}`}
+                aria-expanded={showVolume}
+                aria-label={`Volume for ${participant.name} (${pct}%)`}
+                title={`User volume: ${pct}%`}
+                onClick={() => setShowVolume((v) => !v)}
+              >
+                <Icon name={pct === 0 ? 'mute' : pct < 60 ? 'volumeLow' : 'volume'} size={14} />
+              </button>
+              {showVolume && (
+                <div className="call-tile__vol-pop" role="dialog" aria-label={`${participant.name} volume`}>
+                  <div className="call-tile__vol-head">
+                    <span>User Volume</span>
+                    <strong>{pct}%</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={pct}
+                    aria-label={`Volume slider for ${participant.name}`}
+                    onChange={(e) => onVolumeChange(Number(e.target.value) / 100)}
+                  />
+                  {pct !== 100 && (
+                    <button type="button" className="call-tile__vol-reset" onClick={() => onVolumeChange(1)}>
+                      Reset to 100%
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {onKick && (
+            <button
+              type="button"
+              className="call-tile__tool call-tile__tool--kick"
+              aria-label={`Remove ${participant.name} from call`}
+              title={`Remove ${participant.name}`}
+              onClick={onKick}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -162,11 +308,18 @@ export default function CallOverlay() {
     peerId,
     media,
     minimized,
+    docked,
+    deafened,
+    pttEnabled,
+    pttActive,
+    pttKey,
+    peerVolumes,
     busy,
     error,
     inviteLink,
     isHost,
     setMinimized,
+    setDocked,
     dismissError,
     copyInviteLink,
     revokeInviteLink,
@@ -175,15 +328,34 @@ export default function CallOverlay() {
     declineCall,
     leaveCall,
     toggleMute,
+    toggleDeafen,
     toggleVideo,
     toggleScreenShare,
     switchCamera,
     selectDevice,
+    setNoiseSuppression,
+    setPeerVolume,
+    setPttEnabled,
+    setPttKey,
   } = useCalls();
 
   const [showSafety, setShowSafety] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
+  const [capturingPtt, setCapturingPtt] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+
+  // Capture a custom Push-to-Talk keybinding when requested.
+  useEffect(() => {
+    if (!capturingPtt) return;
+    const onCapture = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key !== 'Escape') setPttKey(e.code);
+      setCapturingPtt(false);
+    };
+    window.addEventListener('keydown', onCapture, { capture: true });
+    return () => window.removeEventListener('keydown', onCapture, { capture: true });
+  }, [capturingPtt, setPttKey]);
 
   const onCopyInvite = async () => {
     const url = await copyInviteLink();
@@ -194,11 +366,12 @@ export default function CallOverlay() {
 
   const elapsed = useElapsedSeconds(currentCall?.answeredAt);
 
-  // Keyboard shortcuts while full overlay is open: M mute, V video, Escape minimizes to PiP.
+  // Keyboard shortcuts while full overlay is open: M mute, D deafen, V video, Escape minimizes to PiP.
   useEffect(() => {
-    if (!currentCall || minimized) return;
+    if (!currentCall || minimized || capturingPtt) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (pttEnabled && e.code === pttKey) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (e.key === 'Escape') {
@@ -215,6 +388,9 @@ export default function CallOverlay() {
       if (k === 'm') {
         e.preventDefault();
         void toggleMute();
+      } else if (k === 'd') {
+        e.preventDefault();
+        void toggleDeafen();
       } else if (k === 'v') {
         e.preventDefault();
         void toggleVideo();
@@ -222,7 +398,7 @@ export default function CallOverlay() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentCall, minimized, setMinimized, showDevices, showSafety, toggleMute, toggleVideo]);
+  }, [capturingPtt, currentCall, minimized, pttEnabled, pttKey, setMinimized, showDevices, showSafety, toggleDeafen, toggleMute, toggleVideo]);
 
   const joinedPeers = useMemo(
     () => (currentCall ? currentCall.participants.filter((p) => p.state === 'joined') : []),
@@ -235,7 +411,10 @@ export default function CallOverlay() {
     <div className="sr-only" aria-hidden="true">
       {remotePeers.map((p) => {
         const s = media.remoteStreams.get(p.peerId);
-        return s ? <RemoteAudio key={p.peerId} stream={s} sinkId={media.selectedAudioOut} /> : null;
+        const vol = peerVolumes[p.userId] ?? 1;
+        return s ? (
+          <RemoteAudio key={p.peerId} stream={s} sinkId={media.selectedAudioOut} deafened={deafened} volume={vol} />
+        ) : null;
       })}
     </div>
   );
@@ -351,7 +530,9 @@ export default function CallOverlay() {
               />
             )}
             <span className="call-pip__info">
-              <strong className="call-pip__title">{currentCall.vaultName}</strong>
+              <strong className="call-pip__title">
+                {currentCall.dropIn ? `${currentCall.roomName ?? 'Voice Room'} · ${currentCall.vaultName}` : currentCall.vaultName}
+              </strong>
               <span className="call-pip__time">{statusText}</span>
             </span>
           </button>
@@ -364,6 +545,15 @@ export default function CallOverlay() {
               onClick={() => void toggleMute()}
             >
               <Icon name={media.muted ? 'micOff' : 'mic'} size={16} />
+            </button>
+            <button
+              type="button"
+              className={`call-pip__btn${deafened ? ' is-off' : ''}`}
+              aria-label={deafened ? 'Undeafen audio' : 'Deafen audio'}
+              title={deafened ? 'Undeafen' : 'Deafen'}
+              onClick={() => void toggleDeafen()}
+            >
+              <Icon name={deafened ? 'headphonesOff' : 'headphones'} size={16} />
             </button>
             <button
               type="button"
@@ -394,24 +584,37 @@ export default function CallOverlay() {
     name: selfPeer?.name ?? 'You',
     picture: selfPeer?.picture,
     muted: media.muted,
+    deafened,
     video: media.video,
     screen: media.screen,
   };
   const showSelfPip = !isGroup && (media.video || media.screen) && hasLiveVideo(media.localStream);
   const gridCount = joinedPeers.length;
   const gridClass = gridCount <= 2 ? 'call-grid--2' : gridCount <= 4 ? 'call-grid--4' : 'call-grid--many';
+  const headingTitle = currentCall.dropIn
+    ? `${currentCall.roomName ?? 'Voice Room'} · ${currentCall.vaultName}`
+    : currentCall.vaultName;
 
   return (
     <>
       {remoteAudioElements}
-      <div className="call-overlay" role="dialog" aria-modal="true" aria-label={`Call in ${currentCall.vaultName}`}>
+      <div
+        className={`call-overlay${docked ? ' call-overlay--docked' : ''}`}
+        role="dialog"
+        aria-modal={!docked}
+        aria-label={currentCall.dropIn ? `Voice room ${currentCall.roomName ?? 'Voice Room'} in ${currentCall.vaultName}` : `Call in ${currentCall.vaultName}`}
+      >
         <header className="call-overlay__top">
           <div className="call-overlay__heading">
-            <strong className="call-overlay__space">{currentCall.vaultName}</strong>
+            <strong className="call-overlay__space">
+              {currentCall.dropIn && <Icon name="volume" size={16} />}
+              <span>{headingTitle}</span>
+            </strong>
             <span className="call-overlay__status">
               <span className={`call-dot${currentCall.state === 'active' ? ' is-live' : ''}`} aria-hidden="true" />
               {statusText}
-              {joinedPeers.length > 1 && ` · ${joinedPeers.length} in call`}
+              {joinedPeers.length > 1 && ` · ${joinedPeers.length} in ${currentCall.dropIn ? 'room' : 'call'}`}
+              {deafened && ' · Deafened'}
               {media.quality && (
                 <span
                   className={`call-signal call-signal--${media.quality}`}
@@ -475,6 +678,16 @@ export default function CallOverlay() {
             )}
             <button
               type="button"
+              className={`call-top-btn call-top-btn--dock${docked ? ' is-on' : ''}`}
+              aria-pressed={docked}
+              aria-label={docked ? 'Expand call to full view' : 'Open Space chat side by side'}
+              title={docked ? 'Full view' : 'Show Space chat side by side'}
+              onClick={() => setDocked(!docked)}
+            >
+              <Icon name="comment" size={17} />
+            </button>
+            <button
+              type="button"
               className="call-top-btn"
               aria-label="Minimize call"
               title="Minimize (Esc)"
@@ -488,6 +701,12 @@ export default function CallOverlay() {
         {media.notice && (
           <div className="call-notice" role="status">
             {media.notice}
+          </div>
+        )}
+        {pttEnabled && (
+          <div className={`call-ptt-pill${pttActive ? ' is-talking' : ''}`} role="status">
+            <Icon name={pttActive ? 'mic' : 'micOff'} size={14} />
+            <span>{pttActive ? 'Talking…' : `Push-to-Talk: hold ${formatKeyCode(pttKey)}`}</span>
           </div>
         )}
 
@@ -522,6 +741,8 @@ export default function CallOverlay() {
                 stream={media.remoteStreams.get(remotePeers[0].peerId) ?? null}
                 speaking={media.speakingPeers.has(remotePeers[0].peerId)}
                 connectionState={media.connectionStates.get(remotePeers[0].peerId)}
+                volume={peerVolumes[remotePeers[0].userId] ?? 1}
+                onVolumeChange={(v) => setPeerVolume(remotePeers[0].userId, v)}
                 onKick={isHost ? () => void kickParticipant(remotePeers[0].peerId) : undefined}
               />
             </div>
@@ -534,6 +755,8 @@ export default function CallOverlay() {
                   stream={media.remoteStreams.get(p.peerId) ?? null}
                   speaking={media.speakingPeers.has(p.peerId)}
                   connectionState={media.connectionStates.get(p.peerId)}
+                  volume={peerVolumes[p.userId] ?? 1}
+                  onVolumeChange={(v) => setPeerVolume(p.userId, v)}
                   onKick={isHost ? () => void kickParticipant(p.peerId) : undefined}
                 />
               ))}
@@ -566,6 +789,18 @@ export default function CallOverlay() {
           >
             <Icon name={media.muted ? 'micOff' : 'mic'} size={22} />
             <span>{media.muted ? 'Unmute' : 'Mute'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`call-ctrl${deafened ? ' is-off' : ''}`}
+            aria-pressed={deafened}
+            aria-label={deafened ? 'Undeafen audio' : 'Deafen audio'}
+            title={deafened ? 'Undeafen (D)' : 'Deafen — mute mic & room audio (D)'}
+            onClick={() => void toggleDeafen()}
+          >
+            <Icon name={deafened ? 'headphonesOff' : 'headphones'} size={22} />
+            <span>{deafened ? 'Undeafen' : 'Deafen'}</span>
           </button>
 
           <button
@@ -665,6 +900,36 @@ export default function CallOverlay() {
                     </select>
                   </label>
                 )}
+                <div className="call-audio-prefs">
+                  <label className="call-audio-toggle">
+                    <input
+                      type="checkbox"
+                      checked={media.noiseSuppression}
+                      onChange={(e) => void setNoiseSuppression(e.target.checked)}
+                    />
+                    <span>Noise suppression</span>
+                  </label>
+                  <label className="call-audio-toggle">
+                    <input
+                      type="checkbox"
+                      checked={pttEnabled}
+                      onChange={(e) => setPttEnabled(e.target.checked)}
+                    />
+                    <span>Push-to-Talk</span>
+                  </label>
+                  {pttEnabled && (
+                    <div className="call-ptt-bind">
+                      <span>Shortcut</span>
+                      <button
+                        type="button"
+                        className={`call-ptt-bind__btn${capturingPtt ? ' is-capturing' : ''}`}
+                        onClick={() => setCapturingPtt(true)}
+                      >
+                        {capturingPtt ? 'Press a key…' : formatKeyCode(pttKey)}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -672,12 +937,12 @@ export default function CallOverlay() {
           <button
             type="button"
             className="call-ctrl call-ctrl--end"
-            aria-label={isGroup ? 'Leave call' : 'End call'}
-            title={isGroup ? 'Leave call' : 'End call'}
+            aria-label={currentCall.dropIn ? 'Leave voice room' : isGroup ? 'Leave call' : 'End call'}
+            title={currentCall.dropIn ? 'Leave voice room' : isGroup ? 'Leave call' : 'End call'}
             onClick={() => void leaveCall()}
           >
             <Icon name="phoneOff" size={22} />
-            <span>{isGroup ? 'Leave' : 'End'}</span>
+            <span>{currentCall.dropIn || isGroup ? 'Leave' : 'End'}</span>
           </button>
         </footer>
       </div>

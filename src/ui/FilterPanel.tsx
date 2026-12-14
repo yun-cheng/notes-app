@@ -863,7 +863,7 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
 export function SpaceMenu({ vault }: { vault: Vault }) {
   const navigate = useNavigate();
   const { locked } = useCards();
-  const { startCall, joinCall, activeCallForVault, currentCall, setMinimized, busy } = useCalls();
+  const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
   const { pathname, state } = useLocation();
   const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
   // Where in the space this is: one of its places is ticked.
@@ -885,8 +885,10 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     afterClosing(() => void navigate(to, { state: { fromSpace: here ? fromSpace : true }, replace: !!here }));
   };
   const canCall = sheet && !here && !locked.has(vault.id) && !vault.withheld;
-  const activeCall = canCall ? activeCallForVault(vault.id) : undefined;
-  const inThisCall = !!activeCall && currentCall?.id === activeCall.id;
+  const activeList = canCall ? activeCallsForVault(vault.id) : [];
+  const activeCall = activeList.find((c) => !c.dropIn);
+  const activeRoom = activeList.find((c) => c.dropIn);
+  const inThisCall = !!currentCall && currentCall.vaultId === vault.id;
   const inOtherCall = !!currentCall && !inThisCall;
   const startOrJoin = (kind: 'voice' | 'video') => {
     close();
@@ -900,6 +902,18 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     }
     const shared = (vault.members ?? 1) > 1;
     void startCall(vault.id, kind, shared ? undefined : { invite: true, postInviteToChat: !!vault.chat?.telegram });
+  };
+  const openRoom = () => {
+    close();
+    if (inThisCall) {
+      setMinimized(false);
+      return;
+    }
+    if (activeRoom) {
+      void joinCall(activeRoom.id, false);
+      return;
+    }
+    void startVoiceRoom(vault.id, 'Lounge');
   };
   const onKeys = (e: KeyboardEvent<HTMLElement>) => {
     const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.pick-menu__list button')];
@@ -921,6 +935,16 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     <>
       {canCall && (
         <span className="style-menu__group pick-menu__list">
+          <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={openRoom}>
+            <Icon name="headphones" size={14} />
+            <span className="pick-menu__name">
+              {inThisCall && currentCall?.dropIn
+                ? 'Return to voice room'
+                : activeRoom
+                  ? `Drop into ${activeRoom.roomName ?? 'Voice Room'}`
+                  : 'Voice room (drop in)'}
+            </span>
+          </button>
           <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={() => startOrJoin('voice')}>
             <Icon name="phone" size={14} />
             <span className="pick-menu__name">{inThisCall ? 'Return to call' : activeCall ? 'Join voice call' : 'Voice call'}</span>

@@ -259,3 +259,93 @@ test('invite-to-call: host starts call link from solo space, unauthenticated gue
     await guestCtx.close();
   }
 });
+
+test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafen sync, split chat, no call-log clutter', async ({
+  browser,
+}) => {
+  const demoCtx = await browser.newContext();
+  const samCtx = await browser.newContext();
+  const demoPage = await demoCtx.newPage();
+  const samPage = await samCtx.newPage();
+  const demoGuard = watchPageErrors(demoPage);
+  const samGuard = watchPageErrors(samPage);
+
+  let sharedVaultId = '';
+
+  try {
+    await Promise.all([signInDemo(demoPage, 'demo'), signInDemo(samPage, 'sam')]);
+    const [demoVaults, samVaults] = await Promise.all([
+      demoPage.evaluate(async () => {
+        const me = (await (await fetch('/api/me')).json()) as {
+          vaults: { id: string; name: string; role?: string; members?: number; encryption?: unknown; lock?: string; withheld?: boolean }[];
+        };
+        return me.vaults;
+      }),
+      samPage.evaluate(async () => {
+        const me = (await (await fetch('/api/me')).json()) as {
+          vaults: { id: string; name: string; role?: string; members?: number; encryption?: unknown; lock?: string; withheld?: boolean }[];
+        };
+        return me.vaults;
+      }),
+    ]);
+
+    const writable = (role?: string) => !role || role === 'owner' || role === 'admin' || role === 'editor';
+    const samWritable = new Set(
+      samVaults.filter((v) => !v.encryption && v.lock !== 'pin' && !v.withheld && writable(v.role)).map((v) => v.id),
+    );
+    const shared = demoVaults.find(
+      (v) => (v.members ?? 1) > 1 && !v.encryption && v.lock !== 'pin' && !v.withheld && writable(v.role) && samWritable.has(v.id),
+    );
+    expect(shared).toBeTruthy();
+    sharedVaultId = shared!.id;
+
+    await endActiveCallsInVault(demoPage, sharedVaultId);
+    const url = `/journal?vault=${encodeURIComponent(sharedVaultId)}`;
+    await Promise.all([demoPage.goto(url), samPage.goto(url)]);
+    await expect(demoPage.locator('[aria-label="Start voice room"]')).toBeVisible({ timeout: 15_000 });
+    await expect(samPage.locator('[aria-label="Start voice room"]')).toBeVisible({ timeout: 15_000 });
+
+    // 1. Demo opens a drop-in Voice Room ("Lounge") -> active immediately, NO incoming ring on Sam.
+    const createRoom = demoPage.waitForResponse(
+      (res) => res.url().endsWith('/api/calls') && res.request().method() === 'POST' && res.ok(),
+    );
+    await demoPage.locator('[aria-label="Start voice room"]').click();
+    const roomId = (((await (await createRoom).json()) as { call?: { id?: string } }).call?.id ?? '').trim();
+    expect(roomId).toBeTruthy();
+    await expect(demoPage.locator('.call-overlay')).toBeVisible();
+    await expect(demoPage.locator('.call-overlay')).toContainText('Lounge');
+
+    // 2. Sam sees the live Voice Room banner (NOT a ringing popup) and clicks "Drop in".
+    const roomBanner = samPage.locator('.call-banner--room');
+    await expect(roomBanner).toBeVisible({ timeout: 15_000 });
+    await expect(roomBanner).toContainText('Lounge');
+    await expect(samPage.locator('.call-incoming')).toBeHidden();
+    await roomBanner.getByRole('button', { name: 'Drop in' }).click();
+
+    await expect(samPage.locator('.call-overlay')).toBeVisible();
+    await expect(demoPage.locator('.call-overlay')).toContainText('2 in room', { timeout: 15_000 });
+    await expect(samPage.locator('.call-overlay')).toContainText('2 in room', { timeout: 15_000 });
+
+    // 3. Demo toggles Deafen -> forces mute + syncs deafened badge to Sam; Demo docks side-by-side chat.
+    await demoPage.locator('[aria-label="Deafen audio"]').click();
+    await expect(demoPage.locator('.call-overlay')).toContainText('Deafened');
+    await expect(samPage.locator('.call-tile [aria-label="Deafened"]')).toBeVisible({ timeout: 10_000 });
+
+    await demoPage.locator('[aria-label="Open Space chat side by side"]').click();
+    await expect(demoPage.locator('.call-overlay--docked')).toBeVisible();
+
+    // 4. Both leave -> room closes cleanly with NO noisy call-log card created for the drop-in room.
+    await demoPage.locator('[aria-label="Leave voice room"]').click();
+    await samPage.locator('[aria-label="Leave voice room"]').click();
+    await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
+    await expect(samPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
+    await expect(demoPage.locator(`[data-entry-id="call-${roomId}"]`)).toHaveCount(0);
+
+    demoGuard.assertClean();
+    samGuard.assertClean();
+  } finally {
+    if (sharedVaultId) await endActiveCallsInVault(demoPage, sharedVaultId);
+    await demoCtx.close();
+    await samCtx.close();
+  }
+});

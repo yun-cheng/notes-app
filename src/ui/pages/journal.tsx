@@ -850,11 +850,14 @@ export function Stream({
 /** How close in time entries are written to be grouped, as a chat app groups a run of messages. */
 const GROUP_WITHIN = 5 * 60_000;
 
-/** Voice and video call buttons in a space's header (direct/group in shared spaces, invite-to-call link in solo/Telegram spaces). */
+/** Voice, video, and Discord-style drop-in voice room buttons in a space's header. */
 function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shared: boolean; telegram: boolean }) {
-  const { startCall, joinCall, activeCallForVault, currentCall, setMinimized, busy } = useCalls();
-  const active = activeCallForVault(vaultId);
-  const inThisCall = !!active && currentCall?.id === active.id;
+  const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
+  const activeList = activeCallsForVault(vaultId);
+  const activeCall = activeList.find((c) => !c.dropIn) ?? null;
+  const activeRoom = activeList.find((c) => c.dropIn) ?? null;
+  const active = activeCall ?? activeRoom;
+  const inThisCall = !!currentCall && currentCall.vaultId === vaultId;
   const inOtherCall = !!currentCall && !inThisCall;
 
   const trigger = (kind: 'voice' | 'video') => {
@@ -862,16 +865,28 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
       setMinimized(false);
       return;
     }
-    if (active) {
-      void joinCall(active.id, kind === 'video');
+    if (activeCall) {
+      void joinCall(activeCall.id, kind === 'video');
       return;
     }
     void startCall(vaultId, kind, shared ? undefined : { invite: true, postInviteToChat: telegram });
   };
 
+  const triggerRoom = () => {
+    if (inThisCall) {
+      setMinimized(false);
+      return;
+    }
+    if (activeRoom) {
+      void joinCall(activeRoom.id, false);
+      return;
+    }
+    void startVoiceRoom(vaultId, 'Lounge');
+  };
+
   const voiceTitle = inThisCall
     ? 'Return to call'
-    : active
+    : activeCall
       ? 'Join voice call'
       : shared
         ? 'Voice call'
@@ -880,21 +895,36 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
           : 'Start voice call with invite link';
   const videoTitle = inThisCall
     ? 'Return to call'
-    : active
+    : activeCall
       ? 'Join video call'
       : shared
         ? 'Video call'
         : telegram
           ? 'Start video call & send invite link to chat'
           : 'Start video call with invite link';
+  const roomTitle = inThisCall
+    ? 'Return to voice room'
+    : activeRoom
+      ? `Drop into ${activeRoom.roomName ?? 'Voice Room'}`
+      : 'Open drop-in voice room (no ringing)';
 
   return (
     <span className={active ? 'space-call-btns space-call-btns--active' : 'space-call-btns'}>
       <button
         type="button"
-        className={`icon-btn${inThisCall ? ' is-on' : ''}`}
+        className={`icon-btn${inThisCall && currentCall?.dropIn ? ' is-on' : activeRoom ? ' is-room-live' : ''}`}
         disabled={busy || inOtherCall}
-        aria-label={inThisCall ? 'Return to call' : active ? 'Join voice call' : 'Start voice call'}
+        aria-label={inThisCall && currentCall?.dropIn ? 'Return to voice room' : activeRoom ? 'Join voice room' : 'Start voice room'}
+        title={roomTitle}
+        onClick={triggerRoom}
+      >
+        <Icon name="headphones" size={18} />
+      </button>
+      <button
+        type="button"
+        className={`icon-btn${inThisCall && !currentCall?.dropIn ? ' is-on' : ''}`}
+        disabled={busy || inOtherCall}
+        aria-label={inThisCall ? 'Return to call' : activeCall ? 'Join voice call' : 'Start voice call'}
         title={voiceTitle}
         onClick={() => trigger('voice')}
       >
@@ -902,9 +932,9 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
       </button>
       <button
         type="button"
-        className={`icon-btn${inThisCall ? ' is-on' : ''}`}
+        className={`icon-btn${inThisCall && !currentCall?.dropIn ? ' is-on' : ''}`}
         disabled={busy || inOtherCall}
-        aria-label={inThisCall ? 'Return to call' : active ? 'Join video call' : 'Start video call'}
+        aria-label={inThisCall ? 'Return to call' : activeCall ? 'Join video call' : 'Start video call'}
         title={videoTitle}
         onClick={() => trigger('video')}
       >
@@ -914,44 +944,74 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
   );
 }
 
-/** Slim live banner shown at the top of a space while a call is in progress. */
+/** Slim live banner(s) shown at the top of a space while a call or Discord-style drop-in voice room is live. */
 function SpaceCallBanner({ vaultId }: { vaultId: string }) {
-  const { activeCallForVault, currentCall, joinCall, setMinimized, busy } = useCalls();
-  const active = activeCallForVault(vaultId);
-  if (!active) return null;
-  const inThisCall = currentCall?.id === active.id;
-  if (inThisCall) {
-    return (
-      <div className="call-banner" role="status">
-        <span className="call-banner__dot" aria-hidden="true" />
-        <span className="call-banner__text">You’re in this {active.kind} call</span>
-        <button type="button" className="btn btn--primary call-banner__btn" onClick={() => setMinimized(false)}>
-          Return
-        </button>
-      </div>
-    );
-  }
-  const joinedCount = active.participants.filter((p) => p.state === 'joined').length;
-  const label = active.mode === 'group' ? `Group ${active.kind} call` : active.kind === 'video' ? 'Video call' : 'Voice call';
+  const { activeCallsForVault, currentCall, joinCall, setMinimized, busy } = useCalls();
+  const list = activeCallsForVault(vaultId);
+  if (!list.length) return null;
+
   return (
-    <div className="call-banner" role="status">
-      <span className="call-banner__dot" aria-hidden="true" />
-      <span className="call-banner__text">
-        <strong>{label}</strong>
-        {active.state === 'ringing'
-          ? ` · ${active.creatorName} is calling`
-          : ` in progress · ${joinedCount} ${joinedCount === 1 ? 'person' : 'people'}`}
-      </span>
-      <div className="call-banner__actions">
-        <button
-          type="button"
-          className="btn btn--primary call-banner__btn"
-          disabled={busy || !!currentCall}
-          onClick={() => void joinCall(active.id, active.kind === 'video')}
-        >
-          Join
-        </button>
-      </div>
+    <div className="call-banners">
+      {list.map((active) => {
+        const inThis = currentCall?.id === active.id;
+        const joined = active.participants.filter((p) => p.state === 'joined');
+        if (inThis) {
+          return (
+            <div key={active.id} className={`call-banner${active.dropIn ? ' call-banner--room' : ''}`} role="status">
+              <span className="call-banner__dot" aria-hidden="true" />
+              <span className="call-banner__text">
+                {active.dropIn
+                  ? `You’re in ${active.roomName ?? 'Voice Room'} · ${joined.length} ${joined.length === 1 ? 'person' : 'people'}`
+                  : `You’re in this ${active.kind} call`}
+              </span>
+              <button type="button" className="btn btn--primary call-banner__btn" onClick={() => setMinimized(false)}>
+                Return
+              </button>
+            </div>
+          );
+        }
+        const label = active.dropIn
+          ? active.roomName ?? 'Voice Room'
+          : active.mode === 'group'
+            ? `Group ${active.kind} call`
+            : active.kind === 'video'
+              ? 'Video call'
+              : 'Voice call';
+        return (
+          <div key={active.id} className={`call-banner${active.dropIn ? ' call-banner--room' : ''}`} role="status">
+            <span className="call-banner__dot" aria-hidden="true" />
+            {active.dropIn && <Icon name="volume" size={15} />}
+            <span className="call-banner__text">
+              <strong>{label}</strong>
+              {active.dropIn
+                ? ` · ${joined.length} ${joined.length === 1 ? 'person' : 'people'} hanging out`
+                : active.state === 'ringing'
+                  ? ` · ${active.creatorName} is calling`
+                  : ` in progress · ${joined.length} ${joined.length === 1 ? 'person' : 'people'}`}
+            </span>
+            {active.dropIn && joined.length > 0 && (
+              <span className="call-banner__avatars" aria-hidden="true">
+                {joined.slice(0, 4).map((p) => (
+                  <span key={p.peerId} className="call-banner__chip" title={p.name}>
+                    {(p.name.trim()[0] || '?').toUpperCase()}
+                  </span>
+                ))}
+                {joined.length > 4 && <span className="call-banner__chip">+{joined.length - 4}</span>}
+              </span>
+            )}
+            <div className="call-banner__actions">
+              <button
+                type="button"
+                className="btn btn--primary call-banner__btn"
+                disabled={busy || !!currentCall}
+                onClick={() => void joinCall(active.id, !active.dropIn && active.kind === 'video')}
+              >
+                {active.dropIn ? 'Drop in' : 'Join'}
+              </button>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

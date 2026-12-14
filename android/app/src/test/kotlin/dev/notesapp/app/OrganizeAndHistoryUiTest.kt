@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -19,7 +20,6 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
-import dev.notesapp.core.CardRecord
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
 import dev.notesapp.core.SaveOptions
@@ -34,6 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -52,16 +53,43 @@ class OrganizeAndHistoryUiTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         server = FakeNotesHttpServer()
-        model = NotesUiTestEnv.createModel(context, server)
     }
 
     @After
     fun tearDown() {
-        NotesUiTestEnv.tearDown(model, server)
+        if (::model.isInitialized) NotesUiTestEnv.tearDown(model, server) else server.close()
+    }
+
+    /** Signs the model in once the fake server holds every vault the test needs. */
+    private fun startModel(vararg extraVaults: Vault) {
+        server.vaults.addAll(extraVaults)
+        model = NotesUiTestEnv.createModel(context, server)
+    }
+
+    private fun noteVersion(id: Long, at: Long, author: String, title: String, body: String) = VersionResponse(
+        id = id,
+        started_at = at,
+        saved_at = at,
+        author = author,
+        payload = notePayload(title, body),
+    )
+
+    private fun notePayload(title: String, body: String) =
+        """{"type":"note","title":"$title","tags":[],"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"$body"}]}]}}"""
+
+    private fun showEntryHistory(cardId: String, onDismiss: () -> Unit = {}) {
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    EntryHistory(id = cardId, dismiss = onDismiss)
+                }
+            }
+        }
     }
 
     @Test
     fun vaultsPageCreatesSpaceAndRenamesItToBackend() {
+        startModel()
         composeRule.setContent {
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model) {
@@ -96,6 +124,7 @@ class OrganizeAndHistoryUiTest {
 
     @Test
     fun todoCheckboxTogglesDoneAndHistoryPageUndoesChange() {
+        startModel()
         model.page = Page.Journal(StreamFilter(vaultId = "notes-u-demo"))
         composeRule.setContent {
             NotesTheme {
@@ -135,20 +164,8 @@ class OrganizeAndHistoryUiTest {
     }
 
     @Test
-    fun entryHistoryAutoSelectsNewestDiffsAndRestoresForEditorOnly() {
-        fun noteVersion(id: Long, at: Long, author: String, title: String, body: String) = VersionResponse(
-            id = id,
-            started_at = at,
-            saved_at = at,
-            author = author,
-            payload = """{"type":"note","title":"$title","tags":[],"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"$body"}]}]}}""",
-        )
-
-        val viewerVault = Vault(id = "v-readonly", name = "Read only", owner_id = "u-other", created_at = 2_000L, role = "viewer", members = 2)
-        NotesUiTestEnv.tearDown(model, server)
-        server = FakeNotesHttpServer().apply { vaults.add(viewerVault) }
-        model = NotesUiTestEnv.createModel(context, server)
-
+    fun entryHistoryForEditorAutoSelectsNewestDiffsAndRestores() {
+        startModel()
         NotesUiTestEnv.awaitMainIdle {
             model.save(
                 listOf(Entry(Entry.Kind.note, title = "Release notes", content = Doc.fromText("Current body"), tags = emptyList())),
@@ -156,90 +173,68 @@ class OrganizeAndHistoryUiTest {
             )
             model.refresh()
         }
-        val editableId = model.index.live.first { it.title == "Release notes" }.id
-        server.versionsByCard[editableId] = java.util.concurrent.CopyOnWriteArrayList(
+        val cardId = model.index.live.first { it.title == "Release notes" }.id
+        server.versionsByCard[cardId] = CopyOnWriteArrayList(
             listOf(
                 noteVersion(1L, 1_000L, "Author One", "Release notes", "First draft line"),
                 noteVersion(2L, 2_000L, "Author Two", "Release notes", "Second draft line"),
                 noteVersion(3L, 3_000L, "Author Three", "Release notes", "Latest draft line"),
             ),
         )
+        var dismissed = false
+        showEntryHistory(cardId) { dismissed = true }
 
-        // Also seed a viewer-only card to verify Restore is hidden for viewers.
-        server.seq = 1L
-        server.records["viewer-hist-card"] = CardRecord(
-            id = "viewer-hist-card",
-            vault_id = viewerVault.id,
-            updated_at = 3_000L,
-            deleted = false,
-            seq = 1L,
-            payload = """{"type":"note","title":"Shared doc","tags":[],"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Viewer body"}]}]}}""",
+        // Auto-selects the newest version (v3) and diffs it against v2.
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Latest draft line").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Changes").assertIsSelected()
+        composeRule.onNodeWithText("Second draft line").assertIsDisplayed()
+        composeRule.onNodeWithText("Restore this version").assertIsDisplayed()
+
+        // Full text drops the removed line and keeps the picked version's text.
+        composeRule.onNodeWithText("Full text").performClick()
+        composeRule.onNodeWithText("Full text").assertIsSelected()
+        composeRule.onNodeWithText("Second draft line").assertDoesNotExist()
+        composeRule.onNodeWithText("Latest draft line").assertIsDisplayed()
+
+        // The oldest version has nothing to diff against.
+        composeRule.onNodeWithText("Author One").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("First draft line").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("First version").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Restore this version").performScrollTo().performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            dismissed && model.card(cardId)?.content?.let { Doc.previewLines(it).contains("First draft line") } == true
+        }
+    }
+
+    @Test
+    fun entryHistoryForViewerShowsLoadErrorAndHidesRestore() {
+        val viewerVault = Vault(id = "v-readonly", name = "Read only", owner_id = "u-other", created_at = 2_000L, role = "viewer", members = 2)
+        startModel(viewerVault)
+        server.putRecord("viewer-hist-card", viewerVault.id, notePayload("Shared doc", "Viewer body"), updatedAt = 3_000L)
+        server.versionsByCard["viewer-hist-card"] = CopyOnWriteArrayList(
+            listOf(
+                noteVersion(10L, 1_000L, "Owner", "Shared doc", "Viewer body"),
+                VersionResponse(id = 11L, started_at = 2_000L, saved_at = 2_000L, author = "Broken", payload = "{}"),
+            ),
         )
-        server.versionsByCard["viewer-hist-card"] = java.util.concurrent.CopyOnWriteArrayList(
-            listOf(noteVersion(10L, 1_000L, "Owner", "Shared doc", "Viewer body")),
-        )
+        server.failedVersionIds.add(11L)
         NotesUiTestEnv.awaitMainIdle {
             model.sync?.sync()
             model.refresh()
         }
+        showEntryHistory("viewer-hist-card")
 
-        var activeCardId by mutableStateOf(editableId)
-        var dismissed = false
-        composeRule.setContent {
-            NotesTheme {
-                CompositionLocalProvider(LocalModel provides model) {
-                    EntryHistory(id = activeCardId, dismiss = { dismissed = true })
-                }
-            }
-        }
-
-        // Auto-selects newest (v3) in Changes diff view against v2.
-        NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Changes").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("Latest draft line").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("Second draft line").assertIsDisplayed()
-        composeRule.onNodeWithText("Latest draft line").assertIsDisplayed()
-        composeRule.onNodeWithText("Restore this version").assertIsDisplayed()
-
-        // Switch to Full text tab: old diff line disappears, full text remains.
-        composeRule.onNodeWithText("Full text").performClick()
-        NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Second draft line").fetchSemanticsNodes().isEmpty()
-        }
-        composeRule.onNodeWithText("Latest draft line").assertIsDisplayed()
-
-        // Select oldest version (v1): shows "First version" badge.
-        composeRule.onNodeWithText("Author One").performClick()
-        NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("First version").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("First draft line").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // Restore v1 as editor: updates card and invokes dismiss().
-        composeRule.onNodeWithText("Restore this version").performScrollTo().performClick()
-        NotesUiTestEnv.waitUntilUi(composeRule) {
-            dismissed && model.card(editableId)?.content?.let { Doc.previewLines(it).contains("First draft line") } == true
-        }
-        assertTrue(dismissed)
-
-        // Add a failing newest version (v11) on the viewer card and verify the error state.
-        server.versionsByCard["viewer-hist-card"]!!.add(
-            VersionResponse(
-                id = 11L,
-                started_at = 2_000L,
-                saved_at = 2_000L,
-                author = "Broken",
-                payload = "{}",
-            ),
-        )
-        server.failedVersionIds.add(11L)
-        composeRule.runOnUiThread { activeCardId = "viewer-hist-card" }
+        // The newest version (v11) fails to load.
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Couldn't load this version.").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Selecting the valid v10 on viewer card loads content, shows "First version", and hides "Restore this version".
+        // An older version loads, but a viewer can't restore it.
         composeRule.onNodeWithText("Owner").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Viewer body").fetchSemanticsNodes().isNotEmpty()

@@ -154,6 +154,14 @@ class FakeNotesHttpServer : AutoCloseable {
     @Volatile var forceStatusOnSync: Int? = null
     @Volatile var conflictOnNextPush = false
 
+    /** Stores [payload] as a synced record in [vaultId], bumping [seq] the way an accepted push would. */
+    fun putRecord(id: String, vaultId: String, payload: String, updatedAt: Long = System.currentTimeMillis()) {
+        synchronized(this) {
+            seq++
+            records[id] = CardRecord(id = id, vault_id = vaultId, updated_at = updatedAt, deleted = false, seq = seq, payload = payload)
+        }
+    }
+
     private val acceptThread = Thread {
         while (!closed) {
             val sock = runCatching { serverSocket.accept() }.getOrNull() ?: break

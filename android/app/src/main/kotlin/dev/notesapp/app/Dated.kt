@@ -546,7 +546,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
                 Box(Modifier.width(dayWidth * days.size).height(34.dp * rows.size + 8.dp).clipToBounds()) {
                     Row(Modifier.fillMaxHeight()) { for (cell in dayCells) Box(Modifier.width(dayWidth).fillMaxHeight().background(if (cell.isWeekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent)) }
                     days.indexOf(model.today).takeIf { it >= 0 }?.let { at -> Box(Modifier.offset(x = dayWidth * at + dayWidth / 2 - 1.dp).width(2.dp).fillMaxHeight().background(Theme.accent.copy(alpha = 0.5f))) }
-                    rows.forEachIndexed { r, (s, at, length) -> TimelineBar(s, at, length, days, dayWidth, showLabel = !narrow, Modifier.offset(y = 34.dp * r)) }
+                    rows.forEachIndexed { r, (s, at, length) -> TimelineBar(s, at, length, days, dayWidth, showLabel = !narrow, modifier = Modifier.offset(y = 34.dp * r)) }
                 }
             }
         }

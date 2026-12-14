@@ -94,8 +94,8 @@ struct EntrySheet: View {
             NavigationStack { frame }
             #endif
         }
-        .onChange(of: page) { _, _ in showHidden = false }
-        .onChange(of: id) { _, _ in showHidden = false }
+        .onChange(of: page) { showHidden = false }
+        .onChange(of: id) { showHidden = false }
     }
 
     @ViewBuilder
@@ -193,7 +193,7 @@ struct EntrySheet: View {
             VStack(spacing: 0) {
                 if edit && tools {
                     Divider()
-                    DocFormatBar(showHidden: showHidden) { action in
+                    DocFormatBar(showHidden: $showHidden) { action in
                         formatTrigger = DocFormatTrigger(action: action)
                     }
                 }

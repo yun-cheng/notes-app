@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 enum DocFormatAction: Equatable {
     case bold, italic, underline, strike
-    case heading, checklist, tick, bullet, ordered, quote, code, hide, toggleHidden
+    case heading, checklist, tick, bullet, ordered, quote, code, hide
 }
 
 struct DocFormatTrigger: Equatable {
@@ -16,7 +16,7 @@ struct DocFormatTrigger: Equatable {
 
 /// Docked rich-text formatting toolbar shown when Aa is active.
 struct DocFormatBar: View {
-    let showHidden: Bool
+    @Binding var showHidden: Bool
     let onAction: (DocFormatAction) -> Void
 
     var body: some View {
@@ -27,15 +27,15 @@ struct DocFormatBar: View {
                 textButton("U", underline: true, help: "Underline") { onAction(.underline) }
                 textButton("S", strike: true, help: "Strikethrough") { onAction(.strike) }
                 Divider().frame(height: 16).padding(.horizontal, 2)
-                iconButton("textformat.size", "Heading") { onAction(.heading) }
-                iconButton("checklist", "Checklist") { onAction(.checklist) }
-                iconButton("checkmark.square", "Tick") { onAction(.tick) }
-                iconButton("list.bullet", "Bulleted list") { onAction(.bullet) }
-                iconButton("list.number", "Numbered list") { onAction(.ordered) }
-                iconButton("text.quote", "Quote") { onAction(.quote) }
-                iconButton("chevron.left.forwardslash.chevron.right", "Code (⌘E)") { onAction(.code) }
-                iconButton("eye.slash", "Hide the selected words") { onAction(.hide) }
-                iconButton(showHidden ? "eye" : "eye.circle", showHidden ? "Cover hidden words" : "Show hidden words") { onAction(.toggleHidden) }
+                iconButton("textformat.size", help: "Heading") { onAction(.heading) }
+                iconButton("checklist", help: "Checklist") { onAction(.checklist) }
+                iconButton("checkmark.square", help: "Tick") { onAction(.tick) }
+                iconButton("list.bullet", help: "Bulleted list") { onAction(.bullet) }
+                iconButton("list.number", help: "Numbered list") { onAction(.ordered) }
+                iconButton("text.quote", help: "Quote") { onAction(.quote) }
+                iconButton("chevron.left.forwardslash.chevron.right", help: "Code (⌘E)") { onAction(.code) }
+                iconButton("eye.slash", help: "Hide the selected words") { onAction(.hide) }
+                iconButton(showHidden ? "eye" : "eye.circle", help: showHidden ? "Cover hidden words" : "Show hidden words") { showHidden.toggle() }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
@@ -59,7 +59,7 @@ struct DocFormatBar: View {
         .accessibilityLabel(help)
     }
 
-    private func iconButton(_ systemImage: String, _ help: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ systemImage: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 14))
@@ -579,8 +579,8 @@ struct DocEditor: View {
         switch action {
         case .bold: toggleInlineTrait(.bold)
         case .italic: toggleInlineTrait(.italic)
-        case .underline: toggleLineStyle(\.underlineStyle)
-        case .strike: toggleLineStyle(\.strikethroughStyle)
+        case .underline: toggleLineStyle(AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self)
+        case .strike: toggleLineStyle(AttributeScopes.SwiftUIAttributes.StrikethroughStyleAttribute.self)
         case .heading: toggleMarker("## ")
         case .checklist: toggleMarker("☐ ")
         case .tick: tick()
@@ -589,8 +589,6 @@ struct DocEditor: View {
         case .quote: toggleMarker("> ")
         case .code: toggleCode()
         case .hide: hide()
-        case .toggleHidden:
-            showHidden.toggle()
         }
     }
 
@@ -604,7 +602,7 @@ struct DocEditor: View {
             let enable = !Self.selectionHasTrait(trait, in: t, ranges: nonEmpty, context: ctx)
             t.transform(updating: &sel) { text in
                 var cachedLineStart: AttributedString.Index?
-                var cachedHeadingHashes = 0
+                var cachedHeadingLevel = 0
                 for range in nonEmpty {
                     let runSnapshots = text[range].runs.map { ($0.range, $0.font) }
                     for (runRange, runFont) in runSnapshots {
@@ -613,15 +611,15 @@ struct DocEditor: View {
                         if resolved?.isMonospaced == true {
                             baseFont = Font.body.monospaced()
                         } else {
-                            let (lineStart, hashes) = Self.lineHeadingLevel(
+                            let line = Self.lineHeadingLevel(
                                 at: runRange.lowerBound,
                                 in: text,
                                 cachedStart: cachedLineStart,
-                                cachedHashes: cachedHeadingHashes
+                                cachedLevel: cachedHeadingLevel
                             )
-                            cachedLineStart = lineStart
-                            cachedHeadingHashes = hashes
-                            baseFont = hashes > 0 ? DocText.headingFont(hashes) : DocText.bodyFont
+                            cachedLineStart = line.lineStart
+                            cachedHeadingLevel = line.level
+                            baseFont = line.level > 0 ? DocText.headingFont(line.level) : DocText.bodyFont
                         }
                         text[runRange].font = Self.fontApplying(trait, enabled: enable, to: baseFont, resolved: resolved)
                     }
@@ -649,13 +647,13 @@ struct DocEditor: View {
         at pos: AttributedString.Index,
         in text: AttributedString,
         cachedStart: AttributedString.Index?,
-        cachedHashes: Int
-    ) -> (AttributedString.Index, Int) {
+        cachedLevel: Int
+    ) -> (lineStart: AttributedString.Index, level: Int) {
         var start = pos
         while start > text.startIndex, text.characters[text.characters.index(before: start)] != "\n" {
             start = text.characters.index(before: start)
         }
-        if start == cachedStart { return (start, cachedHashes) }
+        if start == cachedStart { return (start, cachedLevel) }
         var cur = start
         var hashes = 0
         while hashes < 3, cur < text.endIndex, text.characters[cur] == "#" {
@@ -675,17 +673,17 @@ struct DocEditor: View {
         return font
     }
 
-    private func toggleLineStyle(_ keyPath: WritableKeyPath<AttributeContainer, Text.LineStyle?>) {
+    private func toggleLineStyle<K: AttributedStringKey>(_ key: K.Type) where K.Value == Text.LineStyle {
         edit(focus ?? current) { t, sel in
             guard case .ranges(let ranges) = sel.indices(in: t) else { return }
             let nonEmpty = ranges.ranges.filter { !$0.isEmpty }
             guard !nonEmpty.isEmpty else { return }
             let enable = !nonEmpty.allSatisfy { range in
-                t[range].runs.allSatisfy { $0.attributes[keyPath: keyPath] != nil }
+                t[range].runs.allSatisfy { $0[K.self] != nil }
             }
             t.transform(updating: &sel) { text in
                 for range in nonEmpty {
-                    text[range][keyPath: keyPath] = enable ? .single : nil
+                    text[range][K.self] = enable ? .single : nil
                 }
             }
         }

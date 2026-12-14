@@ -10,7 +10,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -157,12 +157,9 @@ private fun applySystemBarAppearance(window: Window?, dark: Boolean) {
 @Composable
 fun SyncDialogSystemBars(dark: Boolean = LocalPalette.current === DarkPalette) {
     val view = LocalView.current
-    DisposableEffect(view, dark) {
-        // Resolve only the enclosing Dialog/ModalBottomSheet window so a forced-dark dialog
-        // never mutates the underlying Activity window's system bars.
-        applySystemBarAppearance(findDialogWindow(view), dark)
-        onDispose {}
-    }
+    // Resolve only the enclosing Dialog/ModalBottomSheet window so a forced-dark dialog
+    // never mutates the underlying Activity window's system bars.
+    SideEffect { applySystemBarAppearance(findDialogWindow(view), dark) }
 }
 
 @Composable
@@ -170,10 +167,7 @@ fun NotesTheme(dark: Boolean = appDark(), syncActivityBars: Boolean = true, cont
     val p = if (dark) DarkPalette else LightPalette
     val scheme = if (dark) DarkColorScheme else LightColorScheme
     val view = LocalView.current
-    DisposableEffect(view, dark, syncActivityBars) {
-        applySystemBarAppearance(resolveTargetWindow(view, syncActivityBars), dark)
-        onDispose {}
-    }
+    SideEffect { applySystemBarAppearance(resolveTargetWindow(view, syncActivityBars), dark) }
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

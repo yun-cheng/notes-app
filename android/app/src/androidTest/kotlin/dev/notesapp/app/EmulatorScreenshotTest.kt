@@ -16,8 +16,6 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.onFirst
-import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-import androidx.test.runner.lifecycle.Stage
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -515,12 +513,7 @@ class EmulatorScreenshotTest {
             val imm = ApplicationProvider.getApplicationContext<Context>()
                 .getSystemService(InputMethodManager::class.java)
             // Global window roots cover both Dialog-hosted TextFields (e.g. TagPicker) and resumed Activities.
-            val roots = runCatching { WindowInspector.getGlobalWindowViews() }.getOrDefault(emptyList())
-                .ifEmpty {
-                    ActivityLifecycleMonitorRegistry.getInstance()
-                        .getActivitiesInStage(Stage.RESUMED)
-                        .mapNotNull { it.window?.decorView }
-                }
+            val roots = WindowInspector.getGlobalWindowViews()
             for (root in roots) {
                 root.findFocus()?.clearFocus()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -719,7 +712,7 @@ class EmulatorScreenshotTest {
                         val buttons = composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true).fetchSemanticsNodes()
                         assertTrue("Expected at least one reaction-add button", buttons.isNotEmpty())
                         // Pick a middle visible bubble so the bottom composer/IME never obscures the button or popover.
-                        val idx = (buttons.size / 2).coerceIn(0, buttons.lastIndex)
+                        val idx = buttons.size / 2
                         composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[idx].performClick()
                         pumpFrames(900L)
                         runCatching {

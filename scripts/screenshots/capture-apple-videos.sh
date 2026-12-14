@@ -10,10 +10,13 @@ if [ -z "${CAPTURE_VIDEOS:-}" ]; then
   exit 0
 fi
 
+API_PORT=18788
+WEB_PORT=15191
+
 # Start the local demo server once for the entire flow batch instead of restarting Wrangler per flow.
-if [ -z "${_IN_DEMO_SERVER:-}" ]; then
-  export _IN_DEMO_SERVER=1
-  exec env NOTES_API_PORT=18788 NOTES_WEB_PORT=15191 \
+if [ -z "${NOTES_VIDEOS_IN_DEMO_SERVER:-}" ]; then
+  export NOTES_VIDEOS_IN_DEMO_SERVER=1
+  exec env NOTES_API_PORT="$API_PORT" NOTES_WEB_PORT="$WEB_PORT" \
     bash ../scripts/screenshots/with-demo-server.sh bash "$0" ${1+"$@"}
 fi
 
@@ -30,46 +33,10 @@ transcode() {
     && [ -s "$out_mp4" ] && [ "$(wc -c < "$out_mp4")" -ge 1024 ]
 }
 
-IFS=',' read -ra FLOWS <<< "$CAPTURE_VIDEOS"
-for FLOW_ID in "${FLOWS[@]}"; do
-  FLOW_ID="$(echo "$FLOW_ID" | xargs)"
-  [ -z "$FLOW_ID" ] && continue
-
-  RAW_MP4="$DEST_DIR/${FLOW_ID}.raw.mp4"
-  OUT_MP4="$DEST_DIR/${FLOW_ID}.mp4"
-  START_FILE="$DEST_DIR/${FLOW_ID}.start"
-  END_FILE="$DEST_DIR/${FLOW_ID}.end"
-  rm -f "$RAW_MP4" "$OUT_MP4" "$START_FILE" "$END_FILE"
-
-  echo "Recording Apple Simulator video ${SHOT_VARIANT}-light/${FLOW_ID}..."
-  xcrun simctl io "$SIM_ID" recordVideo --codec=h264 --force "$RAW_MP4" >/dev/null 2>&1 &
-  REC_PID=$!
-  sleep 1
-
-  env TEST_RUNNER_NOTES_VIDEO_FLOW="$FLOW_ID" \
-      TEST_RUNNER_NOTES_VIDEO_START_FILE="$START_FILE" \
-      TEST_RUNNER_NOTES_VIDEO_END_FILE="$END_FILE" \
-      TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:15191" \
-  xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
-    -destination "platform=iOS Simulator,id=$SIM_ID" \
-    -derivedDataPath "$CACHE/dd-ios" \
-    -clonedSourcePackagesDirPath "$CACHE/spm-cache-ios" \
-    -only-testing:NotesTests/ScreenshotCaptureTests/testCaptureVideoFlows \
-    CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM="" \
-    test-without-building || true
-
-  kill -INT "$REC_PID" 2>/dev/null || true
-  wait "$REC_PID" 2>/dev/null || true
-  REC_END="$(python3 -c 'import time; print(f"{time.time():.3f}")')"
-
-  if [ -s "$RAW_MP4" ]; then
-    if command -v ffmpeg >/dev/null 2>&1; then
-      TRIM_ARGS=()
-      if [ -s "$START_FILE" ] && command -v ffprobe >/dev/null 2>&1; then
-        RAW_DUR="$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$RAW_MP4" 2>/dev/null || echo 0)"
-        TRIM_SS=""
-        TRIM_T=""
-        if TRIM_OUT="$(python3 - "$RAW_DUR" "$REC_END" "$START_FILE" "$END_FILE" <<'PY' 2>/dev/null
+# Prints "<seek-seconds> <duration-seconds|empty>" for trimming a raw recording to the flow's start/end stamps.
+# Args: raw_duration rec_end_epoch start_stamp_file end_stamp_file
+compute_trim() {
+  python3 - "$@" <<'PY'
 import sys
 from pathlib import Path
 
@@ -93,7 +60,48 @@ if end_p.is_file() and end_p.read_text().strip():
     dur = f"{max(MIN_CLIP_SEC, end - start + TRAIL_PAD_SEC):.2f}"
 print(f"{ss:.2f} {dur}")
 PY
-)"; then
+}
+
+IFS=',' read -ra FLOWS <<< "$CAPTURE_VIDEOS"
+for FLOW_ID in "${FLOWS[@]}"; do
+  FLOW_ID="$(echo "$FLOW_ID" | xargs)"
+  [ -z "$FLOW_ID" ] && continue
+
+  RAW_MP4="$DEST_DIR/${FLOW_ID}.raw.mp4"
+  OUT_MP4="$DEST_DIR/${FLOW_ID}.mp4"
+  START_FILE="$DEST_DIR/${FLOW_ID}.start"
+  END_FILE="$DEST_DIR/${FLOW_ID}.end"
+  rm -f "$RAW_MP4" "$OUT_MP4" "$START_FILE" "$END_FILE"
+
+  echo "Recording Apple Simulator video ${SHOT_VARIANT}-light/${FLOW_ID}..."
+  xcrun simctl io "$SIM_ID" recordVideo --codec=h264 --force "$RAW_MP4" >/dev/null 2>&1 &
+  REC_PID=$!
+  sleep 1
+
+  env TEST_RUNNER_NOTES_VIDEO_FLOW="$FLOW_ID" \
+      TEST_RUNNER_NOTES_VIDEO_START_FILE="$START_FILE" \
+      TEST_RUNNER_NOTES_VIDEO_END_FILE="$END_FILE" \
+      TEST_RUNNER_NOTES_DEMO_SERVER_URL="http://127.0.0.1:${WEB_PORT}" \
+  xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+    -destination "platform=iOS Simulator,id=$SIM_ID" \
+    -derivedDataPath "$CACHE/dd-ios" \
+    -clonedSourcePackagesDirPath "$CACHE/spm-cache-ios" \
+    -only-testing:NotesTests/ScreenshotCaptureTests/testCaptureVideoFlows \
+    CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM="" \
+    test-without-building || true
+
+  kill -INT "$REC_PID" 2>/dev/null || true
+  wait "$REC_PID" 2>/dev/null || true
+  REC_END="$(python3 -c 'import time; print(f"{time.time():.3f}")')"
+
+  if [ -s "$RAW_MP4" ]; then
+    if command -v ffmpeg >/dev/null 2>&1; then
+      TRIM_ARGS=()
+      if [ -s "$START_FILE" ] && command -v ffprobe >/dev/null 2>&1; then
+        RAW_DUR="$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$RAW_MP4" 2>/dev/null || echo 0)"
+        TRIM_SS=""
+        TRIM_T=""
+        if TRIM_OUT="$(compute_trim "$RAW_DUR" "$REC_END" "$START_FILE" "$END_FILE" 2>/dev/null)"; then
           read -r TRIM_SS TRIM_T <<< "$TRIM_OUT"
         fi
         if [ -n "${TRIM_SS:-}" ]; then

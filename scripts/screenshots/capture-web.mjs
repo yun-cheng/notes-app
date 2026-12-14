@@ -92,7 +92,7 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
 
   const captureFromMenu = async (id, menuItems, { waitSelector = null, waitMs = 300 } = {}) => {
     if (!want(id)) return;
-    const expectedSelector = waitSelector || '.context-menu[aria-label="Entry"]';
+    const expectedSelector = waitSelector ?? '.context-menu[aria-label="Entry"]';
     for (let attempt = 0; attempt < 3; attempt++) {
       await openContextMenu(page, 1);
       try {

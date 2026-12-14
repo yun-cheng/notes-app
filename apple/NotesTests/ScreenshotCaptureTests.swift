@@ -738,7 +738,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         goJournal()
         await pumpRunLoop(milliseconds: 900)
 
-        let writeStamp: (String) -> Void = { key in
+        func writeStamp(_ key: String) {
             guard let path = env[key], !path.isEmpty else { return }
             let stamp = String(format: "%.3f", Date().timeIntervalSince1970)
             try? stamp.write(toFile: path, atomically: true, encoding: .utf8)

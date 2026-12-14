@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -240,10 +243,17 @@ fun CommentsSection(card: Card) {
     }
 }
 
+private sealed interface EntryVersionList {
+    data object Loading : EntryVersionList
+    data object Failed : EntryVersionList
+    data class Loaded(val items: List<VersionInfo>) : EntryVersionList
+}
+
 private sealed interface EntryVersionPreview {
     data object Loading : EntryVersionPreview
     data object Failed : EntryVersionPreview
     data class Loaded(
+        val versionId: Long,
         val shown: Card,
         val previous: Card?,
         val hasPrevious: Boolean,
@@ -264,38 +274,51 @@ private enum class HistoryTab(val label: String) {
 @Composable
 fun EntryHistory(id: String, dismiss: () -> Unit) {
     val model = LocalModel.current
-    var versions by remember(id) { mutableStateOf<List<VersionInfo>>(emptyList()) }
-    var failed by remember(id) { mutableStateOf(false) }
+    var versionList by remember(id) { mutableStateOf<EntryVersionList>(EntryVersionList.Loading) }
     var picked by remember(id) { mutableStateOf<Long?>(null) }
     var preview by remember(id) { mutableStateOf<EntryVersionPreview>(EntryVersionPreview.Loading) }
     var selectedTab by remember(id) { mutableStateOf(HistoryTab.Changes) }
     val versionCache = remember(id) { mutableMapOf<Long, Card>() }
     LaunchedEffect(id) {
-        try {
+        versionList = try {
             val loaded = model.api.versions(id).sortedByDescending { it.saved_at }
-            versions = loaded
-            if (picked == null && loaded.isNotEmpty()) picked = loaded.first().id
+            if (picked == null) picked = loaded.firstOrNull()?.id
+            EntryVersionList.Loaded(loaded)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            failed = true
+            EntryVersionList.Failed
         }
     }
+    val versions = (versionList as? EntryVersionList.Loaded)?.items.orEmpty()
     LaunchedEffect(id, picked, versions) {
         val pickedId = picked ?: return@LaunchedEffect
-        val card = model.card(id) ?: return@LaunchedEffect
+        val card = model.card(id) ?: run {
+            preview = EntryVersionPreview.Failed
+            return@LaunchedEffect
+        }
         val idx = versions.indexOfFirst { it.id == pickedId }
         val prevId = if (idx >= 0) versions.getOrNull(idx + 1)?.id else null
         preview = loadVersionPreview(model, card, pickedId, prevId, versionCache)
     }
     Column(Modifier.fillMaxSize()) {
-        if (failed || versions.isEmpty()) {
-            FormText(if (failed) "History needs a connection." else "No versions yet.")
-            return@Column
+        when (val list = versionList) {
+            EntryVersionList.Loading -> return@Column
+            EntryVersionList.Failed -> {
+                FormText("History needs a connection.")
+                return@Column
+            }
+            is EntryVersionList.Loaded -> if (list.items.isEmpty()) {
+                FormText("No versions yet.")
+                return@Column
+            }
         }
         EntryVersionStrip(versions, picked) { picked = it }
         HorizontalDivider(color = Theme.line)
-        when (val state = preview) {
+        // Until the newly picked version arrives, show nothing rather than the previous one with a live Restore.
+        val state = preview.takeUnless { it is EntryVersionPreview.Loaded && it.versionId != picked }
+            ?: EntryVersionPreview.Loading
+        when (state) {
             EntryVersionPreview.Loading -> Unit
             EntryVersionPreview.Failed -> FormText("Couldn't load this version.")
             is EntryVersionPreview.Loaded -> {
@@ -303,7 +326,7 @@ fun EntryHistory(id: String, dismiss: () -> Unit) {
                 val activeTab = if (state.canShowDiff) selectedTab else HistoryTab.FullText
                 val tabs = if (state.canShowDiff) HistoryTab.entries else listOf(HistoryTab.FullText)
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         for (tab in tabs) {
                             val active = tab == activeTab
                             Text(
@@ -314,7 +337,7 @@ fun EntryHistory(id: String, dismiss: () -> Unit) {
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .background(if (active) Theme.accentSoft else Theme.sunken)
-                                    .clickable { selectedTab = tab }
+                                    .selectable(selected = active, role = Role.Tab, onClick = { selectedTab = tab })
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
@@ -335,7 +358,12 @@ fun EntryHistory(id: String, dismiss: () -> Unit) {
                         val api = model.api
                         model.perform { repo ->
                             // The newest version is closed first, so the restore shows up as its own entry.
-                            runCatching { api.sealVersions(id) }
+                            try {
+                                api.sealVersions(id)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                            }
                             repo.update(id) { c -> fields.entries.fold(c) { acc, (k, v) -> acc.with(k, v) } }
                         }
                         model.say("Restored", undoable = true)
@@ -375,14 +403,14 @@ private suspend fun loadVersionPreview(
     return if (nextShown == null) {
         EntryVersionPreview.Failed
     } else {
-        EntryVersionPreview.Loaded(shown = nextShown, previous = nextPrev, hasPrevious = prevId != null)
+        EntryVersionPreview.Loaded(versionId = pickedId, shown = nextShown, previous = nextPrev, hasPrevious = prevId != null)
     }
 }
 
 @Composable
 private fun EntryVersionStrip(versions: List<VersionInfo>, picked: Long?, onPick: (Long) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -393,7 +421,7 @@ private fun EntryVersionStrip(versions: List<VersionInfo>, picked: Long?, onPick
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (active) Theme.accentSoft else Theme.surface)
                     .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(10.dp))
-                    .clickable { onPick(version.id) }
+                    .selectable(selected = active, role = Role.RadioButton, onClick = { onPick(version.id) })
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Text(formatMillis(version.saved_at), fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, color = Theme.text)

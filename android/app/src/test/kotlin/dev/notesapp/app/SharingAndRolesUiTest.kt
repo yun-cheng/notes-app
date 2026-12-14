@@ -176,33 +176,14 @@ class SharingAndRolesUiTest {
         val editorCardId = model.index.live.first { it.title == "Tagged note" }.id
         val workTagId = model.card(editorCardId)!!.tags.single()
 
-        // Seed a viewer card and a tag in the viewer vault.
-        server.seq = 1L
-        server.records["viewer-tag-1"] = CardRecord(
-            id = "viewer-tag-1",
-            vault_id = viewerVault.id,
-            updated_at = 2_100L,
-            deleted = false,
-            seq = 1L,
-            payload = """{"type":"tag","title":"reading","tags":[],"content":{"type":"doc"}}""",
-        )
-        server.seq = 2L
-        server.records["viewer-tag-2"] = CardRecord(
-            id = "viewer-tag-2",
-            vault_id = viewerVault.id,
-            updated_at = 2_200L,
-            deleted = false,
-            seq = 2L,
-            payload = """{"type":"tag","title":"archive","tags":[],"content":{"type":"doc"}}""",
-        )
-        server.seq = 3L
-        server.records["viewer-tagged-card"] = CardRecord(
-            id = "viewer-tagged-card",
-            vault_id = viewerVault.id,
-            updated_at = 2_300L,
-            deleted = false,
-            seq = 3L,
-            payload = """{"type":"note","title":"Shared note","tags":["viewer-tag-1"],"content":{"type":"doc"}}""",
+        // Seed two tags and a tagged note in the viewer vault.
+        server.putRecord("viewer-tag-1", viewerVault.id, """{"type":"tag","title":"reading","tags":[],"content":{"type":"doc"}}""", updatedAt = 2_100L)
+        server.putRecord("viewer-tag-2", viewerVault.id, """{"type":"tag","title":"archive","tags":[],"content":{"type":"doc"}}""", updatedAt = 2_200L)
+        server.putRecord(
+            "viewer-tagged-card",
+            viewerVault.id,
+            """{"type":"note","title":"Shared note","tags":["viewer-tag-1"],"content":{"type":"doc"}}""",
+            updatedAt = 2_300L,
         )
         NotesUiTestEnv.awaitMainIdle {
             model.sync?.sync()

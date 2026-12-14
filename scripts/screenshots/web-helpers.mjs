@@ -60,7 +60,8 @@ export async function waitForSyncedFeed(page, { timeoutMs = 30_000, settleMs = 6
   // Wait briefly until the header card count / bubble list stops changing from trailing sync batches.
   const readFeedKey = () =>
     page.evaluate(() => {
-      const heading = document.querySelector('.page__head h1, .page__head')?.textContent?.trim() || '';
+      const head = document.querySelector('.page__head h1') ?? document.querySelector('.page__head');
+      const heading = head?.textContent?.trim() ?? '';
       const count = document.querySelectorAll('.bubble').length;
       return `${heading}|${count}`;
     });

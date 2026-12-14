@@ -2,7 +2,6 @@ import CoreImage
 import Foundation
 import NotesKit
 import Observation
-import Security
 
 #if os(macOS)
 import AppKit
@@ -10,33 +9,22 @@ import AppKit
 import UIKit
 #endif
 
-/// Keychain storage for Telegram MTProto 2.0 auth keys (`ThisDeviceOnly`, never backed up or sent to the Notes server).
+/// Device-only storage for Telegram MTProto 2.0 auth keys (never backed up or sent to the Notes server).
+/// Delegates to `Keychain` so ad-hoc signed macOS builds survive Sparkle updates without CDHash Keychain lockouts.
 private enum TelegramKeychain {
     private static let service = AppBuild.kept(AppBuild.id + ".telegram")
 
-    private static func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
-    }
-
     static func authKey(for account: String) -> String? {
-        var q = query(account)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        Keychain.secret(service: service, account: account)
     }
 
-    static func save(_ authKeyBase64: String, for account: String) {
-        SecItemDelete(query(account) as CFDictionary)
-        var q = query(account)
-        q[kSecValueData as String] = Data(authKeyBase64.utf8)
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(q as CFDictionary, nil)
+    @discardableResult
+    static func save(_ authKeyBase64: String, for account: String) -> Bool {
+        Keychain.saveSecret(authKeyBase64, service: service, account: account)
     }
 
     static func clear(for account: String) {
-        SecItemDelete(query(account) as CFDictionary)
+        Keychain.clearSecret(service: service, account: account)
     }
 }
 
@@ -331,11 +319,13 @@ final class TelegramLiveService {
         let currentKey = (session.authKeyBase64?.isEmpty == false) ? session.authKeyBase64 : nil
         if currentKey != savedAuthKey {
             if let key = currentKey {
-                TelegramKeychain.save(key, for: targetAccount)
+                if TelegramKeychain.save(key, for: targetAccount) {
+                    savedAuthKey = key
+                }
             } else {
                 TelegramKeychain.clear(for: targetAccount)
+                savedAuthKey = nil
             }
-            savedAuthKey = currentKey
         }
         // Never write authKeyBase64 to disk JSON — Keychain holds it exclusively.
         var redacted = session

@@ -51,7 +51,7 @@ Uses an iOS-type OAuth client (bundle `dev.notesapp.notes`, configured as `GOOGL
 ### Mac Releases & Sparkle Self-Updates
 - Every push to `main` touching `apple/` runs `.github/workflows/mac-release.yml` (macOS 26 runner, XcodeGen 2.46.0 checksum-verified), runs `NotesKit` tests, and publishes a `.dmg` GitHub Release (`Mac YYYY.MM.DD`, tag `mac-vYYYY.MM.DD`, build number = commit count).
 - **Sparkle auto-updates (`Updates.swift`):** Reads `mac.xml` from the `app-updates` release daily or via **Check for Updates**. Generate and register the Sparkle EdDSA signing key once with `scripts/mac-update-key.sh` (sets GitHub secret `MAC_UPDATE_KEY` and variable `MAC_UPDATE_PUBLIC_KEY`; back up `~/notes-app-mac-update.key` safely).
-- **Ad-hoc signing note (free Apple account):** First launch of a downloaded `.dmg` requires *System Settings → Privacy & Security → Open Anyway*. In-app Sparkle updates don't ask again; Keychain may prompt once per update for saved credentials (*Always Allow*). With a paid Developer ID + notarization, these prompts disappear.
+- **Ad-hoc signing note (free Apple account):** First launch of a downloaded `.dmg` requires *System Settings → Privacy & Security → Open Anyway*. In-app Sparkle updates don't ask again; saved credentials (Notes session and Telegram auth key) are stored inside the App Sandbox container (`0600`, excluded from backups) on ad-hoc Mac builds so updates preserve sign-ins without per-update Keychain prompts. With a paid Developer ID + notarization, macOS Keychain is used directly.
 - **iPhone installs:** Distributed only via Xcode, TestFlight, or the App Store (not GitHub Releases).
 
 ### Self-Hosted Mac CI Runner (`notes-mac`)

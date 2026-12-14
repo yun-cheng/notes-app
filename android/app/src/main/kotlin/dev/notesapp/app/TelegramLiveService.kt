@@ -891,11 +891,12 @@ object TelegramLiveService {
                 withContext(Dispatchers.Default) { TelegramStorage.renderLottieStill(lottieJson) }
             }
         }
-        // Video .webm stickers without a raster thumb: extract and cache the first frame via MediaMetadataRetriever.
+        // Video .webm stickers without a raster thumb: extract and cache a transparent frame-0 PNG (falling back to MediaMetadataRetriever).
         if (doc.isVideo) {
             return fetchStickerCached(model, "thumb:${doc.id}") { _ ->
                 val file = downloadStickerFullFile(model, doc, throttled = true) ?: return@fetchStickerCached null
-                withContext(Dispatchers.IO) { extractVideoFramePng(file) }
+                WebmStickerRenderer.extractTransparentFirstFramePng(file)
+                    ?: withContext(Dispatchers.IO) { extractVideoFramePng(file) }
             }
         }
         return null

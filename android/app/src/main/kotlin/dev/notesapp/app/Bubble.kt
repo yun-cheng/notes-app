@@ -454,12 +454,28 @@ fun MediaBubbleView(
                             ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            FillThumb(m, card.vaultId, Modifier.fillMaxSize(), facts = facts, cornerRadius = 0.dp)
+                            val stillThumb: @Composable () -> Unit = {
+                                FillThumb(m, card.vaultId, Modifier.fillMaxSize(), facts = facts, cornerRadius = 0.dp)
+                            }
                             if (m is Doc.Media.Video) {
-                                InlineLoopVideo(m.file, Modifier.fillMaxSize())
+                                TransparentWebmStickerOverlay(
+                                    cacheKey = "att:${m.file.id}",
+                                    loadWebmFile = { Attachments.fileFor(m.file.id, m.file.name.ifEmpty { "sticker.webm" }, model) },
+                                    maxSide = 256,
+                                    modifier = Modifier.fillMaxSize(),
+                                    fallback = stillThumb,
+                                )
                             } else {
-                                facts?.motion?.takeIf(dev.notesapp.core.PhotoMeta::isStickerAnimation)?.let {
-                                    AnimatedStickerOverlay(it.id, Modifier.fillMaxSize())
+                                val motion = facts?.motion?.takeIf(dev.notesapp.core.PhotoMeta::isStickerAnimation)
+                                if (motion != null) {
+                                    AnimatedStickerBytesOverlay(
+                                        cacheKey = motion.id,
+                                        loadBytes = { Attachments.data(motion.id, model) },
+                                        modifier = Modifier.fillMaxSize(),
+                                        fallback = stillThumb,
+                                    )
+                                } else {
+                                    stillThumb()
                                 }
                             }
                         }

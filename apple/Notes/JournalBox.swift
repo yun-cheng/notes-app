@@ -283,7 +283,7 @@ struct JournalBox: View {
                 .help("Emoji & stickers")
                 .accessibilityLabel("Emoji and stickers")
                 #if os(macOS)
-                .popover(isPresented: $showEmojiTray, arrowEdge: .top) {
+                .popover(isPresented: $showEmojiTray, arrowEdge: .bottom) {
                     EmojiStickersTray(
                         vaultId: filter.vaultId,
                         onPickEmoji: { ch in

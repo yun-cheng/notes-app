@@ -1566,7 +1566,7 @@ class TelegramMtProtoClient(
         val hasRasterThumb: Boolean = false,
     ) {
         fun thumbRef(): LiveMediaRef? {
-            if (!hasRasterThumb || thumbDcId == null || thumbVersion == null) return null
+            if (!hasRasterThumb || thumbDcId == null || thumbVersion == null || thumbVersion <= 0) return null
             return LiveMediaRef(
                 path = "tg-pack-$id",
                 dcId = thumbDcId,
@@ -1710,7 +1710,7 @@ class TelegramMtProtoClient(
             if (s.bool("archived") || s.bool("masks") || s.bool("emojis")) return@mapNotNull null
             val thumbs = s.objList("thumbs")
             val hasRasterThumb = thumbs.any { t ->
-                t.name == "photoSize" && (t.str("type") == "s" || t.str("type") == "m")
+                (t.name == "photoSize" || t.name == "photoSizeProgressive") && (t.str("type") == "s" || t.str("type") == "m")
             }
             StickerSetSummary(
                 id = id,

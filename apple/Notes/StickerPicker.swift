@@ -94,10 +94,10 @@ struct EmojiStickersTray: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// What recent stickers depend on: the tab, the Telegram scope, the cards and which spaces are locked.
+    /// What recent stickers depend on: the tab, the account, the Telegram scope, the cards and which spaces are locked.
     private var recentStickersTaskKey: String {
         let live = model.index.live
-        return "\(mode == .stickers)|\(allowTelegramScope)|\(live.count)|\(live.first?.updatedAt ?? 0)|\(model.lockedVaults.count)"
+        return "\(mode == .stickers)|\(model.accountId)|\(allowTelegramScope)|\(live.count)|\(live.first?.updatedAt ?? 0)|\(model.lockedVaults.count)"
     }
 
     /// Pack IDs referenced by saved Telegram favorites / collections so their thumbnails resolve immediately.
@@ -257,6 +257,11 @@ struct EmojiStickersTray: View {
         }
         .onChange(of: canLoadLiveTelegram) { _, allowed in
             if !allowed, case .tgPack = stickerTab {
+                stickerTab = .favorites
+            }
+        }
+        .onChange(of: visibleCollections.map(\.id)) { _, ids in
+            if case .collection(let cid) = stickerTab, !ids.contains(cid) {
                 stickerTab = .favorites
             }
         }
@@ -1107,7 +1112,7 @@ private struct SavedStickerThumb: View {
         .task(id: "\(item.id)|\(item.motionId ?? "")|\(visible)|\(item.isTelegram ? model.stickers.telegramPackDocs.count : 0)|\(item.isTelegram ? model.stickers.telegramFaved.count : 0)") {
             guard visible else { return }
             let previewId = item.poster ?? item.id
-            let canDecodeStill = item.poster != nil || (item.isVideo != true && item.motionId != item.id)
+            let canDecodeStill = item.isTelegram || item.poster != nil || (item.isVideo != true && item.motionId != item.id)
             let resolvedTgDoc = item.isTelegram ? model.stickers.telegramDoc(forSaved: item) : nil
 
             if image == nil, canDecodeStill {

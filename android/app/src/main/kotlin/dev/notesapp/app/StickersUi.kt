@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -487,7 +489,7 @@ private fun StickerThumbTile(
     val cached = remember(thumbId) { StickerThumbCache.get(thumbId) }
     val bmp by produceState<ImageBitmap?>(cached, thumbId, tgDoc?.id) {
         if (value != null) return@produceState
-        val bytes = Attachments.data(thumbId, model)
+        val bytes = (if (!thumbId.startsWith("tg:")) Attachments.data(thumbId, model) else null)
             ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
             ?: return@produceState
         val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 180)?.asImageBitmap() }
@@ -599,7 +601,7 @@ private fun CollectionIconTab(
     val cached = remember(thumbId) { thumbId?.let { StickerThumbCache.get(it) } }
     val bmp by produceState<ImageBitmap?>(cached, thumbId, tgDoc?.id) {
         if (value != null || thumbId == null) return@produceState
-        val bytes = Attachments.data(thumbId, model)
+        val bytes = (if (!thumbId.startsWith("tg:")) Attachments.data(thumbId, model) else null)
             ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
             ?: return@produceState
         val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 96)?.asImageBitmap() }
@@ -789,14 +791,23 @@ fun EmojiStickerTray(
     val tgLoading = TelegramLiveService.loadingStickerPacks
     val tgError = TelegramLiveService.stickerPacksError
 
+    val telegramVaultIds = remember(model.vaults) {
+        model.vaults.filter { it.chat?.telegram != null }.map { it.id }.toSet()
+    }
     val favs = remember(model.favoriteStickers, allowTelegramScope) {
         Stickers.visibleSavedStickers(model.favoriteStickers, allowTelegramScope)
     }
     val collections = remember(model.stickerCollections, allowTelegramScope) {
         Stickers.visibleStickerCollections(model.stickerCollections, allowTelegramScope)
     }
-    val recents = remember(model.cardsVersion, model.lockedVaults, model.accountId) {
-        Stickers.recentStickers(model.index.live, model.accountId, model.lockedVaults)
+    val recents = remember(model.cardsVersion, model.lockedVaults, model.accountId, allowTelegramScope, telegramVaultIds) {
+        Stickers.recentStickers(
+            cards = model.index.live,
+            accountId = model.accountId,
+            lockedVaults = model.lockedVaults,
+            excludedVaults = if (allowTelegramScope) emptySet() else telegramVaultIds,
+            allowTelegram = allowTelegramScope,
+        )
     }
     val labels = model.stickerLabels
 
@@ -1015,34 +1026,38 @@ fun EmojiStickerTray(
                         },
                     )
                 } else {
-                    Row(
-                        Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    LazyRow(
+                        Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val favActive = stickerTab == StickerTab.Favorites && trimmedStickerQuery.isEmpty()
-                        Box(
-                            Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (favActive) Theme.accentSoft else Color.Transparent)
-                                .clickable { selectStickerTab(StickerTab.Favorites) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Outlined.Star, "Favorites", Modifier.size(18.dp), tint = if (favActive) Theme.accent else Theme.muted)
+                        item(key = "tab:fav") {
+                            val favActive = stickerTab == StickerTab.Favorites && trimmedStickerQuery.isEmpty()
+                            Box(
+                                Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (favActive) Theme.accentSoft else Color.Transparent)
+                                    .clickable { selectStickerTab(StickerTab.Favorites) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.Star, "Favorites", Modifier.size(18.dp), tint = if (favActive) Theme.accent else Theme.muted)
+                            }
                         }
-                        val recentActive = stickerTab == StickerTab.Recent && trimmedStickerQuery.isEmpty()
-                        Box(
-                            Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (recentActive) Theme.accentSoft else Color.Transparent)
-                                .clickable { selectStickerTab(StickerTab.Recent) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Outlined.Schedule, "Recent", Modifier.size(18.dp), tint = if (recentActive) Theme.accent else Theme.muted)
+                        item(key = "tab:recent") {
+                            val recentActive = stickerTab == StickerTab.Recent && trimmedStickerQuery.isEmpty()
+                            Box(
+                                Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (recentActive) Theme.accentSoft else Color.Transparent)
+                                    .clickable { selectStickerTab(StickerTab.Recent) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.Schedule, "Recent", Modifier.size(18.dp), tint = if (recentActive) Theme.accent else Theme.muted)
+                            }
                         }
-                        for (col in collections) {
+                        lazyItems(collections, key = { "tab:col:${it.id}" }) { col ->
                             CollectionIconTab(
                                 collection = col,
                                 active = stickerTab == StickerTab.Collection(col.id) && trimmedStickerQuery.isEmpty(),
@@ -1052,11 +1067,13 @@ fun EmojiStickerTray(
                         }
                         if (canLoadLiveTelegram) {
                             if (tgLoading && tgPacks.isEmpty()) {
-                                Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                                item(key = "tab:tg-loading") {
+                                    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                                    }
                                 }
                             }
-                            for (pack in tgPacks) {
+                            lazyItems(tgPacks, key = { "tab:tgp:${it.id}" }) { pack ->
                                 TelegramPackIconTab(
                                     pack = pack,
                                     active = stickerTab == StickerTab.TgPack(pack.id) && trimmedStickerQuery.isEmpty(),
@@ -1125,7 +1142,7 @@ fun EmojiStickerTray(
                         }
                     }
                     all.values.filter { (s, extra) ->
-                        Stickers.matchesQuery(s, trimmedStickerQuery, labels[s.id] ?: s.sourceId?.let { labels[it] }, extra, matchingEmojis)
+                        Stickers.matchesQuery(s, trimmedStickerQuery, s.sourceId?.let { labels[it] } ?: labels[s.id], extra, matchingEmojis)
                     }.map { it.first }
                 } else when (stickerTab) {
                     StickerTab.Recent -> recents
@@ -1275,7 +1292,7 @@ fun EmojiStickerTray(
                             items(shownList, key = { it.id }) { st ->
                                 StickerThumbTile(
                                     sticker = st,
-                                    label = labels[st.id] ?: st.sourceId?.let { labels[it] },
+                                    label = st.sourceId?.let { labels[it] } ?: labels[st.id],
                                     allowTelegramFallback = canLoadLiveTelegram,
                                     onClick = { onPickSticker(st) },
                                     onLongClick = { organizing = st },
@@ -1426,11 +1443,20 @@ fun EmojiStickerTray(
 fun OrganizeStickerDialog(sticker: FavoriteSticker, onDismiss: () -> Unit) {
     val model = LocalModel.current
     val isFav = Stickers.isFavorite(model.favoriteStickers, sticker.id, sticker.sourceId)
-    val currentLabel = model.stickerLabels[sticker.id] ?: sticker.sourceId?.let { model.stickerLabels[it] } ?: ""
-    var labelEditing by remember(sticker.id) { mutableStateOf(false) }
-    var labelDraft by remember(sticker.id) { mutableStateOf(currentLabel) }
-    var newColOpen by remember(sticker.id) { mutableStateOf(false) }
-    var newColName by remember(sticker.id) { mutableStateOf("") }
+    val labelKey = sticker.sourceId?.takeIf { it.isNotBlank() } ?: sticker.id
+    val currentLabel = model.stickerLabels[labelKey] ?: model.stickerLabels[sticker.id] ?: ""
+    var labelEditing by remember(labelKey) { mutableStateOf(false) }
+    var labelDraft by remember(labelKey) { mutableStateOf(currentLabel) }
+    var newColOpen by remember(labelKey) { mutableStateOf(false) }
+    var newColName by remember(labelKey) { mutableStateOf("") }
+
+    fun persistLabel(raw: String) {
+        var next = Stickers.withLabel(model.stickerLabels, labelKey, raw)
+        if (sticker.id != labelKey && next.containsKey(sticker.id)) {
+            next = Stickers.withLabel(next, sticker.id, "")
+        }
+        model.saveStickerLabels(next)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1475,14 +1501,14 @@ fun OrganizeStickerDialog(sticker: FavoriteSticker, onDismiss: () -> Unit) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                             if (currentLabel.isNotEmpty()) {
                                 TextButton(onClick = {
-                                    model.saveStickerLabels(Stickers.withLabel(model.stickerLabels, sticker.id, ""))
+                                    persistLabel("")
                                     labelDraft = ""
                                     labelEditing = false
                                 }) { Text("Clear") }
                             }
                             TextButton(onClick = { labelEditing = false }) { Text("Cancel") }
                             TextButton(onClick = {
-                                model.saveStickerLabels(Stickers.withLabel(model.stickerLabels, sticker.id, labelDraft))
+                                persistLabel(labelDraft)
                                 labelEditing = false
                                 model.say("Label saved")
                             }) { Text("Save") }
@@ -1599,7 +1625,12 @@ fun OrganizeStickerDialog(sticker: FavoriteSticker, onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        confirmButton = {
+            TextButton(onClick = {
+                if (labelEditing) persistLabel(labelDraft)
+                onDismiss()
+            }) { Text("Done") }
+        },
     )
 }
 

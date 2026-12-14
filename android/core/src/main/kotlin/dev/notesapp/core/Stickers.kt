@@ -75,6 +75,7 @@ object Stickers {
         val tgFileId = attrs["tgFileId"].str?.takeIf { it.isNotBlank() }
         val stickerKey = attrs["stickerKey"].str?.takeIf { it.isNotBlank() }
         val sourceId = tgFileId?.let { "tg:$it" } ?: stickerKey
+        val tgPackId = if (tgFileId != null || sourceId?.startsWith("tg:") == true) "tg" else null
         if (first["type"].str == "file") {
             val mime = attrs["mime"].str.orEmpty()
             if (!mime.startsWith("video/")) return null
@@ -84,6 +85,7 @@ object Stickers {
                 isVideo = true,
                 poster = attrs["poster"].str?.takeIf { it.isNotBlank() },
                 emoji = emoji,
+                tgPackId = tgPackId,
                 addedAt = card.createdAt,
             )
         }
@@ -94,6 +96,7 @@ object Stickers {
             sourceId = sourceId,
             motionId = motionId,
             emoji = emoji,
+            tgPackId = tgPackId,
             addedAt = card.createdAt,
         )
     }
@@ -117,15 +120,27 @@ object Stickers {
         return "id:${item.id}"
     }
 
-    /** Collects unique stickers recently sent by `accountId` across unlocked spaces, newest first. */
-    fun recentStickers(cards: List<Card>, accountId: String, lockedVaults: Set<String>, limit: Int = 40): List<FavoriteSticker> {
+    /**
+     * Collects unique stickers recently sent by `accountId` across unlocked spaces, newest first.
+     * When `allowTelegram` is false, excludes `excludedVaults` (linked Telegram chats) and Telegram-sourced stickers.
+     */
+    fun recentStickers(
+        cards: List<Card>,
+        accountId: String,
+        lockedVaults: Set<String>,
+        excludedVaults: Set<String> = emptySet(),
+        allowTelegram: Boolean = true,
+        limit: Int = 40,
+    ): List<FavoriteSticker> {
         val found = mutableListOf<FavoriteSticker>()
         val seen = HashSet<String>()
         val sorted = cards.sortedByDescending { it.createdAt }
         for (card in sorted) {
             if (card.deleted || card.vaultId in lockedVaults) continue
+            if (!allowTelegram && card.vaultId in excludedVaults) continue
             if (card.author != null && card.author?.id != accountId) continue
             val item = stickerOfCard(card) ?: continue
+            if (!allowTelegram && (!item.tgPackId.isNullOrBlank() || item.sourceId?.startsWith("tg:") == true)) continue
             val key = recentKey(card, item)
             val idKey = "id:${item.id}"
             if (key in seen || idKey in seen) continue

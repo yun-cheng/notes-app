@@ -2755,7 +2755,7 @@ public actor TelegramMtProtoClient {
             let thumbs = s.objects("thumbs")
             let hasRaster = thumbs.contains { t in
                 (t.name == "photoSize" || t.name == "photoSizeProgressive")
-                    && (t.str("type") == "s" || t.str("type") == "m" || t.str("type") == "a")
+                    && (t.str("type") == "s" || t.str("type") == "m")
             }
             return TelegramStickerSetSummary(
                 id: id,

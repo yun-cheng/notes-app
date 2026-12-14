@@ -110,4 +110,41 @@ class StickersTest {
         assertFalse(inColAfterToggle)
         assertTrue(cols2[0].stickers.isEmpty())
     }
+
+    @Test
+    fun `recentStickers respects Telegram privacy scope and StickerSetSummary thumbRef checks version`() {
+        val localCard = stickerCard("c-local", "att-local", 100L, emoji = "🎉")
+        val tgStickerCard = stickerCard("c-tg-src", "att-tg-src", 200L, emoji = "🔥", tgFileId = "999")
+        val tgVaultCard = stickerCard("c-tg-vault", "att-tg-v", 300L, emoji = "😎").copy(vaultId = "v-tg")
+
+        val restricted = Stickers.recentStickers(
+            cards = listOf(localCard, tgStickerCard, tgVaultCard),
+            accountId = "me",
+            lockedVaults = emptySet(),
+            excludedVaults = setOf("v-tg"),
+            allowTelegram = false,
+        )
+        assertEquals(listOf("att-local"), restricted.map { it.id })
+
+        val allowed = Stickers.recentStickers(
+            cards = listOf(localCard, tgStickerCard, tgVaultCard),
+            accountId = "me",
+            lockedVaults = emptySet(),
+            excludedVaults = emptySet(),
+            allowTelegram = true,
+        )
+        assertEquals(listOf("att-tg-v", "att-tg-src", "att-local"), allowed.map { it.id })
+
+        val validPack = TelegramMtProtoClient.StickerSetSummary(
+            id = 42L, accessHash = 99L, shortName = "cats", title = "Cats", count = 10,
+            thumbDcId = 2, thumbVersion = 3, hasRasterThumb = true,
+        )
+        assertNotNull(validPack.thumbRef())
+
+        val zeroVersionPack = validPack.copy(thumbVersion = 0)
+        assertEquals(null, zeroVersionPack.thumbRef())
+
+        val noRasterPack = validPack.copy(hasRasterThumb = false)
+        assertEquals(null, noRasterPack.thumbRef())
+    }
 }

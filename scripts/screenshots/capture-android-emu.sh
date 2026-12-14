@@ -36,15 +36,16 @@ rm -rf "$OUT_DIR"
 adb pull /data/local/tmp/notes-screenshots "$OUT_DIR"
 
 if command -v ffmpeg >/dev/null 2>&1; then
-  FFMPEG_H264_OPTS=(-c:v libx264 -preset veryfast -crf 28 -pix_fmt yuv420p -movflags +faststart -an)
+  FFMPEG_H264_OPTS=(-nostdin -loglevel error -c:v libx264 -preset veryfast -crf 28 -pix_fmt yuv420p -movflags +faststart -an)
 
   # First compress native `screenrecord` MP4s before stitching frame-sequence fallbacks so fallback
   # videos are never double-encoded. Remove corrupt/unreadable MP4s instead of publishing broken clips.
   for mp4 in "$OUT_DIR"/*/*.mp4; do
     [ -f "$mp4" ] || continue
-    if ffmpeg -y -i "$mp4" -vf "fps=20,scale='min(720,iw)':-2" "${FFMPEG_H264_OPTS[@]}" "${mp4}.tmp.mp4" >/dev/null 2>&1; then
+    if ffmpeg -y -i "$mp4" -vf "fps=20,scale='min(720,iw)':-2" "${FFMPEG_H264_OPTS[@]}" "${mp4}.tmp.mp4"; then
       mv "${mp4}.tmp.mp4" "$mp4"
     else
+      echo "Warning: removing corrupt or unreadable emulator video $mp4" >&2
       rm -f "${mp4}.tmp.mp4" "$mp4"
     fi
   done
@@ -54,12 +55,19 @@ if command -v ffmpeg >/dev/null 2>&1; then
   for fdir in "$OUT_DIR"/*/*_frames; do
     [ -d "$fdir" ] || continue
     mp4="${fdir%_frames}.mp4"
-    if ! ffmpeg -y -framerate 6 -i "$fdir/f_%04d.jpg" -vf "scale='min(720,iw)':-2" "${FFMPEG_H264_OPTS[@]}" "$mp4" >/dev/null 2>&1; then
+    if ! ffmpeg -y -framerate 6 -i "$fdir/f_%04d.jpg" -vf "scale='min(720,iw)':-2" "${FFMPEG_H264_OPTS[@]}" "$mp4"; then
       rm -f "$mp4"
       echo "Failed to stitch fallback video frames in $fdir" >&2
       exit 1
     fi
     rm -rf "$fdir"
+  done
+else
+  for fdir in "$OUT_DIR"/*/*_frames; do
+    if [ -d "$fdir" ]; then
+      echo "ffmpeg is required to stitch fallback video frames in $fdir" >&2
+      exit 1
+    fi
   done
 fi
 

@@ -7,7 +7,7 @@
  *   node scripts/screenshots/capture-web-videos.mjs --out screenshots-web --base-url http://localhost:5191 --videos all
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
@@ -34,10 +34,22 @@ if (flows.length === 0) {
 }
 
 const viewportArg = arg('--viewports', process.env.CAPTURE_VIEWPORTS ?? '');
+const requestedViewports = viewportArg
+  ? new Set(
+      viewportArg
+        .split(/[,\s]+/)
+        .map((v) => v.trim().toLowerCase())
+        .filter(Boolean),
+    )
+  : null;
 const VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 800 },
   { name: 'mobile', width: 390, height: 844 },
-].filter((vp) => !viewportArg || viewportArg.split(/[,\s]+/).includes(vp.name));
+].filter((vp) => !requestedViewports || requestedViewports.has(vp.name));
+
+if (VIEWPORTS.length === 0) {
+  throw new Error(`No matching viewports for --viewports="${viewportArg}" (valid: desktop, mobile)`);
+}
 
 function hasFfmpeg() {
   try {
@@ -203,7 +215,11 @@ const FLOW_HANDLERS = {
     await page.keyboard.press('Enter');
     await page.waitForTimeout(950);
     // Close without saving so the demo note stays clean across desktop & mobile passes.
-    await page.locator('.note-sheet button', { hasText: 'Discard' }).first().click().catch(() => page.keyboard.press('Escape'));
+    await page
+      .locator('.note-sheet button', { hasText: 'Discard' })
+      .first()
+      .click({ timeout: 3_000 })
+      .catch(() => page.keyboard.press('Escape'));
     await page.waitForTimeout(300);
     return trimSec;
   },
@@ -288,8 +304,7 @@ async function main() {
     ...(systemChrome ? { executablePath: systemChrome } : {}),
   });
 
-  const workTmp = join(tmpdir(), `notes-web-videos-${Date.now()}`);
-  mkdirSync(workTmp, { recursive: true });
+  const workTmp = mkdtempSync(join(tmpdir(), 'notes-web-videos-'));
 
   try {
     for (const vp of VIEWPORTS) {

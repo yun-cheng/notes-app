@@ -105,7 +105,7 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
       await openContextMenu(page, 1);
       try {
         for (const item of menuItems) {
-          await clickMenuItem(page, item, 1);
+          await clickMenuItem(page, item, 1, { reopenContextMenu: false });
           await page.waitForTimeout(200);
         }
         if (waitSelector) {
@@ -239,15 +239,15 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
       await todoBubble.click({ button: 'right', position: pos });
       try {
         await page.waitForSelector('.context-menu[aria-label="Entry"]', { state: 'visible', timeout: 4_000 });
-        await page.getByRole('menuitem', { name: 'Due date…' }).first().dispatchEvent('click');
+        await page.getByRole('menuitem', { name: 'Due date…' }).first().dispatchEvent('click', undefined, { timeout: 4_000 });
         await page.waitForSelector('.context-menu[aria-label="Due date"]', { state: 'visible', timeout: 4_000 });
         break;
-      } catch {
+      } catch (err) {
         await page.keyboard.press('Escape').catch(() => {});
         await page.waitForTimeout(400);
+        if (attempt === 2) throw err;
       }
     }
-    await page.waitForSelector('.context-menu[aria-label="Due date"]', { state: 'visible', timeout: 6_000 });
     await page.waitForTimeout(250);
     await page.screenshot({ path: join(variantDir, 'feature-due-date-picker.png'), animations: 'disabled' });
     await page.keyboard.press('Escape');

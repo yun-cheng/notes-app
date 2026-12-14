@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -69,7 +70,11 @@ import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
  * Real-emulator screenshot suite capturing every canonical page (including live MapLibre MapPage
@@ -388,11 +393,11 @@ class EmulatorScreenshotTest {
             // Invoke screenrecord directly (no `sh -c '...'` quoting, which UiAutomation.executeShellCommand splits on spaces).
             val recPfd = uiAutomation.executeShellCommand("screenrecord --bit-rate 2000000 --time-limit 14 $outPath")
             // Drain stdout/stderr on a daemon thread so the pipe buffer never stalls screenrecord.
-            val drainThread = Thread {
+            val drainThread = thread(isDaemon = true, name = "emu-screenrecord-drain") {
                 runCatching {
                     ParcelFileDescriptor.AutoCloseInputStream(recPfd).bufferedReader().use { it.readText() }
                 }
-            }.apply { isDaemon = true; start() }
+            }
             try {
                 Thread.sleep(350L)
                 body()
@@ -415,9 +420,9 @@ class EmulatorScreenshotTest {
             val localFrames = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "frames-$flowId")
             localFrames.deleteRecursively()
             localFrames.mkdirs()
-            val recording = java.util.concurrent.atomic.AtomicBoolean(true)
-            val frameCount = java.util.concurrent.atomic.AtomicInteger(0)
-            val captureThread = Thread {
+            val recording = AtomicBoolean(true)
+            val frameCount = AtomicInteger(0)
+            val captureThread = thread(isDaemon = true, name = "emu-frame-capture-$flowId") {
                 while (recording.get() && frameCount.get() < 90) {
                     val t0 = System.currentTimeMillis()
                     var raw: Bitmap? = null
@@ -427,17 +432,22 @@ class EmulatorScreenshotTest {
                         raw = uiAutomation.takeScreenshot()
                         if (raw != null) {
                             soft = if (raw.config == Bitmap.Config.HARDWARE) raw.copy(Bitmap.Config.ARGB_8888, false) else raw
-                            val targetW = minOf(720, soft.width)
-                            val targetH = ((soft.height.toLong() * targetW) / soft.width).toInt().coerceAtLeast(2)
-                            scaled = if (soft.width > 720) Bitmap.createScaledBitmap(soft, targetW, targetH, true) else soft
-                            val idx = frameCount.get()
-                            val dest = File(localFrames, String.format(java.util.Locale.US, "f_%04d.jpg", idx))
-                            val ok = FileOutputStream(dest).use { out ->
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                            if (soft != null) {
+                                scaled = if (soft.width > 720) {
+                                    val targetH = ((soft.height.toLong() * 720L) / soft.width).toInt().coerceAtLeast(2)
+                                    Bitmap.createScaledBitmap(soft, 720, targetH, true)
+                                } else {
+                                    soft
+                                }
+                                val idx = frameCount.get()
+                                val dest = File(localFrames, String.format(Locale.US, "f_%04d.jpg", idx))
+                                val ok = FileOutputStream(dest).use { out ->
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                                }
+                                if (ok) frameCount.incrementAndGet() else dest.delete()
                             }
-                            if (ok) frameCount.incrementAndGet() else dest.delete()
                         }
-                    } catch (_: Throwable) {
+                    } catch (_: Exception) {
                         // Skip single dropped frame without creating gaps in f_%04d.jpg numbering.
                     } finally {
                         if (scaled != null && scaled !== soft) scaled.recycle()
@@ -453,47 +463,46 @@ class EmulatorScreenshotTest {
                         }
                     }
                 }
-            }.apply { isDaemon = true; start() }
-            try {
-                body()
-                pumpFrames(500L)
-            } finally {
-                recording.set(false)
-                captureThread.join(3_000L)
-                if (captureThread.isAlive) {
-                    captureThread.interrupt()
-                    captureThread.join(1_000L)
-                }
             }
-            val written = frameCount.get()
-            assertTrue("Expected at least 1 captured frame for $flowId", written > 0)
-            execShell(uiAutomation, "mv ${localFrames.absolutePath} $framesDir")
-            Log.i("EmuShots", "Exported $written JPEG frames to $framesDir")
+            try {
+                try {
+                    body()
+                    pumpFrames(500L)
+                } finally {
+                    recording.set(false)
+                    captureThread.join(3_000L)
+                    if (captureThread.isAlive) {
+                        captureThread.interrupt()
+                        captureThread.join(1_000L)
+                    }
+                }
+                val written = frameCount.get()
+                assertTrue("Expected at least 1 captured frame for $flowId", written > 0)
+                execShell(uiAutomation, "mv ${localFrames.absolutePath} $framesDir")
+                Log.i("EmuShots", "Exported $written JPEG frames to $framesDir")
+            } finally {
+                localFrames.deleteRecursively()
+            }
         }
     }
 
     private fun navigateClean(m: AppModel, page: Page, settingsRoute: SettingsRoute? = null, bounce: Boolean = false) {
-        if (bounce) {
+        fun resetAndGo(target: Page, route: SettingsRoute?) {
             composeRule.runOnUiThread {
                 m.toast = null
                 m.addingAccount = false
                 m.openEntry = null
                 m.panel = null
                 m.replyingTo = null
-                m.settingsRoute = null
-                m.page = Page.Vaults
+                m.settingsRoute = route
+                m.page = target
             }
+        }
+        if (bounce) {
+            resetAndGo(Page.Vaults, null)
             pumpFrames(250L)
         }
-        composeRule.runOnUiThread {
-            m.toast = null
-            m.addingAccount = false
-            m.openEntry = null
-            m.panel = null
-            m.replyingTo = null
-            m.settingsRoute = settingsRoute
-            m.page = page
-        }
+        resetAndGo(page, settingsRoute)
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -502,7 +511,7 @@ class EmulatorScreenshotTest {
         assertTrue("Expected visible journal bubbles to right-click", bubbles.isNotEmpty())
         val idx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
         composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
-            .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+            .performMouseInput { rightClick(Offset(16f, 16f)) }
         return idx to bubbles.size
     }
 
@@ -777,18 +786,18 @@ class EmulatorScreenshotTest {
         val todoId = m.cards.firstOrNull { it.vaultId == personalVaultId && it.type == CardType.todo && !it.deleted && !it.archived }?.id
             ?: sampleNoteId
         val panelSteps = listOf(
-            Triple("feature-due-date-picker", EntryPanel.Due(todoId), 450L),
-            Triple("feature-tag-picker", EntryPanel.Tags(sampleNoteId), 450L),
-            Triple("feature-share-dialog", EntryPanel.Share(sampleNoteId), 450L),
-            Triple("feature-place-picker", EntryPanel.Place(sampleNoteId), 1_000L),
-            Triple("feature-entry-history", EntryPanel.History(sampleNoteId), 500L),
-        ).filter { want(it.first) }
+            PanelStep("feature-due-date-picker", EntryPanel.Due(todoId), 450L),
+            PanelStep("feature-tag-picker", EntryPanel.Tags(sampleNoteId), 450L),
+            PanelStep("feature-share-dialog", EntryPanel.Share(sampleNoteId), 450L),
+            PanelStep("feature-place-picker", EntryPanel.Place(sampleNoteId), 1_000L),
+            PanelStep("feature-entry-history", EntryPanel.History(sampleNoteId), 500L),
+        ).filter { want(it.id) }
         if (panelSteps.isNotEmpty()) {
             resetToJournal()
-            for ((id, panel, settleMs) in panelSteps) {
-                composeRule.runOnUiThread { m.panel = panel }
-                pumpFrames(settleMs)
-                saveShot(id)
+            for (step in panelSteps) {
+                composeRule.runOnUiThread { m.panel = step.panel }
+                pumpFrames(step.settleMs)
+                saveShot(step.id)
                 composeRule.runOnUiThread { m.panel = null }
                 pumpFrames(200L)
                 count++
@@ -813,10 +822,8 @@ class EmulatorScreenshotTest {
                 pumpFrames(250L)
             }
             if (want("feature-photo-editor")) {
-                runCatching {
-                    composeRule.onNodeWithContentDescription("Edit photo", useUnmergedTree = true).performClick()
-                    pumpFrames(550L)
-                }
+                composeRule.onNodeWithContentDescription("Edit photo", useUnmergedTree = true).performClick()
+                pumpFrames(550L)
                 saveShot("feature-photo-editor")
                 count++
             }
@@ -915,6 +922,8 @@ class EmulatorScreenshotTest {
         }
         return count
     }
+
+    private data class PanelStep(val id: String, val panel: EntryPanel, val settleMs: Long)
 
     private data class CaptureStep(
         val id: String,

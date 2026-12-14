@@ -127,6 +127,8 @@ describe('build-gallery.mjs', () => {
       assert.ok(html.includes("vid.preload = 'none'"), 'Videos should default to preload="none"');
       assert.ok(html.includes('scroll-margin-top:'), 'Sections should offset anchor scroll below sticky header');
       assert.ok(html.includes('function esc('), 'Gallery should define HTML escaping helper');
+      assert.ok(html.includes('\\u003cdemo>'), 'Embedded manifest JSON should escape `<` to prevent script tag breakout');
+      assert.equal(html.includes('<demo>'), false, 'Raw `<demo>` tag should never appear unescaped in gallery HTML');
       assert.ok(html.includes('DEMO_PREFERRED_BASES'), 'Gallery should include Feature Demo mode');
       assert.ok(html.includes('DEMO_TABLET_BASES'), 'Gallery should support Tablet filter in Feature Demo mode');
     } finally {

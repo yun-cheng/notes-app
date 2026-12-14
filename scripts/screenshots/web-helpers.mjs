@@ -117,31 +117,31 @@ export async function openContextMenu(page, offsetFromEnd = 1) {
     try {
       await page.waitForSelector('.context-menu[aria-label="Entry"]', { state: 'visible', timeout: 4_000 });
       return bubble;
-    } catch {
+    } catch (err) {
+      if (attempt === 3) throw err;
       await page.waitForTimeout(500);
     }
   }
-  await page.waitForSelector('.context-menu[aria-label="Entry"]', { state: 'visible', timeout: 6_000 });
-  return pickPlainBubble(page, offsetFromEnd);
+  throw new Error('Failed to open entry context menu');
 }
 
 /**
  * Clicks a menu item inside a position:fixed context menu using `dispatchEvent('click')`
  * so Playwright's scroll-into-view doesn't fire the menu's scroll-to-close listener.
  */
-export async function clickMenuItem(page, name, offsetFromEnd = 1) {
+export async function clickMenuItem(page, name, offsetFromEnd = 1, { reopenContextMenu = true } = {}) {
   const loc = page.getByRole('menuitem', { name }).first();
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const attempts = reopenContextMenu ? 3 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       await loc.waitFor({ state: 'visible', timeout: 4_000 });
       await loc.dispatchEvent('click', undefined, { timeout: 4_000 });
       return;
-    } catch {
+    } catch (err) {
+      if (attempt === attempts - 1) throw err;
       await openContextMenu(page, offsetFromEnd);
     }
   }
-  await loc.waitFor({ state: 'visible', timeout: 4_000 });
-  await loc.dispatchEvent('click', undefined, { timeout: 4_000 });
 }
 
 /** Opens the inline emoji reaction popover on a plain bubble and waits until `.reaction-menu` is visible. */

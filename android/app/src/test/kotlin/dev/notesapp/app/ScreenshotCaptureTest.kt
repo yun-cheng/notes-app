@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -406,27 +407,22 @@ private object AndroidScreenshotFixtures {
         want: (String) -> Boolean,
     ) {
         fun navigateClean(page: Page, settingsRoute: SettingsRoute? = null, bounce: Boolean = false) {
-            if (bounce) {
+            fun resetAndGo(target: Page, route: SettingsRoute?) {
                 composeRule.runOnIdle {
                     model.toast = null
                     model.addingAccount = false
                     model.openEntry = null
                     model.panel = null
                     model.replyingTo = null
-                    model.settingsRoute = null
-                    model.page = Page.Vaults
+                    model.settingsRoute = route
+                    model.page = target
                 }
+            }
+            if (bounce) {
+                resetAndGo(Page.Vaults, null)
                 pumpAndSettle(composeRule, 1)
             }
-            composeRule.runOnIdle {
-                model.toast = null
-                model.addingAccount = false
-                model.openEntry = null
-                model.panel = null
-                model.replyingTo = null
-                model.settingsRoute = settingsRoute
-                model.page = page
-            }
+            resetAndGo(page, settingsRoute)
         }
 
         fun resetToJournal() {
@@ -440,7 +436,7 @@ private object AndroidScreenshotFixtures {
             assertTrue("Expected visible journal bubbles to right-click", bubbles.isNotEmpty())
             val idx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
             composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
-                .performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(16f, 16f)) }
+                .performMouseInput { rightClick(Offset(16f, 16f)) }
             return idx to bubbles.size
         }
 
@@ -537,10 +533,8 @@ private object AndroidScreenshotFixtures {
                 pumpAndSettle(composeRule, 1)
             }
             if (want("feature-photo-editor")) {
-                runCatching {
-                    composeRule.onNodeWithContentDescription("Edit photo", useUnmergedTree = true).performClick()
-                    pumpAndSettle(composeRule, 2)
-                }
+                composeRule.onNodeWithContentDescription("Edit photo", useUnmergedTree = true).performClick()
+                pumpAndSettle(composeRule, 2)
                 savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-photo-editor.png"))
             }
             navigateClean(Page.Vaults)

@@ -485,6 +485,7 @@ const html = `<!doctype html>
       });
 
       document.getElementById('resetFiltersBtn').onclick = () => {
+        clearTimeout(searchTimer);
         state.formFactor = 'all';
         state.platform = 'all';
         state.group = 'all';
@@ -532,8 +533,10 @@ const html = `<!doctype html>
       renderVariantBar();
       render();
       if (location.hash) {
-        const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
-        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        try {
+          const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch {}
       }
     }
 

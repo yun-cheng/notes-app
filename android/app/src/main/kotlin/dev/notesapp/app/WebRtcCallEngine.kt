@@ -13,6 +13,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import dev.notesapp.core.CallSignalEvent
 import dev.notesapp.core.Calls
@@ -167,6 +168,9 @@ class WebRtcCallEngine(
     private var audioConfigured = false
     private var audioFocusRequest: AudioFocusRequest? = null
     private var commDeviceListener: Any? = null
+    private var proximityLock: PowerManager.WakeLock? = null
+    @Volatile private var audioInterrupted = false
+    @Volatile private var audioDucked = false
     @Volatile private var desiredRouteKind: String? = null
     @Volatile private var desiredRouteId: String? = null
     @Volatile private var prevExternalRouteIds: Set<String> = emptySet()
@@ -417,7 +421,7 @@ class WebRtcCallEngine(
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                     .setAudioAttributes(attrs)
                     .setAcceptsDelayedFocusGain(false)
-                    .setOnAudioFocusChangeListener {}
+                    .setOnAudioFocusChangeListener { change -> handleAudioFocusChange(am, change) }
                     .build()
                 audioFocusRequest = req
                 am.requestAudioFocus(req)
@@ -466,6 +470,70 @@ class WebRtcCallEngine(
                     CallAudioRoute("speaker", "Speaker", "speaker"),
                 )
                 selectedAudioRoute = if (speaker) audioRoutes[1] else audioRoutes[0]
+            }
+            updateProximityWakeLock()
+        }
+    }
+
+    private fun handleAudioFocusChange(am: AudioManager, focusChange: Int) {
+        if (destroyed) return
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            -> {
+                if (!audioInterrupted) {
+                    audioInterrupted = true
+                    audioDucked = false
+                    micTrack?.setEnabled(false)
+                    for (slot in peers.values) applyRemoteAudioSettings(slot)
+                    notice = "Call audio paused for another app or phone call."
+                    emit()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (!audioInterrupted && !audioDucked) {
+                    audioDucked = true
+                    for (slot in peers.values) applyRemoteAudioSettings(slot)
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                val wasInterrupted = audioInterrupted
+                val wasDucked = audioDucked
+                audioInterrupted = false
+                audioDucked = false
+                if (wasInterrupted) {
+                    micTrack?.setEnabled(!muted)
+                    for (slot in peers.values) applyRemoteAudioSettings(slot)
+                    if (notice?.contains("paused for another", ignoreCase = true) == true) notice = null
+                    runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+                    reapplyDesiredAudioRoute()
+                    emit()
+                } else if (wasDucked) {
+                    for (slot in peers.values) applyRemoteAudioSettings(slot)
+                }
+            }
+        }
+    }
+
+    private fun updateProximityWakeLock() {
+        val wantProximity = !destroyed && !video && !screen && !speakerOn &&
+            (selectedAudioRoute == null || selectedAudioRoute?.kind == "earpiece")
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        runCatching {
+            if (wantProximity) {
+                if (!pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) return
+                val lock = proximityLock ?: pm.newWakeLock(
+                    PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
+                    "notesapp:call-proximity",
+                ).also {
+                    it.setReferenceCounted(false)
+                    proximityLock = it
+                }
+                if (!lock.isHeld) lock.acquire(2 * 60 * 60 * 1000L)
+            } else {
+                proximityLock?.let { lock ->
+                    if (lock.isHeld) lock.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+                }
             }
         }
     }
@@ -517,6 +585,7 @@ class WebRtcCallEngine(
         }
         refreshAudioRoutes(am)
         emit()
+        updateProximityWakeLock()
     }
 
     private fun reapplyDesiredAudioRoute() {
@@ -541,6 +610,7 @@ class WebRtcCallEngine(
             }
         }
         emit()
+        updateProximityWakeLock()
     }
 
     private fun isBluetoothOrWired(type: Int): Boolean =
@@ -569,6 +639,7 @@ class WebRtcCallEngine(
         val matched = activeId?.let { id -> routes.firstOrNull { it.id == id } }
         selectedAudioRoute = matched ?: routes.firstOrNull()
         speakerOn = selectedAudioRoute?.kind == "speaker"
+        updateProximityWakeLock()
     }
 
     fun selectAudioRoute(routeId: String) {
@@ -600,6 +671,7 @@ class WebRtcCallEngine(
             }
         }
         emit()
+        updateProximityWakeLock()
     }
 
     private fun startCamera(): Boolean {
@@ -941,7 +1013,7 @@ class WebRtcCallEngine(
             if (f != null) {
                 runCatching {
                     val src = f.createAudioSource(MediaConstraints())
-                    val track = f.createAudioTrack("notes-audio-$myPeerId", src).apply { setEnabled(true) }
+                    val track = f.createAudioTrack("notes-audio-$myPeerId", src).apply { setEnabled(!audioInterrupted) }
                     audioSource = src
                     micTrack = track
                     if (notice?.contains("Microphone", ignoreCase = true) == true) notice = null
@@ -963,7 +1035,7 @@ class WebRtcCallEngine(
         }
         val mic = micTrack
         if (mic != null) {
-            mic.setEnabled(!next)
+            mic.setEnabled(!next && !audioInterrupted)
             muted = next
         } else {
             muted = true
@@ -996,8 +1068,10 @@ class WebRtcCallEngine(
     private fun applyRemoteAudioSettings(slot: PeerSlot) {
         val track = slot.remoteAudio ?: return
         runCatching {
-            track.setEnabled(!deafened)
-            val vol = if (deafened) 0.0 else (peerVolumes[slot.peerId] ?: 1.0)
+            val silenced = deafened || audioInterrupted
+            track.setEnabled(!silenced)
+            val baseVol = if (silenced) 0.0 else (peerVolumes[slot.peerId] ?: 1.0)
+            val vol = if (!silenced && audioDucked) baseVol * 0.3 else baseVol
             track.setVolume(vol)
         }
     }
@@ -1033,6 +1107,7 @@ class WebRtcCallEngine(
             if (!screen) attachVideoTrackToPeers(null)
         }
         emit()
+        updateProximityWakeLock()
         return video
     }
 
@@ -1101,6 +1176,7 @@ class WebRtcCallEngine(
             screenTrack = track
             screen = true
             attachVideoTrackToPeers(track)
+            updateProximityWakeLock()
             emit()
             true
         }.getOrElse {
@@ -1124,6 +1200,7 @@ class WebRtcCallEngine(
         screenSurfaceHelper = null
         if (had && !destroyed) {
             attachVideoTrackToPeers(if (video) cameraTrack else null)
+            updateProximityWakeLock()
             emit()
         }
     }
@@ -1272,6 +1349,14 @@ class WebRtcCallEngine(
         if (destroyed) return
         destroyed = true
         stopSoloMicMonitor()
+        runCatching {
+            proximityLock?.let { lock ->
+                if (lock.isHeld) lock.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+            }
+        }
+        proximityLock = null
+        audioInterrupted = false
+        audioDucked = false
         audioMeterJob?.cancel()
         audioMeterJob = null
         statsJob?.cancel()

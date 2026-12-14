@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -26,9 +27,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as rowItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.StopScreenShare
 import androidx.compose.material.icons.outlined.Videocam
@@ -137,6 +141,11 @@ internal fun rememberCallPermissionRunner(): (wantVideo: Boolean, action: () -> 
             }
             if (wantVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 add(Manifest.permission.CAMERA)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
             }
         }
         if (needed.isNotEmpty()) {
@@ -498,9 +507,11 @@ fun CallOverlayHost() {
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val stageView = LocalView.current
-        DisposableEffect(stageView) {
+        val keepAwake = calls.media.video || calls.media.screen || calls.media.speakerOn ||
+            calls.media.selectedAudioRoute?.kind != "earpiece"
+        DisposableEffect(stageView, keepAwake) {
             val prev = stageView.keepScreenOn
-            stageView.keepScreenOn = true
+            stageView.keepScreenOn = keepAwake
             onDispose { stageView.keepScreenOn = prev }
         }
         val runStagePerms = rememberCallPermissionRunner()
@@ -576,148 +587,80 @@ fun CallOverlayHost() {
                 )
             }
 
-            // Video / participant grid
+            // Video / participant grid (with auto-spotlight for shared screens & tap-to-pin)
             val remotes = stagePeers.filterNot { it.isMe }
             val shownTiles = if (remotes.isNotEmpty()) remotes else stagePeers
+            var pinnedPeerId by remember(memberCall?.id, pubCall?.id) { mutableStateOf<String?>(null) }
+            var dismissedAutoSpot by remember(memberCall?.id, pubCall?.id) { mutableStateOf<String?>(null) }
+            val screenSharer = shownTiles.firstOrNull { it.screen }
+            LaunchedEffect(screenSharer?.peerId) {
+                if (screenSharer == null || (dismissedAutoSpot != null && dismissedAutoSpot != screenSharer.peerId)) {
+                    dismissedAutoSpot = null
+                }
+            }
+            val spotlightPeer = shownTiles.firstOrNull { it.peerId == pinnedPeerId }
+                ?: if (screenSharer != null && screenSharer.peerId != dismissedAutoSpot) screenSharer else null
+            val stripPeers = if (spotlightPeer != null) shownTiles.filterNot { it.peerId == spotlightPeer.peerId } else emptyList()
             val cols = if (shownTiles.size <= 1) 1 else 2
+
             Box(Modifier.weight(1f).fillMaxWidth().padding(12.dp)) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(cols),
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(shownTiles, key = { it.peerId }) { p ->
-                        val track = if (p.isMe) calls.media.localVideoTrack else calls.media.remoteVideoTracks[p.peerId]
-                        val egl = calls.media.eglContext
-                        val speaking = p.peerId in calls.media.speakingPeers
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(if (cols == 1) 0.75f else 0.85f)
-                                .clip(RoundedCornerShape(18.dp))
-                                .then(
-                                    if (speaking) Modifier.border(2.5.dp, CallGreen, RoundedCornerShape(18.dp))
-                                    else Modifier
-                                )
-                                .background(CallTileBg),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (track != null && egl != null) {
-                                CallVideoSurface(track = track, eglContext = egl, mirror = p.isMe && calls.media.frontCamera)
-                            } else {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Box(
-                                        Modifier
-                                            .then(
-                                                if (speaking) {
-                                                    Modifier
-                                                        .border(3.dp, CallGreen, CircleShape)
-                                                        .padding(4.dp)
-                                                } else Modifier
-                                            ),
-                                    ) {
-                                        PersonAvatar(p.peerId, p.name, p.picture, 68.dp)
-                                    }
-                                    Text(p.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                    val stateText = calls.media.connectionStates[p.peerId]
-                                    if (!p.isMe && stateText != null && stateText != "connected") {
-                                        Text(stateText, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                if (spotlightPeer != null) {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CallPeerTile(
+                            p = spotlightPeer,
+                            calls = calls,
+                            isPinned = true,
+                            onTogglePin = if (shownTiles.size > 1 || pinnedPeerId != null) {
+                                {
+                                    pinnedPeerId = null
+                                    if (screenSharer?.peerId == spotlightPeer.peerId) {
+                                        dismissedAutoSpot = spotlightPeer.peerId
                                     }
                                 }
-                            }
-                            Row(
-                                Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(10.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.Black.copy(alpha = 0.55f))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            } else null,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        )
+                        if (stripPeers.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().height(112.dp),
                             ) {
-                                Text(p.name, color = Color.White, fontSize = 12.sp)
-                                if (p.screen) {
-                                    Text(
-                                        "Screen",
-                                        Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(CallGreen)
-                                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                                if (p.deafened) Icon(Icons.Outlined.HeadsetOff, "Deafened", Modifier.size(13.dp), tint = CallRed)
-                                if (p.muted) Icon(Icons.Outlined.MicOff, "Muted", Modifier.size(13.dp), tint = CallRed)
-                                else if (speaking) Icon(Icons.Outlined.Mic, "Speaking", Modifier.size(13.dp), tint = CallGreen)
-                            }
-                            if (!p.isMe) {
-                                var showVolDialog by remember(p.peerId) { mutableStateOf(false) }
-                                val currentVol = calls.peerVolumes[p.userId] ?: 1f
-                                Row(
-                                    Modifier.align(Alignment.TopEnd).padding(6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    IconButton(
-                                        onClick = { showVolDialog = true },
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (kotlin.math.abs(currentVol - 1f) > 0.02f) CallGreen.copy(alpha = 0.7f)
-                                                else Color.Black.copy(alpha = 0.55f),
-                                            ),
-                                    ) {
-                                        Icon(
-                                            if (currentVol < 0.02f) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
-                                            "Volume for ${p.name}",
-                                            Modifier.size(15.dp),
-                                            tint = Color.White,
-                                        )
-                                    }
-                                    if (calls.isHost) {
-                                        IconButton(
-                                            onClick = { calls.kickParticipant(p.peerId) },
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.55f)),
-                                        ) {
-                                            Icon(Icons.Outlined.Close, "Remove ${p.name}", Modifier.size(15.dp), tint = CallRed)
-                                        }
-                                    }
-                                }
-                                if (showVolDialog) {
-                                    val pct = (currentVol * 100).toInt()
-                                    AlertDialog(
-                                        onDismissRequest = { showVolDialog = false },
-                                        title = { Text("${p.name} volume") },
-                                        text = {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Text("$pct%", fontWeight = FontWeight.SemiBold)
-                                                Slider(
-                                                    value = currentVol,
-                                                    onValueChange = { calls.setPeerVolume(p.userId, p.peerId, it, persist = false) },
-                                                    onValueChangeFinished = { calls.persistPeerVolumes() },
-                                                    valueRange = 0f..2f,
-                                                )
-                                            }
+                                rowItems(stripPeers, key = { it.peerId }) { p ->
+                                    CallPeerTile(
+                                        p = p,
+                                        calls = calls,
+                                        isPinned = false,
+                                        compact = true,
+                                        onTogglePin = {
+                                            pinnedPeerId = p.peerId
+                                            dismissedAutoSpot = null
                                         },
-                                        confirmButton = {
-                                            TextButton(onClick = { showVolDialog = false }) { Text("Done") }
-                                        },
-                                        dismissButton = {
-                                            if (pct != 100) {
-                                                TextButton(onClick = { calls.setPeerVolume(p.userId, p.peerId, 1f, persist = true) }) {
-                                                    Text("Reset 100%")
-                                                }
-                                            }
-                                        },
+                                        modifier = Modifier.width(120.dp).height(112.dp),
                                     )
                                 }
                             }
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(cols),
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(shownTiles, key = { it.peerId }) { p ->
+                            CallPeerTile(
+                                p = p,
+                                calls = calls,
+                                isPinned = false,
+                                onTogglePin = if (shownTiles.size > 1) {
+                                    {
+                                        pinnedPeerId = p.peerId
+                                        dismissedAutoSpot = null
+                                    }
+                                } else null,
+                                modifier = Modifier.fillMaxWidth().aspectRatio(if (cols == 1) 0.75f else 0.85f),
+                            )
                         }
                     }
                 }
@@ -964,6 +907,176 @@ private fun CallControlCircle(
     }
 }
 
+@Composable
+private fun CallPeerTile(
+    p: StagePeer,
+    calls: CallController,
+    isPinned: Boolean,
+    onTogglePin: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val track = if (p.isMe) calls.media.localVideoTrack else calls.media.remoteVideoTracks[p.peerId]
+    val egl = calls.media.eglContext
+    val speaking = p.peerId in calls.media.speakingPeers
+    val showVideo = track != null && egl != null && (p.video || p.screen)
+
+    Box(
+        modifier
+            .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
+            .then(
+                if (speaking) Modifier.border(2.5.dp, CallGreen, RoundedCornerShape(if (compact) 14.dp else 18.dp))
+                else Modifier
+            )
+            .background(if (p.screen) Color.Black else CallTileBg),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (showVideo && track != null && egl != null) {
+            CallVideoSurface(
+                track = track,
+                eglContext = egl,
+                mirror = p.isMe && calls.media.frontCamera && !p.screen,
+                fit = p.screen,
+            )
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
+                Box(
+                    Modifier.then(
+                        if (speaking) Modifier.border(if (compact) 2.dp else 3.dp, CallGreen, CircleShape).padding(3.dp)
+                        else Modifier
+                    ),
+                ) {
+                    PersonAvatar(p.peerId, p.name, p.picture, if (compact) 42.dp else 68.dp)
+                }
+                Text(
+                    p.name,
+                    color = Color.White,
+                    fontSize = if (compact) 11.5.sp else 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!compact) {
+                    val stateText = calls.media.connectionStates[p.peerId]
+                    if (!p.isMe && stateText != null && stateText != "connected") {
+                        Text(stateText, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(if (compact) 6.dp else 10.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = if (compact) 7.dp else 10.dp, vertical = if (compact) 2.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(p.name, color = Color.White, fontSize = if (compact) 10.5.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (p.screen) {
+                Text(
+                    "Screen",
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(CallGreen)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (p.deafened) Icon(Icons.Outlined.HeadsetOff, "Deafened", Modifier.size(13.dp), tint = CallRed)
+            if (p.muted) Icon(Icons.Outlined.MicOff, "Muted", Modifier.size(13.dp), tint = CallRed)
+            else if (speaking) Icon(Icons.Outlined.Mic, "Speaking", Modifier.size(13.dp), tint = CallGreen)
+        }
+        var showVolDialog by remember(p.peerId) { mutableStateOf(false) }
+        val currentVol = calls.peerVolumes[p.userId] ?: 1f
+        if (!compact || onTogglePin != null) {
+            Row(
+                Modifier.align(Alignment.TopEnd).padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (onTogglePin != null) {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = Modifier
+                            .size(if (compact) 26.dp else 30.dp)
+                            .clip(CircleShape)
+                            .background(if (isPinned) CallGreen.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.55f)),
+                    ) {
+                        Icon(
+                            Icons.Outlined.PushPin,
+                            if (isPinned) "Unpin ${p.name}" else "Pin ${p.name}",
+                            Modifier.size(if (compact) 13.dp else 15.dp),
+                            tint = Color.White,
+                        )
+                    }
+                }
+                if (!p.isMe && !compact) {
+                    IconButton(
+                        onClick = { showVolDialog = true },
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (kotlin.math.abs(currentVol - 1f) > 0.02f) CallGreen.copy(alpha = 0.7f)
+                                else Color.Black.copy(alpha = 0.55f),
+                            ),
+                    ) {
+                        Icon(
+                            if (currentVol < 0.02f) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                            "Volume for ${p.name}",
+                            Modifier.size(15.dp),
+                            tint = Color.White,
+                        )
+                    }
+                    if (calls.isHost) {
+                        IconButton(
+                            onClick = { calls.kickParticipant(p.peerId) },
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                        ) {
+                            Icon(Icons.Outlined.Close, "Remove ${p.name}", Modifier.size(15.dp), tint = CallRed)
+                        }
+                    }
+                }
+            }
+        }
+        if (showVolDialog) {
+            val pct = (currentVol * 100).toInt()
+            AlertDialog(
+                onDismissRequest = { showVolDialog = false },
+                title = { Text("${p.name} volume") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("$pct%", fontWeight = FontWeight.SemiBold)
+                        Slider(
+                            value = currentVol,
+                            onValueChange = { calls.setPeerVolume(p.userId, p.peerId, it, persist = false) },
+                            onValueChangeFinished = { calls.persistPeerVolumes() },
+                            valueRange = 0f..2f,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showVolDialog = false }) { Text("Done") }
+                },
+                dismissButton = {
+                    if (pct != 100) {
+                        TextButton(onClick = { calls.setPeerVolume(p.userId, p.peerId, 1f, persist = true) }) {
+                            Text("Reset 100%")
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
+
 /** Wraps WebRTC `SurfaceViewRenderer` safely inside Compose; separates track sink rebinding from renderer release. */
 @Composable
 private fun CallVideoSurface(
@@ -971,20 +1084,24 @@ private fun CallVideoSurface(
     eglContext: EglBase.Context,
     mirror: Boolean,
     zOrderMediaOverlay: Boolean = false,
+    fit: Boolean = false,
 ) {
     var rendererRef by remember(eglContext) { mutableStateOf<SurfaceViewRenderer?>(null) }
     AndroidView(
         factory = { ctx ->
             SurfaceViewRenderer(ctx).apply {
                 init(eglContext, null)
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                 setEnableHardwareScaler(true)
                 setMirror(mirror)
                 if (zOrderMediaOverlay) setZOrderMediaOverlay(true)
                 rendererRef = this
             }
         },
-        update = { view -> view.setMirror(mirror) },
+        update = { view ->
+            view.setMirror(mirror)
+            view.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+        },
         onRelease = { view ->
             runCatching { view.release() }
             if (rendererRef === view) rendererRef = null

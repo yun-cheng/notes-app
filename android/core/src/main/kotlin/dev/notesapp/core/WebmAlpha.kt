@@ -111,6 +111,21 @@ object WebmAlpha {
             return Triple(trackVal.toInt(), relTime, data.copyOfRange(payloadStart, end))
         }
 
+        fun safeEnd(bodyStart: Int, sz: Long, end: Int): Int {
+            if (sz < 0L) return end
+            val sum = bodyStart.toLong() + sz
+            return if (sum >= end.toLong()) end else sum.toInt()
+        }
+
+        val segmentChildIds = setOf(
+            ID_INFO, ID_TRACKS, ID_CLUSTER,
+            0x114D9B74L, // SeekHead
+            0x1C53BB6BL, // Cues
+            0x1941A469L, // Attachments
+            0x1043A770L, // Chapters
+            0x1254C367L, // Tags
+        )
+
         fun parseTrackEntry(start: Int, end: Int) {
             var p = start
             var trackNum = -1
@@ -121,7 +136,8 @@ object WebmAlpha {
             while (p < end) {
                 val (id, afterId) = readElementId(p, end) ?: break
                 val (sz, bodyStart) = readVintSize(afterId, end) ?: break
-                val bodyEnd = if (sz < 0) end else minOf(end, bodyStart + sz.toInt())
+                val bodyEnd = safeEnd(bodyStart, sz, end)
+                if (bodyEnd <= p) break
                 when (id) {
                     ID_TRACK_NUMBER -> trackNum = readUInt(bodyStart, bodyEnd).toInt()
                     ID_TRACK_TYPE -> trackType = readUInt(bodyStart, bodyEnd).toInt()
@@ -130,7 +146,8 @@ object WebmAlpha {
                         while (vp < bodyEnd) {
                             val (vid, vAfter) = readElementId(vp, bodyEnd) ?: break
                             val (vsz, vBody) = readVintSize(vAfter, bodyEnd) ?: break
-                            val vEnd = if (vsz < 0) bodyEnd else minOf(bodyEnd, vBody + vsz.toInt())
+                            val vEnd = safeEnd(vBody, vsz, bodyEnd)
+                            if (vEnd <= vp) break
                             when (vid) {
                                 ID_PIXEL_WIDTH -> w = readUInt(vBody, vEnd).toInt()
                                 ID_PIXEL_HEIGHT -> h = readUInt(vBody, vEnd).toInt()
@@ -157,7 +174,8 @@ object WebmAlpha {
             while (p < end) {
                 val (id, afterId) = readElementId(p, end) ?: break
                 val (sz, bodyStart) = readVintSize(afterId, end) ?: break
-                val bodyEnd = if (sz < 0) end else minOf(end, bodyStart + sz.toInt())
+                val bodyEnd = safeEnd(bodyStart, sz, end)
+                if (bodyEnd <= p) break
                 when (id) {
                     ID_BLOCK -> block = extractBlockPayload(bodyStart, bodyEnd)
                     ID_BLOCK_ADDITIONS -> {
@@ -165,7 +183,8 @@ object WebmAlpha {
                         while (ap < bodyEnd) {
                             val (aid, aAfter) = readElementId(ap, bodyEnd) ?: break
                             val (asz, aBody) = readVintSize(aAfter, bodyEnd) ?: break
-                            val aEnd = if (asz < 0) bodyEnd else minOf(bodyEnd, aBody + asz.toInt())
+                            val aEnd = safeEnd(aBody, asz, bodyEnd)
+                            if (aEnd <= ap) break
                             if (aid == ID_BLOCK_MORE) {
                                 var mp = aBody
                                 var addId = 1L
@@ -173,7 +192,8 @@ object WebmAlpha {
                                 while (mp < aEnd) {
                                     val (mid, mAfter) = readElementId(mp, aEnd) ?: break
                                     val (msz, mBody) = readVintSize(mAfter, aEnd) ?: break
-                                    val mEnd = if (msz < 0) aEnd else minOf(aEnd, mBody + msz.toInt())
+                                    val mEnd = safeEnd(mBody, msz, aEnd)
+                                    if (mEnd <= mp) break
                                     when (mid) {
                                         ID_BLOCK_ADD_ID -> addId = readUInt(mBody, mEnd)
                                         ID_BLOCK_ADDITIONAL -> payload = data.copyOfRange(mBody, mEnd)
@@ -196,13 +216,16 @@ object WebmAlpha {
             frames.add(Frame(ptsMs = maxOf(0L, ptsMs), colorPacket = b.third, alphaPacket = alphaBytes))
         }
 
-        fun parseCluster(start: Int, end: Int) {
+        /** Parses one Cluster and returns the byte offset right after it (handling unknown-size streamed clusters). */
+        fun parseCluster(start: Int, end: Int, unknownSize: Boolean): Int {
             var p = start
             var clusterTimecode = 0L
             while (p < end) {
-                val (id, afterId) = readElementId(p, end) ?: break
-                val (sz, bodyStart) = readVintSize(afterId, end) ?: break
-                val bodyEnd = if (sz < 0) end else minOf(end, bodyStart + sz.toInt())
+                val (id, afterId) = readElementId(p, end) ?: return end
+                if (unknownSize && id in segmentChildIds) return p
+                val (sz, bodyStart) = readVintSize(afterId, end) ?: return end
+                val bodyEnd = safeEnd(bodyStart, sz, end)
+                if (bodyEnd <= p) return end
                 when (id) {
                     ID_CLUSTER_TIMECODE -> clusterTimecode = readUInt(bodyStart, bodyEnd)
                     ID_BLOCK_GROUP -> parseBlockGroup(bodyStart, bodyEnd, clusterTimecode)
@@ -216,6 +239,7 @@ object WebmAlpha {
                 }
                 p = bodyEnd
             }
+            return p
         }
 
         var pos = 0
@@ -223,40 +247,46 @@ object WebmAlpha {
         while (pos < limit) {
             val (id, afterId) = readElementId(pos, limit) ?: break
             val (sz, bodyStart) = readVintSize(afterId, limit) ?: break
-            val bodyEnd = if (sz < 0) limit else minOf(limit, bodyStart + sz.toInt())
+            val bodyEnd = safeEnd(bodyStart, sz, limit)
+            if (bodyEnd <= pos) break
             if (id == ID_SEGMENT) {
                 var sp = bodyStart
                 while (sp < bodyEnd) {
                     val (sid, sAfter) = readElementId(sp, bodyEnd) ?: break
                     val (ssz, sBody) = readVintSize(sAfter, bodyEnd) ?: break
-                    val sEnd = if (ssz < 0) bodyEnd else minOf(bodyEnd, sBody + ssz.toInt())
-                    when (sid) {
+                    val sEnd = safeEnd(sBody, ssz, bodyEnd)
+                    if (sEnd <= sp) break
+                    sp = when (sid) {
                         ID_INFO -> {
                             var ip = sBody
                             while (ip < sEnd) {
                                 val (iid, iAfter) = readElementId(ip, sEnd) ?: break
                                 val (isz, iBody) = readVintSize(iAfter, sEnd) ?: break
-                                val iEnd = if (isz < 0) sEnd else minOf(sEnd, iBody + isz.toInt())
+                                val iEnd = safeEnd(iBody, isz, sEnd)
+                                if (iEnd <= ip) break
                                 if (iid == ID_TIMECODE_SCALE) {
                                     val sc = readUInt(iBody, iEnd)
                                     if (sc > 0L) timecodeScaleNs = sc
                                 }
                                 ip = iEnd
                             }
+                            sEnd
                         }
                         ID_TRACKS -> {
                             var tp = sBody
                             while (tp < sEnd) {
                                 val (tid, tAfter) = readElementId(tp, sEnd) ?: break
                                 val (tsz, tBody) = readVintSize(tAfter, sEnd) ?: break
-                                val tEnd = if (tsz < 0) sEnd else minOf(sEnd, tBody + tsz.toInt())
+                                val tEnd = safeEnd(tBody, tsz, sEnd)
+                                if (tEnd <= tp) break
                                 if (tid == ID_TRACK_ENTRY) parseTrackEntry(tBody, tEnd)
                                 tp = tEnd
                             }
+                            sEnd
                         }
-                        ID_CLUSTER -> parseCluster(sBody, sEnd)
+                        ID_CLUSTER -> parseCluster(sBody, sEnd, unknownSize = ssz < 0L)
+                        else -> sEnd
                     }
-                    sp = sEnd
                 }
                 break
             }

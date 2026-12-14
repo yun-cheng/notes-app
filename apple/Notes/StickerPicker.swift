@@ -55,6 +55,7 @@ struct EmojiStickersTray: View {
     @State private var renameText = ""
     @State private var recentStickers: [Stickers.FavoriteSticker] = []
     @State private var searchingAllPacks = false
+    @State private var attemptedDriveBackups: Set<String> = []
     @FocusState private var searchFocused: Bool
 
     private var isTelegramSpace: Bool {
@@ -248,16 +249,14 @@ struct EmojiStickersTray: View {
                 idx = end
             }
         }
-        .task(id: "\(mode == .stickers)|\(canLoadLiveTelegram)|\(model.stickers.favorites.count)|\(model.stickers.collections.count)|\(model.stickers.telegramPackDocs.count)|\(model.stickers.telegramFaved.count)") {
+        .task(id: "\(mode == .stickers)|\(canLoadLiveTelegram)|\(model.accountId)|\(model.stickers.favorites.count)|\(model.stickers.collections.count)|\(model.stickers.telegramPackDocs.count)|\(model.stickers.telegramFaved.count)") {
             guard mode == .stickers, canLoadLiveTelegram else { return }
-            var seen = Set<String>()
             func queueIfUnbacked(_ s: Stickers.FavoriteSticker) {
                 guard !s.isDriveBacked else { return }
-                let key = s.sourceId ?? s.id
-                guard seen.insert(key).inserted else { return }
-                if let doc = model.stickers.telegramDoc(forSaved: s) {
-                    model.backupTelegramStickerToDrive(doc)
-                }
+                let key = "\(model.accountId):\(s.sourceId ?? s.id)"
+                guard let doc = model.stickers.telegramDoc(forSaved: s) else { return }
+                guard attemptedDriveBackups.insert(key).inserted else { return }
+                model.backupTelegramStickerToDrive(doc)
             }
             for s in visibleFavorites { queueIfUnbacked(s) }
             for col in visibleCollections {

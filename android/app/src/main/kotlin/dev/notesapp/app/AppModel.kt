@@ -1053,6 +1053,17 @@ class AppModel(private val context: Context, val site: String) {
         val acct = accountId
         if (acct.isBlank()) return
         val sourceId = "tg:${doc.id}"
+        // Reuse an existing Drive-backed copy from Favorites or Collections before uploading again.
+        val existingBacked = favoriteStickers.firstOrNull { it.driveBacked == true && Stickers.matchesId(it, sourceId, sourceId) }
+            ?: stickerCollections.asSequence().flatMap { it.stickers.asSequence() }
+                .firstOrNull { it.driveBacked == true && Stickers.matchesId(it, sourceId, sourceId) }
+        if (existingBacked != null) {
+            val (upFavs, favChanged) = Stickers.upgradeBackedInFavorites(favoriteStickers, sourceId, existingBacked)
+            if (favChanged) saveFavoriteStickers(upFavs)
+            val (upCols, colChanged) = Stickers.upgradeBackedInCollections(stickerCollections, sourceId, existingBacked)
+            if (colChanged) saveStickerCollections(upCols)
+            return
+        }
         val dedupKey = "$acct:$sourceId"
         val targetVaultId = reusableStickerVaultId() ?: return
         if (!inFlightStickerBackups.add(dedupKey)) return

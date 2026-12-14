@@ -951,15 +951,15 @@ fun EmojiStickerTray(
             TelegramLiveService.loadStickerPack(model, pack)
         }
     }
-    // Quietly back up any legacy unbacked Telegram favorites/collections to Google Drive once live Telegram loads them.
+    // Quietly back up any legacy unbacked Telegram favorites/collections to Google Drive once per session when connected.
+    val attemptedBackups = remember(model.accountId) { HashSet<String>() }
     LaunchedEffect(trayTab, canLoadLiveTelegram, favs, collections, tgFaved, TelegramLiveService.stickerPackDocsVersion) {
         if (trayTab != TrayTab.Stickers || !canLoadLiveTelegram) return@LaunchedEffect
-        val seen = HashSet<String>()
         fun queueIfUnbacked(s: FavoriteSticker) {
             if (Stickers.isDriveBacked(s)) return
             val key = s.sourceId ?: s.id
-            if (!seen.add(key)) return
             val doc = TelegramLiveService.findStickerDoc(s) ?: return
+            if (!attemptedBackups.add(key)) return
             model.backupTelegramStickerToDrive(doc)
         }
         for (s in favs) queueIfUnbacked(s)
@@ -1786,7 +1786,7 @@ fun SettingsStickersPage(back: () -> Unit) {
                     ) {
                         for (s in localFavorites) {
                             Box(Modifier.size(76.dp)) {
-                                StickerThumbTile(s, model.stickerLabels[s.id], onClick = {})
+                                StickerThumbTile(s, s.sourceId?.let { model.stickerLabels[it] } ?: model.stickerLabels[s.id], onClick = {})
                                 Box(
                                     Modifier
                                         .align(Alignment.TopEnd)

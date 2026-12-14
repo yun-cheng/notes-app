@@ -82,6 +82,8 @@ const prefersReducedMotion = () => typeof window !== 'undefined' && window.match
 const stickerDigestCache = new Map<string, string>();
 /** Deduplicates in-flight Telegram sticker -> Google Drive backups per account + canonical sourceId. */
 const inFlightDriveStickerBackups = new Set<string>();
+/** Tracks legacy auto-backfill attempts per account + canonical sourceId so failures aren't loop-retried every pack load. */
+const attemptedDriveStickerBackups = new Set<string>();
 
 async function blobFingerprint(id: string, blob: Blob): Promise<string> {
   const cached = stickerDigestCache.get(id);
@@ -1114,14 +1116,39 @@ export function StickerPicker({
     const sourceId = `tg:${item.docId}`;
     const dedupKey = `${accountId}:${sourceId}`;
     if (!accountId || inFlightDriveStickerBackups.has(dedupKey)) return;
-    const reusableVault =
-      vaults.find((v) => v.id === quickNotesVault(vaults, accountId)?.id && v.lock === 'none' && !locked.has(v.id))?.id ??
-      vaults.find((v) => (!v.role || v.role === 'owner') && v.lock === 'none' && !locked.has(v.id))?.id ??
-      vaults.find((v) => (!v.role || v.role === 'owner') && !locked.has(v.id))?.id;
-    if (!reusableVault) return;
 
     inFlightDriveStickerBackups.add(dedupKey);
     try {
+      // Reuse an existing Drive-backed copy from Favorites or Collections before uploading a duplicate to Drive.
+      const [preFavsRaw, preColsRaw] = await Promise.all([
+        repo.getMeta(FAVORITE_STICKERS_KEY),
+        repo.getMeta(STICKER_COLLECTIONS_KEY),
+      ]);
+      const preFavs = readFavoriteStickers(preFavsRaw);
+      const preCols = readStickerCollections(preColsRaw);
+      const existingBacked =
+        preFavs.find((s) => s.driveBacked && (s.sourceId === sourceId || s.id === sourceId)) ??
+        preCols.flatMap((c) => c.stickers).find((s) => s.driveBacked && (s.sourceId === sourceId || s.id === sourceId));
+      if (existingBacked) {
+        const favUp = upgradeBackedStickerList(preFavs, sourceId, existingBacked);
+        if (favUp.changed) {
+          setFavorites(favUp.list);
+          await saveStickerFavorites(repo, drafts, favUp.list);
+        }
+        const colUp = upgradeBackedCollections(preCols, sourceId, existingBacked);
+        if (colUp.changed) {
+          setCollections(colUp.list);
+          await saveStickerCollections(repo, drafts, colUp.list);
+        }
+        return;
+      }
+
+      const reusableVault =
+        vaults.find((v) => v.id === quickNotesVault(vaults, accountId)?.id && v.lock === 'none' && !locked.has(v.id))?.id ??
+        vaults.find((v) => (!v.role || v.role === 'owner') && v.lock === 'none' && !locked.has(v.id))?.id ??
+        vaults.find((v) => (!v.role || v.role === 'owner') && !locked.has(v.id))?.id;
+      if (!reusableVault) return;
+
       const full = await item.downloadFull();
       if (!full) return;
       let backed: Pick<FavoriteSticker, 'id' | 'motionId' | 'isVideo' | 'poster'> | null = null;
@@ -1170,34 +1197,37 @@ export function StickerPicker({
     }
   };
 
-  // Quietly back up any legacy unbacked Telegram favorites/collections to Google Drive once live Telegram loads them.
+  // Quietly back up any legacy unbacked Telegram favorites/collections to Google Drive once per session when live Telegram loads them.
   useEffect(() => {
-    if (mode !== 'stickers' || !allowTelegramStickers || tgStatus.kind !== 'on') return;
+    if (mode !== 'stickers' || !allowTelegramStickers || tgStatus.kind !== 'on' || !accountId) return;
     let alive = true;
-    const unbacked: FavoriteSticker[] = [];
+    const unbacked: { s: FavoriteSticker; item: TelegramStickerItem }[] = [];
     const seen = new Set<string>();
     const consider = (s: FavoriteSticker) => {
       if (!s.tgPackId || s.driveBacked) return;
       const key = s.sourceId || s.id;
-      if (seen.has(key)) return;
+      const attemptKey = `${accountId}:${key}`;
+      if (seen.has(key) || attemptedDriveStickerBackups.has(attemptKey)) return;
+      const item = findTgItem(key, s.tgPackId);
+      if (!item) return;
       seen.add(key);
-      unbacked.push(s);
+      attemptedDriveStickerBackups.add(attemptKey);
+      unbacked.push({ s, item });
     };
     for (const s of favorites) consider(s);
     for (const c of collections) for (const s of c.stickers) consider(s);
     if (unbacked.length === 0) return;
 
     void (async () => {
-      for (const s of unbacked) {
+      for (const { item } of unbacked) {
         if (!alive) return;
-        const item = findTgItem(s.sourceId || s.id, s.tgPackId);
-        if (item) await backupTelegramItemToDrive(item);
+        await backupTelegramItemToDrive(item);
       }
     })();
     return () => {
       alive = false;
     };
-  }, [mode, allowTelegramStickers, tgStatus.kind, favorites, collections, tgFaved, tgItems]);
+  }, [mode, allowTelegramStickers, tgStatus.kind, accountId, favorites, collections, tgFaved, tgItems]);
 
   const toggleTgFav = async (item: TelegramStickerItem, packId?: string) => {
     const inLocal = favorites.find((f) => tgMatchesSaved(item, f));

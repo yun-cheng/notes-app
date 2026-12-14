@@ -2052,9 +2052,17 @@ final class AppModel {
     /// Backs up a starred/collected Telegram sticker once as a Google Drive attachment in the user's reusable vault,
     /// upgrading matching Favorites & Collections entries in-place so devices without Telegram can display and send it.
     func backupTelegramStickerToDrive(_ doc: TelegramMtProtoClient.TelegramStickerDoc) {
-        guard !accountId.isEmpty, let targetVaultId = reusableStickerVaultId() else { return }
+        guard !accountId.isEmpty else { return }
         let acct = accountId
         let sourceId = "tg:\(doc.id)"
+        // Reuse an existing Drive-backed copy from Favorites or Collections before uploading a duplicate to Drive.
+        let existingBacked = stickers.favorites.first(where: { $0.driveBacked == true && ($0.sourceId == sourceId || $0.id == sourceId) })
+            ?? stickers.collections.lazy.flatMap(\.stickers).first(where: { $0.driveBacked == true && ($0.sourceId == sourceId || $0.id == sourceId) })
+        if let existingBacked {
+            stickers.upgradeBackedTelegramSticker(sourceId: sourceId, backed: existingBacked)
+            return
+        }
+        guard let targetVaultId = reusableStickerVaultId() else { return }
         let dedupKey = "\(acct):\(sourceId)"
         guard inFlightStickerBackups.insert(dedupKey).inserted else { return }
         Task { @MainActor [weak self] in

@@ -120,4 +120,61 @@ class WebmAlphaTest {
         assertEquals("ANIM", String(muxed, 30, 4))
         assertEquals("ANMF", String(muxed, 44, 4))
     }
+
+    @Test
+    fun `parses streamed WebM with unknown-size Segment and multiple unknown-size Clusters`() {
+        val video = ebmlElement(
+            intArrayOf(0xE0),
+            concat(
+                ebmlElement(intArrayOf(0xB0), uintBytes(256)),
+                ebmlElement(intArrayOf(0xBA), uintBytes(256)),
+                ebmlElement(intArrayOf(0x53, 0xC0), uintBytes(1)),
+            ),
+        )
+        val trackEntry = ebmlElement(
+            intArrayOf(0xAE),
+            concat(
+                ebmlElement(intArrayOf(0xD7), uintBytes(1)),
+                ebmlElement(intArrayOf(0x83), uintBytes(1)),
+                video,
+            ),
+        )
+        val tracks = ebmlElement(intArrayOf(0x16, 0x54, 0xAE, 0x6B), trackEntry)
+
+        fun blockGroup(relTime: Int, color: ByteArray, alpha: ByteArray): ByteArray {
+            val block = concat(byteArrayOf(0x81.toByte(), (relTime ushr 8).toByte(), (relTime and 0xFF).toByte(), 0x80.toByte()), color)
+            val more = ebmlElement(intArrayOf(0xA6), concat(ebmlElement(intArrayOf(0xEE), uintBytes(1)), ebmlElement(intArrayOf(0xA5), alpha)))
+            return ebmlElement(intArrayOf(0xA0), concat(ebmlElement(intArrayOf(0xA1), block), ebmlElement(intArrayOf(0x75, 0xA1), more)))
+        }
+
+        // Unknown-size Cluster 1 (size byte 0xFF) followed immediately by Unknown-size Cluster 2 (size byte 0xFF)
+        val cluster1 = concat(
+            byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75, 0xFF.toByte()),
+            ebmlElement(intArrayOf(0xE7), uintBytes(0)),
+            blockGroup(0, byteArrayOf(1), byteArrayOf(10)),
+        )
+        val cluster2 = concat(
+            byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75, 0xFF.toByte()),
+            ebmlElement(intArrayOf(0xE7), uintBytes(200)),
+            blockGroup(33, byteArrayOf(2), byteArrayOf(20)),
+        )
+        // Unknown-size Segment (size byte 0xFF)
+        val segment = concat(
+            byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67, 0xFF.toByte()),
+            tracks,
+            cluster1,
+            cluster2,
+        )
+        val webm = concat(ebmlElement(intArrayOf(0x1A, 0x45, 0xDF, 0xA3), byteArrayOf(0)), segment)
+
+        val parsed = WebmAlpha.parse(webm)
+        assertNotNull(parsed)
+        assertEquals(2, parsed.frames.size)
+        assertEquals(0L, parsed.frames[0].ptsMs)
+        assertContentEquals(byteArrayOf(1), parsed.frames[0].colorPacket)
+        assertContentEquals(byteArrayOf(10), parsed.frames[0].alphaPacket)
+        assertEquals(233L, parsed.frames[1].ptsMs)
+        assertContentEquals(byteArrayOf(2), parsed.frames[1].colorPacket)
+        assertContentEquals(byteArrayOf(20), parsed.frames[1].alphaPacket)
+    }
 }

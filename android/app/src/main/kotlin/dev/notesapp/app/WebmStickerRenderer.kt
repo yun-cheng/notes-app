@@ -21,8 +21,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.notesapp.core.WebmAlpha
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -38,6 +41,7 @@ import java.util.UUID
  * then plays it natively via `AnimatedImageDrawable` with full alpha transparency and zero black background.
  */
 object WebmStickerRenderer {
+    private val transcodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val transcodeGate = Semaphore(1)
     private val inFlightLock = Mutex()
     private val inFlight = mutableMapOf<String, CompletableDeferred<File?>>()
@@ -73,13 +77,14 @@ object WebmStickerRenderer {
             else CompletableDeferred<File?>().also { inFlight[dedupKey] = it } to true
         }
         if (isOwner) {
-            var result: File? = null
-            try {
-                result = transcodeGate.withPermit {
-                    withContext(Dispatchers.Default) {
-                        if (target.isFile && target.length() > 32L) return@withContext target
-                        val bytes = runCatching { webmFile.readBytes() }.getOrNull() ?: return@withContext null
-                        val awebp = transcodeWebmToAnimatedWebp(bytes, maxSide) ?: return@withContext null
+            // Run owner transcode on an app-scoped coroutine so one tile scrolling off-screen never cancels shared waiters.
+            transcodeScope.launch {
+                var result: File? = null
+                try {
+                    result = transcodeGate.withPermit {
+                        if (target.isFile && target.length() > 32L) return@withPermit target
+                        val bytes = runCatching { webmFile.readBytes() }.getOrNull() ?: return@withPermit null
+                        val awebp = transcodeWebmToAnimatedWebp(bytes, maxSide) ?: return@withPermit null
                         withContext(Dispatchers.IO) {
                             runCatching {
                                 val dir = target.parentFile
@@ -95,13 +100,13 @@ object WebmStickerRenderer {
                             }.getOrNull()
                         }
                     }
-                }
-            } finally {
-                withContext(NonCancellable) {
-                    inFlightLock.withLock {
-                        if (inFlight[dedupKey] === deferred) inFlight.remove(dedupKey)
+                } finally {
+                    withContext(NonCancellable) {
+                        inFlightLock.withLock {
+                            if (inFlight[dedupKey] === deferred) inFlight.remove(dedupKey)
+                        }
+                        deferred.complete(result)
                     }
-                    deferred.complete(result)
                 }
             }
         }
@@ -116,8 +121,8 @@ object WebmStickerRenderer {
                 val parsed = WebmAlpha.parse(bytes) ?: return@withContext null
                 if (!parsed.hasAlpha) return@withContext null
                 val first = parsed.frames.firstOrNull { it.alphaPacket != null } ?: return@withContext null
-                val colorFrames = decodeVp9Frames(parsed.width, parsed.height, listOf(0L to first.colorPacket))
-                val alphaFrames = decodeVp9Frames(parsed.width, parsed.height, listOf(0L to first.alphaPacket!!))
+                val colorFrames = decodeVp9Frames(parsed.width, parsed.height, listOf(0L to first.colorPacket), keepPts = setOf(0L), lumaOnly = false)
+                val alphaFrames = decodeVp9Frames(parsed.width, parsed.height, listOf(0L to first.alphaPacket!!), keepPts = setOf(0L), lumaOnly = true)
                 val c = colorFrames.firstOrNull() ?: return@withContext null
                 val a = alphaFrames.firstOrNull() ?: return@withContext null
                 val bmp = composeArgbBitmap(c, a, maxSide) ?: return@withContext null
@@ -143,22 +148,11 @@ object WebmStickerRenderer {
         val parsed = WebmAlpha.parse(webmBytes) ?: return null
         if (!parsed.hasAlpha || parsed.width <= 0 || parsed.height <= 0) return null
 
-        val colorInputs = parsed.frames.mapIndexed { idx, f -> (idx * 1000L) to f.colorPacket }
-        val alphaInputs = parsed.frames.mapIndexedNotNull { idx, f ->
-            f.alphaPacket?.let { (idx * 1000L) to it }
-        }
-        if (alphaInputs.isEmpty()) return null
-
-        val colorByPts = decodeVp9Frames(parsed.width, parsed.height, colorInputs).associateBy { it.ptsUs }
-        val alphaByPts = decodeVp9Frames(parsed.width, parsed.height, alphaInputs).associateBy { it.ptsUs }
-        if (colorByPts.isEmpty() || alphaByPts.isEmpty()) return null
-
-        // Subsample to ~16 fps (min 60 ms between kept frames, max 50 frames) to keep decode fast and files compact.
+        // Pre-compute the ~16 fps kept frames BEFORE decoding so dropped frames never allocate YUV buffers (cuts peak RAM ~4x).
         val keptIndices = ArrayList<Int>()
         var lastPts = -10_000L
         for (i in parsed.frames.indices) {
-            val ptsKey = i * 1000L
-            if (!colorByPts.containsKey(ptsKey) || !alphaByPts.containsKey(ptsKey)) continue
+            if (parsed.frames[i].alphaPacket == null) continue
             val ptsMs = parsed.frames[i].ptsMs
             if (keptIndices.isEmpty() || ptsMs - lastPts >= 60L) {
                 keptIndices.add(i)
@@ -167,6 +161,23 @@ object WebmStickerRenderer {
             }
         }
         if (keptIndices.isEmpty()) return null
+        val keepPts = keptIndices.mapTo(HashSet(keptIndices.size)) { it * 1000L }
+
+        val colorInputs = parsed.frames.mapIndexed { idx, f -> (idx * 1000L) to f.colorPacket }
+        val alphaInputs = parsed.frames.mapIndexedNotNull { idx, f ->
+            f.alphaPacket?.let { (idx * 1000L) to it }
+        }
+        if (alphaInputs.isEmpty()) return null
+
+        val colorByPts = decodeVp9Frames(parsed.width, parsed.height, colorInputs, keepPts = keepPts, lumaOnly = false).associateBy { it.ptsUs }
+        val alphaByPts = decodeVp9Frames(parsed.width, parsed.height, alphaInputs, keepPts = keepPts, lumaOnly = true).associateBy { it.ptsUs }
+        if (colorByPts.isEmpty() || alphaByPts.isEmpty()) return null
+
+        val finalIndices = keptIndices.filter { idx ->
+            val ptsKey = idx * 1000L
+            colorByPts.containsKey(ptsKey) && alphaByPts.containsKey(ptsKey)
+        }
+        if (finalIndices.isEmpty()) return null
 
         val compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Bitmap.CompressFormat.WEBP_LOSSY
@@ -175,11 +186,11 @@ object WebmStickerRenderer {
             Bitmap.CompressFormat.WEBP
         }
 
-        val encodedFrames = ArrayList<Pair<ByteArray, Int>>(keptIndices.size)
+        val encodedFrames = ArrayList<Pair<ByteArray, Int>>(finalIndices.size)
         var outW = 0
         var outH = 0
-        for (pos in keptIndices.indices) {
-            val idx = keptIndices[pos]
+        for (pos in finalIndices.indices) {
+            val idx = finalIndices[pos]
             val ptsKey = idx * 1000L
             val c = colorByPts[ptsKey] ?: continue
             val a = alphaByPts[ptsKey] ?: continue
@@ -190,8 +201,8 @@ object WebmStickerRenderer {
             val ok = bmp.compress(compressFormat, 78, baos)
             bmp.recycle()
             if (!ok) continue
-            val durMs = if (pos + 1 < keptIndices.size) {
-                (parsed.frames[keptIndices[pos + 1]].ptsMs - parsed.frames[idx].ptsMs).toInt().coerceIn(33, 2000)
+            val durMs = if (pos + 1 < finalIndices.size) {
+                (parsed.frames[finalIndices[pos + 1]].ptsMs - parsed.frames[idx].ptsMs).toInt().coerceIn(33, 2000)
             } else if (encodedFrames.isNotEmpty()) {
                 encodedFrames.last().second
             } else {
@@ -203,11 +214,17 @@ object WebmStickerRenderer {
         return WebmAlpha.muxAnimatedWebp(outW, outH, encodedFrames)
     }
 
-    /** Decodes a VP9 elementary stream sequentially using a single `MediaCodec` instance into planar YUV buffers. */
-    private fun decodeVp9Frames(width: Int, height: Int, packets: List<Pair<Long, ByteArray>>): List<DecodedYuv> {
+    /** Decodes a VP9 elementary stream sequentially using a single `MediaCodec` instance, retaining only `keepPts` frames. */
+    private fun decodeVp9Frames(
+        width: Int,
+        height: Int,
+        packets: List<Pair<Long, ByteArray>>,
+        keepPts: Set<Long>,
+        lumaOnly: Boolean,
+    ): List<DecodedYuv> {
         if (packets.isEmpty()) return emptyList()
         val codec = runCatching { MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_VP9) }.getOrNull() ?: return emptyList()
-        val out = ArrayList<DecodedYuv>(packets.size)
+        val out = ArrayList<DecodedYuv>(keepPts.size)
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_VP9, width, height)
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
@@ -247,17 +264,19 @@ object WebmStickerRenderer {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         outputEos = true
                     }
-                    if (info.size > 0) {
+                    if (info.size > 0 && info.presentationTimeUs in keepPts) {
                         val img = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
                         if (img != null) {
                             try {
-                                extractYuv(img, info.presentationTimeUs)?.let { out.add(it) }
+                                extractYuv(img, info.presentationTimeUs, lumaOnly)?.let { out.add(it) }
                             } finally {
                                 img.close()
                             }
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false)
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    stallLoops = 0
                 } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     stallLoops++
                 }
@@ -271,26 +290,18 @@ object WebmStickerRenderer {
         return out
     }
 
-    private fun extractYuv(img: Image, ptsUs: Long): DecodedYuv? {
+    private fun extractYuv(img: Image, ptsUs: Long, lumaOnly: Boolean): DecodedYuv? {
         val planes = img.planes
-        if (planes.size < 3) return null
+        if (planes.isEmpty() || (!lumaOnly && planes.size < 3)) return null
         val crop = img.cropRect
         val w = crop.width()
         val h = crop.height()
         if (w <= 0 || h <= 0) return null
 
         val yPlane = planes[0]
-        val uPlane = planes[1]
-        val vPlane = planes[2]
         val yBuf = yPlane.buffer
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
         val yRowStride = yPlane.rowStride
         val yPixStride = yPlane.pixelStride
-        val uRowStride = uPlane.rowStride
-        val uPixStride = uPlane.pixelStride
-        val vRowStride = vPlane.rowStride
-        val vPixStride = vPlane.pixelStride
 
         val yOut = ByteArray(w * h)
         var dst = 0
@@ -306,6 +317,18 @@ object WebmStickerRenderer {
                 }
             }
         }
+        if (lumaOnly) {
+            return DecodedYuv(ptsUs, w, h, yOut, ByteArray(0), ByteArray(0), 0, 0)
+        }
+
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+        val uRowStride = uPlane.rowStride
+        val uPixStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride
+        val vPixStride = vPlane.pixelStride
 
         val uvW = (w + 1) / 2
         val uvH = (h + 1) / 2

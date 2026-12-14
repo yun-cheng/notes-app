@@ -84,16 +84,12 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardColor
 import dev.notesapp.core.CardType
@@ -122,12 +118,7 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 fun FullScreen(title: String, dismiss: () -> Unit, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        // Its window's own, or the clock and battery stay white on a light page.
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        val dark = appDark()
-        SideEffect {
-            if (window != null) WindowCompat.getInsetsController(window, window.decorView).run { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
-        }
+        SyncDialogSystemBars()
         Column(Modifier.fillMaxSize().background(Theme.bg)) {
             Row(Modifier.fillMaxWidth().padding(top = statusBarTop()).height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = dismiss) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Theme.text) }
@@ -192,6 +183,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
     // As the web's on a phone: a sheet from the foot as tall as what's in it (up to most of the screen), over the dimmed
     // page, closed by a tap above it.
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        SyncDialogSystemBars()
         BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
             val tallest = maxHeight * 0.88f
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).clickable(interactionSource = null, indication = null, onClick = close))
@@ -925,43 +917,84 @@ private fun SectionTitle(text: String) {
 }
 
 /** Picks an entry's tags: those offered in its vault, a group's tags by its rule, and a new one typed in. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TagPicker(id: String) {
+internal fun TagPicker(id: String) {
     val model = LocalModel.current
     val card = model.card(id) ?: return
-    var query by remember { mutableStateOf("") }
-    val offered = tagsFor(model.index.tags, card.vaultId, model.sharedInto)
+    val edit = model.canEdit(card)
+    var query by remember(id) { mutableStateOf("") }
     val groups = model.index.tagGroups
-    val shown = offered.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }
-    fun change(next: List<String>) = model.update(id) { c -> c.withTags(next) }
+    val offered = remember(model.index.tags, card.vaultId, model.sharedInto) {
+        tagsFor(model.index.tags, card.vaultId, model.sharedInto)
+    }
+    val applied = remember(card.tags, groups, model.index) {
+        model.index.resolveTags(groups.order(card.tags))
+    }
+    val appliedIds = remember(card.tags) { card.tags.toHashSet() }
+    val shown = remember(offered, query) {
+        if (query.isEmpty()) offered else offered.filter { it.title.contains(query, ignoreCase = true) }
+    }
+    val shownIds = remember(shown) { shown.mapTo(HashSet(shown.size)) { it.id } }
+    fun change(transform: (List<String>) -> List<String>) =
+        model.update(id) { c -> if (model.canEdit(c)) c.withTags(transform(c.tags)) else c }
+    fun removeTag(tagId: String) = change { tags -> tags.filterNot { it == tagId } }
+    fun toggleTag(tagId: String) = change { tags -> if (tagId in tags) tags.filterNot { it == tagId } else tags + tagId }
     fun make() {
+        if (!edit) return
         val name = query.trim().replace("#", "")
         if (name.isEmpty()) return
         val existing = tagNamed(name, model.index.tags, card.vaultId, model.sharedInto)
-        if (existing != null) model.update(id) { c -> c.withTags(groups.with(c.tags, existing.id)) }
+        if (existing != null) change { groups.with(it, existing.id) }
         else model.perform { repo ->
             val group = repo.action()
             val tag = repo.createTag(title = name, vaultId = card.vaultId, group = group)
-            repo.update(id, group) { c -> c.withTags(c.tags + tag.id) }
+            repo.update(id, group) { c -> if (model.canEdit(c)) c.withTags(c.tags + tag.id) else c }
         }
         query = ""
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (applied.isNotEmpty()) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (tag in applied) {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Theme.accentSoft)
+                            .clickable(enabled = edit) { removeTag(tag.id) }
+                            .padding(start = 10.dp, end = if (edit) 6.dp else 10.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(tag.displayTitle, fontSize = 13.sp, color = Theme.accent, fontWeight = FontWeight.Medium)
+                        if (edit) Icon(Icons.Outlined.Close, "Remove ${tag.displayTitle}", Modifier.size(14.dp), tint = Theme.accent)
+                    }
+                }
+            }
+        }
         Box(Modifier.padding(horizontal = 4.dp)) {
             PageSearchField(query, { query = it }) { query = "" }
         }
-        if (query.isNotBlank() && tagNamed(query, offered, card.vaultId, model.sharedInto) == null && !groups.isGroupName(query)) {
+        if (edit && query.isNotBlank() && tagNamed(query, offered, card.vaultId, model.sharedInto) == null && !groups.isGroupName(query)) {
             Text("Make “${query.trim()}”", Modifier.fillMaxWidth().clickable { make() }.padding(horizontal = 20.dp, vertical = 13.dp), color = Theme.accent, fontWeight = FontWeight.SemiBold)
         }
         for (group in groups.groups) {
-            val members = group.members.filter { m -> shown.any { it.id == m.id } }
+            val members = group.members.filter { it.id in shownIds }
             if (members.isEmpty()) continue
             SectionTitle(group.title + if (group.choosesOne) " (one)" else "")
-            for (tag in members) CheckRow(tag.displayTitle, tag.id in card.tags) { change(group.pick(card.tags, if (tag.id in card.tags && group.choosesOne) null else tag.id)) }
+            for (tag in members) CheckRow(tag.displayTitle, tag.id in appliedIds, enabled = edit) {
+                change { tags -> group.pick(tags, if (tag.id in tags && group.choosesOne) null else tag.id) }
+            }
         }
         SectionTitle("Tags")
         for (tag in shown.filter { groups.groupOf[it.id] == null }) {
-            CheckRow(tag.displayTitle, tag.id in card.tags) { change(if (tag.id in card.tags) card.tags - tag.id else card.tags + tag.id) }
+            CheckRow(tag.displayTitle, tag.id in appliedIds, enabled = edit) {
+                toggleTag(tag.id)
+            }
         }
     }
 }

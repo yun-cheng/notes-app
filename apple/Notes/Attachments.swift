@@ -2486,7 +2486,7 @@ struct PhotoEditorSheet: View {
     @State private var sourceImage: PlatformImage?
     @State private var previewImage: PlatformImage?
     @State private var sourceAspect: Double = 1.0
-    @State private var comparingOriginal = false
+    @GestureState private var comparingOriginal = false
     @State private var saving = false
 
     private static let aspectPresets: [(label: String, ratio: Double?)] = [
@@ -2497,6 +2497,10 @@ struct PhotoEditorSheet: View {
         ("16:9", 16.0 / 9.0),
         ("3:4", 3.0 / 4.0),
     ]
+    private static let editorBg = Color(red: 0.09, green: 0.10, blue: 0.10)
+    private static let chipFill = Color.white.opacity(0.14)
+    private static let chipText = Color.white.opacity(0.85)
+    private static let labelMuted = Color.white.opacity(0.65)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2542,36 +2546,40 @@ struct PhotoEditorSheet: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 240, maxHeight: 380)
+            .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     // Transform + Compare
-                    HStack(spacing: 8) {
-                        Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90) } label: {
-                            Label("Rotate left", systemImage: "rotate.left")
-                        }.buttonStyle(.bordered).controlSize(.small)
-                        Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90) } label: {
-                            Label("Rotate right", systemImage: "rotate.right")
-                        }.buttonStyle(.bordered).controlSize(.small)
-                        Button { edit.flipH.toggle() } label: {
-                            Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                        }.buttonStyle(.bordered).controlSize(.small)
-                        Spacer()
-                        Text("Hold to compare")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Theme.sunken))
-                            .foregroundStyle(comparingOriginal ? Theme.accent : Theme.muted)
-                            .gesture(DragGesture(minimumDistance: 0)
-                                .onChanged { _ in comparingOriginal = true }
-                                .onEnded { _ in comparingOriginal = false })
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Group {
+                                Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90) } label: {
+                                    Label("Rotate left", systemImage: "rotate.left").lineLimit(1)
+                                }
+                                Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90) } label: {
+                                    Label("Rotate right", systemImage: "rotate.right").lineLimit(1)
+                                }
+                                Button { edit.flipH.toggle() } label: {
+                                    Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right").lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.bordered).controlSize(.small).fixedSize()
+                            Text("Hold to compare")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Self.chipFill))
+                                .foregroundStyle(comparingOriginal ? Theme.accent : Self.chipText)
+                                .gesture(DragGesture(minimumDistance: 0)
+                                    .updating($comparingOriginal) { _, state, _ in state = true })
+                        }
                     }
 
                     // Aspect crop presets
                     HStack(spacing: 6) {
-                        Text("Crop").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                        Text("Crop").font(.caption.weight(.semibold)).foregroundStyle(Self.labelMuted)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(Self.aspectPresets, id: \.label) { preset in
@@ -2600,9 +2608,11 @@ struct PhotoEditorSheet: View {
             .frame(maxHeight: 280)
         }
         #if os(macOS)
-        .frame(minWidth: 540, idealWidth: 600, minHeight: 580)
+        .frame(minWidth: 540, idealWidth: 680, minHeight: 580)
         #endif
-        .background(Theme.bg)
+        .background(Self.editorBg)
+        // Force dark color scheme in the environment so a light ancestor sheet doesn't override `.preferredColorScheme`.
+        .environment(\.colorScheme, .dark)
         .onAppear {
             edit = facts?.edit ?? PhotoEdit()
         }

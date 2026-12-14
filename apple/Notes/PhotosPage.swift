@@ -541,7 +541,7 @@ struct PhotosPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(pageTitle)
+        .inlineNavigationTitle(pageTitle)
         .pageSearchBar(isPresented: $searching, when: picked.isEmpty, query: $query, placeholder: "Search \(pageTitle)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

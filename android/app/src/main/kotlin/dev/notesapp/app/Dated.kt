@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -445,7 +446,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     val includeDone = showDone || filter.status == StreamFilter.TodoStatus.done
     val rows = remember(placed, includeDone) { if (includeDone) placed else placed.filterNot { it.first.card.isDone } }
     val dayWidth = 34.dp
-    val names = if (narrow) 128.dp else 220.dp
+    val names = if (narrow) 144.dp else 220.dp
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: "Timeline"
     val hScroll = rememberScrollState()
     val density = LocalDensity.current
@@ -500,21 +501,21 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
             Column(Modifier.width(names)) {
                 Spacer(Modifier.height(headHeight))
                 for ((s, _, _) in rows) Row(
-                    Modifier.fillMaxWidth().height(34.dp).clickable { model.openEntry = s.card.id }.padding(horizontal = 10.dp),
+                    Modifier.fillMaxWidth().height(34.dp).clickable { model.openEntry = s.card.id }.padding(horizontal = if (narrow) 8.dp else 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 7.dp),
                 ) {
                     TimelineStatusIcon(done = s.card.isDone, waiting = s.card.waiting)
                     Text(
                         s.card.displayTitle, Modifier.weight(1f),
-                        fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontSize = if (narrow) 13.sp else 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (s.card.isDone) Theme.muted else Theme.text,
                         textDecoration = if (s.card.isDone) TextDecoration.LineThrough else null,
                     )
                 }
             }
             Box(Modifier.width(1.dp).height(headHeight + 34.dp * rows.size + 8.dp).background(Theme.line))
-            Column(Modifier.horizontalScroll(hScroll)) {
+            Column(Modifier.weight(1f).horizontalScroll(hScroll)) {
                 Row {
                     for (cell in dayCells) {
                         val today = cell.key == model.today
@@ -542,10 +543,10 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
                     }
                 }
                 HorizontalDivider(Modifier.width(dayWidth * days.size), color = Theme.line)
-                Box(Modifier.width(dayWidth * days.size).height(34.dp * rows.size + 8.dp)) {
+                Box(Modifier.width(dayWidth * days.size).height(34.dp * rows.size + 8.dp).clipToBounds()) {
                     Row(Modifier.fillMaxHeight()) { for (cell in dayCells) Box(Modifier.width(dayWidth).fillMaxHeight().background(if (cell.isWeekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent)) }
                     days.indexOf(model.today).takeIf { it >= 0 }?.let { at -> Box(Modifier.offset(x = dayWidth * at + dayWidth / 2 - 1.dp).width(2.dp).fillMaxHeight().background(Theme.accent.copy(alpha = 0.5f))) }
-                    rows.forEachIndexed { r, (s, at, length) -> TimelineBar(s, at, length, days, dayWidth, Modifier.offset(y = 34.dp * r)) }
+                    rows.forEachIndexed { r, (s, at, length) -> TimelineBar(s, at, length, days, dayWidth, showLabel = !narrow, modifier = Modifier.offset(y = 34.dp * r)) }
                 }
             }
         }
@@ -598,7 +599,7 @@ private fun weekOf(day: String): String {
 }
 
 @Composable
-private fun TimelineBar(span: Span, at: Int, length: Int, days: List<String>, dayWidth: Dp, modifier: Modifier) {
+private fun TimelineBar(span: Span, at: Int, length: Int, days: List<String>, dayWidth: Dp, showLabel: Boolean, modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val density = LocalDensity.current
     var drag by remember { mutableFloatStateOf(0f) }
@@ -631,7 +632,7 @@ private fun TimelineBar(span: Span, at: Int, length: Int, days: List<String>, da
                 ) { _, d -> stretchStart += d }
             }
         )
-        Text(if (width > dayWidth * 2) span.card.displayTitle else "", Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text)
+        Text(if (showLabel && width > dayWidth * 2) span.card.displayTitle else "", Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text)
         if (movable) Box(
             Modifier.width(7.dp).fillMaxHeight().pointerInput(span.card.id) {
                 detectHorizontalDragGestures(

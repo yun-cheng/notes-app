@@ -26,6 +26,7 @@ import { FileBlock } from './file';
 import { Photo } from './photo';
 import { usePhotoInput } from './photoInput';
 import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuItem } from './suggest';
+import { computeLinkMenuPosition, type LinkMenuPosition, type LinkMenuViewport } from './linkMenuPosition';
 
 interface EditorProps {
   content: JSONNode;
@@ -89,12 +90,10 @@ export function linkOptions(index: CardIndex, rawQuery: string, selfId?: string)
   return options;
 }
 
-interface MenuState {
+type MenuState = LinkMenuPosition & {
   items: LinkOption[];
   selected: number;
-  left: number;
-  top: number;
-}
+};
 
 interface Tool {
   label: string;
@@ -230,13 +229,24 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
   const showMenu = (props: SuggestionProps<LinkOption, LinkOption>) => {
     command.current = props.command;
     const rect = props.clientRect?.();
-    const width = Math.min(320, window.innerWidth - 24);
-    setMenu({
-      items: props.items,
-      selected: 0,
-      left: Math.max(12, Math.min((rect?.left ?? 12), window.innerWidth - width - 12)),
-      top: (rect?.bottom ?? 80) + 6,
-    });
+    const vv = window.visualViewport;
+    const viewport: LinkMenuViewport = {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      visualWidth: vv?.width,
+      visualHeight: vv?.height,
+      visualOffsetTop: vv?.offsetTop,
+    };
+    if (!rect) {
+      setMenu((prev) =>
+        prev
+          ? { ...prev, items: props.items, selected: 0 }
+          : { items: props.items, selected: 0, ...computeLinkMenuPosition(null, props.items.length, viewport) },
+      );
+      return;
+    }
+    const pos = computeLinkMenuPosition(rect, props.items.length, viewport);
+    setMenu({ items: props.items, selected: 0, ...pos });
   };
 
   /** What `/` offers: blocks, a photo, or a link to another card. */
@@ -422,7 +432,12 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
       {slash.view}
       {photoInput.input}
       {menu && (
-        <ul className="link-menu" role="listbox" aria-label="Link to a card" style={{ left: menu.left, top: menu.top }}>
+        <ul
+          className="link-menu"
+          role="listbox"
+          aria-label="Link to a card"
+          style={{ left: menu.left, top: menu.top, bottom: menu.bottom, maxHeight: menu.maxHeight }}
+        >
           {menu.items.length === 0 && <li className="link-menu__hint">Type a title to link or create a note</li>}
           {menu.items.map((item, i) => (
             <li key={item.kind === 'card' ? item.id : 'create'} role="option" aria-selected={i === menu.selected}>

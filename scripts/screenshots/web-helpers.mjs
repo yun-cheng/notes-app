@@ -43,13 +43,36 @@ export async function settle(page, extraMs = 450, { waitForImages = false } = {}
   await page.waitForTimeout(extraMs);
 }
 
-/** Waits until background sync completes and the journal feed has rendered at least 3 bubbles. */
-export async function waitForSyncedFeed(page, { timeoutMs = 25_000, settleMs = 600 } = {}) {
+/** Waits until background sync is idle after completing a sync and the journal feed has stabilized with bubbles. */
+export async function waitForSyncedFeed(page, { timeoutMs = 30_000, settleMs = 600 } = {}) {
   await page.waitForFunction(
-    () => !!document.querySelector('.sync-badge.is-synced') && document.querySelectorAll('.bubble').length >= 3,
+    () => {
+      const badge = document.querySelector('.sync-badge.is-synced');
+      if (!badge) return false;
+      const syncState = badge.getAttribute('data-sync-state');
+      const synced = badge.getAttribute('data-synced');
+      if (syncState && syncState !== 'idle') return false;
+      if (synced && synced !== '1') return false;
+      return document.querySelectorAll('.bubble').length >= 3;
+    },
     { timeout: timeoutMs },
   );
-  await page.waitForTimeout(settleMs);
+  // Wait briefly until the header card count / bubble list stops changing from trailing sync batches.
+  const readFeedKey = () =>
+    page.evaluate(() => {
+      const head = document.querySelector('.page__head h1') ?? document.querySelector('.page__head');
+      const heading = head?.textContent?.trim() ?? '';
+      const count = document.querySelectorAll('.bubble').length;
+      return `${heading}|${count}`;
+    });
+  let prev = await readFeedKey();
+  for (let i = 0; i < 6; i++) {
+    await page.waitForTimeout(300);
+    const cur = await readFeedKey();
+    if (cur === prev) break;
+    prev = cur;
+  }
+  if (settleMs > 0) await page.waitForTimeout(settleMs);
 }
 
 /**

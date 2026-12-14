@@ -176,7 +176,7 @@ struct CalendarPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(title)
+        .inlineNavigationTitle(title)
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -409,7 +409,7 @@ struct TimelinePage: View {
         #endif
     }
 
-    private var names: CGFloat { narrow ? 128 : 220 }
+    private var names: CGFloat { narrow ? 144 : 220 }
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
     private static func rangeLabel(from a: String, to b: String) -> String {
@@ -472,15 +472,15 @@ struct TimelinePage: View {
                             Color.clear.frame(width: names, height: Self.headHeight)
                             ForEach(rows, id: \.span.id) { row in
                                 Button { window.openEntry = row.span.card.id } label: {
-                                    HStack(spacing: 7) {
+                                    HStack(spacing: narrow ? 5 : 7) {
                                         TimelineStatusIcon(done: row.span.card.isDone, waiting: row.span.card.waiting)
                                         Text(row.span.card.displayTitle)
-                                            .font(.system(size: 14))
+                                            .font(.system(size: narrow ? 13 : 14))
                                             .lineLimit(1)
                                             .strikethrough(row.span.card.isDone)
                                             .foregroundStyle(row.span.card.isDone ? Theme.muted : Theme.text)
                                     }
-                                    .padding(.horizontal, 10)
+                                    .padding(.horizontal, narrow ? 8 : 10)
                                     .frame(width: names, height: 34, alignment: .leading)
                                     .contentShape(Rectangle())
                                 }
@@ -488,7 +488,9 @@ struct TimelinePage: View {
                             }
                         }
                         .frame(width: names, alignment: .leading)
+                        .background(Theme.surface)
                         .overlay(alignment: .trailing) { Rectangle().fill(Theme.line).frame(width: 1) }
+                        .zIndex(1)
                         ScrollViewReader { proxy in
                             ScrollView(.horizontal) {
                                 VStack(alignment: .leading, spacing: 0) {
@@ -506,7 +508,7 @@ struct TimelinePage: View {
                                         }
                                         VStack(alignment: .leading, spacing: 0) {
                                             ForEach(rows, id: \.span.id) { row in
-                                                TimelineBar(span: row.span, at: row.at, length: row.length, days: days).frame(height: 34, alignment: .topLeading)
+                                                TimelineBar(span: row.span, at: row.at, length: row.length, days: days, showLabel: !narrow).frame(height: 34, alignment: .topLeading)
                                             }
                                         }
                                     }
@@ -514,6 +516,7 @@ struct TimelinePage: View {
                                 }
                                 .frame(width: CGFloat(Self.length) * Self.day)
                             }
+                            .clipped()
                             // Default window (`from == nil`) opens near today; paged windows start at `days[0]`. `jumpToToday` re-scrolls when `from` is already nil.
                             .onChange(of: start, initial: true) { proxy.scrollTo(from == nil ? anchorDay : days[0], anchor: .leading) }
                             .onChange(of: jumpToToday) { proxy.scrollTo(anchorDay, anchor: .leading) }
@@ -527,7 +530,7 @@ struct TimelinePage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(title)
+        .inlineNavigationTitle(title)
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -587,6 +590,7 @@ struct TimelineBar: View {
     let at: Int
     let length: Int
     let days: [String]
+    var showLabel: Bool = true
     @State private var drag: CGFloat = 0
     @State private var stretchEnd: CGFloat = 0
     @State private var stretchStart: CGFloat = 0
@@ -600,7 +604,7 @@ struct TimelineBar: View {
         let width = max(8, shownLength - 4 - stretchStart + stretchEnd)
         HStack(spacing: 0) {
             if movable { handle { stretchStart = $0 } end: { model.stretch(span.card.id, end: false, by: Self.days($0)); stretchStart = 0 } }
-            Text(width > 2 * w ? span.card.displayTitle : "").font(.system(size: 12)).lineLimit(1).padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading)
+            Text(showLabel && width > 2 * w ? span.card.displayTitle : "").font(.system(size: 12)).lineLimit(1).padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading)
             if movable { handle { stretchEnd = $0 } end: { model.stretch(span.card.id, end: true, by: Self.days($0)); stretchEnd = 0 } }
         }
         .frame(width: width, height: 22)

@@ -102,7 +102,7 @@ struct HistoryPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(pageTitle)
+        .inlineNavigationTitle(pageTitle)
         .pageSearchBar(
             isPresented: $searching,
             when: !showSettings,

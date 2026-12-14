@@ -1,17 +1,25 @@
 package dev.notesapp.app
 
+import android.app.Activity
+import android.content.ContextWrapper
+import android.view.View
+import android.view.Window
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import dev.notesapp.core.CardColor
 import java.text.DateFormat
 import java.util.Date
@@ -75,19 +83,91 @@ object Theme {
     fun entrySp(base: Float = 16f) = (base * Settings.entryScale).sp
 }
 
-@Composable
-fun NotesTheme(content: @Composable () -> Unit) {
-    val dark = appDark()
-    val p = if (dark) DarkPalette else LightPalette
-    val scheme = if (dark) darkColorScheme(
-        primary = p.accent, onPrimary = p.onAccent, primaryContainer = p.accentSoft, onPrimaryContainer = p.text, background = p.bg, onBackground = p.text,
-        surface = p.surface, onSurface = p.text, surfaceVariant = p.sunken, onSurfaceVariant = p.muted, outline = p.line, outlineVariant = p.line, error = p.alert,
-        surfaceContainer = p.surface, surfaceContainerHigh = p.raised, surfaceContainerLow = p.surface, surfaceContainerHighest = p.raised, secondaryContainer = p.accentSoft,
-    ) else lightColorScheme(
-        primary = p.accent, onPrimary = p.onAccent, primaryContainer = p.accentSoft, onPrimaryContainer = p.text, background = p.bg, onBackground = p.text,
-        surface = p.surface, onSurface = p.text, surfaceVariant = p.sunken, onSurfaceVariant = p.muted, outline = p.line, outlineVariant = p.line, error = p.alert,
-        surfaceContainer = p.surface, surfaceContainerHigh = p.raised, surfaceContainerLow = p.surface, surfaceContainerHighest = p.raised, secondaryContainer = p.accentSoft,
+private fun colorSchemeFor(p: Palette, dark: Boolean) = if (dark) {
+    darkColorScheme(
+        primary = p.accent,
+        onPrimary = p.onAccent,
+        primaryContainer = p.accentSoft,
+        onPrimaryContainer = p.text,
+        background = p.bg,
+        onBackground = p.text,
+        surface = p.surface,
+        onSurface = p.text,
+        surfaceVariant = p.sunken,
+        onSurfaceVariant = p.muted,
+        outline = p.line,
+        outlineVariant = p.line,
+        error = p.alert,
+        surfaceContainer = p.surface,
+        surfaceContainerHigh = p.raised,
+        surfaceContainerLow = p.surface,
+        surfaceContainerHighest = p.raised,
+        secondaryContainer = p.accentSoft,
     )
+} else {
+    lightColorScheme(
+        primary = p.accent,
+        onPrimary = p.onAccent,
+        primaryContainer = p.accentSoft,
+        onPrimaryContainer = p.text,
+        background = p.bg,
+        onBackground = p.text,
+        surface = p.surface,
+        onSurface = p.text,
+        surfaceVariant = p.sunken,
+        onSurfaceVariant = p.muted,
+        outline = p.line,
+        outlineVariant = p.line,
+        error = p.alert,
+        surfaceContainer = p.surface,
+        surfaceContainerHigh = p.raised,
+        surfaceContainerLow = p.surface,
+        surfaceContainerHighest = p.raised,
+        secondaryContainer = p.accentSoft,
+    )
+}
+
+private val DarkColorScheme = colorSchemeFor(DarkPalette, dark = true)
+private val LightColorScheme = colorSchemeFor(LightPalette, dark = false)
+
+private fun findDialogWindow(view: View): Window? =
+    generateSequence(view.parent) { it.parent }
+        .filterIsInstance<DialogWindowProvider>()
+        .firstOrNull()
+        ?.window
+
+private fun resolveTargetWindow(view: View, syncActivityBars: Boolean): Window? =
+    findDialogWindow(view) ?: if (syncActivityBars) {
+        generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+            ?.window
+    } else null
+
+private fun applySystemBarAppearance(window: Window?, dark: Boolean) {
+    window ?: return
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+        isAppearanceLightStatusBars = !dark
+        isAppearanceLightNavigationBars = !dark
+    }
+    // Prevent Android (API 29+) from painting a white contrast scrim over the nav bar in dark sheets.
+    window.isNavigationBarContrastEnforced = false
+}
+
+@Composable
+fun SyncDialogSystemBars(dark: Boolean = LocalPalette.current === DarkPalette) {
+    val view = LocalView.current
+    // Resolve only the enclosing Dialog/ModalBottomSheet window so a forced-dark dialog
+    // never mutates the underlying Activity window's system bars.
+    SideEffect { applySystemBarAppearance(findDialogWindow(view), dark) }
+}
+
+@Composable
+fun NotesTheme(dark: Boolean = appDark(), syncActivityBars: Boolean = true, content: @Composable () -> Unit) {
+    val p = if (dark) DarkPalette else LightPalette
+    val scheme = if (dark) DarkColorScheme else LightColorScheme
+    val view = LocalView.current
+    SideEffect { applySystemBarAppearance(resolveTargetWindow(view, syncActivityBars), dark) }
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

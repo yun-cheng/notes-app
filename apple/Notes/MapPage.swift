@@ -299,7 +299,7 @@ struct MapPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(title)
+        .inlineNavigationTitle(title)
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search the map")
         .navigationSubtitle(points.isEmpty ? "" : shown.count.formatted())
         .toolbar {

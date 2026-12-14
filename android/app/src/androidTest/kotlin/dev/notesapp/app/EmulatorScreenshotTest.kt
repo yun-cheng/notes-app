@@ -6,8 +6,16 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
+import android.view.inspector.WindowInspector
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.onFirst
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -223,7 +231,7 @@ class EmulatorScreenshotTest {
             CaptureStep("photos", if (liveDemo) 1_800L else 600L) { go(Page.Photos()) },
             CaptureStep("links", 600L) { go(Page.Links()) },
             CaptureStep("files", 600L) { go(Page.Files()) },
-            CaptureStep("map", 2_000L) { go(Page.Map()) },
+            CaptureStep("map", 5_000L) { go(Page.Map()) },
             CaptureStep("spaces", 600L, fullPage = true) { go(Page.Vaults) },
             CaptureStep("space-settings", 600L, fullPage = true) { go(Page.SpaceSettings(mainVault)) },
             CaptureStep("tags", 600L, fullPage = true) { go(Page.Tags) },
@@ -500,6 +508,22 @@ class EmulatorScreenshotTest {
         }
     }
 
+    private fun dismissKeyboard() {
+        composeRule.runOnUiThread {
+            val imm = ApplicationProvider.getApplicationContext<Context>()
+                .getSystemService(InputMethodManager::class.java)
+            // Global window roots cover both Dialog-hosted TextFields (e.g. TagPicker) and resumed Activities.
+            val roots = WindowInspector.getGlobalWindowViews()
+            for (root in roots) {
+                root.findFocus()?.clearFocus()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    root.windowInsetsController?.hide(WindowInsets.Type.ime())
+                }
+                imm?.hideSoftInputFromWindow(root.windowToken, 0)
+            }
+        }
+    }
+
     private fun navigateClean(m: AppModel, page: Page, settingsRoute: SettingsRoute? = null, bounce: Boolean = false) {
         fun resetAndGo(target: Page, route: SettingsRoute?) {
             composeRule.runOnUiThread {
@@ -512,11 +536,13 @@ class EmulatorScreenshotTest {
                 m.page = target
             }
         }
+        dismissKeyboard()
         if (bounce) {
             resetAndGo(Page.Vaults, null)
             pumpFrames(250L)
         }
         resetAndGo(page, settingsRoute)
+        dismissKeyboard()
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -680,11 +706,21 @@ class EmulatorScreenshotTest {
                 }
                 "flow-reactions-translate" -> {
                     resetToJournal()
+                    dismissKeyboard()
+                    pumpFrames(300L)
                     recorder.record(flowId) {
                         val buttons = composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true).fetchSemanticsNodes()
                         assertTrue("Expected at least one reaction-add button", buttons.isNotEmpty())
-                        composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[buttons.lastIndex].performClick()
+                        // Pick a middle visible bubble so the bottom composer/IME never obscures the button or popover.
+                        val idx = buttons.size / 2
+                        composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[idx].performClick()
                         pumpFrames(900L)
+                        runCatching {
+                            composeRule.onAllNodes(hasText("👍") and hasAnyAncestor(isPopup()), useUnmergedTree = true)
+                                .onFirst()
+                                .performClick()
+                            pumpFrames(900L)
+                        }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId pick emoji", it) }
                     }
                 }
                 "flow-reply-forward" -> {
@@ -784,6 +820,8 @@ class EmulatorScreenshotTest {
             if (sampleCard != null) {
                 composeRule.runOnUiThread { m.startReply(sampleCard) }
                 pumpFrames(400L)
+                dismissKeyboard()
+                pumpFrames(200L)
             }
             saveShot("feature-reply-composer")
             composeRule.runOnUiThread { m.replyingTo = null }
@@ -804,14 +842,16 @@ class EmulatorScreenshotTest {
             PanelStep("feature-due-date-picker", EntryPanel.Due(todoId), 450L),
             PanelStep("feature-tag-picker", EntryPanel.Tags(sampleNoteId), 450L),
             PanelStep("feature-share-dialog", EntryPanel.Share(sampleNoteId), 450L),
-            PanelStep("feature-place-picker", EntryPanel.Place(sampleNoteId), 1_000L),
-            PanelStep("feature-entry-history", EntryPanel.History(sampleNoteId), 500L),
+            PanelStep("feature-place-picker", EntryPanel.Place(sampleNoteId), 3_000L),
+            PanelStep("feature-entry-history", EntryPanel.History(sampleNoteId), 900L),
         ).filter { want(it.id) }
         if (panelSteps.isNotEmpty()) {
             resetToJournal()
             for (step in panelSteps) {
                 composeRule.runOnUiThread { m.panel = step.panel }
                 pumpFrames(step.settleMs)
+                dismissKeyboard()
+                pumpFrames(200L)
                 saveShot(step.id)
                 composeRule.runOnUiThread { m.panel = null }
                 pumpFrames(200L)
@@ -931,6 +971,8 @@ class EmulatorScreenshotTest {
             pumpFrames(500L)
             composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
             pumpFrames(450L)
+            dismissKeyboard()
+            pumpFrames(200L)
             saveShot("feature-search-results")
             navigateClean(m, Page.Vaults)
             count++

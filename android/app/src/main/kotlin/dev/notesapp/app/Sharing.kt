@@ -2,7 +2,9 @@ package dev.notesapp.app
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -31,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,6 +48,9 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.VaultCrypto
 import dev.notesapp.core.VaultKeys
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import dev.notesapp.core.VersionInfo
 import dev.notesapp.core.j
 import dev.notesapp.core.modernPayload
@@ -235,6 +243,30 @@ fun CommentsSection(card: Card) {
     }
 }
 
+private sealed interface EntryVersionList {
+    data object Loading : EntryVersionList
+    data object Failed : EntryVersionList
+    data class Loaded(val items: List<VersionInfo>) : EntryVersionList
+}
+
+private sealed interface EntryVersionPreview {
+    data object Loading : EntryVersionPreview
+    data object Failed : EntryVersionPreview
+    data class Loaded(
+        val versionId: Long,
+        val shown: Card,
+        val previous: Card?,
+        val hasPrevious: Boolean,
+    ) : EntryVersionPreview {
+        val canShowDiff: Boolean get() = !hasPrevious || previous != null
+    }
+}
+
+private enum class HistoryTab(val label: String) {
+    Changes("Changes"),
+    FullText("Full text"),
+}
+
 /**
  * An entry's versions from the server's history, as the web app's history page: each with when it was saved and by
  * whom, shown when picked, and restored with one press. Needs a connection.
@@ -242,51 +274,159 @@ fun CommentsSection(card: Card) {
 @Composable
 fun EntryHistory(id: String, dismiss: () -> Unit) {
     val model = LocalModel.current
-    var versions by remember { mutableStateOf<List<VersionInfo>>(emptyList()) }
-    var failed by remember { mutableStateOf(false) }
-    var picked by remember { mutableStateOf<Long?>(null) }
-    var shown by remember { mutableStateOf<Card?>(null) }
+    var versionList by remember(id) { mutableStateOf<EntryVersionList>(EntryVersionList.Loading) }
+    var picked by remember(id) { mutableStateOf<Long?>(null) }
+    var preview by remember(id) { mutableStateOf<EntryVersionPreview>(EntryVersionPreview.Loading) }
+    var selectedTab by remember(id) { mutableStateOf(HistoryTab.Changes) }
+    val versionCache = remember(id) { mutableMapOf<Long, Card>() }
     LaunchedEffect(id) {
-        try { versions = model.api.versions(id).sortedByDescending { it.saved_at } } catch (_: Exception) { failed = true }
+        versionList = try {
+            val loaded = model.api.versions(id).sortedByDescending { it.saved_at }
+            if (picked == null) picked = loaded.firstOrNull()?.id
+            EntryVersionList.Loaded(loaded)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            EntryVersionList.Failed
+        }
     }
-    LaunchedEffect(picked) {
-        val v = picked ?: return@LaunchedEffect
-        val card = model.card(id) ?: return@LaunchedEffect
-        val r = runCatching { model.api.version(id, v) }.getOrNull()
-        val payload = r?.let { model.repo.keyring.decode(it.payload, id, card.vaultId) }
-        shown = if (r == null || payload == null) null else Card(id, card.vaultId, r.saved_at, false, 0, modernPayload(payload))
+    val versions = (versionList as? EntryVersionList.Loaded)?.items.orEmpty()
+    LaunchedEffect(id, picked, versions) {
+        val pickedId = picked ?: return@LaunchedEffect
+        val card = model.card(id) ?: run {
+            preview = EntryVersionPreview.Failed
+            return@LaunchedEffect
+        }
+        val idx = versions.indexOfFirst { it.id == pickedId }
+        val prevId = if (idx >= 0) versions.getOrNull(idx + 1)?.id else null
+        preview = loadVersionPreview(model, card, pickedId, prevId, versionCache)
     }
     Column(Modifier.fillMaxSize()) {
-        val s = shown
-        if (s != null) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { shown = null; picked = null }) { Text("‹ All versions") }
-                if (s.title.isNotEmpty()) Text(s.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
-                for (line in Doc.previewLines(s.content, model.index.titleOf, full = true)) Text(line, color = Theme.text)
-                val card = model.card(id)
-                if (card != null && model.canEdit(card)) Button(onClick = {
-                    val fields = s.restoreFields()
-                    val api = model.api
-                    model.perform { repo ->
-                        // The newest version is closed first, so the restore shows up as its own entry.
-                        runCatching { api.sealVersions(id) }
-                        repo.update(id) { c -> fields.entries.fold(c) { acc, (k, v) -> acc.with(k, v) } }
-                    }
-                    model.say("Restored", undoable = true)
-                    dismiss()
-                }, Modifier.padding(top = 8.dp)) { Text("Restore this version") }
+        when (val list = versionList) {
+            EntryVersionList.Loading -> return@Column
+            EntryVersionList.Failed -> {
+                FormText("History needs a connection.")
+                return@Column
             }
-        } else {
-            if (failed || versions.isEmpty()) FormText(if (failed) "History needs a connection." else "No versions yet.")
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                for (v in versions) {
-                    Column(Modifier.fillMaxWidth().clickable { picked = v.id }.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                        Text(formatMillis(v.saved_at), color = Theme.text)
-                        val by = listOfNotNull(v.author, v.via?.let { "with $it" }).joinToString(" ")
-                        if (by.isNotEmpty()) Text(by, fontSize = 12.sp, color = Theme.muted)
+            is EntryVersionList.Loaded -> if (list.items.isEmpty()) {
+                FormText("No versions yet.")
+                return@Column
+            }
+        }
+        EntryVersionStrip(versions, picked) { picked = it }
+        HorizontalDivider(color = Theme.line)
+        // Until the newly picked version arrives, show nothing rather than the previous one with a live Restore.
+        val state = preview.takeUnless { it is EntryVersionPreview.Loaded && it.versionId != picked }
+            ?: EntryVersionPreview.Loading
+        when (state) {
+            EntryVersionPreview.Loading -> Unit
+            EntryVersionPreview.Failed -> FormText("Couldn't load this version.")
+            is EntryVersionPreview.Loaded -> {
+                val shownVersion = state.shown
+                val activeTab = if (state.canShowDiff) selectedTab else HistoryTab.FullText
+                val tabs = if (state.canShowDiff) HistoryTab.entries else listOf(HistoryTab.FullText)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        for (tab in tabs) {
+                            val active = tab == activeTab
+                            Text(
+                                tab.label,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) Theme.accent else Theme.muted,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (active) Theme.accentSoft else Theme.sunken)
+                                    .selectable(selected = active, role = Role.Tab, onClick = { selectedTab = tab })
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                        if (!state.hasPrevious) {
+                            Text("First version", fontSize = 12.sp, color = Theme.muted, modifier = Modifier.padding(start = 6.dp))
+                        }
                     }
-                    HorizontalDivider(color = Theme.line)
+                    if (activeTab == HistoryTab.Changes) {
+                        DiffLinesBox(state.previous, shownVersion)
+                    } else {
+                        val fullLines = remember(shownVersion, model.index.titleOf) { Doc.previewLines(shownVersion.content, model.index.titleOf, full = true) }
+                        if (shownVersion.title.isNotEmpty()) Text(shownVersion.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                        for (line in fullLines) Text(line, color = Theme.text)
+                    }
+                    val card = model.card(id)
+                    if (card != null && model.canEdit(card)) Button(onClick = {
+                        val fields = shownVersion.restoreFields()
+                        val api = model.api
+                        model.perform { repo ->
+                            // The newest version is closed first, so the restore shows up as its own entry.
+                            try {
+                                api.sealVersions(id)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                            }
+                            repo.update(id) { c -> fields.entries.fold(c) { acc, (k, v) -> acc.with(k, v) } }
+                        }
+                        model.say("Restored", undoable = true)
+                        dismiss()
+                    }, Modifier.padding(top = 8.dp)) { Text("Restore this version") }
                 }
+            }
+        }
+    }
+}
+
+private suspend fun loadVersionPreview(
+    model: AppModel,
+    card: Card,
+    pickedId: Long,
+    prevId: Long?,
+    cache: MutableMap<Long, Card>,
+): EntryVersionPreview {
+    val cachedShown = cache[pickedId]
+    val cachedPrev = prevId?.let { cache[it] }
+    suspend fun fetch(versionId: Long): Card? = try {
+        val res = model.api.version(card.id, versionId)
+        val payload = model.repo.keyring.decode(res.payload, card.id, card.vaultId)
+        payload?.let { Card(card.id, card.vaultId, res.saved_at, false, 0, modernPayload(it)) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+    val (nextShown, nextPrev) = coroutineScope {
+        val shownDeferred = if (cachedShown == null) async { fetch(pickedId) } else null
+        val prevDeferred = if (prevId != null && cachedPrev == null) async { fetch(prevId) } else null
+        (cachedShown ?: shownDeferred?.await()) to (cachedPrev ?: prevDeferred?.await())
+    }
+    if (nextShown != null) cache[pickedId] = nextShown
+    if (prevId != null && nextPrev != null) cache[prevId] = nextPrev
+    return if (nextShown == null) {
+        EntryVersionPreview.Failed
+    } else {
+        EntryVersionPreview.Loaded(versionId = pickedId, shown = nextShown, previous = nextPrev, hasPrevious = prevId != null)
+    }
+}
+
+@Composable
+private fun EntryVersionStrip(versions: List<VersionInfo>, picked: Long?, onPick: (Long) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (version in versions) {
+            val active = version.id == picked
+            Column(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (active) Theme.accentSoft else Theme.surface)
+                    .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(10.dp))
+                    .selectable(selected = active, role = Role.RadioButton, onClick = { onPick(version.id) })
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(formatMillis(version.saved_at), fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, color = Theme.text)
+                val by = listOfNotNull(version.author, version.via?.let { "with $it" }).joinToString(" ")
+                if (by.isNotEmpty()) Text(by, fontSize = 11.sp, color = Theme.muted)
             }
         }
     }

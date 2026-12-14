@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 fun Sheet(dismiss: () -> Unit, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = full)
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = state, containerColor = Theme.bg, contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0) }) {
+        SyncDialogSystemBars()
         Column(Modifier.navigationBarsPadding(), content = content)
     }
 }

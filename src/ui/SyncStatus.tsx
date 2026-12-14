@@ -27,6 +27,8 @@ export function SyncBadge() {
       <button
         type="button"
         className={`sync-badge is-${summary.look}`}
+        data-sync-state={status.state}
+        data-synced={status.lastSyncedAt ? '1' : '0'}
         aria-label={`Sync: ${summary.label}`}
         aria-expanded={!!menu.open}
         title={summary.label}

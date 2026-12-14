@@ -768,11 +768,11 @@ struct DatesDialog: View {
             } else {
                 HStack(alignment: .top, spacing: 0) {
                     quickSidebar
-                        .frame(width: 156)
+                        .frame(width: 144)
                     Divider()
                     calendarSection(days: writtenDays, months: writtenMonths, years: writtenYears)
-                        .padding(16)
-                        .frame(minWidth: 290)
+                        .padding(14)
+                        .frame(minWidth: 260)
                 }
             }
 
@@ -796,7 +796,7 @@ struct DatesDialog: View {
         }
         .background(Theme.surface)
         #if os(macOS)
-        .frame(minWidth: 460)
+        .frame(minWidth: 420)
         #endif
         .presentationDetents([.large])
         .onAppear {

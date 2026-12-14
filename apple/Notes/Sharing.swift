@@ -44,15 +44,7 @@ struct SharePanel: View {
             }
             if shares != nil && (!isPrivate || confirmed) && home?.isEncrypted != true {
                 Section("People") {
-                    HStack {
-                        TextField("Email address", text: $email)
-                            #if os(iOS)
-                            .keyboardType(.emailAddress).textInputAutocapitalization(.never)
-                            #endif
-                            .onSubmit(addPerson)
-                        Picker("", selection: $role) { ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().fixedSize()
-                        Button("Share", action: addPerson).buttonStyle(.borderedProminent).disabled(email.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+                    peopleInviteControls
                     ForEach(shares?.people ?? []) { person in
                         row(person.name.isEmpty ? person.email : person.name, detail: person.email, role: person.role) { remove("user", person.user_id) } change: { change(email: person.email, $0) }
                     }
@@ -63,14 +55,7 @@ struct SharePanel: View {
                 let others = model.vaults.filter { $0.id != card?.vaultId && !$0.isEncrypted && !$0.isWithheld && !model.lockedVaults.contains($0.id) }
                 if !others.isEmpty {
                     Section("A space's members") {
-                        HStack {
-                            Picker("", selection: $target) {
-                                Text("Choose a space").tag("")
-                                ForEach(others) { v in Text(v.name + (v.members.map { " (\(people($0)))" } ?? "")).tag(v.id) }
-                            }
-                            .labelsHidden()
-                            Picker("", selection: $vaultRole) { ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().fixedSize()
-                        }
+                        spaceShareControls(others: others)
                         if let chosen = others.first(where: { $0.id == target }) {
                             Text("This card is in \(home?.name ?? "its space")\(home?.members.map { " (\(people($0)))" } ?? ""). Share it with \(chosen.name)\(chosen.members.map { " (\(people($0)))" } ?? "")?")
                             Button("Share with \(chosen.name)") {
@@ -127,12 +112,59 @@ struct SharePanel: View {
                 }
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Share “\(card?.displayTitle ?? "")”")
+        .themedForm()
+        .inlineNavigationTitle("Share “\(card?.displayTitle ?? "")”")
         .task {
             confirmed = !isPrivate
             run(missing: "This card can't be shared until it has synced.") { try await $0.shares(id) }
         }
+    }
+
+    @ViewBuilder
+    private var peopleInviteControls: some View {
+        let emailField = TextField("Email address", text: $email).onSubmit(addPerson)
+        let rolePicker = Picker("", selection: $role) { rolePickerOptions }.labelsHidden().fixedSize()
+        let shareButton = Button("Share", action: addPerson)
+            .buttonStyle(.borderedProminent)
+            .disabled(email.trimmingCharacters(in: .whitespaces).isEmpty)
+        #if os(iOS)
+        VStack(alignment: .leading, spacing: 10) {
+            emailField.keyboardType(.emailAddress).textInputAutocapitalization(.never)
+            HStack {
+                rolePicker
+                Spacer()
+                shareButton
+            }
+        }
+        #else
+        HStack {
+            emailField
+            rolePicker
+            shareButton
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func spaceShareControls(others: [Vault]) -> some View {
+        let spaceOptions = Group {
+            Text("Choose a space").tag("")
+            ForEach(others) { v in Text(v.name + (v.members.map { " (\(people($0)))" } ?? "")).tag(v.id) }
+        }
+        #if os(iOS)
+        Picker("Space", selection: $target) { spaceOptions }
+        Picker("Access", selection: $vaultRole) { rolePickerOptions }
+        #else
+        HStack {
+            Picker("", selection: $target) { spaceOptions }.labelsHidden()
+            Picker("", selection: $vaultRole) { rolePickerOptions }.labelsHidden().fixedSize()
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var rolePickerOptions: some View {
+        ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) }
     }
 
     private func row(_ name: String, detail: String, role: SharedCard.Role, remove: @escaping () -> Void, change: @escaping (SharedCard.Role) -> Void) -> some View {

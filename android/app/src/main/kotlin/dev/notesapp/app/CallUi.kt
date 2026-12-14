@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.StopScreenShare
@@ -278,6 +279,8 @@ fun SpaceCallButtons(vault: Vault) {
     val inThisCall = calls.currentCall?.vaultId == vault.id
     val inOtherCall = (calls.currentCall != null && !inThisCall) || calls.guestCall != null
     val runWithPerms = rememberCallPermissionRunner()
+    if (!model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.CALLS)) return
+    val meetingsOn = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)
 
     fun trigger(kind: String) {
         if (inThisCall) {
@@ -307,14 +310,16 @@ fun SpaceCallButtons(vault: Vault) {
         }
     }
 
-    IconButton(enabled = !calls.busy && !inOtherCall, onClick = { triggerRoom() }) {
-        Icon(
-            Icons.Outlined.Headset,
-            if (inThisCall && calls.currentCall?.dropIn == true) "Return to voice room"
-            else if (activeRoom != null) "Drop into ${activeRoom.roomName ?: "Voice Room"}"
-            else "Open voice room",
-            tint = if ((inThisCall && calls.currentCall?.dropIn == true) || activeRoom != null) CallGreen else Theme.text,
-        )
+    if (meetingsOn || activeRoom != null || (inThisCall && calls.currentCall?.dropIn == true)) {
+        IconButton(enabled = !calls.busy && !inOtherCall, onClick = { triggerRoom() }) {
+            Icon(
+                Icons.Outlined.Headset,
+                if (inThisCall && calls.currentCall?.dropIn == true) "Return to voice room"
+                else if (activeRoom != null) "Drop into ${activeRoom.roomName ?: "Voice Room"}"
+                else "Open voice room",
+                tint = if ((inThisCall && calls.currentCall?.dropIn == true) || activeRoom != null) CallGreen else Theme.text,
+            )
+        }
     }
     IconButton(enabled = !calls.busy && !inOtherCall, onClick = { trigger("voice") }) {
         Icon(
@@ -556,7 +561,7 @@ fun CallOverlayHost() {
                         fontSize = 15.sp,
                     )
                 }
-                if (memberCall != null) {
+                if (memberCall != null && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)) {
                     IconButton(onClick = { calls.copyInviteLink() }) {
                         Icon(Icons.Outlined.Link, "Copy call invite link", tint = Color.White)
                     }
@@ -690,9 +695,23 @@ fun CallOverlayHost() {
                         CallVideoSurface(
                             track = localTrack,
                             eglContext = egl,
-                            mirror = calls.media.frontCamera,
+                            mirror = calls.media.frontCamera && !calls.media.screen,
                             zOrderMediaOverlay = true,
+                            fit = calls.media.screen,
                         )
+                        if (calls.media.video && !calls.media.screen) {
+                            IconButton(
+                                onClick = { calls.switchCamera() },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                            ) {
+                                Icon(Icons.Outlined.Cameraswitch, "Flip camera", Modifier.size(14.dp), tint = Color.White)
+                            }
+                        }
                     }
                 }
             }
@@ -747,7 +766,7 @@ fun CallOverlayHost() {
                 )
             }
 
-            // Bottom call control bar
+            // Compact 5-button mobile control bar (Mute, Camera, Audio, More, End Call) so phones never overflow.
             val ctx = LocalContext.current
             val screenShareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
                 val data = res.data
@@ -755,9 +774,20 @@ fun CallOverlayHost() {
                     calls.startScreenShare(data)
                 }
             }
+            var showAudioMenu by remember { mutableStateOf(false) }
+            var showMoreMenu by remember { mutableStateOf(false) }
+            val activeRoute = calls.media.selectedAudioRoute
+            val audioIcon = when (activeRoute?.kind) {
+                "bluetooth" -> Icons.Outlined.BluetoothAudio
+                "wired" -> Icons.Outlined.Headset
+                "earpiece" -> Icons.Outlined.VolumeOff
+                else -> if (calls.media.speakerOn) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff
+            }
+            val moreHasActive = calls.captionsEnabled || calls.media.screen || calls.deafened
+
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CallControlCircle(
@@ -774,12 +804,6 @@ fun CallOverlayHost() {
                     },
                 )
                 CallControlCircle(
-                    icon = if (calls.deafened) Icons.Outlined.HeadsetOff else Icons.Outlined.Headset,
-                    label = if (calls.deafened) "Undeafen" else "Deafen",
-                    active = calls.deafened,
-                    onClick = { calls.toggleDeafen() },
-                )
-                CallControlCircle(
                     icon = if (calls.media.video) Icons.Outlined.Videocam else Icons.Outlined.VideocamOff,
                     label = if (calls.media.video) "Camera off" else "Camera on",
                     active = !calls.media.video,
@@ -791,41 +815,6 @@ fun CallOverlayHost() {
                         }
                     },
                 )
-                if (calls.media.video && !calls.media.screen) {
-                    CallControlCircle(
-                        icon = Icons.Outlined.Cameraswitch,
-                        label = "Flip camera",
-                        active = false,
-                        onClick = { calls.switchCamera() },
-                    )
-                }
-                CallControlCircle(
-                    icon = if (calls.media.screen) Icons.Outlined.StopScreenShare else Icons.Outlined.ScreenShare,
-                    label = if (calls.media.screen) "Stop sharing" else "Share screen",
-                    active = calls.media.screen,
-                    onClick = {
-                        if (calls.media.screen) {
-                            calls.stopScreenShare()
-                        } else {
-                            val mgr = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-                            if (mgr != null) screenShareLauncher.launch(mgr.createScreenCaptureIntent())
-                        }
-                    },
-                )
-                CallControlCircle(
-                    icon = Icons.Outlined.ClosedCaption,
-                    label = if (calls.captionsEnabled) "Captions off" else "Live captions",
-                    active = calls.captionsEnabled,
-                    onClick = { calls.toggleCaptions() },
-                )
-                var showAudioMenu by remember { mutableStateOf(false) }
-                val activeRoute = calls.media.selectedAudioRoute
-                val audioIcon = when (activeRoute?.kind) {
-                    "bluetooth" -> Icons.Outlined.BluetoothAudio
-                    "wired" -> Icons.Outlined.Headset
-                    "earpiece" -> Icons.Outlined.VolumeOff
-                    else -> if (calls.media.speakerOn) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff
-                }
                 Box {
                     CallControlCircle(
                         icon = audioIcon,
@@ -850,9 +839,84 @@ fun CallOverlayHost() {
                         }
                     }
                 }
+                Box {
+                    Box {
+                        CallControlCircle(
+                            icon = Icons.Outlined.MoreHoriz,
+                            label = "More call controls",
+                            active = showMoreMenu,
+                            onClick = { showMoreMenu = true },
+                        )
+                        if (moreHasActive && !showMoreMenu) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(CallGreen),
+                            )
+                        }
+                    }
+                    DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                        if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)) {
+                            DropdownMenuItem(
+                                text = { Text(if (calls.captionsEnabled) "✓ Live Captions (CC)" else "Live Captions (CC)") },
+                                leadingIcon = { Icon(Icons.Outlined.ClosedCaption, null, Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    calls.toggleCaptions()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (calls.media.screen) "Stop Screen Share" else "Share Screen") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (calls.media.screen) Icons.Outlined.StopScreenShare else Icons.Outlined.ScreenShare,
+                                        null,
+                                        Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    if (calls.media.screen) {
+                                        calls.stopScreenShare()
+                                    } else {
+                                        val mgr = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                                        if (mgr != null) screenShareLauncher.launch(mgr.createScreenCaptureIntent())
+                                    }
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (calls.deafened) "✓ Deafen (On)" else "Deafen") },
+                            leadingIcon = {
+                                Icon(
+                                    if (calls.deafened) Icons.Outlined.HeadsetOff else Icons.Outlined.Headset,
+                                    null,
+                                    Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                calls.toggleDeafen()
+                            },
+                        )
+                        if (calls.media.video && !calls.media.screen) {
+                            DropdownMenuItem(
+                                text = { Text("Flip Camera") },
+                                leadingIcon = { Icon(Icons.Outlined.Cameraswitch, null, Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    calls.switchCamera()
+                                },
+                            )
+                        }
+                    }
+                }
                 Box(
                     Modifier
-                        .size(52.dp)
+                        .size(54.dp)
                         .clip(CircleShape)
                         .background(CallRed)
                         .clickable(onClick = onLeave),
@@ -887,7 +951,10 @@ private fun CallCaptionsPanel(
     calls: CallController,
     onOpenTranscript: () -> Unit,
 ) {
+    var spokenMenuOpen by remember { mutableStateOf(false) }
     var langMenuOpen by remember { mutableStateOf(false) }
+    val spokenLabel = CAPTION_LANG_OPTIONS.firstOrNull { it.first == calls.captionSpokenLang }
+        ?.let { if (it.first.isBlank()) "Auto" else it.second } ?: "Auto"
     val currentLabel = CAPTION_LANG_OPTIONS.firstOrNull { it.first == calls.captionTranslateTo }?.second ?: "Original"
     val recent = calls.captions.takeLast(3)
     Column(
@@ -903,14 +970,14 @@ private fun CallCaptionsPanel(
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 "CC",
                 Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(CallGreen.copy(alpha = 0.25f))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 color = CallGreen,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -920,16 +987,44 @@ private fun CallCaptionsPanel(
                     Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color.White.copy(alpha = 0.12f))
-                        .clickable { langMenuOpen = true }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .clickable { spokenMenuOpen = true }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Icon(Icons.Outlined.Translate, "Translate captions", Modifier.size(12.dp), tint = Color.White)
+                    Icon(Icons.Outlined.Mic, "Speaker language", Modifier.size(11.dp), tint = Color.White)
+                    Text(spokenLabel, color = Color.White, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                DropdownMenu(expanded = spokenMenuOpen, onDismissRequest = { spokenMenuOpen = false }) {
+                    CAPTION_LANG_OPTIONS.forEach { (code, rawLabel) ->
+                        val label = if (code.isBlank()) "Auto-detect" else rawLabel
+                        DropdownMenuItem(
+                            text = { Text(if (code == calls.captionSpokenLang) "✓ $label" else label) },
+                            onClick = {
+                                spokenMenuOpen = false
+                                calls.updateCaptionSpokenLang(code)
+                            },
+                        )
+                    }
+                }
+            }
+            Box {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .clickable { langMenuOpen = true }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(Icons.Outlined.Translate, "Translate captions", Modifier.size(11.dp), tint = Color.White)
                     Text(
                         if (calls.captionTranslateTo.isBlank()) "Original" else "→ $currentLabel",
                         color = Color.White,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
@@ -947,14 +1042,14 @@ private fun CallCaptionsPanel(
             Spacer(Modifier.weight(1f))
             val count = calls.captions.count { it.final }
             Text(
-                if (count > 0) "Transcript ($count)" else "Transcript",
+                if (count > 0) "Log ($count)" else "Log",
                 Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(Color.White.copy(alpha = 0.1f))
                     .clickable(onClick = onOpenTranscript)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
                 color = Color.White.copy(alpha = 0.85f),
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
             )
         }
         calls.captionNotice?.let { err ->
@@ -1278,6 +1373,7 @@ private fun CallVideoSurface(
     fit: Boolean = false,
 ) {
     var rendererRef by remember(eglContext) { mutableStateOf<SurfaceViewRenderer?>(null) }
+    val appliedState = remember(eglContext) { BooleanArray(3) } // [initialized, mirror, fit]
     AndroidView(
         factory = { ctx ->
             SurfaceViewRenderer(ctx).apply {
@@ -1286,12 +1382,24 @@ private fun CallVideoSurface(
                 setEnableHardwareScaler(true)
                 setMirror(mirror)
                 if (zOrderMediaOverlay) setZOrderMediaOverlay(true)
+                appliedState[0] = true
+                appliedState[1] = mirror
+                appliedState[2] = fit
                 rendererRef = this
             }
         },
         update = { view ->
-            view.setMirror(mirror)
-            view.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+            // Only touch SurfaceViewRenderer layout/mirror properties when they actually change;
+            // calling setScalingType on every 100ms mic-meter recomposition forces surface re-layout thrashing.
+            if (!appliedState[0] || appliedState[1] != mirror) {
+                view.setMirror(mirror)
+                appliedState[1] = mirror
+            }
+            if (!appliedState[0] || appliedState[2] != fit) {
+                view.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                appliedState[2] = fit
+            }
+            appliedState[0] = true
         },
         onRelease = { view ->
             runCatching { view.release() }

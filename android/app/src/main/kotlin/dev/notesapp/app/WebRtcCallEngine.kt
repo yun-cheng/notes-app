@@ -177,6 +177,11 @@ class WebRtcCallEngine(
     @Volatile private var prevExternalRouteIds: Set<String> = emptySet()
     @Volatile private var lastRouteReassertMs: Long = 0L
     @Volatile private var cameraCapturing: Boolean = false
+    private var captureWidth: Int = 640
+    private var captureHeight: Int = 480
+    private var captureFps: Int = 24
+    @Volatile private var cameraRecoveries: Int = 0
+    @Volatile private var lastCameraRecoveryMs: Long = 0L
 
     @Volatile private var muted = false
     @Volatile private var video = false
@@ -773,6 +778,42 @@ class WebRtcCallEngine(
         updateProximityWakeLock()
     }
 
+    private fun pickCameraFormat(enumerator: Camera2Enumerator, deviceName: String): Triple<Int, Int, Int> {
+        val formats = runCatching { enumerator.getSupportedFormats(deviceName) }.getOrNull().orEmpty()
+        if (formats.isEmpty()) return Triple(640, 480, 24)
+        // Prefer a smooth mobile-friendly resolution (~540p/480p, max 720p) supported natively by the Camera2 HAL
+        // to avoid encoder backpressure / buffer stalls on mobile hardware codecs.
+        val candidates = formats.filter { it.width in 480..1280 && it.height in 360..720 }
+        val pool = candidates.ifEmpty { formats }
+        val best = pool.minByOrNull { fmt ->
+            val targetPixels = 960 * 540
+            kotlin.math.abs(fmt.width * fmt.height - targetPixels)
+        } ?: return Triple(640, 480, 24)
+        val maxFps = (best.framerate.max / 1000).coerceIn(15, 30)
+        val minFps = (best.framerate.min / 1000).coerceIn(15, maxFps)
+        val fps = 24.coerceIn(minFps, maxFps)
+        return Triple(best.width, best.height, fps)
+    }
+
+    private fun recoverCameraCapture() {
+        if (destroyed || !video || screen) return
+        val now = System.currentTimeMillis()
+        if (cameraRecoveries >= 4 || now - lastCameraRecoveryMs < 1_500L) return
+        cameraRecoveries += 1
+        lastCameraRecoveryMs = now
+        val cap = cameraCapturer ?: return
+        scope.launch(Dispatchers.Default) {
+            runCatching { cap.stopCapture() }
+            delay(250L)
+            if (!destroyed && video && cameraCapturer === cap) {
+                runCatching {
+                    cap.startCapture(captureWidth, captureHeight, captureFps)
+                    cameraCapturing = true
+                }
+            }
+        }
+    }
+
     private fun startCamera(): Boolean {
         val f = factory ?: return false
         val egl = eglBase ?: return false
@@ -784,11 +825,32 @@ class WebRtcCallEngine(
                 ?: names.firstOrNull { enumerator.isBackFacing(it) }
                 ?: return false
             frontCamera = enumerator.isFrontFacing(chosen)
-            val capturer = enumerator.createCapturer(chosen, null) ?: return false
+            val (w, h, fps) = pickCameraFormat(enumerator, chosen)
+            captureWidth = w
+            captureHeight = h
+            captureFps = fps
+            cameraRecoveries = 0
+            val eventsHandler = object : CameraVideoCapturer.CameraEventsHandler {
+                override fun onCameraError(errorDescription: String?) {
+                    recoverCameraCapture()
+                }
+                override fun onCameraDisconnected() {
+                    recoverCameraCapture()
+                }
+                override fun onCameraFreezed(errorDescription: String?) {
+                    recoverCameraCapture()
+                }
+                override fun onCameraOpening(cameraName: String?) {}
+                override fun onFirstFrameAvailable() {
+                    cameraRecoveries = 0
+                }
+                override fun onCameraClosed() {}
+            }
+            val capturer = enumerator.createCapturer(chosen, eventsHandler) ?: return false
             val src = f.createVideoSource(capturer.isScreencast)
             val helper = SurfaceTextureHelper.create("NotesCallCap", egl.eglBaseContext)
             capturer.initialize(helper, context.applicationContext, src.capturerObserver)
-            capturer.startCapture(1280, 720, 30)
+            capturer.startCapture(w, h, fps)
             val track = f.createVideoTrack("notes-video-$myPeerId", src).apply { setEnabled(true) }
             cameraCapturer = capturer
             surfaceHelper = helper
@@ -986,15 +1048,22 @@ class WebRtcCallEngine(
     }
 
     private suspend fun negotiateOffer(slot: PeerSlot) {
-        if (destroyed) return
-        slot.makingOffer = true
+        val acquired = synchronized(slot) {
+            if (destroyed || slot.makingOffer || slot.pc.signalingState() != PeerConnection.SignalingState.STABLE) {
+                false
+            } else {
+                slot.makingOffer = true
+                true
+            }
+        }
+        if (!acquired) return
         try {
             val offer = createSdp(slot.pc, isOffer = true) ?: return
             if (!setLocalSdp(slot.pc, offer)) return
             val payload = jobj("type" to j(offer.type.canonicalForm()), "sdp" to j(offer.description))
             runCatching { sendSignal(slot.peerId, "offer", payload) }
         } finally {
-            slot.makingOffer = false
+            synchronized(slot) { slot.makingOffer = false }
         }
     }
 
@@ -1185,7 +1254,8 @@ class WebRtcCallEngine(
                 }
             } else if (!cameraCapturing) {
                 runCatching {
-                    cameraCapturer?.startCapture(1280, 720, 30)
+                    cameraRecoveries = 0
+                    cameraCapturer?.startCapture(captureWidth, captureHeight, captureFps)
                     cameraCapturing = true
                 }
             }
@@ -1242,8 +1312,12 @@ class WebRtcCallEngine(
                     needsRenegotiate = true
                 }
             }
-            if (needsRenegotiate && slot.pc.signalingState() == PeerConnection.SignalingState.STABLE) {
-                scope.launch(Dispatchers.Default) { negotiateOffer(slot) }
+            if (needsRenegotiate) {
+                // Brief yield lets WebRTC's native onRenegotiationNeeded run first without colliding offers.
+                scope.launch(Dispatchers.Default) {
+                    delay(80L)
+                    negotiateOffer(slot)
+                }
             }
         }
     }

@@ -59,6 +59,7 @@ class CallController(private val model: AppModel, private val context: Context) 
     var deafened by mutableStateOf(false); private set
     var peerVolumes by mutableStateOf<Map<String, Float>>(loadPeerVolumes(context)); private set
     var captionsEnabled by mutableStateOf(false); private set
+    var captionSpokenLang by mutableStateOf(loadCaptionSpokenLang(context)); private set
     var captionTranslateTo by mutableStateOf(loadCaptionTranslateTo(context)); private set
     var captions by mutableStateOf<List<CallCaptionEntry>>(emptyList()); private set
     var captionNotice by mutableStateOf<String?>(null); private set
@@ -762,6 +763,11 @@ class CallController(private val model: AppModel, private val context: Context) 
         }
     }
 
+    fun updateCaptionSpokenLang(lang: String) {
+        captionSpokenLang = lang
+        saveCaptionSpokenLang(context, lang)
+    }
+
     fun updateCaptionTranslateTo(lang: String) {
         captionTranslateTo = lang
         saveCaptionTranslateTo(context, lang)
@@ -795,10 +801,11 @@ class CallController(private val model: AppModel, private val context: Context) 
         val call = currentCall
         val tok = guestToken
         val myPeer = peerId
+        val spokenHint = captionSpokenLang.ifBlank { null }
         val res = runCatching {
             when {
-                call != null -> model.api.transcribeCallChunk(call.id, wav)
-                tok != null && guestCall != null -> model.api.transcribePublicCallChunk(tok, myPeer, wav)
+                call != null -> model.api.transcribeCallChunk(call.id, wav, spokenHint)
+                tok != null && guestCall != null -> model.api.transcribePublicCallChunk(tok, myPeer, wav, spokenHint)
                 else -> return
             }
         }.getOrElse { err ->
@@ -811,13 +818,14 @@ class CallController(private val model: AppModel, private val context: Context) 
         }
         val text = res.text.trim()
         if (text.isEmpty()) return
+        val detectedLang = res.language?.takeIf { it.isNotBlank() } ?: spokenHint
         val rawId = "c-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(4)}"
         val fullId = "$myPeer:$rawId"
         val at = System.currentTimeMillis()
         val payload = jobj(
             "id" to j(rawId),
             "text" to j(text),
-            "lang" to j(res.language),
+            "lang" to j(detectedLang),
             "final" to j(true),
             "at" to j(at),
         )
@@ -841,14 +849,14 @@ class CallController(private val model: AppModel, private val context: Context) 
                     speaker = myName,
                     isLocal = true,
                     text = text,
-                    lang = res.language,
+                    lang = detectedLang,
                     final = true,
                     at = at,
                 ),
             )
             val target = captionTranslateTo
             if (captionsEnabled && target.isNotBlank()) {
-                translateCaptionEntry(gen, fullId, text, res.language, target)
+                translateCaptionEntry(gen, fullId, text, detectedLang, target)
             }
         }
     }
@@ -879,7 +887,8 @@ class CallController(private val model: AppModel, private val context: Context) 
         )
         val target = captionTranslateTo
         if (captionsEnabled && isFinal && target.isNotBlank()) {
-            translateCaptionEntry(sessionGen, fullId, text, lang, target)
+            val fromHint = lang ?: captionSpokenLang.ifBlank { null }
+            translateCaptionEntry(sessionGen, fullId, text, fromHint, target)
         }
     }
 
@@ -1104,6 +1113,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         const val PREFS_NAME = "notes_call_prefs"
         const val CAPTION_PREFS_NAME = "notes_call_caption_prefs"
         const val KEY_TRANSLATE_TO = "translate_to"
+        const val KEY_SPOKEN_LANG = "spoken_lang"
 
         fun loadCaptionTranslateTo(context: Context): String = runCatching {
             context.getSharedPreferences(CAPTION_PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_TRANSLATE_TO, "").orEmpty()
@@ -1114,6 +1124,19 @@ class CallController(private val model: AppModel, private val context: Context) 
                 context.getSharedPreferences(CAPTION_PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
                     .putString(KEY_TRANSLATE_TO, lang)
+                    .apply()
+            }
+        }
+
+        fun loadCaptionSpokenLang(context: Context): String = runCatching {
+            context.getSharedPreferences(CAPTION_PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_SPOKEN_LANG, "").orEmpty()
+        }.getOrDefault("")
+
+        fun saveCaptionSpokenLang(context: Context, lang: String) {
+            runCatching {
+                context.getSharedPreferences(CAPTION_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_SPOKEN_LANG, lang)
                     .apply()
             }
         }

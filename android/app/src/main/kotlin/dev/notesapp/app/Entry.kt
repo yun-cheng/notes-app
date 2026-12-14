@@ -122,12 +122,7 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 fun FullScreen(title: String, dismiss: () -> Unit, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        // Its window's own, or the clock and battery stay white on a light page.
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        val dark = appDark()
-        SideEffect {
-            if (window != null) WindowCompat.getInsetsController(window, window.decorView).run { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
-        }
+        SyncDialogSystemBars()
         Column(Modifier.fillMaxSize().background(Theme.bg)) {
             Row(Modifier.fillMaxWidth().padding(top = statusBarTop()).height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = dismiss) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Theme.text) }
@@ -192,6 +187,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
     // As the web's on a phone: a sheet from the foot as tall as what's in it (up to most of the screen), over the dimmed
     // page, closed by a tap above it.
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        SyncDialogSystemBars()
         BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
             val tallest = maxHeight * 0.88f
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).clickable(interactionSource = null, indication = null, onClick = close))
@@ -925,6 +921,7 @@ private fun SectionTitle(text: String) {
 }
 
 /** Picks an entry's tags: those offered in its vault, a group's tags by its rule, and a new one typed in. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TagPicker(id: String) {
     val model = LocalModel.current
@@ -932,6 +929,7 @@ private fun TagPicker(id: String) {
     var query by remember { mutableStateOf("") }
     val offered = tagsFor(model.index.tags, card.vaultId, model.sharedInto)
     val groups = model.index.tagGroups
+    val applied = model.index.resolveTags(groups.order(card.tags))
     val shown = offered.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }
     fun change(next: List<String>) = model.update(id) { c -> c.withTags(next) }
     fun make() {
@@ -947,6 +945,28 @@ private fun TagPicker(id: String) {
         query = ""
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (applied.isNotEmpty()) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (tag in applied) {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Theme.accentSoft)
+                            .clickable { change(card.tags - tag.id) }
+                            .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(tag.displayTitle, fontSize = 13.sp, color = Theme.accent, fontWeight = FontWeight.Medium)
+                        Icon(Icons.Outlined.Close, "Remove ${tag.displayTitle}", Modifier.size(14.dp), tint = Theme.accent)
+                    }
+                }
+            }
+        }
         Box(Modifier.padding(horizontal = 4.dp)) {
             PageSearchField(query, { query = it }) { query = "" }
         }

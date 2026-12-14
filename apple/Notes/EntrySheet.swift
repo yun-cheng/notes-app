@@ -66,10 +66,27 @@ struct EntrySheet: View {
     @State private var opened = ""
     /// The formatting buttons, shown from the bar's Aa.
     @State private var tools = false
+    @State private var formatTrigger: DocFormatTrigger?
+    @State private var showHidden = false
     /// A title added to a note from the bar's T.
     @State private var titled = false
     /// The entry as it was when opened, for Discard to put back.
     @State private var original: [String: JSONValue]?
+
+    #if os(macOS)
+    init(id: String, maxScrollHeight: CGFloat = 640, initialTools: Bool = false) {
+        self.id = id
+        self.maxScrollHeight = maxScrollHeight
+        self.initialTools = initialTools
+        self._tools = State(initialValue: initialTools)
+    }
+    #else
+    init(id: String, initialTools: Bool = false) {
+        self.id = id
+        self.initialTools = initialTools
+        self._tools = State(initialValue: initialTools)
+    }
+    #endif
 
     var body: some View {
         Group {
@@ -142,7 +159,16 @@ struct EntrySheet: View {
                             removePage(card, stored: stored.count)
                         }
                     }
-                    DocEditor(content: pages[page], editable: edit, titleOf: model.index.titleOf, tools: tools, placeholder: page > 0 ? "Page \(page + 1)" : isTodo ? "Details" : "Note", card: card) { doc in
+                    DocEditor(
+                        content: pages[page],
+                        editable: edit,
+                        titleOf: model.index.titleOf,
+                        tools: tools,
+                        formatTrigger: formatTrigger,
+                        onShowHiddenChange: { showHidden = $0 },
+                        placeholder: page > 0 ? "Page \(page + 1)" : isTodo ? "Details" : "Note",
+                        card: card
+                    ) { doc in
                         savePage(card.id, page, doc)
                     }
                     .frame(minHeight: 80)
@@ -169,6 +195,12 @@ struct EntrySheet: View {
             // As tall as what's in it, as the web's sheet on a phone, up to most of the screen.
             .presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720))])
             #endif
+            if edit && tools {
+                Divider()
+                DocFormatBar(showHidden: showHidden) { action in
+                    formatTrigger = DocFormatTrigger(action: action)
+                }
+            }
             Divider()
             SheetBar(card: card, edit: edit, tools: $tools, titled: $titled, showTitle: showTitle, addPage: { page = stored.count }, behind: behind, original: original) {
                 saveTitle(card)
@@ -653,8 +685,32 @@ struct TagPicker: View {
         if let card = model.card(id) {
             let offered = tagsFor(model.index.tags, vaultId: card.vaultId, model.sharedInto)
             let groups = model.index.tagGroups
+            let applied = model.index.resolveTags(groups.order(card.tags))
             let shown = offered.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
             List {
+                if !applied.isEmpty {
+                    Section {
+                        FlowLayout(spacing: 6) {
+                            ForEach(applied) { tag in
+                                Button {
+                                    model.update(card.id) { $0.tags = $0.tags.filter { $0 != tag.id } }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(tag.displayTitle).font(.subheadline.weight(.medium))
+                                        Image(systemName: "xmark").font(.caption2.weight(.semibold))
+                                    }
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(Theme.accentSoft))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(tag.displayTitle)")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
                 Section {
                     TextField("Find or make a tag", text: $query)
                         .onSubmit { make(card) }
@@ -677,6 +733,9 @@ struct TagPicker: View {
                 }
             }
             .navigationTitle("Tags")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
         }
     }
 
@@ -738,9 +797,12 @@ struct DuePicker: View {
                     }))
                     if let due = card.due {
                         DatePicker("Due", selection: Binding(get: { DateKey.date(due) ?? Date() }, set: { d in set { $0.due = DateKey.of(d) } }), displayedComponents: .date)
-                        HStack {
+                        HStack(spacing: 6) {
                             ForEach([("Today", 0), ("Tomorrow", 1), ("Next week", 7)], id: \.0) { label, days in
-                                Button(label) { set { $0.due = DateKey.adding(days, to: model.today) } }.buttonStyle(.bordered)
+                                Button(label) { set { $0.due = DateKey.adding(days, to: model.today) } }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .lineLimit(1)
                             }
                         }
                         Toggle("At a time", isOn: Binding(get: { card.dueTime != nil }, set: { on in set { $0.dueTime = on ? "09:00" : nil } }))
@@ -762,8 +824,11 @@ struct DuePicker: View {
                     Toggle("Waiting on someone or something", isOn: Binding(get: { card.waiting }, set: { on in set { $0.waiting = on } }))
                 }
             }
-            .formStyle(.grouped)
+            .themedForm()
             .navigationTitle("Due date")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
         }
     }
 

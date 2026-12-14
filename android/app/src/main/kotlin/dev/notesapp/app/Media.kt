@@ -1819,7 +1819,9 @@ private fun PhotoEditorDialog(
         onDismissRequest = { if (!saving) dismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Column(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding().padding(top = statusBarTop())) {
+        NotesTheme(dark = true, syncActivityBars = false) {
+            SyncDialogSystemBars(dark = true)
+            Column(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding().padding(top = statusBarTop())) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = dismiss, enabled = !saving) { Text("Cancel") }
                 Text("Edit photo", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Theme.text, modifier = Modifier.weight(1f))
@@ -2046,6 +2048,7 @@ private fun PhotoEditorDialog(
                 EditSliderRow("Saturation", edit.saturation) { edit = edit.copy(saturation = it) }
                 EditSliderRow("Warmth", edit.warmth) { edit = edit.copy(warmth = it) }
             }
+        }
         }
     }
 }

@@ -1125,14 +1125,84 @@ struct CommandPalette: View {
                         dismiss()
                     }
                 }
+                if parsed.words.isEmpty && !onlyCommands && kind == .all {
+                    let jumpKeys = ["today", "upcoming", "calendar", "timeline", "photos", "links", "files", "map", "archive", "templates"]
+                    let jumps = jumpKeys.compactMap { k in Page.destinations.first { $0.key == k } }
+                    Section("Jump to") {
+                        FlowLayout(spacing: 6) {
+                            ForEach(jumps, id: \.key) { dest in
+                                Button {
+                                    window.page = dest.page
+                                    dismiss()
+                                } label: {
+                                    Label(dest.title, systemImage: dest.icon)
+                                        .font(.subheadline)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(Theme.sunken))
+                                        .foregroundStyle(Theme.text)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .listRowBackground(Theme.surface)
+                    }
+                    let pinnedTags = model.index.tags.filter(\.pinned).prefix(12)
+                    if !pinnedTags.isEmpty {
+                        Section("Pinned tags") {
+                            FlowLayout(spacing: 6) {
+                                ForEach(Array(pinnedTags)) { tag in
+                                    Button {
+                                        window.page = .journal(StreamFilter(tagId: tag.id))
+                                        dismiss()
+                                    } label: {
+                                        Label(tag.displayTitle, systemImage: "tag")
+                                            .font(.subheadline)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Capsule().fill(Theme.accentSoft))
+                                            .foregroundStyle(Theme.accent)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .listRowBackground(Theme.surface)
+                        }
+                    }
+                    let homeSpaces = model.shownVaults.prefix(12)
+                    if !homeSpaces.isEmpty {
+                        Section("Spaces") {
+                            FlowLayout(spacing: 6) {
+                                ForEach(Array(homeSpaces)) { v in
+                                    Button {
+                                        window.page = Page.forSpace(v, locked: model.lockedVaults.contains(v.id))
+                                        dismiss()
+                                    } label: {
+                                        Label(v.name, systemImage: model.lockedVaults.contains(v.id) ? "lock" : "tray")
+                                            .font(.subheadline)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Capsule().fill(Theme.sunken))
+                                            .foregroundStyle(Theme.text)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .listRowBackground(Theme.surface)
+                        }
+                    }
+                }
                 if !matching.isEmpty && (kind == .all || onlyCommands) {
-                    if parsed.words.isEmpty {
+                    if parsed.words.isEmpty && onlyCommands {
                         ForEach(groupedCommands, id: \.group) { section in
                             Section(section.group) {
                                 ForEach(section.items) { c in commandRow(c) }
                             }
                         }
-                    } else {
+                    } else if !parsed.words.isEmpty {
                         Section("Commands") {
                             ForEach(matching) { c in commandRow(c) }
                         }

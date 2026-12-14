@@ -2542,36 +2542,38 @@ struct PhotoEditorSheet: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 240, maxHeight: 380)
+            .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     // Transform + Compare
-                    HStack(spacing: 8) {
-                        Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90) } label: {
-                            Label("Rotate left", systemImage: "rotate.left")
-                        }.buttonStyle(.bordered).controlSize(.small)
-                        Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90) } label: {
-                            Label("Rotate right", systemImage: "rotate.right")
-                        }.buttonStyle(.bordered).controlSize(.small)
-                        Button { edit.flipH.toggle() } label: {
-                            Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                        }.buttonStyle(.bordered).controlSize(.small)
-                        Spacer()
-                        Text("Hold to compare")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Theme.sunken))
-                            .foregroundStyle(comparingOriginal ? Theme.accent : Theme.muted)
-                            .gesture(DragGesture(minimumDistance: 0)
-                                .onChanged { _ in comparingOriginal = true }
-                                .onEnded { _ in comparingOriginal = false })
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90) } label: {
+                                Label("Rotate left", systemImage: "rotate.left").lineLimit(1)
+                            }.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                            Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90) } label: {
+                                Label("Rotate right", systemImage: "rotate.right").lineLimit(1)
+                            }.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                            Button { edit.flipH.toggle() } label: {
+                                Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right").lineLimit(1)
+                            }.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                            Text("Hold to compare")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Color.white.opacity(0.14)))
+                                .foregroundStyle(comparingOriginal ? Theme.accent : Color.white.opacity(0.85))
+                                .gesture(DragGesture(minimumDistance: 0)
+                                    .onChanged { _ in comparingOriginal = true }
+                                    .onEnded { _ in comparingOriginal = false })
+                        }
                     }
 
                     // Aspect crop presets
                     HStack(spacing: 6) {
-                        Text("Crop").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                        Text("Crop").font(.caption.weight(.semibold)).foregroundStyle(Color.white.opacity(0.65))
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(Self.aspectPresets, id: \.label) { preset in
@@ -2600,9 +2602,10 @@ struct PhotoEditorSheet: View {
             .frame(maxHeight: 280)
         }
         #if os(macOS)
-        .frame(minWidth: 540, idealWidth: 600, minHeight: 580)
+        .frame(minWidth: 540, idealWidth: 680, minHeight: 580)
         #endif
-        .background(Theme.bg)
+        .background(Color(red: 0.09, green: 0.10, blue: 0.10))
+        .preferredColorScheme(.dark)
         .onAppear {
             edit = facts?.edit ?? PhotoEdit()
         }

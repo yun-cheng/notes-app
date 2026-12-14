@@ -1282,7 +1282,11 @@ class TelegramMtProtoClient(
         if (forceNew) {
             synchronized(dcWorkers) { dcWorkers.remove(targetDc) }?.close()
         } else {
-            synchronized(dcWorkers) { dcWorkers[targetDc] }?.let { return@withLock it }
+            val existing = synchronized(dcWorkers) { dcWorkers[targetDc] }
+            if (existing != null) {
+                if (existing.isTransportConnected) return@withLock existing
+                synchronized(dcWorkers) { dcWorkers.remove(targetDc) }?.close()
+            }
         }
         val exported = invoke(scope, TlObject("auth.exportAuthorization", mapOf("dc_id" to targetDc)), allowDcMigrate = false) as TlObject
         val uid = exported.long("id") ?: error("Missing exported auth id")
@@ -1301,12 +1305,15 @@ class TelegramMtProtoClient(
 
     suspend fun downloadFile(scope: CoroutineScope, ref: LiveMediaRef, maxBytes: Long = TelegramLiveMapper.MOST_LIVE_FILE_BYTES): ByteArray? {
         val chunk = DOWNLOAD_CHUNK_BYTES
-        for (attempt in 0..1) {
+        var targetDc = ref.dcId
+        var forceNew = false
+        for (attempt in 0..2) {
             val out = ByteArrayOutputStream()
             var offset = 0L
-            val active = if (ref.dcId != dcId) {
-                getAuthorizedDcWorker(scope, ref.dcId, forceNew = attempt > 0)
+            val active = if (targetDc != dcId) {
+                getAuthorizedDcWorker(scope, targetDc, forceNew = forceNew)
             } else this
+            forceNew = false
             try {
                 while (true) {
                     val res = active.invoke(
@@ -1323,7 +1330,27 @@ class TelegramMtProtoClient(
                 }
                 return out.toByteArray()
             } catch (e: TelegramRpcException) {
-                if (ref.dcId != dcId && attempt == 0 && e.rpcMessage == "AUTH_KEY_UNREGISTERED") continue
+                val fileMigrate = Regex("""^FILE_MIGRATE_(\d+)$""").find(e.rpcMessage)?.groupValues?.get(1)?.toIntOrNull()
+                if (fileMigrate != null && fileMigrate != targetDc && attempt < 2) {
+                    targetDc = fileMigrate
+                    continue
+                }
+                if (targetDc != dcId && attempt < 2 && e.rpcMessage == "AUTH_KEY_UNREGISTERED") {
+                    forceNew = true
+                    continue
+                }
+                val floodSecs = Regex("""^FLOOD_WAIT_(\d+)$""").find(e.rpcMessage)?.groupValues?.get(1)?.toLongOrNull()
+                if (floodSecs != null && floodSecs in 1L..5L && attempt < 2) {
+                    delay(floodSecs * 1000L)
+                    continue
+                }
+                throw e
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (attempt < 2 && (e is java.io.IOException || e is TelegramTimeoutException)) {
+                    if (targetDc != dcId) forceNew = true
+                    continue
+                }
                 throw e
             }
         }

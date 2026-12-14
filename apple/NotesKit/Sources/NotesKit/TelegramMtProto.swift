@@ -2625,7 +2625,7 @@ public actor TelegramMtProtoClient {
 
     // MARK: - Sticker Packs
 
-    public struct TelegramStickerSetSummary: Sendable, Hashable, Identifiable {
+    public struct TelegramStickerSetSummary: Codable, Sendable, Hashable, Identifiable {
         public var id: Int64
         public var accessHash: Int64
         public var shortName: String
@@ -2669,7 +2669,7 @@ public actor TelegramMtProtoClient {
         }
     }
 
-    public struct TelegramStickerDoc: Sendable, Hashable, Identifiable {
+    public struct TelegramStickerDoc: Codable, Sendable, Hashable, Identifiable {
         public var id: Int64
         public var accessHash: Int64
         public var fileReference: Data

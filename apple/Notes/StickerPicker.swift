@@ -69,6 +69,11 @@ struct EmojiStickersTray: View {
         allowTelegramScope && model.telegram.isConnected
     }
 
+    /// True when either live Telegram is connected OR disk-cached packs/faves are available for instant display.
+    private var showTelegramStickers: Bool {
+        allowTelegramScope && (model.telegram.isConnected || !model.stickers.telegramPacks.isEmpty || !model.stickers.telegramFaved.isEmpty)
+    }
+
     private var telegramVaultIds: Set<String> {
         Set(model.vaults.compactMap { v in model.isTelegramSpace(v.id) ? v.id : nil })
     }
@@ -83,7 +88,7 @@ struct EmojiStickersTray: View {
 
     /// Telegram faved stickers merged into `★ Favorites`, deduplicated against app-synced favorites.
     private var extraTgFaved: [TelegramMtProtoClient.TelegramStickerDoc] {
-        guard canLoadLiveTelegram else { return [] }
+        guard showTelegramStickers else { return [] }
         return model.stickers.telegramFaved.filter { doc in
             let sid = "tg:\(doc.id)"
             return !visibleFavorites.contains { $0.id == sid || $0.sourceId == sid }
@@ -249,7 +254,7 @@ struct EmojiStickersTray: View {
                 maybeAutoPickFirstPack()
             }
         }
-        .onChange(of: canLoadLiveTelegram) { _, allowed in
+        .onChange(of: showTelegramStickers) { _, allowed in
             if !allowed, case .tgPack = stickerTab {
                 stickerTab = .favorites
             }
@@ -631,7 +636,7 @@ struct EmojiStickersTray: View {
                         }
                     }
                 }
-                if canLoadLiveTelegram {
+                if showTelegramStickers {
                     if model.stickers.loadingTelegramPacks && model.stickers.telegramPacks.isEmpty {
                         ProgressView().controlSize(.small).padding(.horizontal, 6)
                     }
@@ -641,7 +646,9 @@ struct EmojiStickersTray: View {
                             active: stickerTab == .tgPack(pack.id)
                         ) {
                             stickerTab = .tgPack(pack.id)
-                            Task { await model.stickers.loadTelegramPack(pack, telegram: model.telegram) }
+                            if canLoadLiveTelegram {
+                                Task { await model.stickers.loadTelegramPack(pack, telegram: model.telegram) }
+                            }
                         }
                     }
                 }
@@ -728,7 +735,7 @@ struct EmojiStickersTray: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.muted)
             }
-            if !canLoadLiveTelegram {
+            if !showTelegramStickers {
                 emptyStickersView(allowTelegramScope ? "Reconnect Telegram to load your sticker packs." : "Telegram stickers are only shown in linked Telegram chats.")
             } else {
                 let docs = model.stickers.telegramPackDocs[packId]
@@ -836,7 +843,7 @@ struct EmojiStickersTray: View {
             for s in recentStickers { consider(s) }
 
             var tgMatches: [TelegramMtProtoClient.TelegramStickerDoc] = []
-            if canLoadLiveTelegram {
+            if showTelegramStickers {
                 var seenTg = Set<Int64>()
                 for doc in model.stickers.telegramFaved where seenTg.insert(doc.id).inserted {
                     if seenIds.contains("tg:\(doc.id)") { continue }
@@ -1037,7 +1044,7 @@ private struct TelegramPackCoverTab: View {
         .help(pack.title)
         .accessibilityLabel(pack.title)
         .task(id: "\(pack.id)|\(model.telegram.isConnected)") {
-            guard image == nil, model.telegram.isConnected else { return }
+            guard image == nil else { return }
             if let data = await model.stickers.telegramPackIcon(pack, telegram: model.telegram), !Task.isCancelled {
                 image = PlatformImage(data: data)
             }

@@ -483,21 +483,44 @@ private fun StickerThumbTile(
     val model = LocalModel.current
     val poster = sticker.poster
     val thumbId = if (sticker.isVideo == true && !poster.isNullOrBlank()) poster else sticker.id
+    val tgUserId = TelegramLiveService.currentUser?.id
     val tgDoc = remember(sticker, allowTelegramFallback, TelegramLiveService.favedStickers, TelegramLiveService.stickerPackDocsVersion) {
         if (allowTelegramFallback) TelegramLiveService.findStickerDoc(sticker) else null
     }
     val cached = remember(thumbId) { StickerThumbCache.get(thumbId) }
-    val bmp by produceState<ImageBitmap?>(cached, thumbId, tgDoc?.id) {
+    val bmp by produceState<ImageBitmap?>(cached, thumbId, tgDoc?.id, tgUserId) {
         if (value != null) return@produceState
-        val bytes = (if (!thumbId.startsWith("tg:")) Attachments.data(thumbId, model) else null)
-            ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
-            ?: return@produceState
+        val bytes = when {
+            !thumbId.startsWith("tg:") && sticker.isVideo == true && poster.isNullOrBlank() -> {
+                val vidFile = Attachments.fileFor(sticker.id, "sticker.webm", model)
+                vidFile?.let { withContext(Dispatchers.IO) { extractVideoFramePng(it) } }
+                    ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
+            }
+            !thumbId.startsWith("tg:") -> {
+                Attachments.data(thumbId, model)
+                    ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
+            }
+            else -> tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
+        } ?: return@produceState
         val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 180)?.asImageBitmap() }
         if (img != null) {
             StickerThumbCache.put(thumbId, img)
             value = img
         }
     }
+    val isVideoSticker = animate && (sticker.isVideo == true || tgDoc?.isVideo == true)
+    val videoFile by produceState<java.io.File?>(null, sticker.id, tgDoc?.id, isVideoSticker, tgUserId) {
+        if (!isVideoSticker || value != null) return@produceState
+        value = if (!sticker.id.startsWith("tg:") && sticker.isVideo == true) {
+            Attachments.fileFor(sticker.id, "sticker.webm", model)
+                ?: tgDoc?.let { TelegramLiveService.downloadStickerFullFile(model, it, throttled = true) }
+        } else {
+            tgDoc?.let { TelegramLiveService.downloadStickerFullFile(model, it, throttled = true) }
+        }
+    }
+    var videoReady by remember(sticker.id, tgDoc?.id) { mutableStateOf(false) }
+    var videoFailed by remember(sticker.id, tgDoc?.id) { mutableStateOf(false) }
+
     Column(
         Modifier
             .clip(RoundedCornerShape(10.dp))
@@ -508,23 +531,48 @@ private fun StickerThumbTile(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-            val img = bmp
-            if (img != null) {
-                Image(img, label ?: sticker.emoji ?: "Sticker", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            } else {
-                Text(sticker.emoji ?: "✨", fontSize = 26.sp)
+            val stillContent: @Composable () -> Unit = {
+                val img = bmp
+                if (img != null) {
+                    Image(img, label ?: sticker.emoji ?: "Sticker", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                } else {
+                    Text(sticker.emoji ?: "✨", fontSize = 26.sp)
+                }
             }
-            if (animate) {
-                val mid = sticker.motionId
-                if (!mid.isNullOrBlank()) {
-                    AnimatedStickerOverlay(mid, Modifier.fillMaxSize())
-                } else if (tgDoc != null && tgDoc.isAnimated) {
+            val mid = sticker.motionId
+            when {
+                animate && !mid.isNullOrBlank() -> {
+                    AnimatedStickerBytesOverlay(
+                        cacheKey = mid,
+                        loadBytes = { Attachments.data(mid, model) },
+                        modifier = Modifier.fillMaxSize(),
+                        fallback = stillContent,
+                    )
+                }
+                animate && tgDoc != null && tgDoc.isAnimated -> {
                     AnimatedStickerBytesOverlay(
                         cacheKey = "tg:${tgDoc.id}",
                         loadBytes = { TelegramLiveService.downloadStickerFull(model, tgDoc, throttled = true) },
+                        retryKey = tgUserId,
                         modifier = Modifier.fillMaxSize(),
+                        fallback = stillContent,
                     )
                 }
+                isVideoSticker -> {
+                    if (!videoReady || videoFailed) stillContent()
+                    val localVideo = videoFile
+                    if (localVideo != null && !videoFailed) {
+                        val active = rememberAppAnimationsActive()
+                        InlineLoopVideoFile(
+                            file = localVideo,
+                            active = active,
+                            modifier = Modifier.fillMaxSize(),
+                            onFirstFrame = { videoReady = true },
+                            onFailed = { videoFailed = true },
+                        )
+                    }
+                }
+                else -> stillContent()
             }
         }
         if (!label.isNullOrBlank()) {
@@ -533,7 +581,7 @@ private fun StickerThumbTile(
     }
 }
 
-/** Thumbnail cell for one Telegram sticker from a connected pack or Telegram favorites — animates `.tgs` while visible & focused. */
+/** Thumbnail cell for one Telegram sticker from a connected pack or Telegram favorites — animates `.tgs` and `.webm` while visible & focused. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TelegramStickerThumbTile(
@@ -543,9 +591,10 @@ private fun TelegramStickerThumbTile(
     onLongClick: (() -> Unit)? = null,
 ) {
     val model = LocalModel.current
+    val tgUserId = TelegramLiveService.currentUser?.id
     val cacheKey = "tg-thumb:${doc.id}"
     val cached = remember(cacheKey) { StickerThumbCache.get(cacheKey) }
-    val bmp by produceState<ImageBitmap?>(cached, doc.id) {
+    val bmp by produceState<ImageBitmap?>(cached, doc.id, tgUserId) {
         if (value != null) return@produceState
         val bytes = TelegramLiveService.downloadStickerThumb(model, doc) ?: return@produceState
         val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 180)?.asImageBitmap() }
@@ -554,6 +603,13 @@ private fun TelegramStickerThumbTile(
             value = img
         }
     }
+    val videoFile by produceState<java.io.File?>(null, doc.id, doc.isVideo, tgUserId) {
+        if (!doc.isVideo || value != null) return@produceState
+        value = TelegramLiveService.downloadStickerFullFile(model, doc, throttled = true)
+    }
+    var videoReady by remember(doc.id) { mutableStateOf(false) }
+    var videoFailed by remember(doc.id) { mutableStateOf(false) }
+
     Column(
         Modifier
             .clip(RoundedCornerShape(10.dp))
@@ -564,18 +620,39 @@ private fun TelegramStickerThumbTile(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-            val img = bmp
-            if (img != null) {
-                Image(img, label ?: doc.emoji.ifEmpty { "Sticker" }, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            } else {
-                Text(doc.emoji.ifEmpty { "✨" }, fontSize = 26.sp)
+            val stillContent: @Composable () -> Unit = {
+                val img = bmp
+                if (img != null) {
+                    Image(img, label ?: doc.emoji.ifEmpty { "Sticker" }, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                } else {
+                    Text(doc.emoji.ifEmpty { "✨" }, fontSize = 26.sp)
+                }
             }
-            if (doc.isAnimated) {
-                AnimatedStickerBytesOverlay(
-                    cacheKey = "tg:${doc.id}",
-                    loadBytes = { TelegramLiveService.downloadStickerFull(model, doc, throttled = true) },
-                    modifier = Modifier.fillMaxSize(),
-                )
+            when {
+                doc.isAnimated -> {
+                    AnimatedStickerBytesOverlay(
+                        cacheKey = "tg:${doc.id}",
+                        loadBytes = { TelegramLiveService.downloadStickerFull(model, doc, throttled = true) },
+                        retryKey = tgUserId,
+                        modifier = Modifier.fillMaxSize(),
+                        fallback = stillContent,
+                    )
+                }
+                doc.isVideo -> {
+                    if (!videoReady || videoFailed) stillContent()
+                    val localVideo = videoFile
+                    if (localVideo != null && !videoFailed) {
+                        val active = rememberAppAnimationsActive()
+                        InlineLoopVideoFile(
+                            file = localVideo,
+                            active = active,
+                            modifier = Modifier.fillMaxSize(),
+                            onFirstFrame = { videoReady = true },
+                            onFailed = { videoFailed = true },
+                        )
+                    }
+                }
+                else -> stillContent()
             }
         }
         if (!label.isNullOrBlank()) {
@@ -593,17 +670,26 @@ private fun CollectionIconTab(
     onClick: () -> Unit,
 ) {
     val model = LocalModel.current
+    val tgUserId = TelegramLiveService.currentUser?.id
     val first = collection.stickers.firstOrNull()
     val thumbId = first?.let { if (it.isVideo == true && !it.poster.isNullOrBlank()) it.poster else it.id }
     val tgDoc = remember(first, allowTelegramFallback, TelegramLiveService.favedStickers, TelegramLiveService.stickerPackDocsVersion) {
         if (first != null && allowTelegramFallback) TelegramLiveService.findStickerDoc(first) else null
     }
     val cached = remember(thumbId) { thumbId?.let { StickerThumbCache.get(it) } }
-    val bmp by produceState<ImageBitmap?>(cached, thumbId, tgDoc?.id) {
+    val bmp by produceState<ImageBitmap?>(cached, thumbId, tgDoc?.id, tgUserId) {
         if (value != null || thumbId == null) return@produceState
-        val bytes = (if (!thumbId.startsWith("tg:")) Attachments.data(thumbId, model) else null)
-            ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
-            ?: return@produceState
+        val bytes = when {
+            !thumbId.startsWith("tg:") && first?.isVideo == true && first.poster.isNullOrBlank() -> {
+                Attachments.fileFor(first.id, "sticker.webm", model)?.let { withContext(Dispatchers.IO) { extractVideoFramePng(it) } }
+                    ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
+            }
+            !thumbId.startsWith("tg:") -> {
+                Attachments.data(thumbId, model)
+                    ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
+            }
+            else -> tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
+        } ?: return@produceState
         val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 96)?.asImageBitmap() }
         if (img != null) {
             StickerThumbCache.put(thumbId, img)
@@ -641,9 +727,10 @@ private fun TelegramPackIconTab(
     onClick: () -> Unit,
 ) {
     val model = LocalModel.current
+    val tgUserId = TelegramLiveService.currentUser?.id
     val cacheKey = "tg-pack-icon:${pack.id}"
     val cached = remember(cacheKey) { StickerThumbCache.get(cacheKey) }
-    val bmp by produceState<ImageBitmap?>(cached, pack.id) {
+    val bmp by produceState<ImageBitmap?>(cached, pack.id, tgUserId) {
         if (value != null) return@produceState
         val bytes = TelegramLiveService.downloadStickerPackIcon(model, pack) ?: return@produceState
         val img = withContext(Dispatchers.Default) { Attachments.decodeScaled(bytes, 96)?.asImageBitmap() }
@@ -790,6 +877,8 @@ fun EmojiStickerTray(
     val tgFaved = TelegramLiveService.favedStickers
     val tgLoading = TelegramLiveService.loadingStickerPacks
     val tgError = TelegramLiveService.stickerPacksError
+    // Show disk-cached Telegram packs & faves immediately even before MTProto finishes reconnecting.
+    val showTelegramStickers = allowTelegramScope && (tgConnected || tgPacks.isNotEmpty() || tgFaved.isNotEmpty())
 
     val telegramVaultIds = remember(model.vaults) {
         model.vaults.filter { it.chat?.telegram != null }.map { it.id }.toSet()
@@ -812,8 +901,8 @@ fun EmojiStickerTray(
     val labels = model.stickerLabels
 
     // Telegram faved stickers merged into the Favorites tab, deduplicated against app-starred favorites.
-    val extraTgFaved = remember(canLoadLiveTelegram, tgFaved, favs) {
-        if (!canLoadLiveTelegram) emptyList()
+    val extraTgFaved = remember(showTelegramStickers, tgFaved, favs) {
+        if (!showTelegramStickers) emptyList()
         else tgFaved.filter { doc ->
             val key = "tg:${doc.id}"
             favs.none { Stickers.matchesId(it, key, key) }
@@ -833,6 +922,9 @@ fun EmojiStickerTray(
         stickerTab = next
     }
 
+    LaunchedEffect(model.accountId, allowTelegramScope) {
+        if (allowTelegramScope) TelegramLiveService.hydrateStickerCatalog(model)
+    }
     LaunchedEffect(trayTab, canLoadLiveTelegram) {
         if (trayTab == TrayTab.Stickers && canLoadLiveTelegram) {
             TelegramLiveService.loadStickerPacks(model)
@@ -843,14 +935,14 @@ fun EmojiStickerTray(
         if (trayTab == TrayTab.Stickers) stickerGridState.scrollToItem(0)
     }
     // Jump to first Telegram pack automatically if Favorites & Recent are empty (just like Web).
-    LaunchedEffect(pickedTabManually, favs.size, extraTgFaved.size, recents.size, canLoadLiveTelegram, tgLoading, tgPacks) {
+    LaunchedEffect(pickedTabManually, favs.size, extraTgFaved.size, recents.size, showTelegramStickers, tgLoading, tgPacks) {
         if (pickedTabManually || favs.isNotEmpty() || extraTgFaved.isNotEmpty() || recents.isNotEmpty()) return@LaunchedEffect
-        if (canLoadLiveTelegram && !tgLoading && tgPacks.isNotEmpty() && stickerTab == StickerTab.Favorites) {
+        if (showTelegramStickers && !tgLoading && tgPacks.isNotEmpty() && stickerTab == StickerTab.Favorites) {
             stickerTab = StickerTab.TgPack(tgPacks.first().id)
         }
     }
-    LaunchedEffect(stickerTab, canLoadLiveTelegram, tgPacks, tgLoading) {
-        if (!canLoadLiveTelegram) {
+    LaunchedEffect(stickerTab, showTelegramStickers, canLoadLiveTelegram, tgPacks, tgLoading) {
+        if (!showTelegramStickers) {
             if (stickerTab is StickerTab.TgPack) stickerTab = StickerTab.Favorites
             return@LaunchedEffect
         }
@@ -860,7 +952,7 @@ fun EmojiStickerTray(
             if (!tgLoading && TelegramLiveService.stickerPacksLoaded) stickerTab = StickerTab.Favorites
             return@LaunchedEffect
         }
-        TelegramLiveService.loadStickerPack(model, pack)
+        if (canLoadLiveTelegram) TelegramLiveService.loadStickerPack(model, pack)
     }
     // Lazily load packs referenced by saved Telegram favorites/collections so thumbnails & sending work right after restart.
     LaunchedEffect(trayTab, canLoadLiveTelegram, tgPacks, favs, collections) {
@@ -1061,11 +1153,11 @@ fun EmojiStickerTray(
                             CollectionIconTab(
                                 collection = col,
                                 active = stickerTab == StickerTab.Collection(col.id) && trimmedStickerQuery.isEmpty(),
-                                allowTelegramFallback = canLoadLiveTelegram,
+                                allowTelegramFallback = showTelegramStickers,
                                 onClick = { selectStickerTab(StickerTab.Collection(col.id)) },
                             )
                         }
-                        if (canLoadLiveTelegram) {
+                        if (showTelegramStickers) {
                             if (tgLoading && tgPacks.isEmpty()) {
                                 item(key = "tab:tg-loading") {
                                     Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
@@ -1152,9 +1244,9 @@ fun EmojiStickerTray(
                 }
             }
             val tgSearchHits: List<TelegramMtProtoClient.TelegramStickerDoc> = remember(
-                trimmedStickerQuery, matchingEmojis, canLoadLiveTelegram, tgFaved, tgPacks, TelegramLiveService.stickerPackDocsVersion, labels, shownList,
+                trimmedStickerQuery, matchingEmojis, showTelegramStickers, tgFaved, tgPacks, TelegramLiveService.stickerPackDocsVersion, labels, shownList,
             ) {
-                if (trimmedStickerQuery.isEmpty() || !canLoadLiveTelegram) return@remember emptyList()
+                if (trimmedStickerQuery.isEmpty() || !showTelegramStickers) return@remember emptyList()
                 val seen = HashSet<Long>()
                 for (s in shownList) {
                     s.id.takeIf { it.startsWith("tg:") }?.removePrefix("tg:")?.toLongOrNull()?.let { seen.add(it) }
@@ -1293,7 +1385,7 @@ fun EmojiStickerTray(
                                 StickerThumbTile(
                                     sticker = st,
                                     label = st.sourceId?.let { labels[it] } ?: labels[st.id],
-                                    allowTelegramFallback = canLoadLiveTelegram,
+                                    allowTelegramFallback = showTelegramStickers,
                                     onClick = { onPickSticker(st) },
                                     onLongClick = { organizing = st },
                                 )

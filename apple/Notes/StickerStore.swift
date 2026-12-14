@@ -43,6 +43,12 @@ final class StickerStore {
         var lastPickerMode: String? = nil
     }
 
+    private struct CachedTelegramCatalog: Codable, Sendable {
+        var packs: [TelegramMtProtoClient.TelegramStickerSetSummary] = []
+        var faved: [TelegramMtProtoClient.TelegramStickerDoc] = []
+        var packDocs: [Int64: [TelegramMtProtoClient.TelegramStickerDoc]] = [:]
+    }
+
     private static let maxRecentEmoji = 24
 
     private static func storeKey(for accountId: String) -> String {
@@ -52,6 +58,19 @@ final class StickerStore {
     func load(accountId: String) {
         self.accountId = accountId
         resetTelegramCache()
+        if !accountId.isEmpty {
+            let acct = accountId
+            let gen = generation
+            Task { @MainActor [weak self] in
+                guard let self, let catalog = await Self.readCatalogDiskCache(accountId: acct) else { return }
+                guard self.accountId == acct && self.generation == gen else { return }
+                if self.telegramPacks.isEmpty && !catalog.packs.isEmpty { self.telegramPacks = catalog.packs }
+                if self.telegramFaved.isEmpty && !catalog.faved.isEmpty { self.telegramFaved = catalog.faved }
+                for (pid, docs) in catalog.packDocs where self.telegramPackDocs[pid] == nil && !docs.isEmpty {
+                    self.telegramPackDocs[pid] = docs
+                }
+            }
+        }
         guard !accountId.isEmpty,
               let data = UserDefaults.standard.data(forKey: Self.storeKey(for: accountId)),
               let decoded = try? JSONDecoder().decode(LocalState.self, from: data) else {
@@ -320,6 +339,7 @@ final class StickerStore {
                 self.telegramPacks = packs
                 self.telegramFaved = faved
                 self.loadedTelegramPacks = true
+                self.persistTelegramCatalog()
             } catch is CancellationError where Task.isCancelled {
                 return
             } catch {
@@ -354,6 +374,7 @@ final class StickerStore {
                 let docs = try await telegram.fetchStickerSet(setId: pack.id, accessHash: pack.accessHash)
                 guard !Task.isCancelled, self.accountId == expectedAccount && self.generation == gen, telegram.isConnected else { return }
                 self.telegramPackDocs[pack.id] = docs
+                self.persistTelegramCatalog()
             } catch is CancellationError where Task.isCancelled {
                 return
             } catch {
@@ -484,6 +505,30 @@ final class StickerStore {
             if let hit = docs.first(where: { $0.id == docId }) { return hit }
         }
         return nil
+    }
+
+    private func persistTelegramCatalog() {
+        guard !accountId.isEmpty else { return }
+        let dir = Self.diskCacheDir(for: accountId)
+        let url = dir.appending(path: "catalog.json")
+        let catalog = CachedTelegramCatalog(
+            packs: telegramPacks,
+            faved: telegramFaved,
+            packDocs: telegramPackDocs
+        )
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(catalog) else { return }
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private static func readCatalogDiskCache(accountId: String) async -> CachedTelegramCatalog? {
+        let url = diskCacheDir(for: accountId).appending(path: "catalog.json")
+        return await Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(CachedTelegramCatalog.self, from: data)
+        }.value
     }
 
     private static func diskCacheDir(for accountId: String) -> URL {

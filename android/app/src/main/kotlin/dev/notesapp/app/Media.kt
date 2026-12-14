@@ -390,6 +390,23 @@ internal fun rememberAppAnimationsActive(): Boolean {
     return resumed && windowFocused
 }
 
+/** Extracts frame 0 of a local video/WebM sticker file as PNG bytes for crisp static thumbnails. */
+internal fun extractVideoFramePng(file: File): ByteArray? = runCatching {
+    val mmr = android.media.MediaMetadataRetriever()
+    try {
+        mmr.setDataSource(file.absolutePath)
+        val bmp = mmr.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: mmr.frameAtTime
+            ?: return@runCatching null
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        out.toByteArray()
+    } finally {
+        runCatching { mmr.release() }
+    }
+}.getOrNull()
+
 /**
  * Plays a Telegram `.tgs` (gzipped Lottie JSON) animated sticker silently in a loop over its still preview while on
  * screen and the window is focused, respecting Android's reduced-motion setting.
@@ -404,12 +421,14 @@ fun AnimatedStickerOverlay(motionId: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Shared Lottie `.tgs` overlay used by both chat bubbles and sticker picker tiles (local + Telegram). */
+/** Shared Lottie `.tgs` player used by both chat bubbles and sticker picker tiles (local + Telegram). */
 @Composable
 internal fun AnimatedStickerBytesOverlay(
     cacheKey: String,
     loadBytes: suspend () -> ByteArray?,
     modifier: Modifier = Modifier,
+    retryKey: Any? = null,
+    fallback: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
     val reducedMotion = remember(context) {
@@ -417,9 +436,12 @@ internal fun AnimatedStickerBytesOverlay(
             android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
         }.getOrDefault(false)
     }
-    if (reducedMotion) return
+    if (reducedMotion) {
+        fallback()
+        return
+    }
     val active = rememberAppAnimationsActive()
-    val lottieJson by produceState<String?>(stickerJsonCache.get(cacheKey), cacheKey) {
+    val lottieJson by produceState<String?>(stickerJsonCache.get(cacheKey), cacheKey, retryKey) {
         if (value != null) return@produceState
         val bytes = loadBytes() ?: return@produceState
         val decoded = withContext(Dispatchers.Default) {
@@ -428,8 +450,15 @@ internal fun AnimatedStickerBytesOverlay(
         stickerJsonCache.put(cacheKey, decoded)
         value = decoded
     }
-    val json = lottieJson ?: return
-    val comp by com.airbnb.lottie.compose.rememberLottieComposition(com.airbnb.lottie.compose.LottieCompositionSpec.JsonString(json))
+    val json = lottieJson
+    if (json == null) {
+        fallback()
+        return
+    }
+    val comp by com.airbnb.lottie.compose.rememberLottieComposition(
+        spec = com.airbnb.lottie.compose.LottieCompositionSpec.JsonString(json),
+        cacheKey = cacheKey,
+    )
     if (comp != null) {
         com.airbnb.lottie.compose.LottieAnimation(
             composition = comp,
@@ -437,12 +466,14 @@ internal fun AnimatedStickerBytesOverlay(
             iterations = com.airbnb.lottie.compose.LottieConstants.IterateForever,
             modifier = modifier,
         )
+    } else {
+        fallback()
     }
 }
 
 /**
- * Plays a round video message, GIF, or video sticker inline: muted and looped while composed on screen, releasing its
- * `MediaPlayer` immediately when scrolled away.
+ * Plays a round video message, GIF, or video sticker inline: muted and looped while composed on screen and focused,
+ * releasing its `MediaPlayer` immediately when scrolled away.
  */
 @Composable
 fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
@@ -454,14 +485,51 @@ fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
         }.getOrDefault(false)
     }
     if (reducedMotion) return
+    val active = rememberAppAnimationsActive()
     val videoFile by produceState<File?>(null, file.id) {
         value = Attachments.fileFor(file.id, file.name.ifEmpty { "loop.mp4" }, model)
     }
-    val path = videoFile?.absolutePath ?: return
+    val local = videoFile ?: return
+    InlineLoopVideoFile(file = local, active = active, modifier = modifier)
+}
+
+/**
+ * Plays a local video file (`.webm` sticker / GIF / round video) muted & looped on a transparent `TextureView`,
+ * pausing when unfocused and releasing immediately on dispose.
+ */
+@Composable
+internal fun InlineLoopVideoFile(
+    file: File,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onFirstFrame: () -> Unit = {},
+    onFailed: () -> Unit = {},
+) {
+    val path = file.absolutePath
     var player by remember(path) { mutableStateOf<android.media.MediaPlayer?>(null) }
     var surface by remember(path) { mutableStateOf<android.view.Surface?>(null) }
-    androidx.compose.runtime.DisposableEffect(path) {
+    var prepared by remember(path) { mutableStateOf(false) }
+    var readyFrame by remember(path) { mutableStateOf(false) }
+    val activeRef = androidx.compose.runtime.rememberUpdatedState(active)
+    val onFirstFrameRef = androidx.compose.runtime.rememberUpdatedState(onFirstFrame)
+    val onFailedRef = androidx.compose.runtime.rememberUpdatedState(onFailed)
+
+    LaunchedEffect(active, prepared, player) {
+        val mp = player ?: return@LaunchedEffect
+        if (!prepared) return@LaunchedEffect
+        runCatching {
+            if (active) {
+                if (!mp.isPlaying) mp.start()
+            } else {
+                if (mp.isPlaying) mp.pause()
+            }
+        }
+    }
+
+    DisposableEffect(path) {
         onDispose {
+            prepared = false
+            readyFrame = false
             runCatching { player?.stop() }
             runCatching { player?.release() }
             player = null
@@ -474,6 +542,7 @@ fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
         factory = { ctx ->
             android.view.TextureView(ctx).apply {
                 isOpaque = false
+                alpha = 0f
                 surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
                         runCatching { player?.release() }
@@ -482,22 +551,33 @@ fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
                         val mp = android.media.MediaPlayer()
                         surface = s
                         player = mp
+                        prepared = false
                         runCatching {
                             mp.setSurface(s)
                             mp.setDataSource(path)
                             mp.isLooping = true
                             mp.setVolume(0f, 0f)
-                            mp.setOnPreparedListener { it.start() }
+                            mp.setOnErrorListener { _, _, _ ->
+                                onFailedRef.value()
+                                true
+                            }
+                            mp.setOnPreparedListener {
+                                prepared = true
+                                if (activeRef.value) runCatching { it.start() }
+                            }
                             mp.prepareAsync()
                         }.onFailure {
                             runCatching { mp.release() }
                             runCatching { s.release() }
                             if (player === mp) player = null
                             if (surface === s) surface = null
+                            onFailedRef.value()
                         }
                     }
                     override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
                     override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                        prepared = false
+                        readyFrame = false
                         runCatching { player?.stop() }
                         runCatching { player?.release() }
                         player = null
@@ -505,7 +585,13 @@ fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
                         surface = null
                         return true
                     }
-                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {
+                        if (!readyFrame) {
+                            readyFrame = true
+                            alpha = 1f
+                            onFirstFrameRef.value()
+                        }
+                    }
                 }
             }
         },

@@ -309,6 +309,20 @@ final class StickerStore {
         Drafts.shared.set(Stickers.draftsKind, Stickers.tgEverywhereKey, .bool(enabled))
     }
 
+    /// Upgrades any matching unbacked Telegram entries across Favorites and Collections to their Google Drive attachment copy.
+    func upgradeBackedTelegramSticker(sourceId: String, backed: Stickers.FavoriteSticker) {
+        let favUp = Stickers.upgradeBackedFavorites(favorites, sourceId: sourceId, backed: backed)
+        if favUp.changed {
+            favorites = favUp.list
+            saveFavorites()
+        }
+        let colUp = Stickers.upgradeBackedCollections(collections, sourceId: sourceId, backed: backed)
+        if colUp.changed {
+            collections = colUp.list
+            saveCollections()
+        }
+    }
+
     // MARK: - Telegram Sticker Packs (Lazy + Cached)
 
     func loadTelegramPacksIfNeeded(telegram: TelegramLiveService, force: Bool = false) async {

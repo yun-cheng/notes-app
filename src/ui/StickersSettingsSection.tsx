@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { quickNotesVault } from '../domain/access';
 import {
   FAVORITE_STICKERS_KEY,
+  isDriveBackedSticker,
   readFavoriteStickers,
   readStickerLabels,
   readTelegramStickersEverywhere,
@@ -106,7 +107,7 @@ export function StickersSettingsSection() {
     await saveTelegramStickersEverywhere(repo, drafts, enabled);
   };
 
-  const localFavorites = favorites.filter((s) => !s.tgPackId);
+  const localFavorites = favorites.filter((s) => isDriveBackedSticker(s));
 
   const handleCreate = async (made: MadeSticker) => {
     if (saving) return;

@@ -31,6 +31,8 @@ public enum Stickers {
         public var emoji: String?
         /// Telegram pack ID when saved from a Telegram pack.
         public var tgPackId: String?
+        /// True when a Telegram-sourced favorite/collection item has been backed up to Google Drive so devices without Telegram can display and send it.
+        public var driveBacked: Bool?
         /// When this sticker was saved (or sent, for recents), epoch ms.
         public var addedAt: Int64
 
@@ -42,6 +44,7 @@ public enum Stickers {
             poster: String? = nil,
             emoji: String? = nil,
             tgPackId: String? = nil,
+            driveBacked: Bool? = nil,
             addedAt: Int64 = 0
         ) {
             self.id = id
@@ -51,11 +54,17 @@ public enum Stickers {
             self.poster = poster
             self.emoji = emoji
             self.tgPackId = tgPackId
+            self.driveBacked = driveBacked
             self.addedAt = addedAt
         }
 
         public var isTelegram: Bool {
             tgPackId?.isEmpty == false
+        }
+
+        /// True when `id` is a Google Drive attachment ID playable even on devices not linked to Telegram.
+        public var isDriveBacked: Bool {
+            driveBacked == true || !isTelegram
         }
 
         public var labelKey: String {
@@ -73,6 +82,7 @@ public enum Stickers {
             if let poster, !poster.isEmpty { obj["poster"] = .string(poster) }
             if let emoji, !emoji.isEmpty { obj["emoji"] = .string(emoji) }
             if let tgPackId, !tgPackId.isEmpty { obj["tgPackId"] = .string(tgPackId) }
+            if driveBacked == true { obj["driveBacked"] = .bool(true) }
             return .object(obj)
         }
 
@@ -94,6 +104,7 @@ public enum Stickers {
                 poster: obj["poster"]?.stringValue?.nilIfEmpty,
                 emoji: obj["emoji"]?.stringValue?.nilIfEmpty,
                 tgPackId: obj["tgPackId"]?.stringValue?.nilIfEmpty,
+                driveBacked: obj["driveBacked"]?.boolValue == true ? true : nil,
                 addedAt: addedAt
             )
         }
@@ -319,6 +330,46 @@ public enum Stickers {
     }
 
     // MARK: - Visibility & Mutations
+
+    /// Upgrades any matching unbacked Telegram entries in `list` to point at their Google Drive attachment copy.
+    public static func upgradeBackedFavorites(
+        _ list: [FavoriteSticker],
+        sourceId: String,
+        backed: FavoriteSticker
+    ) -> (list: [FavoriteSticker], changed: Bool) {
+        var changed = false
+        let next = list.map { s -> FavoriteSticker in
+            guard s.driveBacked != true, matchesFavorite(s, id: sourceId, sourceId: sourceId) else { return s }
+            changed = true
+            var copy = s
+            copy.id = backed.id
+            copy.sourceId = s.sourceId ?? sourceId
+            if let mid = backed.motionId, !mid.isEmpty { copy.motionId = mid }
+            if backed.isVideo == true { copy.isVideo = true }
+            if let p = backed.poster, !p.isEmpty { copy.poster = p }
+            copy.driveBacked = true
+            return copy
+        }
+        return (next, changed)
+    }
+
+    /// Upgrades any matching unbacked Telegram entries across all collections to their Google Drive attachment copy.
+    public static func upgradeBackedCollections(
+        _ collections: [StickerCollection],
+        sourceId: String,
+        backed: FavoriteSticker
+    ) -> (list: [StickerCollection], changed: Bool) {
+        var changed = false
+        let next = collections.map { col -> StickerCollection in
+            let res = upgradeBackedFavorites(col.stickers, sourceId: sourceId, backed: backed)
+            guard res.changed else { return col }
+            changed = true
+            var copy = col
+            copy.stickers = res.list
+            return copy
+        }
+        return (next, changed)
+    }
 
     /// Filters saved stickers so Telegram pack stickers stay in linked Telegram chats unless opted in globally.
     public static func visibleSavedStickers(_ list: [FavoriteSticker], allowTelegram: Bool) -> [FavoriteSticker] {

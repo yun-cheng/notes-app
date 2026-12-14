@@ -1,8 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { quickNotesVault } from '../domain/access';
+import { STICKER_ANIMATION_MIME } from '../domain/content';
+import { readSticker } from '../domain/stickerFile';
 import {
   createStickerCollection,
   deleteStickerCollection,
   FAVORITE_STICKERS_KEY,
+  isDriveBackedSticker,
   isFavoriteSticker,
   isStickerInCollection,
   matchesStickerQuery,
@@ -24,6 +28,8 @@ import {
   telegramStickerMatchesId,
   toggleFavoriteSticker,
   toggleStickerInCollection,
+  upgradeBackedCollections,
+  upgradeBackedStickerList,
   visibleSavedStickers,
   visibleStickerCollections,
   withStickerLabel,
@@ -74,6 +80,8 @@ const prefersReducedMotion = () => typeof window !== 'undefined' && window.match
 
 /** Session cache of attachment ID -> content fingerprint so pre-existing duplicate static stickers are collapsed once. */
 const stickerDigestCache = new Map<string, string>();
+/** Deduplicates in-flight Telegram sticker -> Google Drive backups per account + canonical sourceId. */
+const inFlightDriveStickerBackups = new Set<string>();
 
 async function blobFingerprint(id: string, blob: Blob): Promise<string> {
   const cached = stickerDigestCache.get(id);
@@ -434,12 +442,13 @@ function CustomCollectionTab({
   onSelect: () => void;
 }) {
   const first = collection.stickers[0];
-  const localThumbId = first && !first.tgPackId ? (first.isVideo && first.poster ? first.poster : first.id) : '';
+  const firstIsDrive = Boolean(first && isDriveBackedSticker(first));
+  const localThumbId = first && firstIsDrive ? (first.isVideo && first.poster ? first.poster : first.id) : '';
   const { url: localUrl } = usePhotoUrl(localThumbId, 96);
   const [tgUrl, setTgUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!tgItem) {
+    if (!tgItem || firstIsDrive) {
       setTgUrl(null);
       return;
     }
@@ -454,9 +463,9 @@ function CustomCollectionTab({
       alive = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [tgItem]);
+  }, [tgItem, firstIsDrive]);
 
-  const iconUrl = first?.tgPackId ? tgUrl : localUrl;
+  const iconUrl = firstIsDrive ? localUrl : tgUrl;
   const fallback = first?.emoji || firstSymbol(collection.name);
 
   return (
@@ -482,7 +491,7 @@ function CustomCollectionTab({
       onClick={onSelect}
     >
       {iconUrl ? (
-        first && !first.tgPackId && first.isVideo && !first.poster ? (
+        first && firstIsDrive && first.isVideo && !first.poster ? (
           <video src={iconUrl} muted playsInline className="sticker-picker__pack-icon" />
         ) : (
           <img src={iconUrl} alt="" className="sticker-picker__pack-icon" loading="lazy" />
@@ -607,6 +616,8 @@ export function StickerPicker({
   const activeVault = vaultId ? vaults.find((v) => v.id === vaultId) : undefined;
   const tgChatId = activeVault?.chat?.telegram?.chat;
   const isTelegramSpace = Boolean(tgChatId);
+  // Saved Drive-backed Telegram favorites/collections work even on devices not linked to Telegram.
+  const allowSavedTelegramStickers = isTelegramSpace || tgEverywhere;
   const allowTelegramStickers = isTelegramSpace || (tgEverywhere && (tgConnected || tgStatus.kind === 'problem'));
 
   const rawRecents = useMemo(() => recentStickers(index.live, accountId, locked), [index.live, accountId, locked]);
@@ -827,8 +838,8 @@ export function StickerPicker({
   const tgMatchesSaved = (item: TelegramStickerItem, saved: Pick<FavoriteSticker, 'id' | 'sourceId'>): boolean =>
     telegramStickerMatchesId(item, saved.id) || (saved.sourceId ? telegramStickerMatchesId(item, saved.sourceId) : false);
 
-  const shownFavorites = useMemo(() => visibleSavedStickers(favorites, allowTelegramStickers), [favorites, allowTelegramStickers]);
-  const shownCollections = useMemo(() => visibleStickerCollections(collections, allowTelegramStickers), [collections, allowTelegramStickers]);
+  const shownFavorites = useMemo(() => visibleSavedStickers(favorites, allowSavedTelegramStickers), [favorites, allowSavedTelegramStickers]);
+  const shownCollections = useMemo(() => visibleStickerCollections(collections, allowSavedTelegramStickers), [collections, allowSavedTelegramStickers]);
   const extraTgFaved = useMemo(
     () =>
       allowTelegramStickers
@@ -1098,6 +1109,96 @@ export function StickerPicker({
     await saveStickerFavorites(repo, drafts, list);
   };
 
+  /** Backs up a starred/collected Telegram sticker once to Google Drive so devices without Telegram can display and send it. */
+  const backupTelegramItemToDrive = async (item: TelegramStickerItem) => {
+    const sourceId = `tg:${item.docId}`;
+    const dedupKey = `${accountId}:${sourceId}`;
+    if (!accountId || inFlightDriveStickerBackups.has(dedupKey)) return;
+    const reusableVault =
+      vaults.find((v) => v.id === quickNotesVault(vaults, accountId)?.id && v.lock === 'none' && !locked.has(v.id))?.id ??
+      vaults.find((v) => (!v.role || v.role === 'owner') && v.lock === 'none' && !locked.has(v.id))?.id ??
+      vaults.find((v) => (!v.role || v.role === 'owner') && !locked.has(v.id))?.id;
+    if (!reusableVault) return;
+
+    inFlightDriveStickerBackups.add(dedupKey);
+    try {
+      const full = await item.downloadFull();
+      if (!full) return;
+      let backed: Pick<FavoriteSticker, 'id' | 'motionId' | 'isVideo' | 'poster'> | null = null;
+      if (item.sourceType === 'animated') {
+        const json = await readSticker(full);
+        const drawn = json ? await import('./stickerAnimation').then(({ stickerStill }) => stickerStill(json)).catch(() => null) : null;
+        const still = drawn ?? (await item.downloadThumb());
+        if (!still) return;
+        const motionVideo = new File([full], 'sticker.tgs', { type: STICKER_ANIMATION_MIME });
+        const added = await photos.addBlock('photo', new File([still], 'Sticker.webp', { type: still.type || 'image/webp' }), reusableVault, { motionVideo });
+        const id = typeof added.node.attrs?.id === 'string' ? added.node.attrs.id : '';
+        const motion = added.node.attrs?.motion as { id?: string } | undefined;
+        if (!id) return;
+        backed = { id, ...(motion?.id ? { motionId: motion.id } : {}) };
+      } else if (item.sourceType === 'video') {
+        const added = await photos.addBlock('video', new File([full], 'Sticker.webm', { type: item.mime || 'video/webm' }), reusableVault);
+        const id = typeof added.node.attrs?.id === 'string' ? added.node.attrs.id : '';
+        const poster = typeof added.node.attrs?.poster === 'string' && added.node.attrs.poster ? added.node.attrs.poster : undefined;
+        if (!id) return;
+        backed = { id, isVideo: true, ...(poster ? { poster } : {}) };
+      } else {
+        const added = await photos.addBlock('photo', new File([full], 'Sticker.webp', { type: item.mime || 'image/webp' }), reusableVault);
+        const id = typeof added.node.attrs?.id === 'string' ? added.node.attrs.id : '';
+        if (!id) return;
+        backed = { id };
+      }
+
+      const [latestFavsRaw, latestColsRaw] = await Promise.all([
+        repo.getMeta(FAVORITE_STICKERS_KEY),
+        repo.getMeta(STICKER_COLLECTIONS_KEY),
+      ]);
+      const favUp = upgradeBackedStickerList(readFavoriteStickers(latestFavsRaw), sourceId, backed);
+      if (favUp.changed) {
+        setFavorites(favUp.list);
+        await saveStickerFavorites(repo, drafts, favUp.list);
+      }
+      const colUp = upgradeBackedCollections(readStickerCollections(latestColsRaw), sourceId, backed);
+      if (colUp.changed) {
+        setCollections(colUp.list);
+        await saveStickerCollections(repo, drafts, colUp.list);
+      }
+    } catch (err) {
+      console.warn('Sticker Drive backup:', err);
+    } finally {
+      inFlightDriveStickerBackups.delete(dedupKey);
+    }
+  };
+
+  // Quietly back up any legacy unbacked Telegram favorites/collections to Google Drive once live Telegram loads them.
+  useEffect(() => {
+    if (mode !== 'stickers' || !allowTelegramStickers || tgStatus.kind !== 'on') return;
+    let alive = true;
+    const unbacked: FavoriteSticker[] = [];
+    const seen = new Set<string>();
+    const consider = (s: FavoriteSticker) => {
+      if (!s.tgPackId || s.driveBacked) return;
+      const key = s.sourceId || s.id;
+      if (seen.has(key)) return;
+      seen.add(key);
+      unbacked.push(s);
+    };
+    for (const s of favorites) consider(s);
+    for (const c of collections) for (const s of c.stickers) consider(s);
+    if (unbacked.length === 0) return;
+
+    void (async () => {
+      for (const s of unbacked) {
+        if (!alive) return;
+        const item = findTgItem(s.sourceId || s.id, s.tgPackId);
+        if (item) await backupTelegramItemToDrive(item);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [mode, allowTelegramStickers, tgStatus.kind, favorites, collections, tgFaved, tgItems]);
+
   const toggleTgFav = async (item: TelegramStickerItem, packId?: string) => {
     const inLocal = favorites.find((f) => tgMatchesSaved(item, f));
     const inTg = tgFaved.some((f) => tgMatchesId(item, f.uniqueId));
@@ -1117,12 +1218,17 @@ export function StickerPicker({
     const { list } = toggleFavoriteSticker(favorites, desc);
     setFavorites(list);
     await saveStickerFavorites(repo, drafts, list);
+    void backupTelegramItemToDrive(item);
   };
 
   const toggleInCollection = async (collectionId: string, item: Omit<FavoriteSticker, 'addedAt'>) => {
-    const { list } = toggleStickerInCollection(collections, collectionId, item);
+    const { list, added } = toggleStickerInCollection(collections, collectionId, item);
     setCollections(list);
     await saveStickerCollections(repo, drafts, list);
+    if (added && item.tgPackId && !item.driveBacked) {
+      const liveItem = findTgItem(item.sourceId || item.id, item.tgPackId);
+      if (liveItem) void backupTelegramItemToDrive(liveItem);
+    }
   };
 
   const addNewCollection = async (e?: FormEvent) => {
@@ -1135,6 +1241,10 @@ export function StickerPicker({
     setNewColName('');
     setNewColOpen(false);
     await saveStickerCollections(repo, drafts, list);
+    if (editing?.tgPackId && !editing.driveBacked) {
+      const liveItem = findTgItem(editing.sourceId || editing.id, editing.tgPackId);
+      if (liveItem) void backupTelegramItemToDrive(liveItem);
+    }
   };
 
   const saveCollectionRename = async (e?: FormEvent) => {
@@ -1215,10 +1325,14 @@ export function StickerPicker({
     },
   });
 
+  const labelKeyOf = (s: Pick<FavoriteSticker, 'id' | 'sourceId'>): string => s.sourceId || s.id;
+  const labelOfSaved = (s: Pick<FavoriteSticker, 'id' | 'sourceId'>): string | undefined =>
+    (s.sourceId ? labels[s.sourceId] : undefined) ?? labels[s.id];
+
   const openManage = (item: Omit<FavoriteSticker, 'addedAt'>) => {
     setEditing(item);
     setLabelEditing(false);
-    setLabelDraft(labels[item.id] ?? '');
+    setLabelDraft(labelOfSaved(item) ?? '');
     setNewColOpen(false);
     setNewColName('');
   };
@@ -1226,7 +1340,9 @@ export function StickerPicker({
   const saveLabel = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!editing) return;
-    const next = withStickerLabel(labels, editing.id, labelDraft);
+    const key = labelKeyOf(editing);
+    let next = withStickerLabel(labels, key, labelDraft);
+    if (editing.id !== key && next[editing.id]) next = withStickerLabel(next, editing.id, '');
     setLabels(next);
     setLabelEditing(false);
     await saveStickerLabels(repo, drafts, next);
@@ -1234,7 +1350,9 @@ export function StickerPicker({
 
   const clearLabel = async () => {
     if (!editing) return;
-    const next = withStickerLabel(labels, editing.id, '');
+    const key = labelKeyOf(editing);
+    let next = withStickerLabel(labels, key, '');
+    if (editing.id !== key && next[editing.id]) next = withStickerLabel(next, editing.id, '');
     setLabels(next);
     setLabelDraft('');
     setLabelEditing(false);
@@ -1257,8 +1375,8 @@ export function StickerPicker({
     const tgHits: { item: TelegramStickerItem; packId: string }[] = [];
 
     const considerLocal = (s: FavoriteSticker, packTitle?: string) => {
-      if (s.tgPackId || localSeen.has(s.id) || (s.sourceId && localSeen.has(s.sourceId))) return;
-      if (matchesStickerQuery({ emoji: s.emoji, label: labels[s.id] ?? (s.sourceId ? labels[s.sourceId] : undefined), packTitle }, trimmedQuery, matchingEmojis)) {
+      if (!isDriveBackedSticker(s) || localSeen.has(s.id) || (s.sourceId && localSeen.has(s.sourceId))) return;
+      if (matchesStickerQuery({ emoji: s.emoji, label: labelOfSaved(s), packTitle }, trimmedQuery, matchingEmojis)) {
         localSeen.add(s.id);
         if (s.sourceId) localSeen.add(s.sourceId);
         localHits.push(s);
@@ -1268,20 +1386,20 @@ export function StickerPicker({
     for (const s of [...shownFavorites, ...recents]) considerLocal(s);
     for (const c of shownCollections) {
       for (const s of c.stickers) {
-        if (!s.tgPackId) {
+        if (isDriveBackedSticker(s)) {
           considerLocal(s, c.name);
         } else if (allowTelegramStickers) {
           const item = findTgItem(s.id, s.tgPackId);
           if (item && !tgSeen.has(item.uniqueId) && matchesStickerQuery({ emoji: item.emoji, label: tgLabelOf(item), packTitle: c.name }, trimmedQuery, matchingEmojis)) {
             tgSeen.add(item.uniqueId);
-            tgHits.push({ item, packId: s.tgPackId });
+            tgHits.push({ item, packId: s.tgPackId ?? item.packId ?? 'faved' });
           }
         }
       }
     }
     if (allowTelegramStickers) {
       for (const item of tgFaved) {
-        if (tgSeen.has(item.uniqueId)) continue;
+        if (tgSeen.has(item.uniqueId) || localSeen.has(`tg:${item.docId}`)) continue;
         if (matchesStickerQuery({ emoji: item.emoji, label: tgLabelOf(item), packTitle: 'Favorites' }, trimmedQuery, matchingEmojis)) {
           tgSeen.add(item.uniqueId);
           tgHits.push({ item, packId: item.packId ?? 'faved' });
@@ -1292,7 +1410,7 @@ export function StickerPicker({
           const items = tgItems[pack.id];
           if (!items) continue;
           for (const item of items) {
-            if (tgSeen.has(item.uniqueId)) continue;
+            if (tgSeen.has(item.uniqueId) || localSeen.has(`tg:${item.docId}`)) continue;
             if (matchesStickerQuery({ emoji: item.emoji, label: tgLabelOf(item), packTitle: pack.title }, trimmedQuery, matchingEmojis)) {
               tgSeen.add(item.uniqueId);
               tgHits.push({ item, packId: pack.id });
@@ -1502,7 +1620,7 @@ export function StickerPicker({
                 </button>
                 {shownCollections.map((c) => {
                   const first = c.stickers[0];
-                  const tgCover = first?.tgPackId ? findTgItem(first.id, first.tgPackId) : undefined;
+                  const tgCover = first && !isDriveBackedSticker(first) ? findTgItem(first.id, first.tgPackId) : undefined;
                   return (
                     <CustomCollectionTab
                       key={c.id}
@@ -1630,7 +1748,7 @@ export function StickerPicker({
                     <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
                       Save
                     </button>
-                    {labels[editing.id] && (
+                    {labelOfSaved(editing) && (
                       <button type="button" className="sticker-picker__label-btn" onClick={() => void clearLabel()}>
                         Clear
                       </button>
@@ -1644,15 +1762,15 @@ export function StickerPicker({
                     type="button"
                     className="sticker-picker__sheet-row"
                     onClick={() => {
-                      setLabelDraft(labels[editing.id] ?? '');
+                      setLabelDraft(labelOfSaved(editing) ?? '');
                       setLabelEditing(true);
                     }}
                   >
                     <Icon name="tag" size={15} />
                     <span className="sticker-picker__sheet-label">
-                      {labels[editing.id] ? 'Label' : 'Add label…'}
+                      {labelOfSaved(editing) ? 'Label' : 'Add label…'}
                     </span>
-                    {labels[editing.id] && <span className="sticker-picker__sheet-value">{labels[editing.id]}</span>}
+                    {labelOfSaved(editing) && <span className="sticker-picker__sheet-value">{labelOfSaved(editing)}</span>}
                   </button>
                 )}
 
@@ -1816,7 +1934,7 @@ export function StickerPicker({
                 shownFavorites.length || extraTgFaved.length ? (
                   <div className="sticker-picker__grid">
                     {shownFavorites.map((s) => {
-                      if (s.tgPackId) {
+                      if (!isDriveBackedSticker(s)) {
                         const item = findTgItem(s.id, s.tgPackId);
                         if (!item) {
                           return (
@@ -1858,7 +1976,7 @@ export function StickerPicker({
                           key={s.id}
                           sticker={s}
                           favorite
-                          label={labels[s.id]}
+                          label={labelOfSaved(s)}
                           busy={busy}
                           drag={tileDrag(s.id)}
                           onPick={() => void onSend({ kind: 'local', sticker: s })}
@@ -1991,7 +2109,7 @@ export function StickerPicker({
                   {activeCollection.stickers.length ? (
                     <div className="sticker-picker__grid">
                       {activeCollection.stickers.map((s) => {
-                        if (s.tgPackId) {
+                        if (!isDriveBackedSticker(s)) {
                           const item = findTgItem(s.id, s.tgPackId);
                           if (!item) {
                             return (
@@ -2020,8 +2138,8 @@ export function StickerPicker({
                           <LocalStickerTile
                             key={s.id}
                             sticker={s}
-                            favorite={isFavoriteSticker(favorites, s.id)}
-                            label={labels[s.id]}
+                            favorite={isFavoriteSticker(favorites, s.id, s.sourceId)}
+                            label={labelOfSaved(s)}
                             busy={busy}
                             drag={tileDrag(s.id)}
                             onPick={() => void onSend({ kind: 'local', sticker: s })}

@@ -146,5 +146,22 @@ class StickersTest {
 
         val noRasterPack = validPack.copy(hasRasterThumb = false)
         assertEquals(null, noRasterPack.thumbRef())
+
+        // Drive-backed upgrade replaces unbacked Telegram favorites & collections in-place while preserving scope.
+        val rawFav = FavoriteSticker(id = "tg:888", sourceId = "tg:888", tgPackId = "pack-1", emoji = "🎉", addedAt = 50L)
+        assertFalse(Stickers.isDriveBacked(rawFav))
+        val backed = FavoriteSticker(id = "att-still-888", motionId = "att-tgs-888", driveBacked = true)
+        val (upFavs, favChanged) = Stickers.upgradeBackedInFavorites(listOf(rawFav), "tg:888", backed)
+        assertTrue(favChanged)
+        assertEquals("att-still-888", upFavs[0].id)
+        assertEquals("att-tgs-888", upFavs[0].motionId)
+        assertEquals("pack-1", upFavs[0].tgPackId)
+        assertTrue(Stickers.isDriveBacked(upFavs[0]))
+
+        val col = StickerCollection(id = "c1", name = "Faves", stickers = listOf(rawFav))
+        val (upCols, colChanged) = Stickers.upgradeBackedInCollections(listOf(col), "tg:888", backed)
+        assertTrue(colChanged)
+        assertEquals("att-still-888", upCols[0].stickers[0].id)
+        assertTrue(Stickers.isDriveBacked(upCols[0].stickers[0]))
     }
 }

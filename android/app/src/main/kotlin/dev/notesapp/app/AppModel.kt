@@ -988,10 +988,20 @@ class AppModel(private val context: Context, val site: String) {
                 }
                 val isVid = sticker.isVideo == true
                 val node: JsonElement = if (isVid) {
+                    val videoId = java.util.UUID.randomUUID().toString().lowercase()
                     var extra = jobj("look" to j("sticker"))
                     sticker.emoji?.let { extra = extra.with("emoji", j(it)) }
                     sticker.sourceId?.let { extra = extra.with("stickerKey", j(it)) }
-                    Attachments.addFile(raw, "sticker.webm", "video/webm", targetVaultId, this@AppModel, extra = extra)
+                    sticker.poster?.let { pId ->
+                        runCatching {
+                            val pBytes = Attachments.data(pId, this@AppModel) ?: return@runCatching
+                            val posterNode = Attachments.addPhoto(pBytes, targetVaultId, this@AppModel, given = Doc.posterId(videoId), keepOriginal = false)
+                            ((posterNode as? JsonObject)?.get("attrs") as? JsonObject)?.get("id")?.str?.let {
+                                extra = extra.with("poster", j(it))
+                            }
+                        }
+                    }
+                    Attachments.addFile(raw, "sticker.webm", "video/webm", targetVaultId, this@AppModel, extra = extra, given = videoId)
                 } else {
                     val motionBytes = sticker.motionId?.let { Attachments.data(it, this@AppModel) }
                     val base = Attachments.addPhoto(
@@ -1023,6 +1033,75 @@ class AppModel(private val context: Context, val site: String) {
                 say(e.message ?: "Couldn’t send that sticker.")
             } catch (_: Exception) {
                 say("Couldn’t send that sticker.")
+            }
+        }
+    }
+
+    private val inFlightStickerBackups = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun reusableStickerVaultId(): String? {
+        quickNotesVault?.takeIf { !it.isEncrypted && !it.isPrivate && !it.isWithheld && it.canPost && it.id !in lockedVaults }?.let { return it.id }
+        vaults.firstOrNull { !it.isEncrypted && !it.isPrivate && !it.isWithheld && it.canPost && it.id !in lockedVaults }?.let { return it.id }
+        return vaults.firstOrNull { !it.isWithheld && it.canPost && it.id !in lockedVaults }?.id
+    }
+
+    /**
+     * Backs up a starred/collected Telegram sticker once as a Google Drive attachment in the user's reusable vault,
+     * then upgrades matching Favorites & Collections entries in-place so devices without Telegram can display and send it.
+     */
+    fun backupTelegramStickerToDrive(doc: dev.notesapp.core.TelegramMtProtoClient.TelegramStickerDoc) {
+        val acct = accountId
+        if (acct.isBlank()) return
+        val sourceId = "tg:${doc.id}"
+        val dedupKey = "$acct:$sourceId"
+        val targetVaultId = reusableStickerVaultId() ?: return
+        if (!inFlightStickerBackups.add(dedupKey)) return
+        scope.launch {
+            try {
+                val full = TelegramLiveService.downloadStickerFull(this@AppModel, doc, throttled = true) ?: return@launch
+                val backed: FavoriteSticker = when {
+                    doc.isVideo -> {
+                        val videoId = java.util.UUID.randomUUID().toString().lowercase()
+                        var posterId: String? = null
+                        val thumb = TelegramLiveService.downloadStickerThumb(this@AppModel, doc)
+                        if (thumb != null) {
+                            runCatching {
+                                val posterNode = Attachments.addPhoto(thumb, targetVaultId, this@AppModel, given = Doc.posterId(videoId), keepOriginal = false)
+                                posterId = ((posterNode as? JsonObject)?.get("attrs") as? JsonObject)?.get("id")?.str
+                            }
+                        }
+                        val ext = if (doc.mimeType.contains("mp4")) "mp4" else "webm"
+                        val fileNode = Attachments.addFile(full, "sticker.$ext", doc.mimeType, targetVaultId, this@AppModel, given = videoId)
+                        val savedId = ((fileNode as? JsonObject)?.get("attrs") as? JsonObject)?.get("id")?.str ?: return@launch
+                        FavoriteSticker(id = savedId, sourceId = sourceId, isVideo = true, poster = posterId, driveBacked = true)
+                    }
+                    doc.isAnimated -> {
+                        val thumb = TelegramLiveService.downloadStickerThumb(this@AppModel, doc)
+                            ?: StickerFile.readSticker(full)?.let { TelegramStorage.renderLottieStill(it) }
+                            ?: return@launch
+                        val base = Attachments.addPhoto(thumb, targetVaultId, this@AppModel, keepOriginal = false, motionVideo = full to StickerFile.MIME)
+                        val attrs = (base as? JsonObject)?.get("attrs") as? JsonObject ?: return@launch
+                        val savedId = attrs["id"]?.str ?: return@launch
+                        val motionId = dev.notesapp.core.PhotoMeta.photoFacts(attrs).motion?.id
+                        FavoriteSticker(id = savedId, sourceId = sourceId, motionId = motionId, driveBacked = true)
+                    }
+                    else -> {
+                        val base = Attachments.addPhoto(full, targetVaultId, this@AppModel, keepOriginal = false)
+                        val savedId = ((base as? JsonObject)?.get("attrs") as? JsonObject)?.get("id")?.str ?: return@launch
+                        FavoriteSticker(id = savedId, sourceId = sourceId, driveBacked = true)
+                    }
+                }
+                if (accountId != acct) return@launch
+                val (upFavs, favChanged) = Stickers.upgradeBackedInFavorites(favoriteStickers, sourceId, backed)
+                if (favChanged) saveFavoriteStickers(upFavs)
+                val (upCols, colChanged) = Stickers.upgradeBackedInCollections(stickerCollections, sourceId, backed)
+                if (colChanged) saveStickerCollections(upCols)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort background backup; sticker still works via live Telegram until backed up.
+            } finally {
+                inFlightStickerBackups.remove(dedupKey)
             }
         }
     }

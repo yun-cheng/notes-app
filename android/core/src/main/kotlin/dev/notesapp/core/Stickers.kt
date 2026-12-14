@@ -18,6 +18,7 @@ data class FavoriteSticker(
     val poster: String? = null,
     val emoji: String? = null,
     val tgPackId: String? = null,
+    val driveBacked: Boolean? = null,
     val addedAt: Long = 0L,
 )
 
@@ -45,6 +46,51 @@ object Stickers {
     val favoritesSer = ListSerializer(FavoriteSticker.serializer())
     val collectionsSer = ListSerializer(StickerCollection.serializer())
     val labelsSer = MapSerializer(String.serializer(), String.serializer())
+
+    /** True when `sticker.id` is a Google Drive attachment ID playable even on devices not linked to Telegram. */
+    fun isDriveBacked(sticker: FavoriteSticker): Boolean =
+        sticker.driveBacked == true || sticker.tgPackId.isNullOrBlank()
+
+    /** Upgrades any matching unbacked Telegram entries in `list` to point at their Google Drive attachment copy. */
+    fun upgradeBackedInFavorites(
+        list: List<FavoriteSticker>,
+        sourceId: String,
+        backed: FavoriteSticker,
+    ): Pair<List<FavoriteSticker>, Boolean> {
+        var changed = false
+        val next = list.map { s ->
+            if (s.driveBacked == true || !matchesId(s, sourceId, sourceId)) s
+            else {
+                changed = true
+                s.copy(
+                    id = backed.id,
+                    sourceId = s.sourceId ?: sourceId,
+                    motionId = backed.motionId ?: s.motionId,
+                    isVideo = backed.isVideo ?: s.isVideo,
+                    poster = backed.poster ?: s.poster,
+                    driveBacked = true,
+                )
+            }
+        }
+        return next to changed
+    }
+
+    /** Upgrades any matching unbacked Telegram entries across all collections to their Google Drive attachment copy. */
+    fun upgradeBackedInCollections(
+        collections: List<StickerCollection>,
+        sourceId: String,
+        backed: FavoriteSticker,
+    ): Pair<List<StickerCollection>, Boolean> {
+        var changed = false
+        val next = collections.map { c ->
+            val (up, cChanged) = upgradeBackedInFavorites(c.stickers, sourceId, backed)
+            if (cChanged) {
+                changed = true
+                c.copy(stickers = up)
+            } else c
+        }
+        return next to changed
+    }
 
     /** Filters saved stickers so Telegram pack stickers stay in linked Telegram chats unless `allowTelegram` is enabled. */
     fun visibleSavedStickers(list: List<FavoriteSticker>, allowTelegram: Boolean): List<FavoriteSticker> =

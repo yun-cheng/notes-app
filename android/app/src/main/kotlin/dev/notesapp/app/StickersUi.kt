@@ -493,7 +493,7 @@ private fun StickerThumbTile(
         val bytes = when {
             !thumbId.startsWith("tg:") && sticker.isVideo == true && poster.isNullOrBlank() -> {
                 val vidFile = Attachments.fileFor(sticker.id, "sticker.webm", model)
-                vidFile?.let { withContext(Dispatchers.IO) { extractVideoFramePng(it) } }
+                vidFile?.let { WebmStickerRenderer.extractTransparentFirstFramePng(it) ?: withContext(Dispatchers.IO) { extractVideoFramePng(it) } }
                     ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
             }
             !thumbId.startsWith("tg:") -> {
@@ -509,17 +509,6 @@ private fun StickerThumbTile(
         }
     }
     val isVideoSticker = animate && (sticker.isVideo == true || tgDoc?.isVideo == true)
-    val videoFile by produceState<java.io.File?>(null, sticker.id, tgDoc?.id, isVideoSticker, tgUserId) {
-        if (!isVideoSticker || value != null) return@produceState
-        value = if (!sticker.id.startsWith("tg:") && sticker.isVideo == true) {
-            Attachments.fileFor(sticker.id, "sticker.webm", model)
-                ?: tgDoc?.let { TelegramLiveService.downloadStickerFullFile(model, it, throttled = true) }
-        } else {
-            tgDoc?.let { TelegramLiveService.downloadStickerFullFile(model, it, throttled = true) }
-        }
-    }
-    var videoReady by remember(sticker.id, tgDoc?.id) { mutableStateOf(false) }
-    var videoFailed by remember(sticker.id, tgDoc?.id) { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -559,18 +548,22 @@ private fun StickerThumbTile(
                     )
                 }
                 isVideoSticker -> {
-                    if (!videoReady || videoFailed) stillContent()
-                    val localVideo = videoFile
-                    if (localVideo != null && !videoFailed) {
-                        val active = rememberAppAnimationsActive()
-                        InlineLoopVideoFile(
-                            file = localVideo,
-                            active = active,
-                            modifier = Modifier.fillMaxSize(),
-                            onFirstFrame = { videoReady = true },
-                            onFailed = { videoFailed = true },
-                        )
-                    }
+                    val webmKey = tgDoc?.let { "tg:${it.id}" } ?: "att:${sticker.id}"
+                    TransparentWebmStickerOverlay(
+                        cacheKey = webmKey,
+                        loadWebmFile = {
+                            if (!sticker.id.startsWith("tg:") && sticker.isVideo == true) {
+                                Attachments.fileFor(sticker.id, "sticker.webm", model)
+                                    ?: tgDoc?.let { TelegramLiveService.downloadStickerFullFile(model, it, throttled = true) }
+                            } else {
+                                tgDoc?.let { TelegramLiveService.downloadStickerFullFile(model, it, throttled = true) }
+                            }
+                        },
+                        maxSide = 180,
+                        retryKey = tgUserId,
+                        modifier = Modifier.fillMaxSize(),
+                        fallback = stillContent,
+                    )
                 }
                 else -> stillContent()
             }
@@ -603,12 +596,6 @@ private fun TelegramStickerThumbTile(
             value = img
         }
     }
-    val videoFile by produceState<java.io.File?>(null, doc.id, doc.isVideo, tgUserId) {
-        if (!doc.isVideo || value != null) return@produceState
-        value = TelegramLiveService.downloadStickerFullFile(model, doc, throttled = true)
-    }
-    var videoReady by remember(doc.id) { mutableStateOf(false) }
-    var videoFailed by remember(doc.id) { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -639,18 +626,14 @@ private fun TelegramStickerThumbTile(
                     )
                 }
                 doc.isVideo -> {
-                    if (!videoReady || videoFailed) stillContent()
-                    val localVideo = videoFile
-                    if (localVideo != null && !videoFailed) {
-                        val active = rememberAppAnimationsActive()
-                        InlineLoopVideoFile(
-                            file = localVideo,
-                            active = active,
-                            modifier = Modifier.fillMaxSize(),
-                            onFirstFrame = { videoReady = true },
-                            onFailed = { videoFailed = true },
-                        )
-                    }
+                    TransparentWebmStickerOverlay(
+                        cacheKey = "tg:${doc.id}",
+                        loadWebmFile = { TelegramLiveService.downloadStickerFullFile(model, doc, throttled = true) },
+                        maxSide = 180,
+                        retryKey = tgUserId,
+                        modifier = Modifier.fillMaxSize(),
+                        fallback = stillContent,
+                    )
                 }
                 else -> stillContent()
             }
@@ -681,8 +664,9 @@ private fun CollectionIconTab(
         if (value != null || thumbId == null) return@produceState
         val bytes = when {
             !thumbId.startsWith("tg:") && first?.isVideo == true && first.poster.isNullOrBlank() -> {
-                Attachments.fileFor(first.id, "sticker.webm", model)?.let { withContext(Dispatchers.IO) { extractVideoFramePng(it) } }
-                    ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
+                Attachments.fileFor(first.id, "sticker.webm", model)?.let {
+                    WebmStickerRenderer.extractTransparentFirstFramePng(it) ?: withContext(Dispatchers.IO) { extractVideoFramePng(it) }
+                } ?: tgDoc?.let { TelegramLiveService.downloadStickerThumb(model, it) }
             }
             !thumbId.startsWith("tg:") -> {
                 Attachments.data(thumbId, model)
@@ -967,6 +951,21 @@ fun EmojiStickerTray(
             TelegramLiveService.loadStickerPack(model, pack)
         }
     }
+    // Quietly back up any legacy unbacked Telegram favorites/collections to Google Drive once live Telegram loads them.
+    LaunchedEffect(trayTab, canLoadLiveTelegram, favs, collections, tgFaved, TelegramLiveService.stickerPackDocsVersion) {
+        if (trayTab != TrayTab.Stickers || !canLoadLiveTelegram) return@LaunchedEffect
+        val seen = HashSet<String>()
+        fun queueIfUnbacked(s: FavoriteSticker) {
+            if (Stickers.isDriveBacked(s)) return
+            val key = s.sourceId ?: s.id
+            if (!seen.add(key)) return
+            val doc = TelegramLiveService.findStickerDoc(s) ?: return
+            model.backupTelegramStickerToDrive(doc)
+        }
+        for (s in favs) queueIfUnbacked(s)
+        for (c in collections) for (s in c.stickers) queueIfUnbacked(s)
+    }
+
     // When searching with Telegram packs available, lazily load unloaded packs in small batches so search covers EVERY pack.
     val trimmedStickerQuery = stickerQuery.trim()
     LaunchedEffect(trimmedStickerQuery, canLoadLiveTelegram, tgPacks) {
@@ -1569,6 +1568,9 @@ fun OrganizeStickerDialog(sticker: FavoriteSticker, onDismiss: () -> Unit) {
                         .clickable {
                             val (next, added) = Stickers.toggleFavorite(model.favoriteStickers, sticker)
                             model.saveFavoriteStickers(next)
+                            if (added && !Stickers.isDriveBacked(sticker)) {
+                                TelegramLiveService.findStickerDoc(sticker)?.let { model.backupTelegramStickerToDrive(it) }
+                            }
                             model.say(if (added) "Added to favorite stickers" else "Removed from favorite stickers")
                         }
                         .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -1638,6 +1640,9 @@ fun OrganizeStickerDialog(sticker: FavoriteSticker, onDismiss: () -> Unit) {
                             .clickable {
                                 val (next, added) = Stickers.toggleInCollection(model.stickerCollections, col.id, sticker)
                                 model.saveStickerCollections(next)
+                                if (added && !Stickers.isDriveBacked(sticker)) {
+                                    TelegramLiveService.findStickerDoc(sticker)?.let { model.backupTelegramStickerToDrive(it) }
+                                }
                                 model.say(if (added) "Added to ${col.name}" else "Removed from ${col.name}")
                             }
                             .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -1668,6 +1673,9 @@ fun OrganizeStickerDialog(sticker: FavoriteSticker, onDismiss: () -> Unit) {
                                     val (next, created) = Stickers.createCollection(model.stickerCollections, newColName, sticker)
                                     if (created != null) {
                                         model.saveStickerCollections(next)
+                                        if (!Stickers.isDriveBacked(sticker)) {
+                                            TelegramLiveService.findStickerDoc(sticker)?.let { model.backupTelegramStickerToDrive(it) }
+                                        }
                                         newColName = ""
                                         newColOpen = false
                                         model.say("Created “${created.name}”")
@@ -1732,7 +1740,7 @@ fun OrganizeStickerDialog(sticker: FavoriteSticker, onDismiss: () -> Unit) {
 fun SettingsStickersPage(back: () -> Unit) {
     val model = LocalModel.current
     var making by remember { mutableStateOf(false) }
-    val localFavorites = remember(model.favoriteStickers) { model.favoriteStickers.filter { it.tgPackId.isNullOrBlank() } }
+    val localFavorites = remember(model.favoriteStickers) { model.favoriteStickers.filter { Stickers.isDriveBacked(it) } }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Stickers", null, filters = false, eye = false, back = back)

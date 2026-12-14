@@ -4,6 +4,7 @@ import {
   createStickerCollection,
   deleteStickerCollection,
   filterStickersByEmoji,
+  isDriveBackedSticker,
   isFavoriteSticker,
   isStickerInCollection,
   matchesStickerQuery,
@@ -22,6 +23,8 @@ import {
   telegramStickerMatchesId,
   toggleFavoriteSticker,
   toggleStickerInCollection,
+  upgradeBackedCollections,
+  upgradeBackedStickerList,
   visibleSavedStickers,
   visibleStickerCollections,
   withStickerLabel,
@@ -238,5 +241,39 @@ describe('stickers domain helpers', () => {
     expect(telegramStickerMatchesId(liveItem, '55501')).toBe(true);
     expect(telegramStickerMatchesId(liveItem, 'tg:55501')).toBe(true);
     expect(telegramStickerMatchesId(liveItem, 'tg:99999')).toBe(false);
+  });
+
+  it('upgrades Telegram favorites and collections to Drive-backed attachments in place', () => {
+    const rawFavs = readFavoriteStickers([
+      { id: 'tg:777', sourceId: 'tg:777', tgPackId: 'pack-1', emoji: '🔥', addedAt: 10 },
+    ]);
+    expect(isDriveBackedSticker(rawFavs[0])).toBe(false);
+
+    const favRes = upgradeBackedStickerList(rawFavs, 'tg:777', {
+      id: 'att-still-1',
+      motionId: 'att-tgs-1',
+    });
+    expect(favRes.changed).toBe(true);
+    expect(favRes.list[0]).toMatchObject({
+      id: 'att-still-1',
+      sourceId: 'tg:777',
+      motionId: 'att-tgs-1',
+      tgPackId: 'pack-1',
+      emoji: '🔥',
+      driveBacked: true,
+    });
+    expect(isDriveBackedSticker(favRes.list[0])).toBe(true);
+    expect(readFavoriteStickers(favRes.list)[0].driveBacked).toBe(true);
+
+    const cols = createStickerCollection([], 'Faves', rawFavs[0], 20, () => 'c1').list;
+    const colRes = upgradeBackedCollections(cols, 'tg:777', { id: 'att-vid-1', isVideo: true, poster: 'att-p-1' });
+    expect(colRes.changed).toBe(true);
+    expect(colRes.list[0].stickers[0]).toMatchObject({
+      id: 'att-vid-1',
+      sourceId: 'tg:777',
+      isVideo: true,
+      poster: 'att-p-1',
+      driveBacked: true,
+    });
   });
 });

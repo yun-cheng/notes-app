@@ -214,5 +214,23 @@ final class StickersTests: XCTestCase {
         let tgs2 = makeStickerCard(id: "t2", photoId: "p-t2", motionId: "m-t2", emoji: "🎉", createdAt: 200)
         let recents = Stickers.recentStickers(cards: [tgs1, tgs2], accountId: "acct-me", lockedVaults: [])
         XCTAssertEqual(recents.map(\.id), ["p-t2"])
+
+        // Drive-backed upgrade replaces unbacked Telegram favorites & collections in place while keeping scope.
+        let rawFav = Stickers.FavoriteSticker(id: "tg:777", sourceId: "tg:777", emoji: "🔥", tgPackId: "pack-1", addedAt: 10)
+        XCTAssertFalse(rawFav.isDriveBacked)
+        let backed = Stickers.FavoriteSticker(id: "att-still-777", sourceId: "tg:777", motionId: "att-tgs-777", driveBacked: true)
+        let favUp = Stickers.upgradeBackedFavorites([rawFav], sourceId: "tg:777", backed: backed)
+        XCTAssertTrue(favUp.changed)
+        XCTAssertEqual(favUp.list[0].id, "att-still-777")
+        XCTAssertEqual(favUp.list[0].motionId, "att-tgs-777")
+        XCTAssertEqual(favUp.list[0].tgPackId, "pack-1")
+        XCTAssertTrue(favUp.list[0].isDriveBacked)
+        XCTAssertEqual(Stickers.readFavorites(from: Stickers.encodeFavorites(favUp.list))[0].driveBacked, true)
+
+        let col = Stickers.StickerCollection(id: "c1", name: "Faves", stickers: [rawFav])
+        let colUp = Stickers.upgradeBackedCollections([col], sourceId: "tg:777", backed: backed)
+        XCTAssertTrue(colUp.changed)
+        XCTAssertEqual(colUp.list[0].stickers[0].id, "att-still-777")
+        XCTAssertTrue(colUp.list[0].stickers[0].isDriveBacked)
     }
 }

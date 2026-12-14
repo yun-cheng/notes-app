@@ -248,6 +248,22 @@ struct EmojiStickersTray: View {
                 idx = end
             }
         }
+        .task(id: "\(mode == .stickers)|\(canLoadLiveTelegram)|\(model.stickers.favorites.count)|\(model.stickers.collections.count)|\(model.stickers.telegramPackDocs.count)|\(model.stickers.telegramFaved.count)") {
+            guard mode == .stickers, canLoadLiveTelegram else { return }
+            var seen = Set<String>()
+            func queueIfUnbacked(_ s: Stickers.FavoriteSticker) {
+                guard !s.isDriveBacked else { return }
+                let key = s.sourceId ?? s.id
+                guard seen.insert(key).inserted else { return }
+                if let doc = model.stickers.telegramDoc(forSaved: s) {
+                    model.backupTelegramStickerToDrive(doc)
+                }
+            }
+            for s in visibleFavorites { queueIfUnbacked(s) }
+            for col in visibleCollections {
+                for s in col.stickers { queueIfUnbacked(s) }
+            }
+        }
         .task(id: recentStickersTaskKey) {
             if mode == .stickers {
                 recomputeRecentStickers()
@@ -904,7 +920,7 @@ struct EmojiStickersTray: View {
     ) -> some View {
         let isFav = Stickers.isFavorite(model.stickers.favorites, id: item.id, sourceId: item.sourceId)
         return Button {
-            if item.isTelegram, let doc = model.stickers.telegramDoc(forSaved: item) {
+            if !item.isDriveBacked, item.isTelegram, let doc = model.stickers.telegramDoc(forSaved: item) {
                 onPickTelegramSticker(doc)
             } else {
                 onPickSavedSticker(item)
@@ -961,6 +977,7 @@ struct EmojiStickersTray: View {
         .contextMenu {
             Button {
                 let added = model.stickers.toggleFavorite(favItem)
+                if added { model.backupTelegramStickerToDrive(doc) }
                 model.say(added ? "Added to favorite stickers" : "Removed from favorite stickers")
             } label: {
                 Label(isFav ? "Remove from favorites" : "Add to favorites", systemImage: isFav ? "star.slash" : "star")
@@ -1236,6 +1253,9 @@ struct OrganizeStickerSheet: View {
                     let isFav = Stickers.isFavorite(model.stickers.favorites, id: sticker.id, sourceId: sticker.sourceId)
                     Button {
                         let added = model.stickers.toggleFavorite(sticker)
+                        if added, !sticker.isDriveBacked, let doc = model.stickers.telegramDoc(forSaved: sticker) {
+                            model.backupTelegramStickerToDrive(doc)
+                        }
                         model.say(added ? "Added to favorite stickers" : "Removed from favorite stickers")
                     } label: {
                         HStack {
@@ -1294,7 +1314,10 @@ struct OrganizeStickerSheet: View {
                     ForEach(model.stickers.collections) { col in
                         let inCol = Stickers.isInCollection(col, stickerId: sticker.id, sourceId: sticker.sourceId)
                         Button {
-                            model.stickers.toggleInCollection(collectionId: col.id, item: sticker)
+                            let added = model.stickers.toggleInCollection(collectionId: col.id, item: sticker)
+                            if added, !sticker.isDriveBacked, let doc = model.stickers.telegramDoc(forSaved: sticker) {
+                                model.backupTelegramStickerToDrive(doc)
+                            }
                         } label: {
                             HStack {
                                 Label(col.name, systemImage: "folder")
@@ -1371,6 +1394,9 @@ struct OrganizeStickerSheet: View {
 
     private func createNewCollection() {
         if model.stickers.createCollection(name: newCollectionName, initial: sticker) != nil {
+            if !sticker.isDriveBacked, let doc = model.stickers.telegramDoc(forSaved: sticker) {
+                model.backupTelegramStickerToDrive(doc)
+            }
             newCollectionName = ""
             creatingCollection = false
             collectionFieldFocused = false

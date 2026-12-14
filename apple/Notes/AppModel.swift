@@ -449,6 +449,7 @@ final class AppModel {
     let calls = CallController()
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
+    @ObservationIgnored private var inFlightStickerBackups: Set<String> = []
 
     struct VisionScanProgress: Equatable {
         var running = false
@@ -2046,6 +2047,55 @@ final class AppModel {
             return plain.id
         }
         return vaults.first(where: { $0.isOwner && !lockedVaults.contains($0.id) && $0.canPost })?.id
+    }
+
+    /// Backs up a starred/collected Telegram sticker once as a Google Drive attachment in the user's reusable vault,
+    /// upgrading matching Favorites & Collections entries in-place so devices without Telegram can display and send it.
+    func backupTelegramStickerToDrive(_ doc: TelegramMtProtoClient.TelegramStickerDoc) {
+        guard !accountId.isEmpty, let targetVaultId = reusableStickerVaultId() else { return }
+        let acct = accountId
+        let sourceId = "tg:\(doc.id)"
+        let dedupKey = "\(acct):\(sourceId)"
+        guard inFlightStickerBackups.insert(dedupKey).inserted else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.inFlightStickerBackups.remove(dedupKey) }
+            guard let bytes = await self.stickers.telegramStickerFull(doc, telegram: self.telegram) else { return }
+            do {
+                let backed: Stickers.FavoriteSticker
+                if doc.isVideo {
+                    let node = try await Attachments.shared.addVideo(bytes, name: "sticker.webm", mime: doc.mimeType, vaultId: targetVaultId, model: self, skipVision: true)
+                    guard let videoId = node["attrs"]?["id"]?.stringValue, !videoId.isEmpty else { return }
+                    var posterId = node["attrs"]?["poster"]?.stringValue
+                    if posterId == nil,
+                       let thumb = await self.stickers.telegramStickerThumb(doc, telegram: self.telegram),
+                       let still = try? await Attachments.shared.addPhoto(thumb, vaultId: targetVaultId, model: self, id: Doc.posterId(videoId), keepOriginal: false, skipVision: true) {
+                        posterId = still["attrs"]?["id"]?.stringValue
+                    }
+                    backed = Stickers.FavoriteSticker(id: videoId, sourceId: sourceId, isVideo: true, poster: posterId, driveBacked: true)
+                } else if doc.isAnimated {
+                    if let thumb = await self.stickers.telegramStickerThumb(doc, telegram: self.telegram) {
+                        let stillNode = try await Attachments.shared.addPhoto(thumb, vaultId: targetVaultId, model: self, fileName: "sticker.webp", keepOriginal: false, skipVision: true)
+                        let tgsNode = try await Attachments.shared.addFile(bytes, name: "sticker.tgs", mime: StickerFile.animationMime, vaultId: targetVaultId, model: self)
+                        guard let stillId = stillNode["attrs"]?["id"]?.stringValue, !stillId.isEmpty else { return }
+                        let tgsId = tgsNode["attrs"]?["id"]?.stringValue
+                        backed = Stickers.FavoriteSticker(id: stillId, sourceId: sourceId, motionId: tgsId, driveBacked: true)
+                    } else {
+                        let tgsNode = try await Attachments.shared.addFile(bytes, name: "sticker.tgs", mime: StickerFile.animationMime, vaultId: targetVaultId, model: self)
+                        guard let tgsId = tgsNode["attrs"]?["id"]?.stringValue, !tgsId.isEmpty else { return }
+                        backed = Stickers.FavoriteSticker(id: tgsId, sourceId: sourceId, motionId: tgsId, driveBacked: true)
+                    }
+                } else {
+                    let photoNode = try await Attachments.shared.addPhoto(bytes, vaultId: targetVaultId, model: self, fileName: "sticker.webp", keepOriginal: false, skipVision: true)
+                    guard let photoId = photoNode["attrs"]?["id"]?.stringValue, !photoId.isEmpty else { return }
+                    backed = Stickers.FavoriteSticker(id: photoId, sourceId: sourceId, driveBacked: true)
+                }
+                guard self.accountId == acct else { return }
+                self.stickers.upgradeBackedTelegramSticker(sourceId: sourceId, backed: backed)
+            } catch {
+                // Best-effort background backup; sticker remains usable via live Telegram until backed up.
+            }
+        }
     }
 
     /// Saves a newly created transparent PNG sticker from Photo-to-Sticker Maker, updates Favorites/Collection/label,

@@ -35,8 +35,10 @@ export interface FavoriteSticker {
   poster?: string;
   /** Associated emoji (for search and Telegram `alt`). */
   emoji?: string;
-  /** Telegram pack ID when saved from a Telegram pack; strictly shown only inside linked Telegram chats. */
+  /** Telegram pack ID when saved from a Telegram pack; strictly shown only inside linked Telegram chats unless opted in. */
   tgPackId?: string;
+  /** True when a Telegram-sourced favorite/collection item has been backed up as a Google Drive attachment so devices without Telegram can display and send it. */
+  driveBacked?: boolean;
   /** When this sticker was saved to favorites/collection (or sent, for recents). */
   addedAt: number;
 }
@@ -49,6 +51,10 @@ export interface StickerCollection {
 }
 
 export const isTelegramSavedSticker = (s: Pick<FavoriteSticker, 'tgPackId'>): boolean => !!s.tgPackId;
+
+/** True when `s.id` is a Google Drive attachment ID playable without a live Telegram connection. */
+export const isDriveBackedSticker = (s: Pick<FavoriteSticker, 'tgPackId' | 'driveBacked'>): boolean =>
+  !s.tgPackId || s.driveBacked === true;
 
 /** Filters saved stickers so Telegram pack stickers never appear outside linked Telegram chats. */
 export function visibleSavedStickers(list: readonly FavoriteSticker[], isLinkedTelegram: boolean): FavoriteSticker[] {
@@ -148,10 +154,50 @@ export function readFavoriteStickers(raw: unknown): FavoriteSticker[] {
       ...(typeof r.poster === 'string' && r.poster ? { poster: r.poster } : {}),
       ...(typeof r.emoji === 'string' && r.emoji ? { emoji: r.emoji } : {}),
       ...(typeof r.tgPackId === 'string' && r.tgPackId ? { tgPackId: r.tgPackId } : {}),
+      ...(r.driveBacked === true ? { driveBacked: true } : {}),
       addedAt: typeof r.addedAt === 'number' && Number.isFinite(r.addedAt) ? r.addedAt : 0,
     });
   }
   return out;
+}
+
+/** Upgrades any matching unbacked Telegram sticker entries in `list` to point at their Google Drive attachment copy. */
+export function upgradeBackedStickerList(
+  list: readonly FavoriteSticker[],
+  sourceId: string,
+  backed: Pick<FavoriteSticker, 'id' | 'motionId' | 'isVideo' | 'poster'>,
+): { list: FavoriteSticker[]; changed: boolean } {
+  let changed = false;
+  const next = list.map((s) => {
+    if (s.driveBacked || !matchesFavoriteId(s, sourceId, sourceId)) return s;
+    changed = true;
+    return {
+      ...s,
+      id: backed.id,
+      sourceId: s.sourceId || sourceId,
+      ...(backed.motionId ? { motionId: backed.motionId } : {}),
+      ...(backed.isVideo ? { isVideo: true } : {}),
+      ...(backed.poster ? { poster: backed.poster } : {}),
+      driveBacked: true,
+    };
+  });
+  return { list: next, changed };
+}
+
+/** Upgrades any matching unbacked Telegram sticker entries across all collections to their Google Drive attachment copy. */
+export function upgradeBackedCollections(
+  collections: readonly StickerCollection[],
+  sourceId: string,
+  backed: Pick<FavoriteSticker, 'id' | 'motionId' | 'isVideo' | 'poster'>,
+): { list: StickerCollection[]; changed: boolean } {
+  let changed = false;
+  const next = collections.map((c) => {
+    const res = upgradeBackedStickerList(c.stickers, sourceId, backed);
+    if (!res.changed) return c;
+    changed = true;
+    return { ...c, stickers: res.list };
+  });
+  return { list: next, changed };
 }
 
 /** Normalizes raw custom collections stored under `STICKER_COLLECTIONS_KEY`. */

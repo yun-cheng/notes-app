@@ -30,6 +30,7 @@ final class WebRtcCallEngine {
     private(set) var localVideoTrack: RTCVideoTrack?
     private(set) var remoteVideoTracks: [String: RTCVideoTrack] = [:]
     private(set) var speakingPeers: Set<String> = []
+    private(set) var localAudioLevel: Double = 0
     private(set) var quality: CallQuality?
     private(set) var rttMs: Int?
     private(set) var hasLocalAudio = false
@@ -37,6 +38,9 @@ final class WebRtcCallEngine {
     private(set) var screenShareActive = false
 
     @ObservationIgnored private var statsTask: Task<Void, Never>?
+    @ObservationIgnored private var soloAudioEngine: AVAudioEngine?
+    @ObservationIgnored private var localSpeakUntil: TimeInterval = 0
+    @ObservationIgnored private var peerSpeakUntil: [String: TimeInterval] = [:]
     @ObservationIgnored private var screenCapturer: CallScreenCapturer?
     @ObservationIgnored private var screenVideoTrack: RTCVideoTrack?
 
@@ -126,14 +130,21 @@ final class WebRtcCallEngine {
         if wantVideo {
             await enableLocalVideo()
         }
+        if hasLocalAudio && !startMuted && peers.isEmpty {
+            startSoloMicMonitor()
+        }
         startStatsMonitor()
     }
 
     func stop() {
         isActive = false
+        stopSoloMicMonitor()
         statsTask?.cancel()
         statsTask = nil
         speakingPeers = []
+        localAudioLevel = 0
+        localSpeakUntil = 0
+        peerSpeakUntil.removeAll()
         quality = nil
         rttMs = nil
         capturer?.stopCapture()
@@ -170,6 +181,13 @@ final class WebRtcCallEngine {
 
     func setMuted(_ muted: Bool) {
         localAudioTrack?.isEnabled = !muted
+        if muted {
+            localAudioLevel = 0
+            localSpeakUntil = 0
+            speakingPeers.remove(localPeerId)
+        } else if hasLocalAudio && peers.isEmpty {
+            startSoloMicMonitor()
+        }
     }
 
     func setDeafened(_ next: Bool) {
@@ -347,6 +365,7 @@ final class WebRtcCallEngine {
 
     private func ensurePeer(_ remotePeerId: String) -> PeerSlot? {
         if let existing = peers[remotePeerId] { return existing }
+        stopSoloMicMonitor()
         guard let factory else { return nil }
         let config = RTCConfiguration()
         config.iceServers = iceServers
@@ -394,6 +413,10 @@ final class WebRtcCallEngine {
         remoteVideoTracks.removeValue(forKey: peerId)
         remoteAudioTracks.removeValue(forKey: peerId)
         peerVolumes.removeValue(forKey: peerId)
+        peerSpeakUntil.removeValue(forKey: peerId)
+        if peers.isEmpty && isActive && hasLocalAudio && localAudioTrack?.isEnabled == true {
+            startSoloMicMonitor()
+        }
         if peers.count != 1 {
             callbacks?.onSafetyEmojis([])
         }
@@ -402,8 +425,13 @@ final class WebRtcCallEngine {
     private func attachVideoTrackToExistingPeers(_ track: RTCVideoTrack?) {
         for (_, slot) in peers {
             if let existing = slot.connection.transceivers.first(where: { $0.mediaType == .video }) {
+                let wasSending = existing.direction == .sendRecv || existing.direction == .sendOnly
+                let wantDir: RTCRtpTransceiverDirection = track != nil ? .sendRecv : .recvOnly
                 existing.sender.track = track
-                existing.setDirection(track != nil ? .sendRecv : .recvOnly, error: nil)
+                existing.setDirection(wantDir, error: nil)
+                if track != nil && !wasSending && slot.connection.signalingState == .stable {
+                    Task { await self.negotiate(slot: slot) }
+                }
             } else if let track {
                 slot.connection.add(track, streamIds: ["stream0"])
             }
@@ -445,28 +473,104 @@ final class WebRtcCallEngine {
         }
     }
 
+    private func startSoloMicMonitor() {
+        guard isActive,
+              soloAudioEngine == nil,
+              peers.isEmpty,
+              hasLocalAudio,
+              localAudioTrack?.isEnabled == true,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else { return }
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
+            let rms = WebRtcCallEngine.computeRms(buffer)
+            Task { @MainActor [weak self] in
+                self?.applyLocalMicRms(rms)
+            }
+        }
+        do {
+            try engine.start()
+            soloAudioEngine = engine
+        } catch {
+            input.removeTap(onBus: 0)
+        }
+    }
+
+    private func stopSoloMicMonitor() {
+        guard let engine = soloAudioEngine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        soloAudioEngine = nil
+    }
+
+    nonisolated private static func computeRms(_ buffer: AVAudioPCMBuffer) -> Double {
+        let count = Int(buffer.frameLength)
+        guard count > 0, let channel = buffer.floatChannelData?[0] else { return 0 }
+        var sumSq = 0.0
+        for i in 0..<count {
+            let s = Double(channel[i])
+            sumSq += s * s
+        }
+        return sqrt(sumSq / Double(count))
+    }
+
+    private func applyLocalMicRms(_ rms: Double) {
+        guard isActive, localAudioTrack?.isEnabled == true else {
+            if localAudioLevel != 0 { localAudioLevel = 0 }
+            if speakingPeers.contains(localPeerId) { speakingPeers.remove(localPeerId) }
+            return
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        let target = rms < 0.008 ? 0.0 : min(1.0, (rms - 0.008) / 0.16)
+        let smoothed = target > localAudioLevel
+            ? (localAudioLevel * 0.35 + target * 0.65)
+            : (localAudioLevel * 0.60 + target * 0.40)
+        let nextLevel = smoothed < 0.02 ? 0.0 : smoothed
+        if rms > 0.015 {
+            localSpeakUntil = now + 0.4
+        }
+        if abs(nextLevel - localAudioLevel) >= 0.04 || (nextLevel == 0 && localAudioLevel != 0) {
+            localAudioLevel = nextLevel
+        }
+        let shouldSpeak = now < localSpeakUntil
+        if shouldSpeak && !speakingPeers.contains(localPeerId) {
+            speakingPeers.insert(localPeerId)
+        } else if !shouldSpeak && speakingPeers.contains(localPeerId) {
+            speakingPeers.remove(localPeerId)
+        }
+    }
+
     private func startStatsMonitor() {
         statsTask?.cancel()
         statsTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(1500))
+                try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self, self.isActive else { break }
-                await self.pollStats()
+                tick += 1
+                await self.pollStats(includeQuality: tick % 6 == 0)
             }
         }
     }
 
-    private func pollStats() async {
+    private func pollStats(includeQuality: Bool) async {
+        let now = Date().timeIntervalSinceReferenceDate
         let currentPeers = Array(peers)
         if currentPeers.isEmpty {
-            if !speakingPeers.isEmpty { speakingPeers = [] }
             if quality != nil { quality = nil }
             if rttMs != nil { rttMs = nil }
+            // Keep solo mic indicator active; only clear expired local hold.
+            if localAudioTrack?.isEnabled != true || now >= localSpeakUntil {
+                if speakingPeers.contains(localPeerId) { speakingPeers.remove(localPeerId) }
+                if localAudioTrack?.isEnabled != true && localAudioLevel != 0 { localAudioLevel = 0 }
+            }
             return
         }
-        var nextSpeaking = Set<String>()
         var worstRtt: Int?
         var worstLoss = 0.0
+        var localLevelSample: Double?
         for (peerId, slot) in currentPeers {
             let report: RTCStatisticsReport = await withCheckedContinuation { cont in
                 slot.connection.statistics { r in
@@ -477,43 +581,59 @@ final class WebRtcCallEngine {
             var recv = 0.0
             for (_, stat) in report.statistics {
                 let values = stat.values
-                if stat.type == "candidate-pair", (values["state"] as? String) == "succeeded",
+                if includeQuality, stat.type == "candidate-pair", (values["state"] as? String) == "succeeded",
                    let rtt = (values["currentRoundTripTime"] as? NSNumber)?.doubleValue {
                     let ms = Int((rtt * 1000.0).rounded())
                     if worstRtt == nil || ms > worstRtt! { worstRtt = ms }
                 } else if stat.type == "inbound-rtp" {
                     let kind = (values["kind"] as? String) ?? (values["mediaType"] as? String)
-                    if kind == "audio" || kind == "video" {
+                    if includeQuality && (kind == "audio" || kind == "video") {
                         if let l = (values["packetsLost"] as? NSNumber)?.doubleValue { lost += max(0, l) }
                         if let r = (values["packetsReceived"] as? NSNumber)?.doubleValue { recv += max(0, r) }
                     }
-                    if kind == "audio", let level = (values["audioLevel"] as? NSNumber)?.doubleValue, level > 0.04 {
-                        nextSpeaking.insert(peerId)
+                    if kind == "audio", let level = (values["audioLevel"] as? NSNumber)?.doubleValue, level > 0.015 {
+                        peerSpeakUntil[peerId] = now + 0.45
                     }
                 } else if stat.type == "media-source", (values["kind"] as? String) == "audio",
-                          let level = (values["audioLevel"] as? NSNumber)?.doubleValue, level > 0.04,
+                          let level = (values["audioLevel"] as? NSNumber)?.doubleValue,
                           localAudioTrack?.isEnabled == true {
-                    nextSpeaking.insert(localPeerId)
+                    localLevelSample = max(localLevelSample ?? 0.0, level)
                 }
             }
-            let dLost = max(0.0, lost - slot.prevLost)
-            let dRecv = max(0.0, recv - slot.prevRecv)
-            slot.prevLost = lost
-            slot.prevRecv = recv
-            if dRecv + dLost > 10 {
-                worstLoss = max(worstLoss, dLost / (dRecv + dLost))
+            if includeQuality {
+                let dLost = max(0.0, lost - slot.prevLost)
+                let dRecv = max(0.0, recv - slot.prevRecv)
+                slot.prevLost = lost
+                slot.prevRecv = recv
+                if dRecv + dLost > 10 {
+                    worstLoss = max(worstLoss, dLost / (dRecv + dLost))
+                }
             }
         }
         guard isActive else { return }
-        let nextQuality: CallQuality? = {
-            guard let rtt = worstRtt else { return nil }
-            if rtt > 350 || worstLoss > 0.08 { return .poor }
-            if rtt > 160 || worstLoss > 0.03 { return .fair }
-            return .good
-        }()
+        if let sample = localLevelSample {
+            applyLocalMicRms(sample)
+        } else if localAudioTrack?.isEnabled != true {
+            applyLocalMicRms(0)
+        }
+        var nextSpeaking = Set<String>()
+        if localAudioTrack?.isEnabled == true && now < localSpeakUntil {
+            nextSpeaking.insert(localPeerId)
+        }
+        for (pid, until) in peerSpeakUntil where now < until && peers[pid] != nil {
+            nextSpeaking.insert(pid)
+        }
         if speakingPeers != nextSpeaking { speakingPeers = nextSpeaking }
-        if quality != nextQuality { quality = nextQuality }
-        if rttMs != worstRtt { rttMs = worstRtt }
+        if includeQuality {
+            let nextQuality: CallQuality? = {
+                guard let rtt = worstRtt else { return nil }
+                if rtt > 350 || worstLoss > 0.08 { return .poor }
+                if rtt > 160 || worstLoss > 0.03 { return .fair }
+                return .good
+            }()
+            if quality != nextQuality { quality = nextQuality }
+            if rttMs != worstRtt { rttMs = worstRtt }
+        }
     }
 
     private func maybeEmitSafetyEmojis(for slot: PeerSlot) {

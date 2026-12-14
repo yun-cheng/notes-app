@@ -332,6 +332,7 @@ struct CallStageView: View {
                         CallSignalBarsView(quality: quality)
                             .help("Connection: \(quality.rawValue)\(model.calls.engine.rttMs.map { " (\($0) ms)" } ?? "")")
                     }
+                    CallMicLevelBarsView(level: model.calls.engine.localAudioLevel, muted: model.calls.muted)
                 }
             }
             Spacer(minLength: 8)
@@ -387,6 +388,7 @@ struct CallStageView: View {
 
     private var participantsStage: some View {
         ZStack(alignment: .bottomTrailing) {
+            let localSpeaking = model.calls.engine.speakingPeers.contains(model.calls.localPeerId)
             if remoteTiles.isEmpty {
                 VStack(spacing: 14) {
                     PersonAvatar(
@@ -395,6 +397,8 @@ struct CallStageView: View {
                         picture: model.calls.currentCall?.creatorPicture ?? model.calls.currentGuestCall?.session.hostPicture,
                         size: 84
                     )
+                    .padding(4)
+                    .overlay(Circle().stroke(localSpeaking ? Color.green : Color.clear, lineWidth: 3))
                     Text(
                         model.calls.currentCall?.dropIn == true
                             ? "Anyone in this space can drop in anytime"
@@ -436,6 +440,8 @@ struct CallStageView: View {
                                 }
                                 if peer.muted {
                                     Image(systemName: "mic.slash.fill").font(.caption2).foregroundStyle(.red)
+                                } else if speaking {
+                                    Image(systemName: "mic.fill").font(.caption2).foregroundStyle(.green)
                                 }
                             }
                             .padding(.horizontal, 8)
@@ -523,7 +529,10 @@ struct CallStageView: View {
                 WebRtcVideoView(track: localTrack, mirrored: true)
                     .frame(width: 112, height: 152)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.35), lineWidth: 1))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(localSpeaking ? Color.green : .white.opacity(0.35), lineWidth: localSpeaking ? 2.5 : 1)
+                    )
                     .shadow(radius: 8)
                     .padding(10)
             }
@@ -531,11 +540,14 @@ struct CallStageView: View {
     }
 
     private var controlBar: some View {
-        HStack(spacing: 14) {
+        let localSpeaking = model.calls.engine.speakingPeers.contains(model.calls.localPeerId)
+        let micLevel = model.calls.muted ? 0.0 : (localSpeaking ? max(model.calls.engine.localAudioLevel, 0.35) : model.calls.engine.localAudioLevel)
+        return HStack(spacing: 14) {
             callControlButton(
                 icon: model.calls.muted ? "mic.slash.fill" : "mic.fill",
                 label: model.calls.muted ? "Unmute" : "Mute",
-                active: model.calls.muted
+                active: model.calls.muted,
+                speakingLevel: micLevel
             ) {
                 model.calls.toggleMute(model: model)
             }
@@ -613,17 +625,58 @@ struct CallStageView: View {
         .background(Capsule().fill(.white.opacity(0.10)))
     }
 
-    private func callControlButton(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func callControlButton(
+        icon: String,
+        label: String,
+        active: Bool,
+        speakingLevel: Double = 0,
+        action: @escaping () -> Void
+    ) -> some View {
+        let speaking = !active && speakingLevel > 0.05
+        return Button(action: action) {
             Image(systemName: icon)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(active ? Color.black : Color.white)
+                .foregroundStyle(active ? Color.black : (speaking ? Color.green : Color.white))
                 .frame(width: 46, height: 46)
-                .background(Circle().fill(active ? Color.white : Color.white.opacity(0.16)))
+                .background(
+                    Circle().fill(active ? Color.white : (speaking ? Color.green.opacity(0.24) : Color.white.opacity(0.16)))
+                )
+                .overlay(
+                    Circle().stroke(speaking ? Color.green : Color.clear, lineWidth: 2.2)
+                )
         }
         .buttonStyle(.plain)
         .help(label)
         .accessibilityLabel(label)
+    }
+}
+
+private struct CallMicLevelBarsView: View {
+    let level: Double
+    let muted: Bool
+
+    var body: some View {
+        if muted {
+            Image(systemName: "mic.slash.fill")
+                .font(.caption2)
+                .foregroundStyle(.red.opacity(0.85))
+                .accessibilityLabel("Microphone muted")
+        } else {
+            let clamped = min(max(level, 0), 1)
+            let isLive = clamped > 0.05
+            HStack(spacing: 2) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(isLive ? Color.green : .white.opacity(0.55))
+                ForEach([0.65, 1.0, 0.8], id: \.self) { weight in
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(isLive ? Color.green : .white.opacity(0.28))
+                        .frame(width: 2.5, height: CGFloat(3.0 + clamped * weight * 8.0))
+                }
+            }
+            .frame(height: 11)
+            .accessibilityLabel(isLive ? "Speaking" : "Microphone active")
+        }
     }
 }
 

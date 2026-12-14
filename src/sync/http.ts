@@ -9,7 +9,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -107,6 +107,27 @@ export async function translateBatchOnServer(
   if (res.status === 429) return { kind: 'limit' };
   if (!res.ok) throw new Error(`Batch translating failed with status ${res.status}`);
   return (await res.json()) as ServerBatchTranslation;
+}
+
+/** Fetches durable saved translations from D1 (for a single space or incrementally across all readable spaces). */
+export async function fetchTranslations({
+  vaultId,
+  to,
+  since,
+  limit,
+}: {
+  vaultId?: string;
+  to?: string;
+  since?: number;
+  limit?: number;
+} = {}): Promise<TranslationsResponse> {
+  const params = new URLSearchParams();
+  if (vaultId) params.set('vault', vaultId);
+  if (to) params.set('to', to);
+  if (since && since > 0) params.set('since', String(since));
+  if (limit && limit > 0) params.set('limit', String(limit));
+  const qs = params.toString();
+  return request<TranslationsResponse>(`/translations${qs ? `?${qs}` : ''}`);
 }
 
 export const signInWithGoogle = (credential: string) =>

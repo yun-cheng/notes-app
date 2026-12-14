@@ -6,10 +6,12 @@ import {
   googleSearchUrl,
   googleTranslateUrl,
   hasTranslatableText,
+  hydrateSyncedTranslations,
   isKnownSameLanguage,
   keepTranslationsIn,
   sameLanguageCode,
   showTranslation,
+  syncTranslationsFromServer,
   translateEntriesBatch,
   translateEntry,
   translatesOnDevice,
@@ -108,7 +110,7 @@ describe('translating', () => {
     expect(translationOf('k')).toMatchObject({ shown: true });
   });
 
-  it('keeps translations on the device, for the account, until they’re old or its entry is sealed', async () => {
+  it('keeps translations durably on the device for the account until an entry is sealed', async () => {
     const rows = new Map<string, SavedTranslation>();
     const db: TranslationStore = {
       listTranslations: async () => [...rows.values()],
@@ -118,13 +120,14 @@ describe('translating', () => {
     const old = { cardId: 'old', source: 'x', pieces: ['x'], from: 'ja', to: 'en', shown: true, savedAt: Date.now() - 100 * 86_400_000 };
     rows.set('old', old);
     await keepTranslationsIn(db);
-    expect(translationOf('old')).toBeUndefined();
-    expect(rows.has('old')).toBe(false);
+    // Durable translations are kept beyond 90 days (not evicted like a short-lived cache).
+    expect(translationOf('old')).toMatchObject({ pieces: ['x'], from: 'ja', to: 'en', saved: true });
+    expect(rows.has('old')).toBe(true);
 
     stub('ja');
     await translateEntry('m', ['こんにちは'], { keep: true });
     await translateEntry('n', ['こんにちは']);
-    expect([...rows.keys()]).toEqual(['m']);
+    expect([...rows.keys()].sort()).toEqual(['m', 'old']);
     showTranslation('m', false);
     await Promise.resolve();
     expect(rows.get('m')).toMatchObject({ shown: false, from: 'ja', source: 'こんにちは' });
@@ -136,10 +139,46 @@ describe('translating', () => {
     expect(translationOf('m')).toMatchObject({ shown: false, saved: true });
     expect(translationOf('n')).toBeUndefined();
 
-    forgetTranslations((id) => id === 'm');
+    forgetTranslations((id) => id === 'm' || id === 'old');
     await Promise.resolve();
     expect(translationOf('m')).toBeUndefined();
     expect(rows.size).toBe(0);
+    await keepTranslationsIn(null);
+  });
+
+  it('hydrates synced D1 translations incrementally while preserving local Hide overrides', async () => {
+    const rows = new Map<string, SavedTranslation>();
+    const db: TranslationStore = {
+      listTranslations: async () => [...rows.values()],
+      putTranslation: async (t) => void rows.set(t.cardId, t),
+      deleteTranslations: async (ids) => ids.forEach((id) => rows.delete(id)),
+    };
+    await keepTranslationsIn(db);
+    const meta = new Map<string, unknown>();
+    const metaStore = {
+      getMeta: async (k: string) => meta.get(k),
+      setMeta: async (k: string, v: unknown) => void meta.set(k, v),
+    };
+
+    vi.stubGlobal('fetch', async (url: string) => {
+      expect(url).toContain('/api/translations');
+      return Response.json({
+        translations: [{ cardId: 'sync-1', source: 'おはよう', from: 'ja', to: 'en', pieces: ['Good morning'], updatedAt: 5000 }],
+        next: 5000,
+        more: false,
+      });
+    });
+
+    const synced = await syncTranslationsFromServer(metaStore);
+    expect(synced).toBe(1);
+    expect(meta.get('translations:since')).toBe(5000);
+    expect(translationOf('sync-1')).toMatchObject({ pieces: ['Good morning'], shown: true, auto: true, saved: true });
+
+    // User hides this single card locally; re-hydrating the same translation from server keeps it hidden.
+    showTranslation('sync-1', false);
+    hydrateSyncedTranslations([{ cardId: 'sync-1', source: 'おはよう', from: 'ja', to: 'en', pieces: ['Good morning'], updatedAt: 6000 }]);
+    expect(translationOf('sync-1')).toMatchObject({ shown: false });
+
     await keepTranslationsIn(null);
   });
 

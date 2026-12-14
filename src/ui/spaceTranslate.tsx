@@ -7,6 +7,7 @@ import {
   hasTranslatableText,
   isKnownSameLanguage,
   languageName,
+  loadSpaceTranslations,
   sameLanguageCode,
   TRANSLATE_LANGUAGES,
   translateEntriesBatch,
@@ -144,37 +145,11 @@ export function SpaceTranslateProvider({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const drainingRef = useRef(false);
   const haltedRef = useRef(false);
+  const hydratingRef = useRef(false);
   const genRef = useRef(0);
 
-  // Reset queue whenever space, enabled flag, target language, encryption, or manual retry changes.
-  useEffect(() => {
-    genRef.current += 1;
-    pendingRef.current.clear();
-    failedRef.current.clear();
-    drainingRef.current = false;
-    haltedRef.current = false;
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    setWorkingCount(0);
-    if (config.enabled && encrypted && !translatesOnDevice()) {
-      setStatus('unavailable');
-      haltedRef.current = true;
-    } else {
-      setStatus('idle');
-    }
-    return () => {
-      genRef.current += 1;
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-    };
-  }, [vaultId, config.enabled, config.to, encrypted, retryEpoch]);
-
   const drain = useCallback(async () => {
-    if (drainingRef.current || haltedRef.current || !vaultId || !config.enabled) return;
+    if (drainingRef.current || haltedRef.current || hydratingRef.current || !vaultId || !config.enabled) return;
     drainingRef.current = true;
     const myGen = genRef.current;
 
@@ -187,6 +162,10 @@ export function SpaceTranslateProvider({
           if (batch.length > 0 && (batch.length >= BATCH_SIZE || chars + len > BATCH_MAX_CHARS)) break;
           pendingRef.current.delete(cardId);
           if (len > MAX_ENTRY_CHARS || pieces.length > MAX_ENTRY_PIECES) continue;
+          const existing = translationOf(cardId);
+          if (existing && existing !== 'working' && existing.source === pieces.join('\n') && sameLanguageCode(existing.to, config.to)) {
+            continue;
+          }
           batch.push({ cardId, pieces });
           chars += len;
         }
@@ -227,6 +206,43 @@ export function SpaceTranslateProvider({
     }
   }, [vaultId, config.enabled, config.to, encrypted]);
 
+  // Reset queue and pre-fetch any durable D1 translations for this space + target language before draining new batches.
+  useEffect(() => {
+    const myGen = ++genRef.current;
+    pendingRef.current.clear();
+    failedRef.current.clear();
+    drainingRef.current = false;
+    haltedRef.current = false;
+    hydratingRef.current = false;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setWorkingCount(0);
+    if (config.enabled && encrypted && !translatesOnDevice()) {
+      setStatus('unavailable');
+      haltedRef.current = true;
+    } else if (config.enabled && vaultId && !encrypted) {
+      setStatus('idle');
+      hydratingRef.current = true;
+      void loadSpaceTranslations(vaultId, config.to).finally(() => {
+        if (genRef.current !== myGen) return;
+        hydratingRef.current = false;
+        if (pendingRef.current.size > 0) void drain();
+      });
+    } else {
+      setStatus('idle');
+    }
+    return () => {
+      genRef.current += 1;
+      hydratingRef.current = false;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [vaultId, config.enabled, config.to, encrypted, retryEpoch, drain]);
+
   const requestAutoTranslate = useCallback(
     (cardId: string, pieces: string[]) => {
       if (!vaultId || !config.enabled || haltedRef.current) return;
@@ -241,6 +257,7 @@ export function SpaceTranslateProvider({
       if (existing && existing.source === source && sameLanguageCode(existing.to, config.to)) return;
 
       pendingRef.current.set(cardId, pieces);
+      if (hydratingRef.current) return;
       if (drainingRef.current) {
         setWorkingCount((c) => Math.max(c, pendingRef.current.size));
         return;

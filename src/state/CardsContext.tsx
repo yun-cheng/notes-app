@@ -27,7 +27,7 @@ import { decryptPayload, encryptPayload, unlockWithPin } from '../crypto/vaultKe
 import { PhotoPlaces } from '../photos/places';
 import { PhotoVisionStore } from '../photos/vision';
 import { PhotoPeopleStore } from '../photos/people';
-import { forgetTranslations, keepTranslationsIn } from '../ui/translate';
+import { forgetTranslations, keepTranslationsIn, syncTranslationsFromServer } from '../ui/translate';
 import { bindVaultSeenDrafts, forgetVaultSeen } from '../ui/vaultSeen';
 import { bindStickerMetaDrafts } from './stickerSync';
 import { Drafts, forgetDrafts } from './drafts';
@@ -261,11 +261,17 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       return () => heard.delete(listener);
     },
   }));
-  // This account's translations, kept on this device.
+  // This account's durable translations: hydrated from local IndexedDB first, then synced incrementally from D1.
   useEffect(() => {
-    void keepTranslationsIn(store);
-    return () => void keepTranslationsIn(null);
-  }, [store]);
+    let alive = true;
+    void keepTranslationsIn(store).then(() => {
+      if (alive && accountId !== 'local') void syncTranslationsFromServer(repo);
+    });
+    return () => {
+      alive = false;
+      void keepTranslationsIn(null);
+    };
+  }, [store, repo, accountId]);
   const [cards, setCards] = useState<Card[] | null>(null);
   const [vaults, setVaults] = useState<Vault[] | null>(null);
   const open = useSyncExternalStore(locks.subscribe, locks.getOpen);

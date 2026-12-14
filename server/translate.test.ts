@@ -86,16 +86,68 @@ describe('translating on the server', () => {
     const { ai, calls } = fakeAi('ja');
     const { ann, ben, translate, advance, db, push } = await withNote(ai);
     await push(ben.cookie, [rec(ben.vault, 'b1', { payload: notePayload('駅') })]);
-    const once = (cookie: string, cardId = 'n1') => translate(cookie, { cardId, pieces: ['駅'], to: 'en' });
-    for (let i = 0; i < DAILY_TRANSLATIONS; i++) expect((await once(ann.cookie)).status).toBe(200);
-    expect((await once(ann.cookie)).status).toBe(429);
+    const once = (cookie: string, cardId = 'n1', label = '駅') => translate(cookie, { cardId, pieces: [label], to: 'en' });
+    for (let i = 0; i < DAILY_TRANSLATIONS; i++) expect((await once(ann.cookie, 'n1', `駅 ${i}`)).status).toBe(200);
+    expect((await once(ann.cookie, 'n1', '駅 over')).status).toBe(429);
     expect(calls).toHaveLength(DAILY_TRANSLATIONS);
     // Each account's count is its own.
-    expect((await once(ben.cookie, 'b1')).status).toBe(200);
+    expect((await once(ben.cookie, 'b1', '駅')).status).toBe(200);
     advance(DAY);
-    expect((await once(ann.cookie)).status).toBe(200);
+    expect((await once(ann.cookie, 'n1', '駅 next day')).status).toBe(200);
     await removeExpired(db, 1_000_000 + 3 * DAY);
     expect(await db.prepare('SELECT COUNT(*) AS n FROM translation_counts').first<{ n: number }>()).toEqual({ n: 0 });
+  });
+
+  it('persists durable translations in D1, reuses them across devices/members with 0 AI calls or quota, and wipes them on encryption', async () => {
+    const { ai, calls } = fakeAi('ja');
+    const { ann, ben, translate, call, push, db } = await withNote(ai);
+
+    // 1. First translation calls AI once and persists in card_translations.
+    const r1 = await translate(ann.cookie, { cardId: 'n1', pieces: ['駅はどこ'], to: 'en' });
+    expect(r1.status).toBe(200);
+    expect(await r1.json()).toEqual({ kind: 'done', from: 'ja', to: 'en', pieces: ['en: 駅はどこ'] });
+    expect(calls).toHaveLength(1);
+
+    // 2. Repeating for the exact same text hits D1 directly: 0 new AI calls, 0 extra quota charged!
+    const r2 = await translate(ann.cookie, { cardId: 'n1', pieces: ['駅はどこ'], to: 'en' });
+    expect(r2.status).toBe(200);
+    expect(await r2.json()).toEqual({ kind: 'done', from: 'ja', to: 'en', pieces: ['en: 駅はどこ'] });
+    expect(calls).toHaveLength(1);
+    expect(await db.prepare('SELECT count FROM translation_counts WHERE user_id = ?').bind(ann.user.id).first()).toEqual({ count: 1 });
+
+    // 3. Another device (or shared-space member) syncs saved translations via GET /api/translations.
+    await call('/api/cards/n1/shares', { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'view' }) }, ann.cookie);
+    const listAnn = (await (await call(`/api/translations?vault=${encodeURIComponent(ann.vault)}&to=en`, {}, ann.cookie)).json()) as {
+      translations: { cardId: string; to: string; pieces: string[] }[];
+      next: number;
+      more: boolean;
+    };
+    expect(listAnn.translations).toHaveLength(1);
+    expect(listAnn.translations[0]).toMatchObject({ cardId: 'n1', to: 'en', pieces: ['en: 駅はどこ'] });
+
+    const listBen = (await (await call('/api/translations?since=0', {}, ben.cookie)).json()) as {
+      translations: { cardId: string; to: string }[];
+      next: number;
+    };
+    expect(listBen.translations.map((t) => `${t.cardId}:${t.to}`)).toEqual(['n1:en']);
+    // Incremental cursor returns empty once caught up.
+    const listBenAfter = (await (await call(`/api/translations?since=${listBen.next}`, {}, ben.cookie)).json()) as {
+      translations: unknown[];
+    };
+    expect(listBenAfter.translations).toEqual([]);
+
+    // 4. Moving a card into an encrypted vault wipes its server-stored translations.
+    const encVault = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Secret', pin, encryption }) }, ann.cookie)).json()) as Vault;
+    await push(ann.cookie, [rec(encVault.id, 'n1', { seq: 1, payload: 'e1:ciphertext', updated_at: 2_000_000 })]);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('n1').first()).toEqual({ n: 0 });
+
+    // 5. Turning encryption on for a space wipes its cards' server-stored translations.
+    const plainVault = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'SoonSecret' }) }, ann.cookie)).json()) as Vault;
+    await push(ann.cookie, [rec(plainVault.id, 'p1', { payload: notePayload('こんにちは') })]);
+    expect((await translate(ann.cookie, { cardId: 'p1', pieces: ['こんにちは'], to: 'en' })).status).toBe(200);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('p1').first()).toEqual({ n: 1 });
+    expect((await call(`/api/vaults/${plainVault.id}`, { method: 'PATCH', body: JSON.stringify({ pin, encryption }) }, ann.cookie)).status).toBe(200);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('p1').first()).toEqual({ n: 0 });
   });
 
   it('batch-translates multiple readable entries in one AI call, skips same-language and encrypted ones, and counts 1 unit', async () => {
@@ -168,17 +220,20 @@ describe('translating on the server', () => {
       ben.cookie,
     );
     expect(denied.status).toBe(404);
-    // Once Ann shares n1 with Ben, Ben can batch-translate it via the single access query.
+    // Once Ann shares n1 with Ben, Ben can batch-translate it — and since n1 is already saved in D1 from Ann's batch,
+    // it returns straight from D1 with 0 new AI calls and 0 quota charged for Ben!
     await t.call('/api/cards/n1/shares', { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'view' }) }, ann.cookie);
     const sharedRes = await t.call(
       '/api/translate/batch',
-      { method: 'POST', body: JSON.stringify({ to: 'en', items: [{ cardId: 'n1', pieces: ['おはよう'] }] }) },
+      { method: 'POST', body: JSON.stringify({ to: 'en', items: [{ cardId: 'n1', pieces: ['おはよう', ''] }] }) },
       ben.cookie,
     );
     expect(sharedRes.status).toBe(200);
     expect(await sharedRes.json()).toEqual({
-      results: [{ cardId: 'n1', kind: 'done', from: 'ja', to: 'en', pieces: ['en: おはよう'] }],
+      results: [{ cardId: 'n1', kind: 'done', from: 'ja', to: 'en', pieces: ['en: おはよう', ''] }],
     });
+    expect(calls).toHaveLength(1);
+    expect(await t.db.prepare('SELECT count FROM translation_counts WHERE user_id = ?').bind(ben.user.id).first()).toBeNull();
     // Batch with only encrypted cards returns 403 and never invokes AI.
     const onlyEnc = await t.call(
       '/api/translate/batch',
@@ -186,6 +241,6 @@ describe('translating on the server', () => {
       ann.cookie,
     );
     expect(onlyEnc.status).toBe(403);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 });

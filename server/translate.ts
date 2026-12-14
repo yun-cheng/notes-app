@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import type { ServerBatchTranslation, ServerBatchTranslationItem, ServerTranslation } from '../src/sync/protocol';
+import type { ServerBatchTranslation, ServerBatchTranslationItem, ServerTranslation, SyncedTranslation, TranslationsResponse } from '../src/sync/protocol';
 import { allows, cardAccess, inEncryptedVault, SHARED_WITH } from './access';
 import type { AppEnv, Database } from './db';
 
@@ -23,7 +23,67 @@ const MAX_CHARS = 8000;
 /** Max entries translated in a single whole-space batch call (counts as 1 daily translation unit). */
 export const MAX_BATCH_ITEMS = 10;
 const MAX_BATCH_CHARS = 12_000;
+const MAX_SYNC_LIMIT = 500;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+
+interface StoredTranslationRow {
+  card_id: string;
+  target_lang: string;
+  source_text: string;
+  from_lang: string;
+  pieces: string;
+  updated_at: number;
+}
+
+function parseStoredPieces(raw: string): string[] | null {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.every((p) => typeof p === 'string') ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function toSyncedTranslation(row: StoredTranslationRow): SyncedTranslation | null {
+  const pieces = parseStoredPieces(row.pieces);
+  if (!pieces) return null;
+  return {
+    cardId: row.card_id,
+    source: row.source_text,
+    from: row.from_lang,
+    to: row.target_lang,
+    pieces,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** Saves durable translations into D1, guarded so encrypted vaults can never persist plaintext even under a race. */
+async function saveCardTranslations(
+  db: Database,
+  rows: { cardId: string; to: string; source: string; from: string; pieces: string[] }[],
+  at: number,
+): Promise<void> {
+  if (!rows.length) return;
+  await db.batch(
+    rows.map((r, idx) =>
+      db
+        .prepare(
+          `INSERT INTO card_translations (card_id, target_lang, source_text, from_lang, pieces, updated_at)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6
+           WHERE EXISTS (
+             SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id
+             WHERE c.id = ?1 AND v.encryption IS NULL
+           )
+           ON CONFLICT (card_id, target_lang) DO UPDATE SET
+             source_text = excluded.source_text,
+             from_lang = excluded.from_lang,
+             pieces = excluded.pieces,
+             updated_at = MAX(excluded.updated_at, card_translations.updated_at + 1)`,
+        )
+        .bind(r.cardId, r.to, r.source, r.from, JSON.stringify(r.pieces), at + idx),
+    ),
+  );
+}
 
 const base = (code: string) => code.toLowerCase().split('-')[0];
 /** Treats explicit Simplified (zh-Hans) vs Traditional (zh-Hant) as distinct while matching regional variants like en-US == en. */
@@ -223,13 +283,66 @@ async function countTranslation(db: Database, userId: string, day: string): Prom
 /**
  * `POST /translate {cardId, pieces, to, otherwise}` translates what an entry's bubble shows: into `to`, or into
  * `otherwise` when the entry is in `to` already. The entry has to be one this account can read, and not in an
- * encrypted vault, whose words never reach the server. Each account gets `DAILY_TRANSLATIONS` a day (UTC), after
- * which it's a 429 until tomorrow. Nothing of the words is kept.
+ * encrypted vault, whose words never reach the server. Durable translations are saved in `card_translations` so
+ * repeat lookups across devices (or shared-space members) return instantly with zero AI calls or quota spent.
  */
 export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
+  /** Lists durable saved translations readable by this account (for a single space or incrementally via `since`). */
+  app.get('/translations', async (c) => {
+    const userId = c.get('user').id;
+    const vaultId = c.req.query('vault')?.trim() || undefined;
+    const to = c.req.query('to')?.trim() || undefined;
+    const rawSince = Number(c.req.query('since') ?? 0);
+    const rawLimit = Number(c.req.query('limit') ?? MAX_SYNC_LIMIT);
+    if (to && !LANGUAGE.test(to)) return c.json({ error: 'Invalid language' }, 400);
+    if (!Number.isSafeInteger(rawSince) || rawSince < 0) return c.json({ error: 'Invalid cursor' }, 400);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), MAX_SYNC_LIMIT) : MAX_SYNC_LIMIT;
+
+    const where: string[] = [
+      'v.encryption IS NULL',
+      'c.deleted = 0',
+      `(c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH}))`,
+    ];
+    const args: unknown[] = [userId, userId, userId];
+
+    if (vaultId) {
+      where.push(
+        `(c.vault_id = ? OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND s.target_type = 'vault' AND s.target_id = ?))`,
+      );
+      args.push(vaultId, vaultId);
+    }
+    if (to) {
+      where.push('t.target_lang = ?');
+      args.push(to);
+    }
+    if (rawSince > 0) {
+      where.push('t.updated_at > ?');
+      args.push(rawSince);
+    }
+
+    const { results } = await c.env.DB.prepare(
+      `SELECT t.card_id, t.target_lang, t.source_text, t.from_lang, t.pieces, t.updated_at
+       FROM card_translations t
+       JOIN cards c ON c.id = t.card_id
+       JOIN vaults v ON v.id = c.vault_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY t.updated_at ASC, t.card_id ASC
+       LIMIT ?`,
+    )
+      .bind(...args, limit + 1)
+      .all<StoredTranslationRow>();
+
+    const more = results.length > limit;
+    const slice = results.slice(0, limit);
+    const translations = slice.flatMap((row) => {
+      const parsed = toSyncedTranslation(row);
+      return parsed ? [parsed] : [];
+    });
+    const next = slice.length ? slice[slice.length - 1].updated_at : rawSince;
+    return c.json<TranslationsResponse>({ translations, next, more });
+  });
+
   app.post('/translate', async (c) => {
-    const ai = c.env.AI;
-    if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
     const body = await c.req.json<{ cardId?: unknown; pieces?: unknown; to?: unknown; otherwise?: unknown }>().catch(() => null);
     const { cardId, pieces, to, otherwise } = body ?? {};
     if (
@@ -247,11 +360,35 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     if ((pieces as string[]).join('').length > MAX_CHARS) return c.json({ error: 'Too long to translate here' }, 413);
     if (!allows(await cardAccess(c.env.DB, c.get('user').id, cardId), 'read')) return c.json({ error: 'Card not found' }, 404);
     if (await inEncryptedVault(c.env.DB, cardId)) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
-    if (!(await countTranslation(c.env.DB, c.get('user').id, utcDay(now())))) {
+
+    const text = pieces as string[];
+    const sourceText = text.join('\n');
+    // Check durable D1 translations first: instant hit with zero AI calls and zero quota spent.
+    const langs = otherwise && !sameLanguage(otherwise, to) ? [to, otherwise] : [to];
+    const { results: savedRows } = await c.env.DB.prepare(
+      `SELECT card_id, target_lang, source_text, from_lang, pieces, updated_at
+       FROM card_translations
+       WHERE card_id = ? AND source_text = ? AND target_lang IN (${langs.map(() => '?').join(',')})`,
+    )
+      .bind(cardId, sourceText, ...langs)
+      .all<StoredTranslationRow>();
+    const directHit = savedRows.find((r) => r.target_lang === to);
+    const fallbackHit = otherwise ? savedRows.find((r) => r.target_lang === otherwise && sameLanguage(r.from_lang, to)) : undefined;
+    const hit = directHit ?? fallbackHit;
+    if (hit) {
+      const savedPieces = parseStoredPieces(hit.pieces);
+      if (savedPieces && savedPieces.length === text.length) {
+        return c.json<ServerTranslation>({ kind: 'done', from: hit.from_lang, to: hit.target_lang, pieces: savedPieces });
+      }
+    }
+
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
+    const at = now();
+    if (!(await countTranslation(c.env.DB, c.get('user').id, utcDay(at)))) {
       return c.json({ error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has` }, 429);
     }
 
-    const text = pieces as string[];
     let into = to;
     let done = await translatePieces(ai, text, into);
     if (done && sameLanguage(done.from, into)) {
@@ -260,17 +397,16 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       done = await translatePieces(ai, text, into);
     }
     if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
+    await saveCardTranslations(c.env.DB, [{ cardId, to: into, source: sourceText, from: done.from, pieces: done.pieces }], at);
     return c.json<ServerTranslation>({ kind: 'done', from: done.from, to: into, pieces: done.pieces });
   });
 
   /**
    * `POST /translate/batch {to, items: [{cardId, pieces}]}` translates up to `MAX_BATCH_ITEMS` entries in one LLM call
-   * for whole-space auto-translation. Each entry must be readable by this account and not in an encrypted vault.
-   * Counts as 1 unit against `DAILY_TRANSLATIONS` so scrolling a chat stays fast and within quota.
+   * for whole-space auto-translation. Saved translations in `card_translations` return immediately without using AI
+   * or quota; newly translated entries are persisted durably for all devices and shared-space members.
    */
   app.post('/translate/batch', async (c) => {
-    const ai = c.env.AI;
-    if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
     const body = await c.req.json<{ to?: unknown; items?: unknown }>().catch(() => null);
     const { to, items } = body ?? {};
     if (typeof to !== 'string' || !LANGUAGE.test(to) || !Array.isArray(items) || !items.length || items.length > MAX_BATCH_ITEMS) {
@@ -325,14 +461,54 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
         anyEncrypted ? 403 : 404,
       );
     }
-    if (!(await countTranslation(c.env.DB, userId, utcDay(now())))) {
-      return c.json({ error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has` }, 429);
+
+    // Serve any entries already translated for this exact text + target language directly from D1 (0 AI calls, 0 quota).
+    const allowedPlaceholders = allowed.map(() => '?').join(',');
+    const { results: savedRows } = await c.env.DB.prepare(
+      `SELECT card_id, target_lang, source_text, from_lang, pieces, updated_at
+       FROM card_translations
+       WHERE card_id IN (${allowedPlaceholders}) AND target_lang = ?`,
+    )
+      .bind(...allowed.map((i) => i.cardId), to)
+      .all<StoredTranslationRow>();
+    const savedById = new Map(savedRows.map((r) => [r.card_id, r]));
+
+    const resolved = new Map<string, ServerBatchTranslationItem>();
+    const missing: BatchTranslateInput[] = [];
+    for (const item of allowed) {
+      const hit = savedById.get(item.cardId);
+      const savedPieces = hit && hit.source_text === item.pieces.join('\n') ? parseStoredPieces(hit.pieces) : null;
+      if (hit && savedPieces && savedPieces.length === item.pieces.length) {
+        resolved.set(item.cardId, { cardId: item.cardId, kind: 'done', from: hit.from_lang, to: hit.target_lang, pieces: savedPieces });
+      } else {
+        missing.push(item);
+      }
     }
 
-    const done = await translateBatchPieces(ai, allowed, to);
-    if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
-    const byId = new Map(done.map((r) => [r.cardId, r]));
-    const results: ServerBatchTranslationItem[] = valid.map((item) => byId.get(item.cardId) ?? { cardId: item.cardId, kind: 'skipped' });
+    if (missing.length) {
+      const ai = c.env.AI;
+      if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
+      const at = now();
+      if (!(await countTranslation(c.env.DB, userId, utcDay(at)))) {
+        return c.json({ error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has` }, 429);
+      }
+
+      const done = await translateBatchPieces(ai, missing, to);
+      if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
+
+      const sourceById = new Map(missing.map((m) => [m.cardId, m.pieces.join('\n')]));
+      const toPersist: { cardId: string; to: string; source: string; from: string; pieces: string[] }[] = [];
+      for (const r of done) {
+        resolved.set(r.cardId, r);
+        if (r.kind === 'done') {
+          const source = sourceById.get(r.cardId);
+          if (source !== undefined) toPersist.push({ cardId: r.cardId, to: r.to, source, from: r.from, pieces: r.pieces });
+        }
+      }
+      await saveCardTranslations(c.env.DB, toPersist, at);
+    }
+
+    const results: ServerBatchTranslationItem[] = valid.map((item) => resolved.get(item.cardId) ?? { cardId: item.cardId, kind: 'skipped' });
     return c.json<ServerBatchTranslation>({ results });
   });
 }

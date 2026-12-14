@@ -245,8 +245,11 @@ export async function pushRecords(
       if (!from || from === r.vault_id) return;
       const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${writes.length - 1 - i}`;
       statements.push(db.prepare(`INSERT INTO card_moves (card_id, vault_id, seq) SELECT id, ?, seq FROM cards WHERE id = ? AND seq = ${seq}`).bind(from, r.id));
-      // Moved into an encrypted vault, a card stops being shared, as its new vault's cards are.
-      if (encrypted.has(r.vault_id)) statements.push(...unshare(db, `SELECT id FROM cards WHERE id = ? AND seq = ${seq}`, r.id));
+      // Moved into an encrypted vault, a card stops being shared, as its new vault's cards are, and drops server translations.
+      if (encrypted.has(r.vault_id)) {
+        statements.push(...unshare(db, `SELECT id FROM cards WHERE id = ? AND seq = ${seq}`, r.id));
+        statements.push(db.prepare(`DELETE FROM card_translations WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id));
+      }
       // What AI read in its photos goes with it, so the vault it left no longer sees it; into a private one, it's deleted.
       const media = mediaIdsIn(existing.get(r.id)!.payload);
       if (!media.length) return;

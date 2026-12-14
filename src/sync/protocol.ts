@@ -237,6 +237,22 @@ export interface ServerBatchTranslation {
   results: ServerBatchTranslationItem[];
 }
 
+/** A durable translation stored in D1 and synced across devices (and shared-space members). */
+export interface SyncedTranslation {
+  cardId: string;
+  source: string;
+  from: string;
+  to: string;
+  pieces: string[];
+  updatedAt: number;
+}
+
+export interface TranslationsResponse {
+  translations: SyncedTranslation[];
+  next: number;
+  more: boolean;
+}
+
 /** What the server heard in one piece of a voice message: its words, their language, and when each stretch starts, in seconds. */
 export interface ServerTranscript {
   text: string;

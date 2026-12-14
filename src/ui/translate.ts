@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { TranslationStore } from '../storage/types';
-import { translateBatchOnServer, translateOnServer } from '../sync/http';
+import { fetchTranslations, translateBatchOnServer, translateOnServer } from '../sync/http';
+import type { SyncedTranslation } from '../sync/protocol';
 
 /**
  * Translating an entry's words, shown in its bubble. The server translates it (server/translate.ts), with a model
@@ -143,10 +144,7 @@ export function isKnownSameLanguage(id: string, source: string, to: string): boo
   return !!hit && hit.source === source && sameLanguageCode(hit.to, to);
 }
 
-/** How long a translation is kept on the device. One of an entry edited since is never shown, and goes then too. */
-const KEEP_FOR = 90 * 86_400_000;
-
-/** The signed-in account's database, where translations are kept on this device. */
+/** The signed-in account's database, where translations are kept durably on this device. */
 let store: TranslationStore | null = null;
 
 const save = (id: string, t: Translation) =>
@@ -175,9 +173,8 @@ export async function keepTranslationsIn(next: TranslationStore | null): Promise
   if (!next) return;
   const kept = await next.listTranslations().catch(() => []);
   if (store !== next) return;
-  const old = Date.now() - KEEP_FOR;
   for (const t of kept) {
-    if (t.savedAt >= old && !translations.has(t.cardId)) {
+    if (!translations.has(t.cardId)) {
       translations.set(t.cardId, {
         source: t.source,
         pieces: t.pieces,
@@ -190,8 +187,86 @@ export async function keepTranslationsIn(next: TranslationStore | null): Promise
     }
   }
   changed();
-  const stale = kept.filter((t) => t.savedAt < old).map((t) => t.cardId);
-  if (stale.length) await next.deleteTranslations(stale).catch(() => undefined);
+}
+
+/**
+ * Merges durable translations synced from D1 into memory and the local account DB, preserving any local
+ * per-entry `shown: false` hide override or manual promotion for the exact same source + target language.
+ */
+export function hydrateSyncedTranslations(items: readonly SyncedTranslation[], { auto = true } = {}): number {
+  if (!items.length) return 0;
+  let updated = 0;
+  for (const item of items) {
+    const existing = translations.get(item.cardId);
+    if (existing === 'working') continue;
+    const sameTarget = existing && existing.source === item.source && sameLanguageCode(existing.to, item.to);
+    const next: Translation = {
+      source: item.source,
+      pieces: item.pieces,
+      from: item.from,
+      to: item.to,
+      shown: sameTarget ? existing.shown : true,
+      saved: true,
+      auto: sameTarget ? existing.auto : auto,
+    };
+    if (
+      existing &&
+      existing.source === next.source &&
+      existing.to === next.to &&
+      existing.from === next.from &&
+      existing.shown === next.shown &&
+      existing.auto === next.auto &&
+      existing.pieces.length === next.pieces.length &&
+      existing.pieces.every((p, i) => p === next.pieces[i])
+    ) {
+      continue;
+    }
+    translations.set(item.cardId, next);
+    save(item.cardId, next);
+    updated++;
+  }
+  if (updated) changed();
+  return updated;
+}
+
+/** Pre-fetches durable D1 translations for a single space & target language before lazy batching runs. */
+export async function loadSpaceTranslations(vaultId: string, to: string): Promise<number> {
+  const activeStore = store;
+  try {
+    const res = await within(fetchTranslations({ vaultId, to }), 15_000);
+    if (store !== activeStore) return 0;
+    return hydrateSyncedTranslations(res.translations, { auto: true });
+  } catch {
+    return 0;
+  }
+}
+
+const TRANSLATIONS_CURSOR_KEY = 'translations:since';
+
+/** Incrementally pulls durable D1 translations created on other devices (or by shared-space members) into local DB. */
+export async function syncTranslationsFromServer(meta: {
+  getMeta(key: string): Promise<unknown>;
+  setMeta(key: string, value: unknown): Promise<void>;
+}): Promise<number> {
+  const activeStore = store;
+  if (!activeStore) return 0;
+  let since = Number(await meta.getMeta(TRANSLATIONS_CURSOR_KEY)) || 0;
+  let total = 0;
+  try {
+    for (let page = 0; page < 5; page++) {
+      const res = await within(fetchTranslations({ since }), 15_000);
+      if (store !== activeStore) return total;
+      total += hydrateSyncedTranslations(res.translations, { auto: true });
+      if (res.next > since) {
+        since = res.next;
+        await meta.setMeta(TRANSLATIONS_CURSOR_KEY, since);
+      }
+      if (!res.more) break;
+    }
+  } catch {
+    // Offline or transient network error: keep local translations and retry next startup.
+  }
+  return total;
 }
 
 /** Forgets the saved translations of entries `drop` picks, like those now in an encrypted vault. */

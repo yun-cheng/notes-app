@@ -7,6 +7,7 @@ import {
 import type { CallParticipant } from '../calls/protocol';
 import { formatCallTimer } from '../domain/calls';
 import { useCalls } from '../state/CallContext';
+import { useFeature } from '../state/features';
 import { Icon } from './Icon';
 
 function StreamVideo({
@@ -366,6 +367,7 @@ function useElapsedSeconds(since: number | undefined): number {
 }
 
 export default function CallOverlay() {
+  const meetingsOn = useFeature('meetings');
   const {
     incomingCall,
     currentCall,
@@ -806,17 +808,19 @@ export default function CallOverlay() {
                 )}
               </div>
             )}
-            <button
-              type="button"
-              className={`call-invite-pill${copiedInvite ? ' is-copied' : ''}`}
-              aria-label="Copy call invite link"
-              title="Copy link to invite anyone (no account needed)"
-              onClick={() => void onCopyInvite()}
-            >
-              <Icon name={copiedInvite ? 'check' : 'link'} size={15} />
-              <span>{copiedInvite ? 'Link copied' : 'Invite link'}</span>
-            </button>
-            {isHost && inviteLink && (
+            {meetingsOn && (
+              <button
+                type="button"
+                className={`call-invite-pill${copiedInvite ? ' is-copied' : ''}`}
+                aria-label="Copy call invite link"
+                title="Copy link to invite anyone (no account needed)"
+                onClick={() => void onCopyInvite()}
+              >
+                <Icon name={copiedInvite ? 'check' : 'link'} size={15} />
+                <span>{copiedInvite ? 'Link copied' : 'Invite link'}</span>
+              </button>
+            )}
+            {meetingsOn && isHost && inviteLink && (
               <button
                 type="button"
                 className="call-top-btn"
@@ -1168,29 +1172,33 @@ export default function CallOverlay() {
             </button>
           )}
 
-          <button
-            type="button"
-            className={`call-ctrl${media.screen ? ' is-active' : ''}`}
-            aria-pressed={media.screen}
-            aria-label={media.screen ? 'Stop screen sharing' : 'Share screen'}
-            title={media.screen ? 'Stop sharing' : 'Share screen'}
-            onClick={() => void toggleScreenShare()}
-          >
-            <Icon name="screenShare" size={22} />
-            <span>{media.screen ? 'Stop share' : 'Share'}</span>
-          </button>
+          {meetingsOn && (
+            <button
+              type="button"
+              className={`call-ctrl${media.screen ? ' is-active' : ''}`}
+              aria-pressed={media.screen}
+              aria-label={media.screen ? 'Stop screen sharing' : 'Share screen'}
+              title={media.screen ? 'Stop sharing' : 'Share screen'}
+              onClick={() => void toggleScreenShare()}
+            >
+              <Icon name="screenShare" size={22} />
+              <span>{media.screen ? 'Stop share' : 'Share'}</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            className={`call-ctrl${captionsEnabled ? ' is-active' : ''}`}
-            aria-pressed={captionsEnabled}
-            aria-label={captionsEnabled ? 'Turn off live captions' : 'Turn on live captions'}
-            title={captionsEnabled ? 'Captions off (C)' : 'Live captions & translate (C)'}
-            onClick={toggleCaptions}
-          >
-            <Icon name="captions" size={22} />
-            <span>{captionsEnabled ? 'CC on' : 'Captions'}</span>
-          </button>
+          {meetingsOn && (
+            <button
+              type="button"
+              className={`call-ctrl${captionsEnabled ? ' is-active' : ''}`}
+              aria-pressed={captionsEnabled}
+              aria-label={captionsEnabled ? 'Turn off live captions' : 'Turn on live captions'}
+              title={captionsEnabled ? 'Captions off (C)' : 'Live captions & translate (C)'}
+              onClick={toggleCaptions}
+            >
+              <Icon name="captions" size={22} />
+              <span>{captionsEnabled ? 'CC on' : 'Captions'}</span>
+            </button>
+          )}
 
           <div className="call-popover-anchor">
             <button

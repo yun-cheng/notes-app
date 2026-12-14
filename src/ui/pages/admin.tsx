@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
+import {
+  DEVELOPER_FLAG_MODES,
+  FEATURE_META,
+  type DeveloperFlagMode,
+  type FeatureKey,
+  type ServerFeatureFlags,
+} from '../../domain/features';
+import { refreshFeatures } from '../../state/features';
 import { SyncHttpError } from '../../sync/engine';
-import { fetchAdminHealth, sendAdminTestAlert } from '../../sync/http';
+import { fetchAdminFeatures, fetchAdminHealth, sendAdminTestAlert, updateAdminFeatureFlag } from '../../sync/http';
 import type { AdminHealthResponse } from '../../sync/protocol';
 import { Page, Section } from '../components';
 
@@ -48,14 +56,20 @@ export function AdminHealthPage() {
   const [error, setError] = useState<string | null>(null);
   const [testingAlert, setTestingAlert] = useState(false);
   const [alertFeedback, setAlertFeedback] = useState<string | null>(null);
+  const [devFlags, setDevFlags] = useState<ServerFeatureFlags | null>(null);
+  const [savingFlag, setSavingFlag] = useState<FeatureKey | null>(null);
 
   const load = useCallback(async (windowDays: number, selectedPlatform: PlatformFilter) => {
     setLoading(true);
     setError(null);
     setForbidden(false);
     try {
-      const next = await fetchAdminHealth(windowDays, selectedPlatform === 'all' ? null : selectedPlatform);
+      const [next, flagRes] = await Promise.all([
+        fetchAdminHealth(windowDays, selectedPlatform === 'all' ? null : selectedPlatform),
+        fetchAdminFeatures().catch(() => null),
+      ]);
       setData(next);
+      if (flagRes) setDevFlags(flagRes.flags);
     } catch (err) {
       if (err instanceof SyncHttpError && err.status === 403) {
         setForbidden(true);
@@ -82,6 +96,19 @@ export function AdminHealthPage() {
       setAlertFeedback(err instanceof Error ? err.message : 'Could not send test alert.');
     } finally {
       setTestingAlert(false);
+    }
+  };
+
+  const handleFlagMode = async (key: FeatureKey, mode: DeveloperFlagMode) => {
+    setSavingFlag(key);
+    try {
+      const res = await updateAdminFeatureFlag(key, mode);
+      setDevFlags(res.flags);
+      await refreshFeatures();
+    } catch {
+      // Leave previous state if request failed.
+    } finally {
+      setSavingFlag(null);
     }
   };
 
@@ -615,6 +642,64 @@ export function AdminHealthPage() {
                   </tbody>
                 </table>
               </div>
+            )}
+          </Section>
+
+          <Section title="Developer feature flags">
+            <p className="muted admin-note" style={{ marginBottom: 12 }}>
+              Live rollout &amp; kill switches (no redeploy needed). <strong>On</strong> = available to all users; <strong>Owner</strong> = visible
+              only to owner accounts for testing; <strong>Off</strong> = hidden globally.
+            </p>
+            {devFlags ? (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Feature</th>
+                      <th>Scope</th>
+                      <th>Mode</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {FEATURE_META.map((meta) => {
+                      const mode = devFlags[meta.key];
+                      return (
+                        <tr key={meta.key}>
+                          <td>
+                            <div>
+                              <strong>{meta.title}</strong> <code>{meta.key}</code>
+                            </div>
+                            <div className="muted" style={{ fontSize: 12 }}>
+                              {meta.description}
+                            </div>
+                          </td>
+                          <td>
+                            <span className="admin-badge">{meta.userToggleable ? 'User + Dev' : 'Dev only'}</span>
+                          </td>
+                          <td>
+                            <div className="admin-window" role="group" aria-label={`Flag mode for ${meta.title}`}>
+                              {DEVELOPER_FLAG_MODES.map((m) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  className={`admin-window__btn${mode === m ? ' is-active' : ''}`}
+                                  aria-pressed={mode === m}
+                                  disabled={savingFlag === meta.key}
+                                  onClick={() => void handleFlagMode(meta.key, m)}
+                                >
+                                  {m === 'owner' ? 'Owner' : m === 'on' ? 'On' : 'Off'}
+                                </button>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted">Loading developer feature flags…</p>
             )}
           </Section>
 

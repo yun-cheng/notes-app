@@ -1,5 +1,6 @@
 import type { AiScope } from '../domain/aiScope';
 import type { ChatFolder } from '../domain/chatFolders';
+import type { ServerFeatureFlags, UserFeaturesState } from '../domain/features';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
@@ -31,6 +32,11 @@ export interface AccountSummary {
 export interface SessionInfo {
   user: Account;
   vaults: Vault[];
+  features?: UserFeaturesState;
+}
+
+export interface AdminFeaturesResponse {
+  flags: ServerFeatureFlags;
 }
 
 export interface ConfigResponse {

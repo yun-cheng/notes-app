@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { claimLegacyNotes } from '../storage/legacy';
 import { CardsProvider, forgetAccountStorage, hasUnsent, openAccountStorage } from '../state/CardsContext';
+import { hydrateFeatures, setFeaturesAccount } from '../state/features';
 import { leavePushHere } from '../reminders/push';
 import { deleteAccountOnServer, fetchSignedInAccounts, setRequestAccount, signInWithGoogle, signOutOfServer } from '../sync/http';
 import type { Account, SessionInfo } from '../sync/protocol';
@@ -79,6 +80,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setAdding(false);
   }, []);
 
+  useEffect(() => {
+    setFeaturesAccount(account?.id ?? null);
+  }, [account?.id]);
+
   // The server knows which accounts this browser is signed in to. Asked again whenever another account opens.
   useEffect(() => {
     let live = true;
@@ -99,7 +104,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [account?.id, open]);
 
   const finish = useCallback(
-    async ({ user, vaults }: SessionInfo) => {
+    async ({ user, vaults, features }: SessionInfo) => {
+      if (features) hydrateFeatures(user.id, features);
       const { store, repo } = openAccountStorage(user.id);
       try {
         await store.putVaults(vaults);

@@ -18,6 +18,7 @@ import {
 } from '../../domain/search';
 import type { Vault } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
+import { useFeature } from '../../state/features';
 import { trackEvent } from '../../state/telemetry';
 import { CardRow, Empty, Page } from '../components';
 import { BUILTIN_ALL } from '../../domain/chatFolders';
@@ -67,6 +68,8 @@ function saveRecent(accountId: string, list: string[]) {
 export function SearchPage() {
   const { index, vaults, locked, sharedInto, accountId } = useCards();
   const today = useToday();
+  const planningOn = useFeature('planning');
+  const templatesOn = useFeature('templates');
   const vision = usePhotoVision();
   const peopleData = usePhotoPeople();
   const unlockedVaults = useUnlockedVaultIds();
@@ -292,7 +295,11 @@ export function SearchPage() {
           <div className="search-discover__group">
             <h2 className="search-discover__title">Jump to</h2>
             <div className="search-pills">
-              {QUICK_VIEWS.map((v) => (
+              {QUICK_VIEWS.filter((v) => {
+                if ((v.to === '/calendar' || v.to === '/timeline') && !planningOn) return false;
+                if (v.label === 'Templates' && !templatesOn) return false;
+                return true;
+              }).map((v) => (
                 <Link key={v.to} className="chip search-pill-link" to={v.to}>
                   <Icon name={v.icon} size={14} />
                   {v.label}

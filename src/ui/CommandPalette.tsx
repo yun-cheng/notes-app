@@ -11,6 +11,7 @@ import { usePhotoVision } from './photoVision';
 import { CONTAINS_LABEL, SORT_LABEL, STATUS_LABEL, TYPE_LABEL, WHEN_LABEL, type Contains, type EntryType, type BaseSort, type StreamFilter, type TodoStatus } from '../domain/stream';
 import type { Card } from '../domain/types';
 import { useCards, useToday } from '../state/CardsContext';
+import { useFeature } from '../state/features';
 import { reportUnder } from './reportHere';
 import { useNewNote } from './components';
 import { LINK_STYLES, PHOTO_STYLES, RAIL_SPACINGS, setDisplayPrefs, type LinkStyle, type PhotoStyle } from './displayPrefs';
@@ -98,20 +99,30 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
   const order = (sort: StreamFilter['sort']) => go(journalPath({ ...current, sort, board: undefined }));
   const board = (board: string | undefined) => go(journalPath({ ...current, board }));
 
+  const boardsOn = useFeature('boards');
+  const planningOn = useFeature('planning');
+  const templatesOn = useFeature('templates');
+
   const commands = (() => {
     const all: Command[] = [
       { id: 'new-note', group: 'Write', label: 'New note', icon: 'plus', keywords: 'create add', run: () => void newNote() },
       { id: 'go-journal', group: 'Go to', label: 'Journal', icon: 'notes', keywords: 'home all everything', run: go('/journal') },
       { id: 'go-history', group: 'Go to', label: 'History', icon: 'history', keywords: 'changes recent activity log undo redo', run: go(historyPath(current)) },
-      { id: 'go-calendar', group: 'Go to', label: 'Calendar', icon: 'calendar', keywords: 'month day date', run: go('/calendar') },
-      { id: 'go-timeline', group: 'Go to', label: 'Timeline', icon: 'timeline', keywords: 'gantt start due span weeks plan', run: go('/timeline') },
+      ...(planningOn
+        ? [
+            { id: 'go-calendar', group: 'Go to', label: 'Calendar', icon: 'calendar' as const, keywords: 'month day date', run: go('/calendar') },
+            { id: 'go-timeline', group: 'Go to', label: 'Timeline', icon: 'timeline' as const, keywords: 'gantt start due span weeks plan', run: go('/timeline') },
+          ]
+        : []),
       { id: 'go-map', group: 'Go to', label: 'Map', icon: 'map', keywords: 'places where location world travel trips heat', run: go(libraryPath(MAP_PATH, current)) },
       { id: 'go-photos', group: 'Go to', label: 'Photos', icon: 'image', keywords: 'pictures images gallery library album', run: go(photosPath(current)) },
       { id: 'go-links', group: 'Go to', label: 'Links', icon: 'link', keywords: 'web pages urls addresses bookmarks sites', run: go(libraryPath(LINKS_PATH, current)) },
       { id: 'go-files', group: 'Go to', label: 'Files', icon: 'file', keywords: 'attachments documents pdf downloads', run: go(libraryPath(FILES_PATH, current)) },
       { id: 'go-archive', group: 'Go to', label: 'Archive', icon: 'archive', keywords: 'archived put away hidden old', run: go(ARCHIVE_PATH) },
       { id: 'go-trash', group: 'Go to', label: 'Trash', icon: 'trash', keywords: 'deleted removed restore bin', run: go(TRASH_PATH) },
-      { id: 'go-templates', group: 'Go to', label: 'Templates', icon: 'template', keywords: 'template copy reuse checklist', run: go(journalPath({ template: true })) },
+      ...(templatesOn
+        ? [{ id: 'go-templates', group: 'Go to', label: 'Templates', icon: 'template' as const, keywords: 'template copy reuse checklist', run: go(journalPath({ template: true })) }]
+        : []),
       { id: 'go-search', group: 'Go to', label: 'Search', icon: 'search', keywords: 'find', run: go('/search') },
       { id: 'go-tags', group: 'Go to', label: 'All tags', icon: 'tag', keywords: 'labels folders', run: go('/tags') },
       { id: 'go-vaults', group: 'Go to', label: 'Spaces and folders', icon: 'lock', keywords: 'private pin members folders edit', run: go('/vaults') },
@@ -168,10 +179,12 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       all.push({ id: 'view-sidebar', group: 'View', label: sidebarHidden ? 'Show sidebar' : 'Hide sidebar', icon: 'sidebar', keywords: 'sidebar panel collapse expand toggle', run: () => setSidebarHidden(!sidebarHidden) });
     }
     if (current.board) all.push({ id: 'view-list', group: 'View', label: 'Show as a list', icon: 'list', keywords: 'stream journal chat board off', run: board(undefined) });
-    all.push({ id: 'view-board-state', group: 'View', label: 'Show as a board by todo state', icon: 'board', keywords: 'board kanban columns trello open waiting done', run: board('state') });
-    const boardGroups = index.tagGroups.groups.filter((g) => g.members.length);
-    for (const g of boardGroups) {
-      all.push({ id: `view-board-${g.id}`, group: 'View', label: `Show as a board by ${g.title.toLowerCase()}`, icon: 'board', keywords: 'board kanban columns trello', run: board(g.id) });
+    if (boardsOn) {
+      all.push({ id: 'view-board-state', group: 'View', label: 'Show as a board by todo state', icon: 'board', keywords: 'board kanban columns trello open waiting done', run: board('state') });
+      const boardGroups = index.tagGroups.groups.filter((g) => g.members.length);
+      for (const g of boardGroups) {
+        all.push({ id: `view-board-${g.id}`, group: 'View', label: `Show as a board by ${g.title.toLowerCase()}`, icon: 'board', keywords: 'board kanban columns trello', run: board(g.id) });
+      }
     }
     const unlocked = vaults.filter((v) => v.lock === 'pin' && !locked.has(v.id));
     if (unlocked.length) {

@@ -1012,6 +1012,55 @@ export async function sendAdminTestAlert(): Promise<{ ok: true; delivered: boole
   return (await res.json()) as { ok: true; delivered: boolean };
 }
 
+/** Fetches the signed-in user's resolved feature flags and overrides (`GET /api/me/features`). */
+export async function fetchUserFeatures(): Promise<import('../domain/features').UserFeaturesState> {
+  const res = await rawRequest('/me/features');
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new SyncHttpError(res.status, body?.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as import('../domain/features').UserFeaturesState;
+}
+
+/** Saves per-user feature overrides and usage goals (`PUT /api/me/features`). */
+export async function updateUserFeatures(patch: {
+  overrides?: import('../domain/features').UserFeatureOverrides;
+  goals?: import('../domain/features').UsageGoalId[];
+}): Promise<import('../domain/features').UserFeaturesState> {
+  const res = await rawRequest('/me/features', { method: 'PUT', body: JSON.stringify(patch) });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new SyncHttpError(res.status, body?.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as import('../domain/features').UserFeaturesState;
+}
+
+/** Owner-only list of developer feature flags (`GET /api/admin/features`). */
+export async function fetchAdminFeatures(): Promise<import('./protocol').AdminFeaturesResponse> {
+  const res = await rawRequest('/admin/features');
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new SyncHttpError(res.status, body?.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as import('./protocol').AdminFeaturesResponse;
+}
+
+/** Owner-only update of a developer feature flag mode (`PUT /api/admin/features/:key`). */
+export async function updateAdminFeatureFlag(
+  key: import('../domain/features').FeatureKey,
+  mode: import('../domain/features').DeveloperFlagMode,
+): Promise<{ ok: true; flags: import('../domain/features').ServerFeatureFlags }> {
+  const res = await rawRequest(`/admin/features/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new SyncHttpError(res.status, body?.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as { ok: true; flags: import('../domain/features').ServerFeatureFlags };
+}
+
 /** Sends a small batch of allowlisted anonymous product events when signed in (best-effort, never throws). */
 export async function sendTelemetryEvents(payload: {
   platform: string;

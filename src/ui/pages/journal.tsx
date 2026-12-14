@@ -7,6 +7,7 @@ import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamIte
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
+import { useFeature } from '../../state/features';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
@@ -852,7 +853,10 @@ const GROUP_WITHIN = 5 * 60_000;
 
 /** Voice, video, and Discord-style drop-in voice room buttons in a space's header. */
 function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shared: boolean; telegram: boolean }) {
+  const callsOn = useFeature('calls');
+  const meetingsOn = useFeature('meetings');
   const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
+  if (!callsOn) return null;
   const activeList = activeCallsForVault(vaultId);
   const activeCall = activeList.find((c) => !c.dropIn) ?? null;
   const activeRoom = activeList.find((c) => c.dropIn) ?? null;
@@ -910,16 +914,18 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
 
   return (
     <span className={active ? 'space-call-btns space-call-btns--active' : 'space-call-btns'}>
-      <button
-        type="button"
-        className={`icon-btn${inThisCall && currentCall?.dropIn ? ' is-on' : activeRoom ? ' is-room-live' : ''}`}
-        disabled={busy || inOtherCall}
-        aria-label={inThisCall && currentCall?.dropIn ? 'Return to voice room' : activeRoom ? 'Join voice room' : 'Start voice room'}
-        title={roomTitle}
-        onClick={triggerRoom}
-      >
-        <Icon name="headphones" size={18} />
-      </button>
+      {(meetingsOn || !!activeRoom || (inThisCall && currentCall?.dropIn)) && (
+        <button
+          type="button"
+          className={`icon-btn${inThisCall && currentCall?.dropIn ? ' is-on' : activeRoom ? ' is-room-live' : ''}`}
+          disabled={busy || inOtherCall}
+          aria-label={inThisCall && currentCall?.dropIn ? 'Return to voice room' : activeRoom ? 'Join voice room' : 'Start voice room'}
+          title={roomTitle}
+          onClick={triggerRoom}
+        >
+          <Icon name="headphones" size={18} />
+        </button>
+      )}
       <button
         type="button"
         className={`icon-btn${inThisCall && !currentCall?.dropIn ? ' is-on' : ''}`}

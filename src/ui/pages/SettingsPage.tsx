@@ -3,6 +3,8 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import { count } from '../../domain/plural';
 import { formatClock } from '../../domain/dates';
 import { makeBackup, markdownFiles, parseBackup, zipMarkdown } from '../../domain/backup';
+import { FEATURE_META, overridesFromGoals, USAGE_GOALS, type UsageGoalId, type UserFeatureKey } from '../../domain/features';
+import { saveFeaturePreferences, useFeature, useFeatures } from '../../state/features';
 import { makeWebClipperBookmarklet } from '../../domain/richExport';
 import { isDemoAccount } from '../../auth/account';
 import { useAccount } from '../../auth/AuthContext';
@@ -69,6 +71,7 @@ type Group = { to: string; icon: IconName; title: string; about: string };
 
 const GROUPS: readonly Group[] = [
   { to: '/settings/account', icon: 'settings', title: 'Account and sync', about: 'Profile photo, sync now, storage, sign out' },
+  { to: '/settings/features', icon: 'filter', title: 'Features', about: 'Choose which specialized tools to show — boards, timeline, meeting tools, templates, locks' },
   { to: '/vaults', icon: 'vault', title: 'Spaces and folders', about: 'Who can see a note, locks, people; the folder tabs and their order' },
   { to: '/tags', icon: 'tag', title: 'Tags', about: 'Groups, colors and pinned tags' },
   { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
@@ -146,6 +149,7 @@ function SettingsGroups() {
 
 const GROUP_PAGES: Record<string, { title: string; body: () => ReactNode }> = {
   account: { title: 'Account and sync', body: () => <AccountSettings /> },
+  features: { title: 'Features', body: () => <FeaturesSettings /> },
   notifications: { title: 'Notifications', body: () => <NotificationSettings /> },
   appearance: { title: 'Appearance', body: () => <LookSection /> },
   writing: {
@@ -469,23 +473,135 @@ function DiagnosticsSection() {
   );
 }
 
+function FeaturesSettings() {
+  const state = useFeatures();
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
+
+  const toggleGoal = async (goalId: UsageGoalId) => {
+    setSaving(true);
+    try {
+      let nextGoals: UsageGoalId[];
+      if (goalId === 'simple') {
+        nextGoals = ['simple'];
+      } else {
+        const current = state.goals.filter((g) => g !== 'simple');
+        nextGoals = current.includes(goalId) ? current.filter((g) => g !== goalId) : [...current, goalId];
+        if (nextGoals.length === 0) nextGoals = ['simple'];
+      }
+      const nextOverrides = overridesFromGoals(nextGoals);
+      await saveFeaturePreferences({ goals: nextGoals, overrides: nextOverrides });
+    } catch {
+      toast('Could not save feature preferences.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleFeature = async (key: UserFeatureKey, enabled: boolean) => {
+    setSaving(true);
+    try {
+      await saveFeaturePreferences({ overrides: { [key]: enabled }, goals: [] });
+    } catch {
+      toast('Could not save feature preference.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const userFeatures = FEATURE_META.filter((m) => m.userToggleable);
+
+  return (
+    <>
+      <Section title="What do you mainly use Notes for?">
+        <p className="prose-note">
+          Core basics — Journal, Notes, Todos, Photos, Links, Files, Map, Stickers, and simple Voice/Video Calls — always stay on. Pick your main
+          uses below to turn specialized tools on or off in one click.
+        </p>
+        <div className="button-row" role="group" aria-label="Main usage goals" style={{ flexWrap: 'wrap', gap: 8 }}>
+          {USAGE_GOALS.map((goal) => {
+            const active =
+              goal.id === 'simple'
+                ? userFeatures.every((f) => !state.resolved[f.key])
+                : state.goals.includes(goal.id) || (goal.enables.length > 0 && goal.enables.every((k) => state.resolved[k]));
+            return (
+              <button
+                key={goal.id}
+                type="button"
+                className={`btn${active ? ' btn--primary' : ''}`}
+                aria-pressed={active}
+                disabled={saving}
+                title={goal.hint}
+                onClick={() => void toggleGoal(goal.id)}
+              >
+                {goal.label}
+              </button>
+            );
+          })}
+        </div>
+      </Section>
+
+      <Section title="Specialized features">
+        <p className="prose-note">
+          Turning a feature off only hides it from menus and sidebars — your existing notes, todos, and spaces stay completely safe and reappear if
+          you turn it back on.
+        </p>
+        <div className="stack">
+          {userFeatures.map((meta) => {
+            const key = meta.key as UserFeatureKey;
+            const mode = state.serverFlags[key];
+            const adminDisabled =
+              mode === 'off' ||
+              (key === 'meetings' && state.serverFlags.calls === 'off') ||
+              (mode === 'owner' && !state.resolved[key] && state.overrides[key] !== false);
+            const on = state.resolved[key];
+            return (
+              <div key={key} className="feature-row" style={{ paddingBottom: 12, borderBottom: '1px solid var(--border)' }}>
+                <Choice
+                  label={meta.title}
+                  options={{ on: 'On', off: 'Off' }}
+                  value={on ? 'on' : 'off'}
+                  onPick={(v) => {
+                    if (adminDisabled || saving) return;
+                    void toggleFeature(key, v === 'on');
+                  }}
+                />
+                <p className="prose-note" style={{ marginTop: 4 }}>
+                  {meta.description}
+                  {adminDisabled ? ' (Currently turned off by the app administrator.)' : ''}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </Section>
+    </>
+  );
+}
+
 function PrivacySettings() {
+  const privateSpacesOn = useFeature('private_spaces');
+  const aiMcpOn = useFeature('ai_mcp');
   return (
     <>
       <ChatPrivacySection />
-      <PrivacyDeviceSection />
+      {privateSpacesOn && <PrivacyDeviceSection />}
       <DiagnosticsSection />
-      <Section title="Hidden spaces">
-        <p className="prose-note">A hidden space stays out of the app until its PIN is entered.</p>
-        <div className="button-row">
-          <Link className="btn" to="/vaults/hidden">
-            Open a hidden space
-          </Link>
-        </div>
-      </Section>
-      <Suspense fallback={null}>
-        <AiAppsSection />
-      </Suspense>
+      {privateSpacesOn && (
+        <Section title="Hidden spaces">
+          <p className="prose-note">A hidden space stays out of the app until its PIN is entered.</p>
+          <div className="button-row">
+            <Link className="btn" to="/vaults/hidden">
+              Open a hidden space
+            </Link>
+          </div>
+        </Section>
+      )}
+      {aiMcpOn && (
+        <Suspense fallback={null}>
+          <AiAppsSection />
+        </Suspense>
+      )}
       <Section title="Settings history">
         <p className="prose-note">What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.</p>
         <div className="button-row">
@@ -566,6 +682,8 @@ function HubRow({
 
 /** Storage, backups, live connections, one-time imports, and Google Drive for photos and files. */
 function DataSettings() {
+  const telegramOn = useFeature('telegram_sync');
+  const integrationsOn = useFeature('integrations');
   const { repo, locked, accountId } = useCards();
   const today = useToday();
   const toast = useToast();
@@ -709,35 +827,43 @@ function DataSettings() {
           </button>
         </div>
       </Section>
-      <Section title="Connect & sync">
-        <p className="prose-note">Stay connected to other apps to pull updates or pick photos directly.</p>
-        <div className="list">
-          <HubRow
-            icon="comment"
-            title="Telegram"
-            about={telegramSummary}
-            onClick={() => setModal('telegram-connect')}
-          />
-          <HubRow
-            icon="sync"
-            title="Notion"
-            about="Connect via Notion OAuth or personal token to pull pages & databases and re-sync updates."
-            onClick={() => setModal('notion-connect')}
-          />
-          <HubRow
-            icon="calendar"
-            title="Google Calendar & .ics"
-            about="Sync Google Calendar or subscribe to any .ics / webcal:// feed straight into Calendar, Timeline, and Today."
-            onClick={() => setModal('calendar-connect')}
-          />
-          <HubRow
-            icon="image"
-            title="Google Photos"
-            about="Pick photos and videos directly from Google Photos with dates & GPS intact — no Takeout ZIP needed."
-            onClick={() => setModal('google-photos')}
-          />
-        </div>
-      </Section>
+      {(telegramOn || integrationsOn) && (
+        <Section title="Connect & sync">
+          <p className="prose-note">Stay connected to other apps to pull updates or pick photos directly.</p>
+          <div className="list">
+            {telegramOn && (
+              <HubRow
+                icon="comment"
+                title="Telegram"
+                about={telegramSummary}
+                onClick={() => setModal('telegram-connect')}
+              />
+            )}
+            {integrationsOn && (
+              <>
+                <HubRow
+                  icon="sync"
+                  title="Notion"
+                  about="Connect via Notion OAuth or personal token to pull pages & databases and re-sync updates."
+                  onClick={() => setModal('notion-connect')}
+                />
+                <HubRow
+                  icon="calendar"
+                  title="Google Calendar & .ics"
+                  about="Sync Google Calendar or subscribe to any .ics / webcal:// feed straight into Calendar, Timeline, and Today."
+                  onClick={() => setModal('calendar-connect')}
+                />
+                <HubRow
+                  icon="image"
+                  title="Google Photos"
+                  about="Pick photos and videos directly from Google Photos with dates & GPS intact — no Takeout ZIP needed."
+                  onClick={() => setModal('google-photos')}
+                />
+              </>
+            )}
+          </div>
+        </Section>
+      )}
       <Section title="Import from another app">
         <p className="prose-note">Bring in exports from chats, note apps, journals, and photo libraries. Re-importing WhatsApp, Telegram, Google Keep, Day One, or this app’s exports skips duplicates automatically.</p>
         <div className="list">

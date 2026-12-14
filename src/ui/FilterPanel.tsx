@@ -18,6 +18,7 @@ import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
 import { deviceTimeZone, effectiveNotify, isMutedNow } from '../domain/notifications';
 import { useNotifyDefault } from '../state/notifyDefault';
+import { useFeature } from '../state/features';
 import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
 import {
   CONTAINS_LABEL,
@@ -208,10 +209,11 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
     next: { ...filter, ...also, [key]: undefined },
   });
 
+  const templatesOn = useFeature('templates');
   // A todo status means todos, so the kind says Todos with it, and taking Todos off (or picking Notes) takes the status off too.
   const type = effectiveType(filter);
   // Templates are entries too, kept out of the rest: the journal swaps to them, filtered by the rest as usual.
-  const offerTemplates = !onArchive && !onTrash;
+  const offerTemplates = templatesOn && !onArchive && !onTrash;
   const kinds: PickItem[] = [
     { key: 'all', label: 'Any type', checked: !type && !filter.template, next: { ...filter, type: undefined, status: undefined, template: undefined } },
     ...(['note', 'todo', 'stack'] as const).map((t) => ({
@@ -1012,6 +1014,8 @@ export function LayoutMenu({ filter, only }: { filter: StreamFilter; only?: 'lis
   const { pathname } = useLocation();
   const [params] = useSearchParams();
   const groups = useCardsSelect((v) => v.index.tagGroups.groups);
+  const boardsOn = useFeature('boards');
+  const planningOn = useFeature('planning');
   const current = layoutOf(pathname, filter);
   const inSpace = !!filter.vaultId && !filter.across && pathname !== ARCHIVE_PATH;
   if (!inSpace && (isDatedPage(pathname) || isLibraryPage(pathname))) return null;
@@ -1035,7 +1039,13 @@ export function LayoutMenu({ filter, only }: { filter: StreamFilter; only?: 'lis
         return libraryPath(id === 'photos' ? PHOTOS_PATH : id === 'links' ? LINKS_PATH : FILES_PATH, filter);
     }
   };
-  const shown = only === 'lists' || !inSpace ? LAYOUTS.filter((l) => l.id === 'list' || l.id === 'board') : LAYOUTS;
+  const baseShown = only === 'lists' || !inSpace ? LAYOUTS.filter((l) => l.id === 'list' || l.id === 'board') : LAYOUTS;
+  const shown = baseShown.filter((l) => {
+    if (l.id === 'board' && !boardsOn && current !== 'board') return false;
+    if ((l.id === 'calendar' || l.id === 'timeline') && !planningOn && current !== l.id) return false;
+    return true;
+  });
+  if (shown.length <= 1) return null;
   const at = LAYOUTS.find((l) => l.id === current)!;
   return (
     <PickMenu
@@ -1176,6 +1186,7 @@ export const FilterPanel = memo(function FilterPanel({
   const hold = useHoldForMenu<Vault>((vault, at) => setSpaceMenu({ vault, at }));
   const notifyDefault = useNotifyDefault();
   const hasSharedSpaces = shownVaults.some((v) => (v.members ?? 1) > 1);
+  const planningOn = useFeature('planning');
   const onlineSpaces = useOnlineSpaces(hasSharedSpaces);
   const tgPresenceMap = useTelegramPresenceMap(accountId);
   const now = Date.now();
@@ -1191,8 +1202,8 @@ export const FilterPanel = memo(function FilterPanel({
             {link('history', 'History', historyPath({ ...(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), across: true }), onHistory && across, 'history')}
             {/* Across every space (the folder picked): the calendar, the timeline, Photos, Links and Files, whose Space
                 chip narrows them. A space's own are in its Layout menu (`LayoutMenu`). */}
-            {link('calendar', 'Calendar', datedPath('/calendar', { across: true }), pathname === '/calendar' && !!filter.across, 'calendar')}
-            {link('timeline', 'Timeline', datedPath('/timeline', { across: true }), pathname === '/timeline' && !!filter.across, 'timeline')}
+            {planningOn && link('calendar', 'Calendar', datedPath('/calendar', { across: true }), pathname === '/calendar' && !!filter.across, 'calendar')}
+            {planningOn && link('timeline', 'Timeline', datedPath('/timeline', { across: true }), pathname === '/timeline' && !!filter.across, 'timeline')}
             {link('map', 'Map', libraryPath(MAP_PATH, { across: true }), pathname === MAP_PATH && !!filter.across, 'map')}
             {link('photos', 'Photos', libraryPath(PHOTOS_PATH, { across: true }), pathname === PHOTOS_PATH && !!filter.across, 'image')}
             {link('links', 'Links', libraryPath(LINKS_PATH, { across: true }), pathname === LINKS_PATH && !!filter.across, 'link')}

@@ -41,6 +41,7 @@ import { versionRoutes } from './versions';
 import { transcribeRoutes } from './transcribe';
 import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
+import { featureRoutes, loadUserFeatureState } from './features';
 import { reportRoutes } from './reports';
 import { callPublicRoutes, callRoutes } from './calls';
 import { captureExportPublicRoutes, captureExportSessionRoutes } from './captureExport';
@@ -242,7 +243,8 @@ export function createApp({
 
   app.get('/me', async (c) => {
     const user = c.get('user');
-    return c.json<SessionInfo>({ user, vaults: await listVaults(c.env.DB, user.id) });
+    const [vaults, features] = await Promise.all([listVaults(c.env.DB, user.id), loadUserFeatureState(c.env.DB, c.env, user)]);
+    return c.json<SessionInfo>({ user, vaults, features });
   });
 
   app.get('/account/summary', async (c) => c.json<AccountSummary>(await accountSummary(c.env.DB, c.get('user').id)));
@@ -265,6 +267,7 @@ export function createApp({
   });
 
   vaultRoutes(app, now, googleFetch);
+  featureRoutes(app, now);
   settingsLogRoutes(app);
   syncRoutes(app, now, sendPush);
   liveRoutes(app, now);

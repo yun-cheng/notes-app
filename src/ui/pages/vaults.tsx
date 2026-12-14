@@ -15,6 +15,7 @@ import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
 import type { Vault } from '../../domain/types';
 import { useCards, useServices } from '../../state/CardsContext';
+import { useFeature } from '../../state/features';
 import { trackEvent } from '../../state/telemetry';
 import { SyncOffline } from '../../sync/engine';
 import { deleteVault, type VaultChanges } from '../../sync/http';
@@ -90,12 +91,17 @@ function CreateVaultForm() {
     }
   };
 
+  const privateSpacesOn = useFeature('private_spaces');
   return (
     <form className="vault-form" onSubmit={(e) => void submit(e)}>
       <input className="text-input" value={name} placeholder="Space name" aria-label="Space name" maxLength={80} onChange={(e) => setName(e.target.value)} />
-      <PinInput value={pin} placeholder="PIN (optional, makes it private)" aria-label="PIN" onChange={(e) => setPin(e.target.value)} />
-      {pin && encrypt && <PinStrength pin={pin} />}
-      {pin && <EncryptChoice on={encrypt} onChange={setEncrypt} />}
+      {privateSpacesOn && (
+        <>
+          <PinInput value={pin} placeholder="PIN (optional, makes it private)" aria-label="PIN" onChange={(e) => setPin(e.target.value)} />
+          {pin && encrypt && <PinStrength pin={pin} />}
+          {pin && <EncryptChoice on={encrypt} onChange={setEncrypt} />}
+        </>
+      )}
       <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
         Create space
       </button>

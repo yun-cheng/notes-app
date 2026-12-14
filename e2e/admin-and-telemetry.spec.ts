@@ -33,6 +33,7 @@ test('monitoring & analytics: owner /admin dashboard, non-owner 403 gating, and 
     await expect(demoPage.getByRole('heading', { name: /Slow API endpoints/i })).toBeVisible();
     await expect(demoPage.getByRole('heading', { name: /Background jobs & queues/i })).toBeVisible();
     await expect(demoPage.getByRole('heading', { name: /Proactive alerts/i })).toBeVisible();
+    await expect(demoPage.getByRole('heading', { name: /Developer feature flags/i })).toBeVisible();
 
     // Switch platform filter All -> ios and verify filter note updates.
     const iosBtn = demoPage.getByRole('group', { name: 'Platform filter' }).getByRole('button', { name: 'ios' });

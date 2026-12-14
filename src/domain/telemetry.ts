@@ -60,7 +60,7 @@ const STATIC_ROUTES = new Set([
   '/capture',
 ]);
 
-const SETTINGS_GROUPS = new Set(['account', 'notifications', 'appearance', 'writing', 'stickers', 'privacy', 'data', 'delete']);
+const SETTINGS_GROUPS = new Set(['account', 'features', 'notifications', 'appearance', 'writing', 'stickers', 'privacy', 'data', 'delete']);
 
 /** Maps a pathname to a fixed parameterized route template so IDs, dates, and invite/share tokens never leak. */
 export function normalizeTelemetryRoute(raw: unknown): string {

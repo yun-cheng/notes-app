@@ -164,6 +164,30 @@ function formatKeyCode(code: string): string {
   return code;
 }
 
+function MicLevelBars({ level, muted }: { level: number; muted: boolean }) {
+  if (muted) {
+    return (
+      <span className="call-mic-meter is-muted" title="Microphone muted" aria-label="Microphone muted">
+        <Icon name="micOff" size={12} />
+      </span>
+    );
+  }
+  const clamped = Math.max(0, Math.min(1, level));
+  const live = clamped > 0.05;
+  return (
+    <span
+      className={`call-mic-meter${live ? ' is-live' : ''}`}
+      title={live ? 'Speaking' : 'Microphone active'}
+      aria-label={live ? 'Speaking' : 'Microphone active'}
+    >
+      <Icon name="mic" size={12} />
+      <i style={{ height: `${Math.round(3 + clamped * 0.65 * 8)}px` }} />
+      <i style={{ height: `${Math.round(3 + clamped * 8)}px` }} />
+      <i style={{ height: `${Math.round(3 + clamped * 0.8 * 8)}px` }} />
+    </span>
+  );
+}
+
 function PeerTile({
   participant,
   stream,
@@ -225,11 +249,15 @@ function PeerTile({
             <Icon name="headphonesOff" size={13} />
           </span>
         )}
-        {participant.muted && (
+        {participant.muted ? (
           <span className="call-tile__muted" aria-label="Muted" title="Muted">
             <Icon name="micOff" size={13} />
           </span>
-        )}
+        ) : speaking ? (
+          <span className="call-tile__speaking" aria-label="Speaking" title="Speaking">
+            <Icon name="mic" size={13} />
+          </span>
+        ) : null}
       </div>
       {!isLocal && (onVolumeChange || onKick) && (
         <div className="call-tile__tools">
@@ -539,7 +567,7 @@ export default function CallOverlay() {
           <div className="call-pip__actions">
             <button
               type="button"
-              className={`call-pip__btn${media.muted ? ' is-off' : ''}`}
+              className={`call-pip__btn${media.muted ? ' is-off' : media.speakingPeers.has('local') ? ' is-speaking' : ''}`}
               aria-label={media.muted ? 'Unmute microphone' : 'Mute microphone'}
               title={media.muted ? 'Unmute' : 'Mute'}
               onClick={() => void toggleMute()}
@@ -626,6 +654,7 @@ export default function CallOverlay() {
                   <i />
                 </span>
               )}
+              <MicLevelBars level={media.localAudioLevel} muted={media.muted} />
             </span>
           </div>
           <div className="call-overlay__top-actions">
@@ -781,7 +810,7 @@ export default function CallOverlay() {
         <footer className="call-controls">
           <button
             type="button"
-            className={`call-ctrl${media.muted ? ' is-off' : ''}`}
+            className={`call-ctrl${media.muted ? ' is-off' : media.speakingPeers.has('local') || media.localAudioLevel > 0.05 ? ' is-speaking' : ''}`}
             aria-pressed={media.muted}
             aria-label={media.muted ? 'Unmute microphone' : 'Mute microphone'}
             title={media.muted ? 'Unmute (M)' : 'Mute (M)'}

@@ -4863,6 +4863,33 @@ body:has(.viewer) .reaction-menu { z-index: 75; }
 .call-signal--fair i:nth-child(1),
 .call-signal--fair i:nth-child(2) { background: #f0b94a; }
 .call-signal--poor i:nth-child(1) { background: #ef6b5c; }
+.call-mic-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  color: rgb(244 242 236 / 58%);
+}
+.call-mic-meter i {
+  display: block;
+  width: 2.5px;
+  border-radius: 1px;
+  background: rgb(255 255 255 / 26%);
+  transition: height 90ms linear, background-color 120ms ease;
+}
+.call-mic-meter.is-live { color: #46c993; }
+.call-mic-meter.is-live i { background: #46c993; }
+.call-mic-meter.is-muted { color: #ef6b5c; }
+.call-tile__speaking { display: inline-flex; color: #46c993; }
+.call-ctrl.is-speaking {
+  background: rgb(70 201 147 / 22%);
+  color: #46c993;
+  box-shadow: 0 0 0 2px #46c993;
+}
+.call-pip__btn.is-speaking {
+  color: #46c993;
+  box-shadow: 0 0 0 1.5px #46c993;
+}
 
 /* Public guest call lobby (`/call/:token`) */
 .guest-call {

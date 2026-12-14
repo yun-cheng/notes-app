@@ -22,6 +22,8 @@ export interface CallMediaSnapshot {
   remoteStreams: ReadonlyMap<string, MediaStream>;
   connectionStates: ReadonlyMap<string, RTCPeerConnectionState>;
   speakingPeers: ReadonlySet<string>;
+  /** Live normalized local microphone level in `0..1` for real-time speaking indicators. */
+  localAudioLevel: number;
   quality: CallQuality | null;
   rttMs: number | null;
   muted: boolean;
@@ -120,6 +122,8 @@ export class CallEngine {
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private onOnlineHandler: (() => void) | null = null;
   private speakingPeers = new Set<string>();
+  private speakUntilMs = new Map<string, number>();
+  private localAudioLevel = 0;
   private quality: CallQuality | null = null;
   private rttMs: number | null = null;
   private muted = false;
@@ -462,6 +466,11 @@ export class CallEngine {
     } else {
       this.muted = true;
     }
+    if (this.muted) {
+      this.localAudioLevel = 0;
+      this.speakUntilMs.delete('local');
+      this.speakingPeers.delete('local');
+    }
     this.emit();
     return this.muted;
   }
@@ -684,7 +693,12 @@ export class CallEngine {
     if (this.speakTimer) return;
     this.speakTimer = setInterval(() => {
       if (this.destroyed) return;
+      if (this.audioCtx?.state === 'suspended') {
+        void this.audioCtx.resume().catch(() => undefined);
+      }
+      const now = Date.now();
       const next = new Set<string>();
+      let localRms = 0;
       for (const [key, { analyser, data }] of this.analysers) {
         if (key === 'local' && this.muted) continue;
         analyser.getByteTimeDomainData(data);
@@ -694,13 +708,25 @@ export class CallEngine {
           sum += v * v;
         }
         const rms = Math.sqrt(sum / data.length);
-        if (rms > 0.035) next.add(key);
+        if (key === 'local') localRms = rms;
+        if (rms > 0.018) this.speakUntilMs.set(key, now + 350);
+        if ((this.speakUntilMs.get(key) ?? 0) > now) next.add(key);
       }
-      if (next.size !== this.speakingPeers.size || [...next].some((k) => !this.speakingPeers.has(k))) {
+      const targetLevel = this.muted || localRms < 0.008 ? 0 : Math.min(1, (localRms - 0.008) / 0.16);
+      const smoothed =
+        targetLevel > this.localAudioLevel
+          ? this.localAudioLevel * 0.35 + targetLevel * 0.65
+          : this.localAudioLevel * 0.6 + targetLevel * 0.4;
+      const nextLevel = smoothed < 0.02 ? 0 : smoothed;
+      const levelChanged =
+        Math.abs(nextLevel - this.localAudioLevel) >= 0.04 || (nextLevel === 0 && this.localAudioLevel !== 0);
+      const peersChanged = next.size !== this.speakingPeers.size || [...next].some((k) => !this.speakingPeers.has(k));
+      if (peersChanged || levelChanged) {
         this.speakingPeers = next;
+        this.localAudioLevel = nextLevel;
         this.emit();
       }
-    }, 180);
+    }, 120);
   }
 
   private startQualityMonitor(): void {
@@ -809,6 +835,7 @@ export class CallEngine {
       remoteStreams,
       connectionStates,
       speakingPeers: new Set(this.speakingPeers),
+      localAudioLevel: this.localAudioLevel,
       quality: this.quality,
       rttMs: this.rttMs,
       muted: this.muted,

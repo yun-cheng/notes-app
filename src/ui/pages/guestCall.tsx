@@ -21,6 +21,7 @@ const EMPTY_MEDIA: CallMediaSnapshot = {
   remoteStreams: new Map(),
   connectionStates: new Map(),
   speakingPeers: new Set(),
+  localAudioLevel: 0,
   quality: null,
   rttMs: null,
   muted: false,

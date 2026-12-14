@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
@@ -107,11 +110,15 @@ import dev.notesapp.core.SpacePresence
 import dev.notesapp.core.Vault
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
+import org.webrtc.EglRenderer
+import org.webrtc.GlRectDrawer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private val CallGreen = Color(0xFF22C55E)
 private val CallRed = Color(0xFFEF4444)
@@ -1364,50 +1371,153 @@ private fun CallPeerTile(
     }
 }
 
-/** Wraps WebRTC `SurfaceViewRenderer` safely inside Compose; separates track sink rebinding from renderer release. */
+/**
+ * TextureView-backed WebRTC video renderer for Jetpack Compose.
+ * Unlike SurfaceViewRenderer, TextureView composites inside Compose's RenderNode hierarchy (cleanly respecting
+ * Dialog, RoundedCornerShape clips, and PiP stacking) and never calls SurfaceHolder.setFixedSize on mid-call
+ * resolution adaptation — preventing Android video freezes a few seconds into a call.
+ */
+private class CallTextureViewRenderer(context: Context) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink {
+    private val eglRenderer = EglRenderer("CallTex")
+    @Volatile private var initialized = false
+    private var mirror = false
+    private var fit = false
+    @Volatile private var rotatedWidth = 0
+    @Volatile private var rotatedHeight = 0
+
+    init {
+        surfaceTextureListener = this
+        isOpaque = false
+    }
+
+    fun init(eglContext: EglBase.Context) {
+        if (initialized) return
+        initialized = true
+        eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+        eglRenderer.setMirror(mirror)
+        if (isAvailable) {
+            surfaceTexture?.let { st ->
+                eglRenderer.createEglSurface(st)
+                updateAspectRatio(width, height)
+            }
+        }
+    }
+
+    fun setMirrorEnabled(enabled: Boolean) {
+        if (mirror == enabled) return
+        mirror = enabled
+        if (initialized) eglRenderer.setMirror(enabled)
+    }
+
+    fun setFitEnabled(enabled: Boolean) {
+        if (fit == enabled) return
+        fit = enabled
+        updateAspectRatio(width, height)
+        requestLayout()
+    }
+
+    private fun updateAspectRatio(w: Int, h: Int) {
+        if (!initialized || w <= 0 || h <= 0) return
+        // For FIT, onMeasure sizes the TextureView to match the frame's aspect ratio, so 0f preserves the full frame.
+        eglRenderer.setLayoutAspectRatio(if (fit) 0f else w.toFloat() / h.toFloat())
+    }
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val maxW = MeasureSpec.getSize(widthSpec)
+        val maxH = MeasureSpec.getSize(heightSpec)
+        if (fit && maxW > 0 && maxH > 0) {
+            val rw = rotatedWidth
+            val rh = rotatedHeight
+            if (rw > 0 && rh > 0) {
+                val videoAspect = rw.toFloat() / rh.toFloat()
+                val viewAspect = maxW.toFloat() / maxH.toFloat()
+                val (w, h) = if (videoAspect > viewAspect) {
+                    maxW to (maxW / videoAspect).toInt().coerceIn(1, maxH)
+                } else {
+                    (maxH * videoAspect).toInt().coerceIn(1, maxW) to maxH
+                }
+                setMeasuredDimension(w, h)
+            } else {
+                // Before the first frame arrives, claim full bounds so SurfaceTexture initializes immediately.
+                setMeasuredDimension(maxW, maxH)
+            }
+        } else {
+            super.onMeasure(widthSpec, heightSpec)
+        }
+    }
+
+    override fun onFrame(frame: VideoFrame) {
+        if (!initialized) return
+        val rw = frame.rotatedWidth
+        val rh = frame.rotatedHeight
+        if (rw != rotatedWidth || rh != rotatedHeight) {
+            rotatedWidth = rw
+            rotatedHeight = rh
+            if (fit) post { requestLayout() }
+        }
+        eglRenderer.onFrame(frame)
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        if (!initialized) return
+        eglRenderer.createEglSurface(surface)
+        updateAspectRatio(width, height)
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        updateAspectRatio(width, height)
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        if (initialized) {
+            val latch = CountDownLatch(1)
+            eglRenderer.releaseEglSurface { latch.countDown() }
+            runCatching { latch.await(500, TimeUnit.MILLISECONDS) }
+        }
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+
+    fun release() {
+        if (!initialized) return
+        initialized = false
+        surfaceTextureListener = null
+        runCatching { eglRenderer.release() }
+    }
+}
+
+/** Wraps WebRTC `CallTextureViewRenderer` safely inside Compose; separates track sink rebinding from renderer release. */
 @Composable
 private fun CallVideoSurface(
     track: VideoTrack,
     eglContext: EglBase.Context,
     mirror: Boolean,
-    zOrderMediaOverlay: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") zOrderMediaOverlay: Boolean = false,
     fit: Boolean = false,
 ) {
-    var rendererRef by remember(eglContext) { mutableStateOf<SurfaceViewRenderer?>(null) }
-    val appliedState = remember(eglContext) { BooleanArray(3) } // [initialized, mirror, fit]
-    AndroidView(
-        factory = { ctx ->
-            SurfaceViewRenderer(ctx).apply {
-                init(eglContext, null)
-                setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                setEnableHardwareScaler(true)
-                setMirror(mirror)
-                if (zOrderMediaOverlay) setZOrderMediaOverlay(true)
-                appliedState[0] = true
-                appliedState[1] = mirror
-                appliedState[2] = fit
-                rendererRef = this
-            }
-        },
-        update = { view ->
-            // Only touch SurfaceViewRenderer layout/mirror properties when they actually change;
-            // calling setScalingType on every 100ms mic-meter recomposition forces surface re-layout thrashing.
-            if (!appliedState[0] || appliedState[1] != mirror) {
-                view.setMirror(mirror)
-                appliedState[1] = mirror
-            }
-            if (!appliedState[0] || appliedState[2] != fit) {
-                view.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                appliedState[2] = fit
-            }
-            appliedState[0] = true
-        },
-        onRelease = { view ->
-            runCatching { view.release() }
-            if (rendererRef === view) rendererRef = null
-        },
-        modifier = Modifier.fillMaxSize(),
-    )
+    var rendererRef by remember(eglContext) { mutableStateOf<CallTextureViewRenderer?>(null) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                CallTextureViewRenderer(ctx).apply {
+                    setMirrorEnabled(mirror)
+                    setFitEnabled(fit)
+                    init(eglContext)
+                    rendererRef = this
+                }
+            },
+            update = { view ->
+                view.setMirrorEnabled(mirror)
+                view.setFitEnabled(fit)
+            },
+            onRelease = { view ->
+                runCatching { view.release() }
+                if (rendererRef === view) rendererRef = null
+            },
+            modifier = if (fit) Modifier.wrapContentSize() else Modifier.fillMaxSize(),
+        )
+    }
     DisposableEffect(track, rendererRef) {
         val r = rendererRef
         if (r != null) runCatching { track.addSink(r) }

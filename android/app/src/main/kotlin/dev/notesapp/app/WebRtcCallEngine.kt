@@ -34,8 +34,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonElement
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraEnumerator
 import org.webrtc.CameraVideoCapturer
+import org.webrtc.CapturerObserver
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -54,6 +57,7 @@ import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.AudioDeviceModule
@@ -176,12 +180,16 @@ class WebRtcCallEngine(
     @Volatile private var desiredRouteId: String? = null
     @Volatile private var prevExternalRouteIds: Set<String> = emptySet()
     @Volatile private var lastRouteReassertMs: Long = 0L
+    private val cameraLock = Any()
+    @Volatile private var cameraGen: Int = 0
     @Volatile private var cameraCapturing: Boolean = false
     private var captureWidth: Int = 640
     private var captureHeight: Int = 480
     private var captureFps: Int = 24
     @Volatile private var cameraRecoveries: Int = 0
     @Volatile private var lastCameraRecoveryMs: Long = 0L
+    @Volatile private var cameraStartedAtMs: Long = 0L
+    @Volatile private var lastCameraFrameMs: Long = 0L
 
     @Volatile private var muted = false
     @Volatile private var video = false
@@ -254,7 +262,9 @@ class WebRtcCallEngine(
             ensureInit(context)
             val egl = EglBase.create()
             eglBase = egl
-            val enc = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+            // Pass null shared EGL context and disable H.264 High Profile so MediaCodec encodes from I420
+            // buffers instead of holding SurfaceTextureHelper's single OES texture (prevents 3-5s camera stalls).
+            val enc = DefaultVideoEncoderFactory(null, true, false)
             val dec = DefaultVideoDecoderFactory(egl.eglBaseContext)
             val adm = JavaAudioDeviceModule.builder(context.applicationContext)
                 .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
@@ -778,15 +788,18 @@ class WebRtcCallEngine(
         updateProximityWakeLock()
     }
 
-    private fun pickCameraFormat(enumerator: Camera2Enumerator, deviceName: String): Triple<Int, Int, Int> {
+    private fun createCameraEnumerator(): CameraEnumerator =
+        if (Camera2Enumerator.isSupported(context)) Camera2Enumerator(context) else Camera1Enumerator(false)
+
+    private fun pickCameraFormat(enumerator: CameraEnumerator, deviceName: String): Triple<Int, Int, Int> {
         val formats = runCatching { enumerator.getSupportedFormats(deviceName) }.getOrNull().orEmpty()
         if (formats.isEmpty()) return Triple(640, 480, 24)
-        // Prefer a smooth mobile-friendly resolution (~540p/480p, max 720p) supported natively by the Camera2 HAL
+        // Prefer a smooth mobile-friendly resolution (~540p/480p, max 720p) supported natively by the camera HAL
         // to avoid encoder backpressure / buffer stalls on mobile hardware codecs.
         val candidates = formats.filter { it.width in 480..1280 && it.height in 360..720 }
         val pool = candidates.ifEmpty { formats }
         val best = pool.minByOrNull { fmt ->
-            val targetPixels = 960 * 540
+            val targetPixels = 640 * 480
             kotlin.math.abs(fmt.width * fmt.height - targetPixels)
         } ?: return Triple(640, 480, 24)
         val maxFps = (best.framerate.max / 1000).coerceIn(15, 30)
@@ -795,61 +808,147 @@ class WebRtcCallEngine(
         return Triple(best.width, best.height, fps)
     }
 
+    private fun makeCameraEventsHandler(): CameraVideoCapturer.CameraEventsHandler =
+        object : CameraVideoCapturer.CameraEventsHandler {
+            override fun onCameraError(errorDescription: String?) {
+                recoverCameraCapture()
+            }
+            override fun onCameraDisconnected() {
+                recoverCameraCapture()
+            }
+            override fun onCameraFreezed(errorDescription: String?) {
+                recoverCameraCapture()
+            }
+            override fun onCameraOpening(cameraName: String?) {}
+            override fun onFirstFrameAvailable() {
+                cameraRecoveries = 0
+            }
+            override fun onCameraClosed() {}
+        }
+
+    private fun wrapCameraObserver(delegate: CapturerObserver): CapturerObserver =
+        object : CapturerObserver {
+            override fun onCapturerStarted(success: Boolean) {
+                if (success) {
+                    val now = System.currentTimeMillis()
+                    cameraStartedAtMs = now
+                    lastCameraFrameMs = now
+                }
+                delegate.onCapturerStarted(success)
+            }
+
+            override fun onCapturerStopped() {
+                delegate.onCapturerStopped()
+            }
+
+            override fun onFrameCaptured(frame: VideoFrame?) {
+                if (frame != null) {
+                    lastCameraFrameMs = System.currentTimeMillis()
+                    cameraRecoveries = 0
+                }
+                delegate.onFrameCaptured(frame)
+            }
+        }
+
+    private fun checkCameraWatchdog() {
+        if (destroyed || !video || screen || !cameraCapturing) return
+        val now = System.currentTimeMillis()
+        val last = lastCameraFrameMs
+        val started = cameraStartedAtMs
+        val stalled = if (last > 0L) {
+            now - last > 2_500L
+        } else {
+            started > 0L && now - started > 3_500L
+        }
+        if (stalled) recoverCameraCapture()
+    }
+
     private fun recoverCameraCapture() {
         if (destroyed || !video || screen) return
         val now = System.currentTimeMillis()
-        if (cameraRecoveries >= 4 || now - lastCameraRecoveryMs < 1_500L) return
-        cameraRecoveries += 1
-        lastCameraRecoveryMs = now
-        val cap = cameraCapturer ?: return
+        val (cap, attempt, gen) = synchronized(cameraLock) {
+            if (destroyed || !video || screen) return
+            if (cameraRecoveries >= 4 || now - lastCameraRecoveryMs < 2_000L) return
+            val current = cameraCapturer ?: return
+            val nextAttempt = ++cameraRecoveries
+            lastCameraRecoveryMs = now
+            Triple(current, nextAttempt, cameraGen)
+        }
         scope.launch(Dispatchers.Default) {
             runCatching { cap.stopCapture() }
             delay(250L)
-            if (!destroyed && video && cameraCapturer === cap) {
+            synchronized(cameraLock) {
+                if (destroyed || !video || screen || cameraGen != gen || cameraCapturer !== cap) return@launch
+                if (attempt <= 1) {
+                    runCatching {
+                        val t = System.currentTimeMillis()
+                        cameraStartedAtMs = t
+                        lastCameraFrameMs = t
+                        cap.startCapture(captureWidth, captureHeight, captureFps)
+                        cameraCapturing = true
+                    }
+                    return@launch
+                }
+                // Second+ freeze: rebuild CameraCapturer + SurfaceTextureHelper onto the live VideoSource
+                // (and fall back to Camera1 NV21 byte buffers on attempt 3+) so even a wedged
+                // SurfaceTextureHelper or Camera2 HAL session recovers cleanly.
+                val egl = eglBase ?: return@launch
+                val src = videoSource ?: return@launch
+                runCatching { cap.dispose() }
+                runCatching { surfaceHelper?.dispose() }
+                cameraCapturer = null
+                surfaceHelper = null
+                cameraCapturing = false
                 runCatching {
-                    cap.startCapture(captureWidth, captureHeight, captureFps)
+                    val enumerator = if (attempt >= 3) Camera1Enumerator(false) else createCameraEnumerator()
+                    val names = enumerator.deviceNames
+                    val chosen = names.firstOrNull { if (frontCamera) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it) }
+                        ?: names.firstOrNull { enumerator.isFrontFacing(it) }
+                        ?: names.firstOrNull()
+                        ?: return@runCatching
+                    val (w, h, fps) = pickCameraFormat(enumerator, chosen)
+                    captureWidth = w
+                    captureHeight = h
+                    captureFps = fps
+                    val nextCap = enumerator.createCapturer(chosen, makeCameraEventsHandler()) ?: return@runCatching
+                    val nextHelper = SurfaceTextureHelper.create("NotesCallCap", egl.eglBaseContext)
+                    nextCap.initialize(nextHelper, context.applicationContext, wrapCameraObserver(src.capturerObserver))
+                    val t = System.currentTimeMillis()
+                    cameraStartedAtMs = t
+                    lastCameraFrameMs = t
+                    nextCap.startCapture(w, h, fps)
+                    cameraCapturer = nextCap
+                    surfaceHelper = nextHelper
                     cameraCapturing = true
                 }
             }
         }
     }
 
-    private fun startCamera(): Boolean {
-        val f = factory ?: return false
-        val egl = eglBase ?: return false
-        if (!hasPermission(Manifest.permission.CAMERA)) return false
-        return runCatching {
-            val enumerator = Camera2Enumerator(context)
+    private fun startCamera(): Boolean = synchronized(cameraLock) {
+        val f = factory ?: return@synchronized false
+        val egl = eglBase ?: return@synchronized false
+        if (!hasPermission(Manifest.permission.CAMERA)) return@synchronized false
+        cameraGen++
+        runCatching {
+            val enumerator = createCameraEnumerator()
             val names = enumerator.deviceNames
             val chosen = names.firstOrNull { enumerator.isFrontFacing(it) }
                 ?: names.firstOrNull { enumerator.isBackFacing(it) }
-                ?: return false
+                ?: return@synchronized false
             frontCamera = enumerator.isFrontFacing(chosen)
             val (w, h, fps) = pickCameraFormat(enumerator, chosen)
             captureWidth = w
             captureHeight = h
             captureFps = fps
             cameraRecoveries = 0
-            val eventsHandler = object : CameraVideoCapturer.CameraEventsHandler {
-                override fun onCameraError(errorDescription: String?) {
-                    recoverCameraCapture()
-                }
-                override fun onCameraDisconnected() {
-                    recoverCameraCapture()
-                }
-                override fun onCameraFreezed(errorDescription: String?) {
-                    recoverCameraCapture()
-                }
-                override fun onCameraOpening(cameraName: String?) {}
-                override fun onFirstFrameAvailable() {
-                    cameraRecoveries = 0
-                }
-                override fun onCameraClosed() {}
-            }
-            val capturer = enumerator.createCapturer(chosen, eventsHandler) ?: return false
+            val capturer = enumerator.createCapturer(chosen, makeCameraEventsHandler()) ?: return@synchronized false
             val src = f.createVideoSource(capturer.isScreencast)
             val helper = SurfaceTextureHelper.create("NotesCallCap", egl.eglBaseContext)
-            capturer.initialize(helper, context.applicationContext, src.capturerObserver)
+            capturer.initialize(helper, context.applicationContext, wrapCameraObserver(src.capturerObserver))
+            val now = System.currentTimeMillis()
+            cameraStartedAtMs = now
+            lastCameraFrameMs = now
             capturer.startCapture(w, h, fps)
             val track = f.createVideoTrack("notes-video-$myPeerId", src).apply { setEnabled(true) }
             cameraCapturer = capturer
@@ -1252,11 +1351,19 @@ class WebRtcCallEngine(
                     emit()
                     return false
                 }
-            } else if (!cameraCapturing) {
-                runCatching {
-                    cameraRecoveries = 0
-                    cameraCapturer?.startCapture(captureWidth, captureHeight, captureFps)
-                    cameraCapturing = true
+            } else {
+                synchronized(cameraLock) {
+                    if (!cameraCapturing) {
+                        cameraGen++
+                        runCatching {
+                            cameraRecoveries = 0
+                            val now = System.currentTimeMillis()
+                            cameraStartedAtMs = now
+                            lastCameraFrameMs = now
+                            cameraCapturer?.startCapture(captureWidth, captureHeight, captureFps)
+                            cameraCapturing = true
+                        }
+                    }
                 }
             }
             val cam = cameraTrack
@@ -1267,12 +1374,15 @@ class WebRtcCallEngine(
                 if (!screen) attachVideoTrackToPeers(cam)
             }
         } else {
-            cameraTrack?.setEnabled(false)
-            if (cameraCapturing) {
-                runCatching { cameraCapturer?.stopCapture() }
-                cameraCapturing = false
+            synchronized(cameraLock) {
+                cameraGen++
+                cameraTrack?.setEnabled(false)
+                if (cameraCapturing) {
+                    runCatching { cameraCapturer?.stopCapture() }
+                    cameraCapturing = false
+                }
+                video = false
             }
-            video = false
             if (!screen) attachVideoTrackToPeers(null)
         }
         emit()
@@ -1397,11 +1507,13 @@ class WebRtcCallEngine(
     }
 
     fun switchCamera() {
-        val cap = cameraCapturer ?: return
+        val cap = synchronized(cameraLock) { cameraCapturer } ?: return
+        lastCameraFrameMs = System.currentTimeMillis()
         runCatching {
             cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFront: Boolean) {
                     frontCamera = isFront
+                    lastCameraFrameMs = System.currentTimeMillis()
                     emit()
                 }
                 override fun onCameraSwitchError(error: String?) {}
@@ -1430,6 +1542,7 @@ class WebRtcCallEngine(
                 delay(300L)
                 if (destroyed) break
                 tick++
+                checkCameraWatchdog()
                 pollStats(includeQuality = tick % 5 == 0)
             }
         }
@@ -1540,15 +1653,19 @@ class WebRtcCallEngine(
         localAudioLevel = 0f
         for (id in peers.keys.toList()) removePeer(id)
         stopScreenShare()
-        runCatching { cameraCapturer?.stopCapture() }
-        runCatching { cameraCapturer?.dispose() }
-        cameraCapturer = null
-        runCatching { cameraTrack?.dispose() }
-        cameraTrack = null
-        runCatching { videoSource?.dispose() }
-        videoSource = null
-        runCatching { surfaceHelper?.dispose() }
-        surfaceHelper = null
+        synchronized(cameraLock) {
+            cameraGen++
+            cameraCapturing = false
+            runCatching { cameraCapturer?.stopCapture() }
+            runCatching { cameraCapturer?.dispose() }
+            cameraCapturer = null
+            runCatching { cameraTrack?.dispose() }
+            cameraTrack = null
+            runCatching { videoSource?.dispose() }
+            videoSource = null
+            runCatching { surfaceHelper?.dispose() }
+            surfaceHelper = null
+        }
         runCatching { micTrack?.dispose() }
         micTrack = null
         runCatching { audioSource?.dispose() }

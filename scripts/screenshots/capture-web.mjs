@@ -92,6 +92,7 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
 
   const captureFromMenu = async (id, menuItems, { waitSelector = null, waitMs = 300 } = {}) => {
     if (!want(id)) return;
+    const expectedSelector = waitSelector || '.context-menu[aria-label="Entry"]';
     for (let attempt = 0; attempt < 3; attempt++) {
       await openContextMenu(page, 1);
       try {
@@ -99,9 +100,10 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
           await clickMenuItem(page, item, 1, { reopenContextMenu: false });
           await page.waitForTimeout(200);
         }
-        if (waitSelector) {
-          await page.waitForSelector(waitSelector, { state: 'visible', timeout: 5_000 });
-        }
+        await page.waitForSelector(expectedSelector, { state: 'visible', timeout: 5_000 });
+        await page.waitForTimeout(waitMs);
+        // Re-check visibility after waitMs so a trailing scroll cannot leave a blank menu screenshot.
+        await page.waitForSelector(expectedSelector, { state: 'visible', timeout: 1_500 });
         break;
       } catch (err) {
         await page.keyboard.press('Escape').catch(() => {});
@@ -109,7 +111,6 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
         if (attempt === 2) throw err;
       }
     }
-    await page.waitForTimeout(waitMs);
     await page.screenshot({ path: join(variantDir, `${id}.png`), animations: 'disabled' });
     await page.keyboard.press('Escape');
     await page.waitForTimeout(250);
@@ -372,8 +373,12 @@ async function main() {
         if (!sampleCardId) throw new Error('Could not find sample demo card from /api/sync/pull');
 
         const vaultParam = encodeURIComponent(personalVaultId);
+        // Hydrate IndexedDB fully before capturing any route so mobile/tablet `journal.png` never snaps mid-sync.
+        await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+        await waitForSyncedFeed(page, { timeoutMs: 35_000, settleMs: 600 });
+
         const routes = [
-          { id: 'journal', path: `/journal?vault=${vaultParam}`, extraMs: 700 },
+          { id: 'journal', path: `/journal?vault=${vaultParam}`, extraMs: 700, waitForSelector: '.bubble' },
           { id: 'board', path: `/journal?vault=${vaultParam}&board=state`, extraMs: 600 },
           { id: 'today', path: '/today', extraMs: 500 },
           { id: 'upcoming', path: '/upcoming', extraMs: 500 },
@@ -402,9 +407,9 @@ async function main() {
           { id: 'settings-feedback', path: '/feedback', extraMs: 600, fullPage: true },
         ];
 
-        for (const { id, path, extraMs, fullPage } of routes) {
+        for (const { id, path, extraMs, fullPage, waitForSelector } of routes) {
           if (!want(id)) continue;
-          await capturePage(page, vp, variantDir, id, path, { extraMs, fullPage });
+          await capturePage(page, vp, variantDir, id, path, { extraMs, fullPage, waitForSelector });
         }
 
         if (want('entry-sheet')) {

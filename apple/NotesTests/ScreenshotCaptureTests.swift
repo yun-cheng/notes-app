@@ -243,17 +243,26 @@ final class ScreenshotCaptureTests: XCTestCase {
                 case .datePickerOverlay(let vaultId):
                     modalCardOverlay {
                         DatesDialog(filter: .constant(StreamFilter(vaultId: vaultId)))
-                            .frame(maxWidth: 420, maxHeight: 540)
+                            .frame(maxWidth: 480, maxHeight: 540)
                     }
                 case .photoEditorOverlay(let photoId, let cardId):
+                    #if os(macOS)
+                    modalCardOverlay {
+                        if let card = model.card(cardId) {
+                            PhotoEditorSheet(photoId: photoId, card: card, facts: nil, dismiss: {})
+                                .frame(width: 700, height: 660)
+                        }
+                    }
+                    #else
                     mainContent
                         .overlay {
                             if let card = model.card(cardId) {
                                 PhotoEditorSheet(photoId: photoId, card: card, facts: nil, dismiss: {})
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(Theme.bg)
+                                    .background(Color(red: 0.09, green: 0.10, blue: 0.10).ignoresSafeArea())
                             }
                         }
+                    #endif
                 case .stickerMakerOverlay:
                     modalCardOverlay {
                         StickerMakerSheet(targetVaultId: nil)
@@ -730,6 +739,15 @@ final class ScreenshotCaptureTests: XCTestCase {
         goJournal()
         await pumpRunLoop(milliseconds: 900)
 
+        let writeStamp: (String) -> Void = { key in
+            guard let path = env[key], !path.isEmpty else { return }
+            let stamp = String(format: "%.3f", Date().timeIntervalSince1970)
+            try? stamp.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        // Record exact flow boundaries so `capture-apple-videos.sh` trims away simulator launch & sync footage.
+        writeStamp("NOTES_VIDEO_START_FILE")
+        defer { writeStamp("NOTES_VIDEO_END_FILE") }
+
         switch flowId {
         case "flow-context-menu":
             hostState.mode = .contextMenuOverlay(cardId: prepared.sampleNoteId)
@@ -783,13 +801,11 @@ final class ScreenshotCaptureTests: XCTestCase {
             }
 
         case "flow-editor-rich":
-            windowState.openEntry = prepared.sampleNoteId
+            hostState.mode = .editorFormattingOverlay(cardId: prepared.sampleNoteId)
+            await pumpRunLoop(milliseconds: 1_400)
+            hostState.mode = .entryPanelOverlay(.tags(prepared.sampleNoteId))
             await pumpRunLoop(milliseconds: 1_200)
-            // Presenting via `windowState.panel` layers Tags above `EntrySheet` on iOS/iPadOS.
-            windowState.panel = .tags(prepared.sampleNoteId)
-            await pumpRunLoop(milliseconds: 1_100)
-            windowState.panel = nil
-            windowState.openEntry = nil
+            hostState.mode = .main
             await pumpRunLoop(milliseconds: 500)
 
         case "flow-wiki-links":

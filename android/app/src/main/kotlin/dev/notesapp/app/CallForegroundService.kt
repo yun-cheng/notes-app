@@ -16,6 +16,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -53,11 +54,14 @@ class CallForegroundService : Service() {
             } else {
                 startForeground(ONGOING_NOTIFICATION_ID, notification)
             }
-        } catch (_: SecurityException) {
+        } catch (e: SecurityException) {
+            Log.w("NotesCall", "CallForegroundService startForeground fallback: ${e.message}")
             // Fall back to dataSync if mic/camera FGS eligibility changed while backgrounded.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 runCatching {
                     startForeground(ONGOING_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                }.onFailure { err ->
+                    Log.w("NotesCall", "CallForegroundService dataSync fallback failed: ${err.message}")
                 }
             }
         }
@@ -111,7 +115,10 @@ class CallForegroundService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ONGOING = "notes_calls_ongoing"
+        private const val LEGACY_CHANNEL_ONGOING = "notes_calls_ongoing"
+        // Bumped channel ID so existing installs upgrade from IMPORTANCE_LOW to IMPORTANCE_DEFAULT,
+        // which Android 12+ requires for the top-of-shade CallStyle card and status-bar ongoing call chip.
+        const val CHANNEL_ONGOING = "notes_calls_ongoing_v2"
         const val CHANNEL_INCOMING = "notes_calls_incoming"
         const val ONGOING_NOTIFICATION_ID = 4101
         const val INCOMING_NOTIFICATION_ID = 4102
@@ -136,11 +143,15 @@ class CallForegroundService : Service() {
 
         fun ensureChannels(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ONGOING) }
             if (nm.getNotificationChannel(CHANNEL_ONGOING) == null) {
                 nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ONGOING, "Ongoing calls", NotificationManager.IMPORTANCE_LOW).apply {
-                        description = "Keeps active voice and video calls running in the background."
+                    NotificationChannel(CHANNEL_ONGOING, "Ongoing calls", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "Shows the active call timer chip in the status bar and controls in the shade."
+                        setSound(null, null)
+                        enableVibration(false)
                         setShowBadge(false)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     },
                 )
             }
@@ -178,6 +189,7 @@ class CallForegroundService : Service() {
                 putExtra(EXTRA_STARTED_AT, startedAt)
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { e -> Log.w("NotesCall", "Could not start CallForegroundService: ${e.message}") }
         }
 
         fun stop(context: Context) {
@@ -233,13 +245,20 @@ class CallForegroundService : Service() {
             val hangUpPending = actionIntent(context, ACTION_HANGUP, null, requestCode = 4102)
             val mutePending = actionIntent(context, ACTION_TOGGLE_MUTE, null, requestCode = 4103)
 
+            val effectiveStart = if (startedAt > 0L) startedAt else System.currentTimeMillis()
             val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setColor(0xFF16A34A.toInt())
                 .setOngoing(true)
-                .setSilent(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setWhen(effectiveStart)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(openPending)
                 .setStyle(
                     NotificationCompat.CallStyle.forOngoingCall(caller, hangUpPending)
@@ -250,9 +269,6 @@ class CallForegroundService : Service() {
                     if (isMuted) "Unmute" else "Mute",
                     mutePending,
                 )
-            if (startedAt > 0L) {
-                builder.setUsesChronometer(true).setWhen(startedAt)
-            }
             return builder.build()
         }
 

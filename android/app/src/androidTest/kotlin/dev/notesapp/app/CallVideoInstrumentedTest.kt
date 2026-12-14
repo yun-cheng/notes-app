@@ -1,7 +1,10 @@
 package dev.notesapp.app
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -45,6 +48,9 @@ class CallVideoInstrumentedTest {
         uiAutomation.grantRuntimePermission(pkg, Manifest.permission.RECORD_AUDIO)
         uiAutomation.grantRuntimePermission(pkg, Manifest.permission.CAMERA)
         uiAutomation.grantRuntimePermission(pkg, Manifest.permission.BLUETOOTH_CONNECT)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            uiAutomation.grantRuntimePermission(pkg, Manifest.permission.POST_NOTIFICATIONS)
+        }
 
         Settings.init(context)
         Drafts.init(context)
@@ -88,6 +94,19 @@ class CallVideoInstrumentedTest {
                 model.calls.currentCall != null && model.calls.media.eglContext != null
             }
             Log.i("CallVideoTest", "Solo voice call started; currentCall=${model.calls.currentCall?.id}")
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                nm.activeNotifications.any { it.id == CallForegroundService.ONGOING_NOTIFICATION_ID }
+            }
+            val callNotif = nm.activeNotifications.first { it.id == CallForegroundService.ONGOING_NOTIFICATION_ID }.notification
+            assertTrue("Expected FLAG_ONGOING_EVENT on call notification", (callNotif.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+            assertTrue("Expected FLAG_FOREGROUND_SERVICE on call notification", (callNotif.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0)
+            assertTrue(
+                "Expected upgraded ongoing call channel",
+                callNotif.channelId == CallForegroundService.CHANNEL_ONGOING,
+            )
+            val chan = nm.getNotificationChannel(CallForegroundService.CHANNEL_ONGOING)
+            assertTrue("Expected IMPORTANCE_DEFAULT for status bar call chip", chan != null && chan.importance >= NotificationManager.IMPORTANCE_DEFAULT)
             Thread.sleep(800)
 
             // Tap the real "Camera on" button in CallOverlayHost!

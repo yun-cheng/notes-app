@@ -952,7 +952,9 @@ class CallController(private val model: AppModel, private val context: Context) 
                     isVideo = true,
                     isMuted = media.muted,
                     isScreen = media.screen,
-                    startedAt = currentCall?.answeredAt ?: guestCall?.answeredAt ?: 0L,
+                    startedAt = currentCall?.let { it.answeredAt ?: it.createdAt }
+                        ?: guestCall?.let { it.answeredAt ?: it.createdAt }
+                        ?: 0L,
                 )
                 delay(80L)
             }
@@ -986,7 +988,9 @@ class CallController(private val model: AppModel, private val context: Context) 
             isVideo = media.video,
             isMuted = media.muted,
             isScreen = true,
-            startedAt = currentCall?.answeredAt ?: guestCall?.answeredAt ?: 0L,
+            startedAt = currentCall?.let { it.answeredAt ?: it.createdAt }
+                ?: guestCall?.let { it.answeredAt ?: it.createdAt }
+                ?: 0L,
         )
         model.scope.launch {
             delay(120L)

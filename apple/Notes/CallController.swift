@@ -13,6 +13,8 @@ final class CallController {
     private(set) var localPeerId: String = ""
     var minimized = false
     private(set) var muted = false
+    private(set) var deafened = false
+    private(set) var peerVolumes: [String: Double] = CallController.loadPeerVolumes()
     private(set) var videoOn = false
     private(set) var screenOn = false
     private(set) var speakerOn = true
@@ -26,6 +28,8 @@ final class CallController {
     @ObservationIgnored private let callKit = CallKitBridge()
     @ObservationIgnored private var callKitWired = false
     @ObservationIgnored private var activeIncomingCallKitId: String?
+    @ObservationIgnored private var wasMutedBeforeDeafen = false
+    @ObservationIgnored private var prevRemotePeers: Set<String> = []
 
     @ObservationIgnored private var pollGen: UInt64 = 0
     @ObservationIgnored private var callGen: UInt64 = 0
@@ -43,9 +47,14 @@ final class CallController {
 
     var isInCall: Bool { currentCall != nil || currentGuestCall != nil }
 
-    /// The joined call's title: its space's name, or the host's name for a guest link.
+    /// The joined call's title: room + space for drop-in voice rooms, space name, or host name for guest links.
     var displayTitle: String {
-        if let currentCall { return currentCall.vaultName }
+        if let currentCall {
+            if currentCall.dropIn == true {
+                return "\(currentCall.roomName ?? "Voice Room") · \(currentCall.vaultName)"
+            }
+            return currentCall.vaultName
+        }
         if let currentGuestCall { return "\(currentGuestCall.session.hostName)’s call" }
         return "Call"
     }
@@ -71,6 +80,11 @@ final class CallController {
     /// Active or ringing call currently open in `vaultId` (for SpaceCallBanner).
     func activeCall(inVault vaultId: String) -> CallSession? {
         activeCalls.first { $0.vaultId == vaultId && $0.state != .ended }
+    }
+
+    /// All active calls and drop-in voice rooms currently open in `vaultId`.
+    func activeCalls(inVault vaultId: String) -> [CallSession] {
+        activeCalls.filter { $0.vaultId == vaultId && $0.state != .ended }
     }
 
     func setAppActive(_ active: Bool, model: AppModel) {
@@ -249,6 +263,41 @@ final class CallController {
         }
     }
 
+    /// Opens or joins a Discord-style drop-in voice room in `vault` (never rings other members).
+    func startVoiceRoom(in vault: Vault, roomName: String = "Lounge", model: AppModel) async {
+        guard !isInCall, !connecting else {
+            minimized = false
+            return
+        }
+        connecting = true
+        defer { connecting = false }
+        activeModel = model
+        let peerId = Self.makePeerId()
+        do {
+            let session = try await model.api.startCallSession(
+                vaultId: vault.id,
+                kind: .voice,
+                peerId: peerId,
+                invite: false,
+                dropIn: true,
+                roomName: roomName
+            )
+            model.trackEvent("call_started")
+            let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
+            await beginMemberCall(
+                session: session,
+                peerId: peerId,
+                ice: ice,
+                wantVideo: false,
+                startMuted: false,
+                model: model
+            )
+            await refreshActiveCalls(model: model)
+        } catch {
+            model.say("Couldn’t open voice room: \(error.localizedDescription)")
+        }
+    }
+
     func joinCall(_ call: CallSession, video: Bool, model: AppModel) async {
         guard !isInCall, !connecting else {
             minimized = false
@@ -342,6 +391,7 @@ final class CallController {
         if let call = currentCall {
             let peerId = localPeerId
             let api = model.api
+            ringtone.playCue(.leave)
             teardownLocalCall()
             let ended = try? await api.leaveCallSession(callId: call.id, peerId: peerId)
             let finalSession = ended ?? call
@@ -394,10 +444,48 @@ final class CallController {
     func toggleMute(model: AppModel) {
         muted.toggle()
         engine.setMuted(muted)
+        if !muted && deafened {
+            deafened = false
+            engine.setDeafened(false)
+        }
+        ringtone.playCue(muted ? .mute : .unmute)
         if let id = currentCall?.id ?? currentGuestCall?.session.id {
             callKit.reportMuted(callId: id, muted: muted)
         }
         pushMediaState(model: model)
+    }
+
+    func toggleDeafen(model: AppModel) {
+        let want = !deafened
+        if want {
+            wasMutedBeforeDeafen = muted
+            muted = true
+            deafened = true
+            engine.setMuted(true)
+            engine.setDeafened(true)
+            ringtone.playCue(.deafen)
+        } else {
+            deafened = false
+            muted = wasMutedBeforeDeafen
+            engine.setDeafened(false)
+            engine.setMuted(muted)
+            ringtone.playCue(.undeafen)
+        }
+        if let id = currentCall?.id ?? currentGuestCall?.session.id {
+            callKit.reportMuted(callId: id, muted: muted)
+        }
+        pushMediaState(model: model)
+    }
+
+    func setPeerVolume(_ volume: Double, userId: String, peerId: String, persist: Bool = false) {
+        let clamped = min(max(volume, 0.0), 2.0)
+        peerVolumes[userId] = clamped
+        engine.setPeerVolume(clamped, for: peerId)
+        if persist { Self.savePeerVolumes(peerVolumes) }
+    }
+
+    func persistPeerVolumes() {
+        Self.savePeerVolumes(peerVolumes)
     }
 
     func toggleVideo(model: AppModel) {
@@ -433,13 +521,32 @@ final class CallController {
 
     private func pushMediaState(model: AppModel) {
         let isMuted = muted
+        let isDeafened = deafened
         let isVideoOn = videoOn
         let isScreenOn = screenOn
         let peerId = localPeerId
         if let call = currentCall {
-            Task { try? await model.api.updateCallMediaState(callId: call.id, peerId: peerId, muted: isMuted, video: isVideoOn, screen: isScreenOn) }
+            Task {
+                try? await model.api.updateCallMediaState(
+                    callId: call.id,
+                    peerId: peerId,
+                    muted: isMuted,
+                    deafened: isDeafened,
+                    video: isVideoOn,
+                    screen: isScreenOn
+                )
+            }
         } else if let guest = currentGuestCall {
-            Task { try? await model.api.updatePublicCallState(token: guest.token, peerId: peerId, muted: isMuted, video: isVideoOn, screen: isScreenOn) }
+            Task {
+                try? await model.api.updatePublicCallState(
+                    token: guest.token,
+                    peerId: peerId,
+                    muted: isMuted,
+                    deafened: isDeafened,
+                    video: isVideoOn,
+                    screen: isScreenOn
+                )
+            }
         }
     }
 
@@ -512,12 +619,21 @@ final class CallController {
         let gen = callGen
         currentCall = session
         currentGuestCall = nil
-        if session.createdBy == model.account?.id {
+        if session.createdBy == model.account?.id, session.dropIn != true {
             callKit.startOutgoingCall(callId: session.id, title: session.vaultName, hasVideo: wantVideo)
         }
         syncRingtoneAndCallKit(model: model)
 
         let remotes = Set(session.joinedParticipants.map(\.peerId)).subtracting([peerId])
+        prevRemotePeers = remotes
+        for p in session.joinedParticipants where p.peerId != peerId {
+            if let vol = peerVolumes[p.userId] {
+                engine.setPeerVolume(vol, for: p.peerId)
+            }
+        }
+        if session.dropIn == true || session.state == .active {
+            ringtone.playCue(.join)
+        }
         let ready = await startEngineForCall(
             peerId: peerId,
             ice: ice,
@@ -645,6 +761,19 @@ final class CallController {
         currentCall = updated
         syncRingtoneAndCallKit(model: model)
         let remotes = Set(updated.joinedParticipants.map(\.peerId)).subtracting([localPeerId])
+        if !deafened {
+            if !remotes.subtracting(prevRemotePeers).isEmpty {
+                ringtone.playCue(.peerJoin)
+            } else if !prevRemotePeers.subtracting(remotes).isEmpty {
+                ringtone.playCue(.peerLeave)
+            }
+        }
+        prevRemotePeers = remotes
+        for p in updated.joinedParticipants where p.peerId != localPeerId {
+            if let vol = peerVolumes[p.userId] {
+                engine.setPeerVolume(vol, for: p.peerId)
+            }
+        }
         engine.syncPeers(remotes)
     }
 
@@ -691,6 +820,8 @@ final class CallController {
         localPeerId = ""
         minimized = false
         muted = false
+        deafened = false
+        prevRemotePeers = []
         videoOn = false
         screenOn = false
         safetyEmojis = []
@@ -701,6 +832,8 @@ final class CallController {
     /// Writes a deterministic structured `CallInfo` history card (`call-<id>`) in the call's space
     /// so history syncs offline and stays end-to-end encrypted inside E2EE spaces.
     func recordCallHistoryCard(_ call: CallSession, model: AppModel) async {
+        // Discord-style drop-in voice rooms stay quiet and never clutter the chat stream.
+        guard call.dropIn != true else { return }
         guard let vault = model.vault(call.vaultId),
               !model.lockedVaults.contains(call.vaultId),
               !vault.isWithheld,
@@ -762,5 +895,18 @@ final class CallController {
         )
         await model.caughtUp()
         model.sync?.schedule(after: 1.0)
+    }
+
+    private static let peerVolumesDefaultsKey = "notes.call.peerVolumes"
+
+    private static func loadPeerVolumes() -> [String: Double] {
+        guard let raw = UserDefaults.standard.dictionary(forKey: peerVolumesDefaultsKey) as? [String: Double] else {
+            return [:]
+        }
+        return raw.mapValues { min(max($0, 0.0), 2.0) }
+    }
+
+    private static func savePeerVolumes(_ volumes: [String: Double]) {
+        UserDefaults.standard.set(volumes, forKey: peerVolumesDefaultsKey)
     }
 }

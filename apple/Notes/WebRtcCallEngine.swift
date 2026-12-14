@@ -50,6 +50,9 @@ final class WebRtcCallEngine {
     @ObservationIgnored private var iceServers: [RTCIceServer] = []
     @ObservationIgnored private var callbacks: Callbacks?
     @ObservationIgnored private var peers: [String: PeerSlot] = [:]
+    @ObservationIgnored private var remoteAudioTracks: [String: RTCAudioTrack] = [:]
+    @ObservationIgnored private var peerVolumes: [String: Double] = [:]
+    @ObservationIgnored private var deafened = false
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var audioSessionConfigured = false
 
@@ -154,6 +157,8 @@ final class WebRtcCallEngine {
         }
         peers.removeAll()
         remoteVideoTracks.removeAll()
+        remoteAudioTracks.removeAll()
+        deafened = false
         hasLocalAudio = false
         localVideoActive = false
         factory = nil
@@ -165,6 +170,36 @@ final class WebRtcCallEngine {
 
     func setMuted(_ muted: Bool) {
         localAudioTrack?.isEnabled = !muted
+    }
+
+    func setDeafened(_ next: Bool) {
+        deafened = next
+        for (pid, track) in remoteAudioTracks {
+            applyRemoteAudio(track, peerId: pid)
+        }
+    }
+
+    func setPeerVolume(_ volume: Double, for peerId: String) {
+        let clamped = min(max(volume, 0.0), 2.0)
+        peerVolumes[peerId] = clamped
+        if let track = remoteAudioTracks[peerId] {
+            applyRemoteAudio(track, peerId: peerId)
+        }
+    }
+
+    fileprivate func registerRemoteAudio(_ track: RTCAudioTrack, peerId: String) {
+        remoteAudioTracks[peerId] = track
+        applyRemoteAudio(track, peerId: peerId)
+    }
+
+    fileprivate func clearRemoteAudio(peerId: String) {
+        remoteAudioTracks.removeValue(forKey: peerId)
+    }
+
+    private func applyRemoteAudio(_ track: RTCAudioTrack, peerId: String) {
+        track.isEnabled = !deafened
+        let vol = deafened ? 0.0 : (peerVolumes[peerId] ?? 1.0)
+        track.source.volume = vol
     }
 
     func setVideoEnabled(_ enabled: Bool) async {
@@ -357,6 +392,8 @@ final class WebRtcCallEngine {
             slot.connection.close()
         }
         remoteVideoTracks.removeValue(forKey: peerId)
+        remoteAudioTracks.removeValue(forKey: peerId)
+        peerVolumes.removeValue(forKey: peerId)
         if peers.count != 1 {
             callbacks?.onSafetyEmojis([])
         }
@@ -639,11 +676,13 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
-        guard let track = stream.videoTracks.first else { return }
+        let videoTrack = stream.videoTracks.first
+        let audioTrack = stream.audioTracks.first
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
             guard let owner, let self, owner.isCurrent(self) else { return }
-            owner.remoteVideoTracks[pid] = track
+            if let videoTrack { owner.remoteVideoTracks[pid] = videoTrack }
+            if let audioTrack { owner.registerRemoteAudio(audioTrack, peerId: pid) }
         }
     }
 
@@ -652,24 +691,31 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
         Task { @MainActor [weak owner, weak self] in
             guard let owner, let self, owner.isCurrent(self) else { return }
             owner.remoteVideoTracks.removeValue(forKey: pid)
+            owner.clearRemoteAudio(peerId: pid)
         }
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
-        guard let track = rtpReceiver.track as? RTCVideoTrack else { return }
+        let videoTrack = rtpReceiver.track as? RTCVideoTrack
+        let audioTrack = rtpReceiver.track as? RTCAudioTrack
+        guard videoTrack != nil || audioTrack != nil else { return }
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
             guard let owner, let self, owner.isCurrent(self) else { return }
-            owner.remoteVideoTracks[pid] = track
+            if let videoTrack { owner.remoteVideoTracks[pid] = videoTrack }
+            if let audioTrack { owner.registerRemoteAudio(audioTrack, peerId: pid) }
         }
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove rtpReceiver: RTCRtpReceiver) {
-        guard rtpReceiver.track is RTCVideoTrack else { return }
+        let isVideo = rtpReceiver.track is RTCVideoTrack
+        let isAudio = rtpReceiver.track is RTCAudioTrack
+        guard isVideo || isAudio else { return }
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
             guard let owner, let self, owner.isCurrent(self) else { return }
-            owner.remoteVideoTracks.removeValue(forKey: pid)
+            if isVideo { owner.remoteVideoTracks.removeValue(forKey: pid) }
+            if isAudio { owner.clearRemoteAudio(peerId: pid) }
         }
     }
 

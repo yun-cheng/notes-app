@@ -10,10 +10,24 @@ final class CallRingtonePlayer {
         case outgoing
     }
 
+    enum Cue: Equatable {
+        case join
+        case leave
+        case peerJoin
+        case peerLeave
+        case mute
+        case unmute
+        case deafen
+        case undeafen
+    }
+
     private var activeMode: Mode?
     private var loopTask: Task<Void, Never>?
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
+    private var cueEngine: AVAudioEngine?
+    private var cuePlayer: AVAudioPlayerNode?
+    private var cueStopTask: Task<Void, Never>?
 
     func start(_ mode: Mode) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
@@ -70,6 +84,84 @@ final class CallRingtonePlayer {
         engine?.stop()
         player = nil
         engine = nil
+    }
+
+    func playCue(_ cue: Cue) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        cueStopTask?.cancel()
+        cuePlayer?.stop()
+        cueEngine?.stop()
+        cuePlayer = nil
+        cueEngine = nil
+
+        let notes: [(freq: Double, duration: Double)] = {
+            switch cue {
+            case .join: return [(440.0, 0.08), (587.33, 0.12)]
+            case .leave: return [(440.0, 0.08), (311.13, 0.12)]
+            case .peerJoin: return [(523.25, 0.07), (659.25, 0.10)]
+            case .peerLeave: return [(493.88, 0.07), (369.99, 0.10)]
+            case .mute: return [(310.0, 0.07)]
+            case .unmute: return [(520.0, 0.07)]
+            case .deafen: return [(392.0, 0.06), (261.63, 0.09)]
+            case .undeafen: return [(392.0, 0.06), (587.33, 0.09)]
+            }
+        }()
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100.0, channels: 1),
+              let buffer = Self.makeSequenceBuffer(format: format, notes: notes, amplitude: 0.08) else {
+            return
+        }
+        let eng = AVAudioEngine()
+        let node = AVAudioPlayerNode()
+        eng.attach(node)
+        eng.connect(node, to: eng.mainMixerNode, format: format)
+        do {
+            try eng.start()
+        } catch {
+            return
+        }
+        cueEngine = eng
+        cuePlayer = node
+        node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+        node.play()
+
+        let totalMs = Int(notes.reduce(0.0) { $0 + $1.duration } * 1000.0) + 80
+        cueStopTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(totalMs))
+            guard !Task.isCancelled, let self else { return }
+            self.cuePlayer?.stop()
+            self.cueEngine?.stop()
+            self.cuePlayer = nil
+            self.cueEngine = nil
+        }
+    }
+
+    private static func makeSequenceBuffer(
+        format: AVAudioFormat,
+        notes: [(freq: Double, duration: Double)],
+        amplitude: Float
+    ) -> AVAudioPCMBuffer? {
+        let sr = format.sampleRate
+        let totalFrames = notes.reduce(0) { $0 + max(1, Int(sr * $1.duration)) }
+        guard totalFrames > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalFrames)) else {
+            return nil
+        }
+        buffer.frameLength = AVAudioFrameCount(totalFrames)
+        guard let channel = buffer.floatChannelData?[0] else { return nil }
+        var offset = 0
+        for note in notes {
+            let count = max(1, Int(sr * note.duration))
+            let fade = max(1, Int(sr * 0.015))
+            for i in 0..<count {
+                let t = Double(i) / sr
+                var env: Float = 1.0
+                if i < fade { env = Float(i) / Float(fade) }
+                else if i > count - fade { env = Float(count - i) / Float(fade) }
+                channel[offset + i] = Float(sin(2.0 * .pi * note.freq * t)) * amplitude * env
+            }
+            offset += count
+        }
+        return buffer
     }
 
     private static func makeToneBuffer(

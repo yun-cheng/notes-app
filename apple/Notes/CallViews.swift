@@ -66,7 +66,7 @@ struct CallBubbleView: View {
     }
 }
 
-/// Live banner at the top of a space when a voice or video call is currently in progress.
+/// Live banner at the top of a space when a voice/video call or drop-in voice room is currently in progress.
 struct SpaceCallBanner: View {
     @Environment(AppModel.self) private var model
     let call: CallSession
@@ -74,26 +74,32 @@ struct SpaceCallBanner: View {
     var body: some View {
         let count = call.joinedParticipants.count
         let alreadyInThis = model.calls.currentCall?.id == call.id
+        let isRoom = call.dropIn == true
+        let roomTitle = call.roomName ?? "Voice Room"
         HStack(spacing: 10) {
-            Image(systemName: call.kind == .video ? "video.fill" : "phone.fill")
+            Image(systemName: isRoom ? "speaker.wave.2.fill" : (call.kind == .video ? "video.fill" : "phone.fill"))
                 .font(.callout)
                 .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(Color.green))
             VStack(alignment: .leading, spacing: 1) {
-                Text(call.kind == .video ? "Video call in progress" : "Voice call in progress")
+                Text(isRoom ? roomTitle : (call.kind == .video ? "Video call in progress" : "Voice call in progress"))
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(Theme.text)
-                Text("\(count) \(count == 1 ? "person" : "people") in call")
+                Text(
+                    isRoom
+                        ? "\(count) \(count == 1 ? "person" : "people") hanging out"
+                        : "\(count) \(count == 1 ? "person" : "people") in call"
+                )
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 8)
-            Button(alreadyInThis ? "Return" : "Join") {
+            Button(alreadyInThis ? "Return" : (isRoom ? "Drop in" : "Join")) {
                 if alreadyInThis {
                     model.calls.minimized = false
                 } else {
-                    Task { await model.calls.joinCall(call, video: call.kind == .video, model: model) }
+                    Task { await model.calls.joinCall(call, video: !isRoom && call.kind == .video, model: model) }
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -221,12 +227,16 @@ struct CallStageView: View {
 
     private struct PeerTile: Identifiable {
         let id: String
+        let userId: String
         let name: String
         let picture: String?
         let muted: Bool
+        let deafened: Bool
         let video: Bool
         let screen: Bool
     }
+
+    @State private var volumePopoverPeerId: String?
 
     private var stageSubtitle: String {
         let state: CallSessionState = model.calls.currentCall?.state ?? model.calls.currentGuestCall?.session.state ?? .ringing
@@ -244,12 +254,34 @@ struct CallStageView: View {
         if let call = model.calls.currentCall {
             return call.joinedParticipants
                 .filter { $0.peerId != me }
-                .map { PeerTile(id: $0.peerId, name: $0.name, picture: $0.picture, muted: $0.muted, video: $0.video, screen: $0.screen) }
+                .map {
+                    PeerTile(
+                        id: $0.peerId,
+                        userId: $0.userId.isEmpty ? $0.peerId : $0.userId,
+                        name: $0.name,
+                        picture: $0.picture,
+                        muted: $0.muted,
+                        deafened: $0.deafened == true,
+                        video: $0.video,
+                        screen: $0.screen
+                    )
+                }
         }
         if let guest = model.calls.currentGuestCall {
             return guest.session.joinedParticipants
                 .filter { $0.peerId != me }
-                .map { PeerTile(id: $0.peerId, name: $0.name, picture: $0.picture, muted: $0.muted, video: $0.video, screen: $0.screen) }
+                .map {
+                    PeerTile(
+                        id: $0.peerId,
+                        userId: $0.peerId,
+                        name: $0.name,
+                        picture: $0.picture,
+                        muted: $0.muted,
+                        deafened: $0.deafened == true,
+                        video: $0.video,
+                        screen: $0.screen
+                    )
+                }
         }
         return []
     }
@@ -363,7 +395,11 @@ struct CallStageView: View {
                         picture: model.calls.currentCall?.creatorPicture ?? model.calls.currentGuestCall?.session.hostPicture,
                         size: 84
                     )
-                    Text(model.calls.currentCall?.inviteToken != nil ? "Share the call link to invite anyone" : "Waiting for answer…")
+                    Text(
+                        model.calls.currentCall?.dropIn == true
+                            ? "Anyone in this space can drop in anytime"
+                            : (model.calls.currentCall?.inviteToken != nil ? "Share the call link to invite anyone" : "Waiting for answer…")
+                    )
                         .font(.callout)
                         .foregroundStyle(.white.opacity(0.75))
                 }
@@ -395,6 +431,9 @@ struct CallStageView: View {
                                         .padding(.vertical, 1)
                                         .background(Capsule().fill(.green))
                                 }
+                                if peer.deafened {
+                                    Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.red)
+                                }
                                 if peer.muted {
                                     Image(systemName: "mic.slash.fill").font(.caption2).foregroundStyle(.red)
                                 }
@@ -403,10 +442,56 @@ struct CallStageView: View {
                             .padding(.vertical, 4)
                             .background(Capsule().fill(.black.opacity(0.55)))
                             .padding(10)
-                            if model.calls.isHost(for: model) {
-                                VStack {
-                                    HStack {
-                                        Spacer()
+                            VStack {
+                                HStack(spacing: 6) {
+                                    Spacer()
+                                    let currentVol = model.calls.peerVolumes[peer.userId] ?? 1.0
+                                    let isCustomVol = abs(currentVol - 1.0) > 0.02
+                                    Button {
+                                        volumePopoverPeerId = (volumePopoverPeerId == peer.id) ? nil : peer.id
+                                    } label: {
+                                        Image(systemName: currentVol < 0.02 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 26, height: 26)
+                                            .background(Circle().fill(isCustomVol ? Color.green.opacity(0.75) : .black.opacity(0.55)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Volume for \(peer.name)")
+                                    .popover(
+                                        isPresented: Binding(
+                                            get: { volumePopoverPeerId == peer.id },
+                                            set: { if !$0 && volumePopoverPeerId == peer.id { volumePopoverPeerId = nil } }
+                                        )
+                                    ) {
+                                        let pct = Int((currentVol * 100.0).rounded())
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            HStack {
+                                                Text("\(peer.name) volume").font(.caption.weight(.semibold))
+                                                Spacer()
+                                                Text("\(pct)%").font(.caption.monospacedDigit())
+                                            }
+                                            Slider(
+                                                value: Binding(
+                                                    get: { model.calls.peerVolumes[peer.userId] ?? 1.0 },
+                                                    set: { model.calls.setPeerVolume($0, userId: peer.userId, peerId: peer.id, persist: false) }
+                                                ),
+                                                in: 0.0...2.0,
+                                                onEditingChanged: { editing in
+                                                    if !editing { model.calls.persistPeerVolumes() }
+                                                }
+                                            )
+                                            if pct != 100 {
+                                                Button("Reset to 100%") {
+                                                    model.calls.setPeerVolume(1.0, userId: peer.userId, peerId: peer.id, persist: true)
+                                                }
+                                                .font(.caption)
+                                            }
+                                        }
+                                        .padding(14)
+                                        .frame(width: 210)
+                                    }
+                                    if model.calls.isHost(for: model) {
                                         Button {
                                             Task { await model.calls.kickParticipant(peerId: peer.id, model: model) }
                                         } label: {
@@ -417,11 +502,11 @@ struct CallStageView: View {
                                                 .background(Circle().fill(.black.opacity(0.55)))
                                         }
                                         .buttonStyle(.plain)
-                                        .padding(8)
                                         .accessibilityLabel("Remove \(peer.name)")
                                     }
-                                    Spacer()
                                 }
+                                .padding(8)
+                                Spacer()
                             }
                         }
                         .overlay(
@@ -453,6 +538,14 @@ struct CallStageView: View {
                 active: model.calls.muted
             ) {
                 model.calls.toggleMute(model: model)
+            }
+
+            callControlButton(
+                icon: model.calls.deafened ? "speaker.slash.fill" : "headphones",
+                label: model.calls.deafened ? "Undeafen" : "Deafen",
+                active: model.calls.deafened
+            ) {
+                model.calls.toggleDeafen(model: model)
             }
 
             callControlButton(
@@ -501,6 +594,7 @@ struct CallStageView: View {
                 }
             }
 
+            let leaveLabel = model.calls.currentCall?.dropIn == true ? "Leave voice room" : "End call"
             Button {
                 Task { await model.calls.leaveCall(model: model) }
             } label: {
@@ -511,8 +605,8 @@ struct CallStageView: View {
                     .background(Capsule().fill(Theme.alert))
             }
             .buttonStyle(.plain)
-            .help("End call")
-            .accessibilityLabel("End call")
+            .help(leaveLabel)
+            .accessibilityLabel(leaveLabel)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

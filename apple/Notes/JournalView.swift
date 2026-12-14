@@ -384,8 +384,10 @@ struct JournalView: View {
             if !pinnedEntries.isEmpty {
                 pinnedBanner(pinnedEntries, hideSender: hideSender)
             }
-            if let vault = openReadableVault, !model.viewOnly, let activeCall = model.calls.activeCall(inVault: vault.id) {
-                SpaceCallBanner(call: activeCall)
+            if let vault = openReadableVault, !model.viewOnly {
+                ForEach(model.calls.activeCalls(inVault: vault.id)) { activeCall in
+                    SpaceCallBanner(call: activeCall)
+                }
             }
             VoiceBar()
             if let locked {
@@ -1216,6 +1218,12 @@ struct JournalView: View {
             let canCall = openReadableVault != nil && !model.viewOnly && (openReadableVault?.canPost ?? false)
             let hasActiveCall = openReadableVault.map { model.calls.activeCall(inVault: $0.id) != nil } ?? false
             if let vault = openReadableVault, canCall, !isCompactPhone || hasActiveCall {
+                Button {
+                    Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
+                } label: {
+                    Label("Voice room", systemImage: "headphones")
+                }
+                .help("Drop into voice room (no ringing)")
                 Button {
                     Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
                 } label: {

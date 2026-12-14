@@ -1257,6 +1257,9 @@ struct SpaceMenuButton: View {
     private func menuItems(vault: Vault) -> [FilterPickItem] {
         var items: [FilterPickItem] = []
         if includeCalls {
+            items.append(FilterPickItem(id: "call-room", label: "Voice room", icon: "headphones", headingId: "calls", headingTitle: "Call", checked: false) {
+                Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
+            })
             items.append(FilterPickItem(id: "call-voice", label: "Voice call", icon: "phone", headingId: "calls", headingTitle: "Call", checked: false) {
                 Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
             })

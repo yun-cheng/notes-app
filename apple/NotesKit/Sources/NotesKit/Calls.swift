@@ -126,6 +126,7 @@ public struct CallParticipant: Codable, Sendable, Hashable, Identifiable {
     public var isGuest: Bool?
     public var state: ParticipantState
     public var muted: Bool
+    public var deafened: Bool?
     public var video: Bool
     public var screen: Bool
     public var joinedAt: Int64
@@ -139,6 +140,7 @@ public struct CallParticipant: Codable, Sendable, Hashable, Identifiable {
         isGuest: Bool? = nil,
         state: ParticipantState = .joined,
         muted: Bool = false,
+        deafened: Bool? = nil,
         video: Bool = false,
         screen: Bool = false,
         joinedAt: Int64 = 0,
@@ -151,6 +153,7 @@ public struct CallParticipant: Codable, Sendable, Hashable, Identifiable {
         self.isGuest = isGuest
         self.state = state
         self.muted = muted
+        self.deafened = deafened
         self.video = video
         self.screen = screen
         self.joinedAt = joinedAt
@@ -164,6 +167,8 @@ public struct CallSession: Codable, Sendable, Hashable, Identifiable {
     public var vaultName: String
     public var kind: CallKind
     public var mode: CallMode
+    public var dropIn: Bool?
+    public var roomName: String?
     public var createdBy: String
     public var creatorName: String
     public var creatorPicture: String?
@@ -185,6 +190,8 @@ public struct CallSession: Codable, Sendable, Hashable, Identifiable {
         vaultName: String,
         kind: CallKind,
         mode: CallMode,
+        dropIn: Bool? = nil,
+        roomName: String? = nil,
         createdBy: String,
         creatorName: String,
         creatorPicture: String? = nil,
@@ -201,6 +208,8 @@ public struct CallSession: Codable, Sendable, Hashable, Identifiable {
         self.vaultName = vaultName
         self.kind = kind
         self.mode = mode
+        self.dropIn = dropIn
+        self.roomName = roomName
         self.createdBy = createdBy
         self.creatorName = creatorName
         self.creatorPicture = creatorPicture
@@ -222,6 +231,7 @@ public struct PublicCallParticipant: Codable, Sendable, Hashable, Identifiable {
     public var isGuest: Bool
     public var state: ParticipantState
     public var muted: Bool
+    public var deafened: Bool?
     public var video: Bool
     public var screen: Bool
     public var joinedAt: Int64
@@ -231,6 +241,8 @@ public struct PublicCallSession: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var kind: CallKind
     public var mode: CallMode
+    public var dropIn: Bool?
+    public var roomName: String?
     public var hostName: String
     public var hostPicture: String?
     public var state: CallSessionState
@@ -430,20 +442,31 @@ extension ServerAPI {
         vaultId: String,
         kind: CallKind,
         peerId: String,
-        invite: Bool = false
+        invite: Bool = false,
+        dropIn: Bool = false,
+        roomName: String? = nil
     ) async throws -> CallSession {
         struct Body: Encodable {
             let vault_id: String
             let kind: String
             let peer_id: String
             let invite: Bool?
+            let drop_in: Bool?
+            let room_name: String?
         }
         struct Resp: Decodable { let call: CallSession }
         return try await json(
             Resp.self,
             "/calls",
             method: "POST",
-            body: Body(vault_id: vaultId, kind: kind.rawValue, peer_id: peerId, invite: invite ? true : nil)
+            body: Body(
+                vault_id: vaultId,
+                kind: kind.rawValue,
+                peer_id: peerId,
+                invite: invite ? true : nil,
+                drop_in: dropIn ? true : nil,
+                room_name: roomName
+            )
         ).call
     }
 
@@ -506,14 +529,21 @@ extension ServerAPI {
         callId: String,
         peerId: String,
         muted: Bool? = nil,
+        deafened: Bool? = nil,
         video: Bool? = nil,
         screen: Bool? = nil
     ) async throws {
-        struct Body: Encodable { let peer_id: String; let muted: Bool?; let video: Bool?; let screen: Bool? }
+        struct Body: Encodable {
+            let peer_id: String
+            let muted: Bool?
+            let deafened: Bool?
+            let video: Bool?
+            let screen: Bool?
+        }
         _ = try await send(
             "/calls/\(Self.part(callId))/state",
             method: "POST",
-            body: Body(peer_id: peerId, muted: muted, video: video, screen: screen)
+            body: Body(peer_id: peerId, muted: muted, deafened: deafened, video: video, screen: screen)
         )
     }
 
@@ -582,14 +612,21 @@ extension ServerAPI {
         token: String,
         peerId: String,
         muted: Bool? = nil,
+        deafened: Bool? = nil,
         video: Bool? = nil,
         screen: Bool? = nil
     ) async throws {
-        struct Body: Encodable { let peer_id: String; let muted: Bool?; let video: Bool?; let screen: Bool? }
+        struct Body: Encodable {
+            let peer_id: String
+            let muted: Bool?
+            let deafened: Bool?
+            let video: Bool?
+            let screen: Bool?
+        }
         _ = try await send(
             "/public/calls/\(Self.part(token))/state",
             method: "POST",
-            body: Body(peer_id: peerId, muted: muted, video: video, screen: screen),
+            body: Body(peer_id: peerId, muted: muted, deafened: deafened, video: video, screen: screen),
             authenticated: false
         )
     }

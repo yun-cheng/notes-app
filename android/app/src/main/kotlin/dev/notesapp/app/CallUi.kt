@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.CallReceived
 import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Headset
+import androidx.compose.material.icons.outlined.HeadsetOff
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
@@ -60,6 +61,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -107,9 +109,11 @@ private val CallTileBg = Color(0xFF1A1E26)
 
 private data class StagePeer(
     val peerId: String,
+    val userId: String,
     val name: String,
     val picture: String?,
     val muted: Boolean,
+    val deafened: Boolean,
     val video: Boolean,
     val screen: Boolean,
     val isMe: Boolean,
@@ -253,8 +257,10 @@ fun SpaceCallButtons(vault: Vault) {
     val calls = model.calls
     val shared = (vault.members ?: 1) > 1
     val telegram = vault.chat?.telegram != null
-    val active = calls.activeCallForVault(vault.id)
-    val inThisCall = active != null && calls.currentCall?.id == active.id
+    val activeList = calls.activeCallsForVault(vault.id)
+    val activeCall = activeList.firstOrNull { !it.dropIn }
+    val activeRoom = activeList.firstOrNull { it.dropIn }
+    val inThisCall = calls.currentCall?.vaultId == vault.id
     val inOtherCall = (calls.currentCall != null && !inThisCall) || calls.guestCall != null
     val runWithPerms = rememberCallPermissionRunner()
 
@@ -264,73 +270,110 @@ fun SpaceCallButtons(vault: Vault) {
             return
         }
         runWithPerms(kind == "video") {
-            if (active != null) {
-                calls.joinCall(active.id, withVideo = kind == "video")
+            if (activeCall != null) {
+                calls.joinCall(activeCall.id, withVideo = kind == "video")
             } else {
                 calls.startCall(vault.id, kind, invite = !shared, postInviteToChat = telegram && !shared)
             }
         }
     }
 
+    fun triggerRoom() {
+        if (inThisCall) {
+            calls.minimized = false
+            return
+        }
+        runWithPerms(false) {
+            if (activeRoom != null) {
+                calls.joinCall(activeRoom.id, withVideo = false)
+            } else {
+                calls.startVoiceRoom(vault.id, "Lounge")
+            }
+        }
+    }
+
+    IconButton(enabled = !calls.busy && !inOtherCall, onClick = { triggerRoom() }) {
+        Icon(
+            Icons.Outlined.Headset,
+            if (inThisCall && calls.currentCall?.dropIn == true) "Return to voice room"
+            else if (activeRoom != null) "Drop into ${activeRoom.roomName ?: "Voice Room"}"
+            else "Open voice room",
+            tint = if ((inThisCall && calls.currentCall?.dropIn == true) || activeRoom != null) CallGreen else Theme.text,
+        )
+    }
     IconButton(enabled = !calls.busy && !inOtherCall, onClick = { trigger("voice") }) {
         Icon(
             Icons.Outlined.Call,
-            if (inThisCall) "Return to call" else if (active != null) "Join voice call" else "Voice call",
-            tint = if (inThisCall) CallGreen else Theme.text,
+            if (inThisCall) "Return to call" else if (activeCall != null) "Join voice call" else "Voice call",
+            tint = if (inThisCall && calls.currentCall?.dropIn != true) CallGreen else Theme.text,
         )
     }
     IconButton(enabled = !calls.busy && !inOtherCall, onClick = { trigger("video") }) {
         Icon(
             Icons.Outlined.Videocam,
-            if (inThisCall) "Return to call" else if (active != null) "Join video call" else "Video call",
-            tint = if (inThisCall) CallGreen else Theme.text,
+            if (inThisCall) "Return to call" else if (activeCall != null) "Join video call" else "Video call",
+            tint = if (inThisCall && calls.currentCall?.dropIn != true) CallGreen else Theme.text,
         )
     }
 }
 
-/** Slim live banner at the top of a space while a call is ringing or active. */
+/** Slim live banner(s) at the top of a space while calls or Discord-style drop-in voice rooms are live. */
 @Composable
 fun SpaceCallBanner(vaultId: String) {
     val model = LocalModel.current
     val calls = model.calls
-    val active = calls.activeCallForVault(vaultId) ?: return
-    val inThisCall = calls.currentCall?.id == active.id
-    val joinedCount = active.participants.count { it.state == "joined" }
-    val label = when {
-        active.mode == "group" -> "Group ${active.kind} call"
-        active.kind == "video" -> "Video call"
-        else -> "Voice call"
-    }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(CallGreen.copy(alpha = 0.14f))
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(CallGreen))
-        Text(
-            if (inThisCall) "You’re in this ${active.kind} call"
-            else if (active.state == "ringing") "$label · ${active.creatorName} is calling"
-            else "$label in progress · $joinedCount ${if (joinedCount == 1) "person" else "people"}",
-            Modifier.weight(1f),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = Theme.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (inThisCall) {
-            TextButton(onClick = { calls.minimized = false }) { Text("Return", fontWeight = FontWeight.SemiBold) }
-        } else {
-            val runWithPerms = rememberCallPermissionRunner()
-            val busy = calls.busy || calls.currentCall != null || calls.guestCall != null
-            TextButton(enabled = !busy, onClick = {
-                val wantVideo = active.kind == "video"
-                runWithPerms(wantVideo) { calls.joinCall(active.id, withVideo = wantVideo) }
-            }) {
-                Text("Join", fontWeight = FontWeight.SemiBold, color = CallGreen)
+    val list = calls.activeCallsForVault(vaultId)
+    if (list.isEmpty()) return
+    val runWithPerms = rememberCallPermissionRunner()
+
+    Column(Modifier.fillMaxWidth()) {
+        list.forEach { active ->
+            val inThisCall = calls.currentCall?.id == active.id
+            val joinedCount = active.participants.count { it.state == "joined" }
+            val label = when {
+                active.dropIn -> active.roomName ?: "Voice Room"
+                active.mode == "group" -> "Group ${active.kind} call"
+                active.kind == "video" -> "Video call"
+                else -> "Voice call"
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(CallGreen.copy(alpha = if (active.dropIn) 0.16f else 0.14f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(CallGreen))
+                if (active.dropIn) {
+                    Icon(Icons.Outlined.VolumeUp, null, Modifier.size(16.dp), tint = CallGreen)
+                }
+                Text(
+                    when {
+                        inThisCall && active.dropIn -> "You’re in $label · $joinedCount ${if (joinedCount == 1) "person" else "people"}"
+                        inThisCall -> "You’re in this ${active.kind} call"
+                        active.dropIn -> "$label · $joinedCount ${if (joinedCount == 1) "person" else "people"} hanging out"
+                        active.state == "ringing" -> "$label · ${active.creatorName} is calling"
+                        else -> "$label in progress · $joinedCount ${if (joinedCount == 1) "person" else "people"}"
+                    },
+                    Modifier.weight(1f),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Theme.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (inThisCall) {
+                    TextButton(onClick = { calls.minimized = false }) { Text("Return", fontWeight = FontWeight.SemiBold) }
+                } else {
+                    val busy = calls.busy || calls.currentCall != null || calls.guestCall != null
+                    TextButton(enabled = !busy, onClick = {
+                        val wantVideo = !active.dropIn && active.kind == "video"
+                        runWithPerms(wantVideo) { calls.joinCall(active.id, withVideo = wantVideo) }
+                    }) {
+                        Text(if (active.dropIn) "Drop in" else "Join", fontWeight = FontWeight.SemiBold, color = CallGreen)
+                    }
+                }
             }
         }
     }
@@ -369,22 +412,45 @@ fun CallOverlayHost() {
     val pubCall = calls.guestCall
     if (memberCall == null && pubCall == null) return
 
-    val title = memberCall?.vaultName?.ifBlank { memberCall.creatorName }
-        ?: pubCall?.hostName?.let { "$it’s call" }.orEmpty()
+    val title = when {
+        memberCall?.dropIn == true -> "${memberCall.roomName ?: "Voice Room"} · ${memberCall.vaultName}"
+        memberCall != null -> memberCall.vaultName.ifBlank { memberCall.creatorName }
+        else -> pubCall?.hostName?.let { "$it’s call" }.orEmpty()
+    }
     val answeredAt = memberCall?.answeredAt ?: pubCall?.answeredAt
     val callState = memberCall?.state ?: pubCall?.state ?: "active"
     val myPeer = calls.myPeerId
 
-    val stagePeers = remember(memberCall, pubCall, myPeer, calls.media.muted, calls.media.video, calls.media.screen) {
+    val stagePeers = remember(memberCall, pubCall, myPeer, calls.media.muted, calls.deafened, calls.media.video, calls.media.screen) {
         if (memberCall != null) {
             memberCall.participants.filter { it.state == "joined" }.map { p ->
                 val isMe = p.peerId == myPeer
-                StagePeer(p.peerId, if (isMe) "You" else p.name, p.picture, if (isMe) calls.media.muted else p.muted, if (isMe) calls.media.video else p.video, if (isMe) calls.media.screen else p.screen, isMe)
+                StagePeer(
+                    peerId = p.peerId,
+                    userId = p.userId.ifBlank { p.peerId },
+                    name = if (isMe) "You" else p.name,
+                    picture = p.picture,
+                    muted = if (isMe) calls.media.muted else p.muted,
+                    deafened = if (isMe) calls.deafened else p.deafened,
+                    video = if (isMe) calls.media.video else p.video,
+                    screen = if (isMe) calls.media.screen else p.screen,
+                    isMe = isMe,
+                )
             }
         } else {
             pubCall?.participants.orEmpty().filter { it.state == "joined" }.map { p ->
                 val isMe = p.peerId == myPeer
-                StagePeer(p.peerId, if (isMe) "You" else p.name, p.picture, if (isMe) calls.media.muted else p.muted, if (isMe) calls.media.video else p.video, if (isMe) calls.media.screen else p.screen, isMe)
+                StagePeer(
+                    peerId = p.peerId,
+                    userId = p.peerId,
+                    name = if (isMe) "You" else p.name,
+                    picture = p.picture,
+                    muted = if (isMe) calls.media.muted else p.muted,
+                    deafened = if (isMe) calls.deafened else p.deafened,
+                    video = if (isMe) calls.media.video else p.video,
+                    screen = if (isMe) calls.media.screen else p.screen,
+                    isMe = isMe,
+                )
             }
         }
     }
@@ -409,9 +475,10 @@ fun CallOverlayHost() {
     val onLeave = { if (memberCall != null) calls.leaveCall() else calls.leaveGuestCall() }
 
     if (calls.minimized) {
+        val place = if (memberCall?.dropIn == true) "in room" else "in call"
         MinimizedCallBar(
             title = title,
-            subtitle = "$statusLine · ${stagePeers.size} in call",
+            subtitle = "$statusLine · ${stagePeers.size} $place",
             muted = calls.media.muted,
             onExpand = { calls.minimized = false },
             onToggleMute = { calls.toggleMute() },
@@ -558,19 +625,72 @@ fun CallOverlayHost() {
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
+                                if (p.deafened) Icon(Icons.Outlined.HeadsetOff, "Deafened", Modifier.size(13.dp), tint = CallRed)
                                 if (p.muted) Icon(Icons.Outlined.MicOff, "Muted", Modifier.size(13.dp), tint = CallRed)
                             }
-                            if (calls.isHost && !p.isMe) {
-                                IconButton(
-                                    onClick = { calls.kickParticipant(p.peerId) },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(6.dp)
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.55f)),
+                            if (!p.isMe) {
+                                var showVolDialog by remember(p.peerId) { mutableStateOf(false) }
+                                val currentVol = calls.peerVolumes[p.userId] ?: 1f
+                                Row(
+                                    Modifier.align(Alignment.TopEnd).padding(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(Icons.Outlined.Close, "Remove ${p.name}", Modifier.size(15.dp), tint = CallRed)
+                                    IconButton(
+                                        onClick = { showVolDialog = true },
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (kotlin.math.abs(currentVol - 1f) > 0.02f) CallGreen.copy(alpha = 0.7f)
+                                                else Color.Black.copy(alpha = 0.55f),
+                                            ),
+                                    ) {
+                                        Icon(
+                                            if (currentVol < 0.02f) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                                            "Volume for ${p.name}",
+                                            Modifier.size(15.dp),
+                                            tint = Color.White,
+                                        )
+                                    }
+                                    if (calls.isHost) {
+                                        IconButton(
+                                            onClick = { calls.kickParticipant(p.peerId) },
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.55f)),
+                                        ) {
+                                            Icon(Icons.Outlined.Close, "Remove ${p.name}", Modifier.size(15.dp), tint = CallRed)
+                                        }
+                                    }
+                                }
+                                if (showVolDialog) {
+                                    val pct = (currentVol * 100).toInt()
+                                    AlertDialog(
+                                        onDismissRequest = { showVolDialog = false },
+                                        title = { Text("${p.name} volume") },
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text("$pct%", fontWeight = FontWeight.SemiBold)
+                                                Slider(
+                                                    value = currentVol,
+                                                    onValueChange = { calls.setPeerVolume(p.userId, p.peerId, it, persist = false) },
+                                                    onValueChangeFinished = { calls.persistPeerVolumes() },
+                                                    valueRange = 0f..2f,
+                                                )
+                                            }
+                                        },
+                                        confirmButton = {
+                                            TextButton(onClick = { showVolDialog = false }) { Text("Done") }
+                                        },
+                                        dismissButton = {
+                                            if (pct != 100) {
+                                                TextButton(onClick = { calls.setPeerVolume(p.userId, p.peerId, 1f, persist = true) }) {
+                                                    Text("Reset 100%")
+                                                }
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -613,6 +733,12 @@ fun CallOverlayHost() {
                     label = if (calls.media.muted) "Unmute" else "Mute",
                     active = calls.media.muted,
                     onClick = { calls.toggleMute() },
+                )
+                CallControlCircle(
+                    icon = if (calls.deafened) Icons.Outlined.HeadsetOff else Icons.Outlined.Headset,
+                    label = if (calls.deafened) "Undeafen" else "Deafen",
+                    active = calls.deafened,
+                    onClick = { calls.toggleDeafen() },
                 )
                 CallControlCircle(
                     icon = if (calls.media.video) Icons.Outlined.Videocam else Icons.Outlined.VideocamOff,

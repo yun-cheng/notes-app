@@ -63,6 +63,7 @@ data class CallParticipant(
     val isGuest: Boolean? = null,
     val state: String, // "joined" | "declined" | "left"
     val muted: Boolean = false,
+    val deafened: Boolean = false,
     val video: Boolean = false,
     val screen: Boolean = false,
     val joinedAt: Long = 0L,
@@ -76,6 +77,8 @@ data class CallSession(
     val vaultName: String = "",
     val kind: String = "voice", // "voice" | "video"
     val mode: String = "direct", // "direct" | "group"
+    val dropIn: Boolean = false,
+    val roomName: String? = null,
     val createdBy: String = "",
     val creatorName: String = "",
     val creatorPicture: String? = null,
@@ -96,6 +99,7 @@ data class PublicCallParticipant(
     val isGuest: Boolean = false,
     val state: String, // "joined" | "declined" | "left"
     val muted: Boolean = false,
+    val deafened: Boolean = false,
     val video: Boolean = false,
     val screen: Boolean = false,
     val joinedAt: Long = 0L,
@@ -106,6 +110,8 @@ data class PublicCallSession(
     val id: String,
     val kind: String = "voice",
     val mode: String = "direct",
+    val dropIn: Boolean = false,
+    val roomName: String? = null,
     val hostName: String = "",
     val hostPicture: String? = null,
     val state: String = "ringing",

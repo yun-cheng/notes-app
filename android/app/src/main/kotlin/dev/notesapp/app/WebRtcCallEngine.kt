@@ -73,6 +73,7 @@ data class CallMediaSnapshot(
     val quality: String? = null,
     val rttMs: Int? = null,
     val muted: Boolean = false,
+    val deafened: Boolean = false,
     val video: Boolean = false,
     val screen: Boolean = false,
     val speakerOn: Boolean = false,
@@ -114,6 +115,7 @@ class WebRtcCallEngine(
         var videoSender: RtpSender? = null
         var videoTransceiver: RtpTransceiver? = null
         @Volatile var remoteVideo: VideoTrack? = null
+        @Volatile var remoteAudio: AudioTrack? = null
         @Volatile var connState: String = "new"
         var disconnectJob: Job? = null
         var prevLost: Long = 0L
@@ -134,6 +136,8 @@ class WebRtcCallEngine(
     }
 
     private val peers = ConcurrentHashMap<String, PeerSlot>()
+    private val peerVolumes = ConcurrentHashMap<String, Double>()
+    @Volatile private var deafened = false
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var audioSource: AudioSource? = null
@@ -177,6 +181,7 @@ class WebRtcCallEngine(
         quality = quality,
         rttMs = rttMs,
         muted = muted,
+        deafened = deafened,
         video = video,
         screen = screen,
         speakerOn = speakerOn,
@@ -486,6 +491,7 @@ class WebRtcCallEngine(
             override fun onRemoveStream(stream: MediaStream?) {
                 if (destroyed) return
                 slot.remoteVideo = null
+                slot.remoteAudio = null
                 emit()
             }
             override fun onDataChannel(dc: DataChannel?) {}
@@ -493,18 +499,30 @@ class WebRtcCallEngine(
             override fun onTrack(transceiver: RtpTransceiver?) {
                 if (destroyed) return
                 val track = transceiver?.receiver?.track()
-                if (track is VideoTrack) {
-                    slot.remoteVideo = track
-                    emit()
+                when (track) {
+                    is VideoTrack -> {
+                        slot.remoteVideo = track
+                        emit()
+                    }
+                    is AudioTrack -> {
+                        slot.remoteAudio = track
+                        applyRemoteAudioSettings(slot)
+                    }
                 }
             }
 
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                 if (destroyed) return
                 val track = receiver?.track()
-                if (track is VideoTrack) {
-                    slot.remoteVideo = track
-                    emit()
+                when (track) {
+                    is VideoTrack -> {
+                        slot.remoteVideo = track
+                        emit()
+                    }
+                    is AudioTrack -> {
+                        slot.remoteAudio = track
+                        applyRemoteAudioSettings(slot)
+                    }
                 }
             }
 
@@ -677,6 +695,28 @@ class WebRtcCallEngine(
         return muted
     }
 
+    fun setDeafened(next: Boolean): Boolean {
+        deafened = next
+        for (slot in peers.values) applyRemoteAudioSettings(slot)
+        emit()
+        return deafened
+    }
+
+    fun setPeerVolume(peerId: String, volume: Double) {
+        val clamped = volume.coerceIn(0.0, 2.0)
+        peerVolumes[peerId] = clamped
+        peers[peerId]?.let { applyRemoteAudioSettings(it) }
+    }
+
+    private fun applyRemoteAudioSettings(slot: PeerSlot) {
+        val track = slot.remoteAudio ?: return
+        runCatching {
+            track.setEnabled(!deafened)
+            val vol = if (deafened) 0.0 else (peerVolumes[slot.peerId] ?: 1.0)
+            track.setVolume(vol)
+        }
+    }
+
     fun setVideo(next: Boolean): Boolean {
         if (next) {
             if (cameraTrack == null) {
@@ -803,6 +843,7 @@ class WebRtcCallEngine(
 
     private fun removePeer(remotePeerId: String) {
         val slot = peers.remove(remotePeerId) ?: return
+        peerVolumes.remove(remotePeerId)
         slot.disconnectJob?.cancel()
         slot.disconnectJob = null
         runCatching { slot.pc.close() }

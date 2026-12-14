@@ -852,13 +852,22 @@ class ServerApi(
     suspend fun activeCalls(): List<CallSession> =
         json(ActiveCallsResponse.serializer(), "/calls/active").calls
 
-    suspend fun startCall(vaultId: String, kind: String, peerId: String, invite: Boolean = false): CallSession {
+    suspend fun startCall(
+        vaultId: String,
+        kind: String,
+        peerId: String,
+        invite: Boolean = false,
+        dropIn: Boolean = false,
+        roomName: String? = null,
+    ): CallSession {
         val fields = mutableMapOf<String, JsonElement>(
             "vault_id" to j(vaultId),
             "kind" to j(kind),
             "peer_id" to j(peerId),
         )
         if (invite) fields["invite"] = j(true)
+        if (dropIn) fields["drop_in"] = j(true)
+        if (!roomName.isNullOrBlank()) fields["room_name"] = j(roomName)
         return json(CallSessionResponse.serializer(), "/calls", "POST", JsonObject(fields)).call
     }
 
@@ -897,8 +906,20 @@ class ServerApi(
             json(CallSessionResponse.serializer(), "/calls/${part(callId)}/leave", "POST", jobj("peer_id" to j(peerId))).call
         }.getOrNull()
 
-    private fun callStateBody(peerId: String, muted: Boolean?, video: Boolean?, screen: Boolean?): JsonObject =
-        jobj("peer_id" to j(peerId), "muted" to muted?.let(::j), "video" to video?.let(::j), "screen" to screen?.let(::j))
+    private fun callStateBody(
+        peerId: String,
+        muted: Boolean?,
+        deafened: Boolean?,
+        video: Boolean?,
+        screen: Boolean?,
+    ): JsonObject =
+        jobj(
+            "peer_id" to j(peerId),
+            "muted" to muted?.let(::j),
+            "deafened" to deafened?.let(::j),
+            "video" to video?.let(::j),
+            "screen" to screen?.let(::j),
+        )
 
     private fun callSignalBody(fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): JsonObject =
         jobj("from_peer" to j(fromPeer), "to_peer" to toPeer?.takeIf { it.isNotBlank() }?.let(::j), "kind" to j(kind), "payload" to payload)
@@ -907,10 +928,11 @@ class ServerApi(
         callId: String,
         peerId: String,
         muted: Boolean? = null,
+        deafened: Boolean? = null,
         video: Boolean? = null,
         screen: Boolean? = null,
     ) {
-        ok(send("/calls/${part(callId)}/state", "POST", callStateBody(peerId, muted, video, screen)))
+        ok(send("/calls/${part(callId)}/state", "POST", callStateBody(peerId, muted, deafened, video, screen)))
     }
 
     suspend fun postCallSignal(callId: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long =
@@ -938,10 +960,11 @@ class ServerApi(
         token: String,
         peerId: String,
         muted: Boolean? = null,
+        deafened: Boolean? = null,
         video: Boolean? = null,
         screen: Boolean? = null,
     ) {
-        sendPublic("/public/calls/${part(token)}/state", "POST", callStateBody(peerId, muted, video, screen))
+        sendPublic("/public/calls/${part(token)}/state", "POST", callStateBody(peerId, muted, deafened, video, screen))
     }
 
     suspend fun postPublicCallSignal(token: String, fromPeer: String, toPeer: String?, kind: String, payload: JsonElement): Long =

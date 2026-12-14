@@ -37,6 +37,8 @@ class CallController(private val model: AppModel, private val context: Context) 
     var currentCall by mutableStateOf<CallSession?>(null); private set
     var media by mutableStateOf(CallMediaSnapshot()); private set
     var minimized by mutableStateOf(false)
+    var deafened by mutableStateOf(false); private set
+    var peerVolumes by mutableStateOf<Map<String, Float>>(loadPeerVolumes(context)); private set
     var busy by mutableStateOf(false); private set
 
     /** Pending or joined guest invite call opened via `/call/:token` deep link. */
@@ -58,6 +60,8 @@ class CallController(private val model: AppModel, private val context: Context) 
     private var ringMode: String? = null
     private var lastFgsSig: String? = null
     private var lastIncomingNotifId: String? = null
+    private var wasMutedBeforeDeafen: Boolean = false
+    private var prevRemotePeers: Set<String> = emptySet()
 
     val myPeerId: String get() = peerId
 
@@ -75,6 +79,24 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun activeCallForVault(vaultId: String): CallSession? =
         activeCalls.firstOrNull { it.vaultId == vaultId }
+
+    fun activeCallsForVault(vaultId: String): List<CallSession> =
+        activeCalls.filter { it.vaultId == vaultId }
+
+    private fun playCue(tone: Int, durationMs: Int = 90, volume: Int = 38) {
+        if (deafened && tone != ToneGenerator.TONE_PROP_ACK && tone != ToneGenerator.TONE_PROP_NACK) return
+        model.scope.launch(Dispatchers.Default) {
+            runCatching {
+                val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, volume)
+                try {
+                    tg.startTone(tone, durationMs)
+                    delay(durationMs.toLong() + 40L)
+                } finally {
+                    tg.release()
+                }
+            }
+        }
+    }
 
     private fun makePeerId(): String = "p-${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
@@ -101,7 +123,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun refreshActive() {
         val hasShared = model.vaults.any { (it.members ?: 1) > 1 && !it.isWithheld }
-        if (!hasShared || model.api.token == null) {
+        if ((!hasShared && currentCall == null) || model.api.token == null) {
             if (activeCalls.isNotEmpty()) activeCalls = emptyList()
             updateRingtone()
             return
@@ -123,7 +145,11 @@ class CallController(private val model: AppModel, private val context: Context) 
                 CallForegroundService.cancelIncomingNotification(context)
                 lastIncomingNotifId = null
             }
-            val title = activeMember.vaultName.ifBlank { activeMember.creatorName }
+            val title = if (activeMember.dropIn) {
+                "${activeMember.roomName ?: "Voice Room"} · ${activeMember.vaultName}"
+            } else {
+                activeMember.vaultName.ifBlank { activeMember.creatorName }
+            }
             val isVideo = media.video || activeMember.kind == "video"
             val isMuted = media.muted
             val isScreen = media.screen
@@ -242,17 +268,33 @@ class CallController(private val model: AppModel, private val context: Context) 
         lastIncomingNotifId = null
         CallForegroundService.stop(context)
         CallForegroundService.cancelIncomingNotification(context)
+        prevRemotePeers = emptySet()
+        deafened = false
         media = CallMediaSnapshot()
         minimized = false
     }
 
-    fun startCall(vaultId: String, kind: String, invite: Boolean = false, postInviteToChat: Boolean = false) {
+    fun startCall(
+        vaultId: String,
+        kind: String,
+        invite: Boolean = false,
+        postInviteToChat: Boolean = false,
+        dropIn: Boolean = false,
+        roomName: String? = null,
+    ) {
         if (busy || currentCall != null || guestCall != null) return
         busy = true
         peerId = makePeerId()
         model.scope.launch {
             try {
-                val session = model.api.startCall(vaultId, kind, peerId, invite = invite)
+                val session = model.api.startCall(
+                    vaultId,
+                    kind,
+                    peerId,
+                    invite = invite,
+                    dropIn = dropIn,
+                    roomName = roomName,
+                )
                 model.trackEvent("call_started")
                 val token = session.inviteToken
                 if (!token.isNullOrBlank()) {
@@ -273,6 +315,10 @@ class CallController(private val model: AppModel, private val context: Context) 
                 busy = false
             }
         }
+    }
+
+    fun startVoiceRoom(vaultId: String, roomName: String = "Lounge") {
+        startCall(vaultId, kind = "voice", dropIn = true, roomName = roomName)
     }
 
     fun joinCall(callId: String, withVideo: Boolean) {
@@ -312,6 +358,7 @@ class CallController(private val model: AppModel, private val context: Context) 
     fun leaveCall() {
         val call = currentCall
         val myPeer = peerId
+        if (call != null) playCue(ToneGenerator.TONE_PROP_NACK, 110)
         teardownMedia()
         currentCall = null
         if (call == null) return
@@ -406,8 +453,17 @@ class CallController(private val model: AppModel, private val context: Context) 
             return
         }
         model.scope.launch {
-            runCatching { model.api.updateCallMediaState(session.id, myPeer, muted = actualMuted, video = actualVideo, screen = false) }
+            runCatching {
+                model.api.updateCallMediaState(session.id, myPeer, muted = actualMuted, deafened = false, video = actualVideo, screen = false)
+            }
         }
+        prevRemotePeers = session.participants.filter { it.state == "joined" && it.peerId != myPeer }.map { it.peerId }.toSet()
+        for (p in session.participants) {
+            if (p.peerId != myPeer) {
+                peerVolumes[p.userId]?.let { rtc.setPeerVolume(p.peerId, it.toDouble()) }
+            }
+        }
+        if (session.dropIn || session.state == "active") playCue(ToneGenerator.TONE_PROP_ACK, 110)
         rtc.syncParticipants(session.joinedPeerIds)
 
         val evStream = CallEventStream.forMember(
@@ -429,6 +485,17 @@ class CallController(private val model: AppModel, private val context: Context) 
                         else model.say("You were removed from the call.")
                         refreshActive()
                         return@launch
+                    }
+                    val nextRemotes = next.participants.filter { it.state == "joined" && it.peerId != myPeer }.map { it.peerId }.toSet()
+                    if (!deafened) {
+                        if (nextRemotes.any { it !in prevRemotePeers }) playCue(ToneGenerator.TONE_PROP_BEEP, 80, 32)
+                        else if (prevRemotePeers.any { it !in nextRemotes }) playCue(ToneGenerator.TONE_PROP_BEEP2, 80, 30)
+                    }
+                    prevRemotePeers = nextRemotes
+                    for (p in next.participants) {
+                        if (p.peerId != myPeer) {
+                            peerVolumes[p.userId]?.let { rtc.setPeerVolume(p.peerId, it.toDouble()) }
+                        }
                     }
                     rtc.syncParticipants(next.joinedPeerIds)
                 }
@@ -592,7 +659,43 @@ class CallController(private val model: AppModel, private val context: Context) 
     fun toggleMute() {
         val rtc = engine ?: return
         val next = rtc.setMuted(!rtc.snapshot().muted)
-        syncMediaPatch(muted = next)
+        var nextDeafened = deafened
+        if (!next && nextDeafened) {
+            nextDeafened = rtc.setDeafened(false)
+            deafened = false
+        }
+        playCue(if (next) ToneGenerator.TONE_PROP_NACK else ToneGenerator.TONE_PROP_ACK, 70, 30)
+        syncMediaPatch(muted = next, deafened = nextDeafened)
+    }
+
+    fun toggleDeafen() {
+        val rtc = engine ?: return
+        val want = !deafened
+        val nextMuted: Boolean
+        if (want) {
+            wasMutedBeforeDeafen = rtc.snapshot().muted
+            nextMuted = rtc.setMuted(true)
+            rtc.setDeafened(true)
+            deafened = true
+            playCue(ToneGenerator.TONE_PROP_NACK, 100, 35)
+        } else {
+            rtc.setDeafened(false)
+            deafened = false
+            nextMuted = rtc.setMuted(wasMutedBeforeDeafen)
+            playCue(ToneGenerator.TONE_PROP_ACK, 100, 35)
+        }
+        syncMediaPatch(muted = nextMuted, deafened = deafened)
+    }
+
+    fun setPeerVolume(userId: String, peerId: String, volume: Float, persist: Boolean = false) {
+        val clamped = volume.coerceIn(0f, 2f)
+        peerVolumes = peerVolumes + (userId to clamped)
+        engine?.setPeerVolume(peerId, clamped.toDouble())
+        if (persist) savePeerVolumes(context, peerVolumes)
+    }
+
+    fun persistPeerVolumes() {
+        savePeerVolumes(context, peerVolumes)
     }
 
     fun toggleVideo() {
@@ -654,15 +757,24 @@ class CallController(private val model: AppModel, private val context: Context) 
         }
     }
 
-    private fun syncMediaPatch(muted: Boolean? = null, video: Boolean? = null, screen: Boolean? = null) {
+    private fun syncMediaPatch(
+        muted: Boolean? = null,
+        deafened: Boolean? = null,
+        video: Boolean? = null,
+        screen: Boolean? = null,
+    ) {
         val myPeer = peerId
         currentCall?.let { call ->
-            model.scope.launch { runCatching { model.api.updateCallMediaState(call.id, myPeer, muted = muted, video = video, screen = screen) } }
+            model.scope.launch {
+                runCatching { model.api.updateCallMediaState(call.id, myPeer, muted = muted, deafened = deafened, video = video, screen = screen) }
+            }
             return
         }
         val tok = guestToken
         if (guestCall != null && tok != null) {
-            model.scope.launch { runCatching { model.api.updatePublicCallState(tok, myPeer, muted = muted, video = video, screen = screen) } }
+            model.scope.launch {
+                runCatching { model.api.updatePublicCallState(tok, myPeer, muted = muted, deafened = deafened, video = video, screen = screen) }
+            }
         }
     }
 
@@ -688,6 +800,7 @@ class CallController(private val model: AppModel, private val context: Context) 
     }
 
     private fun recordCallCard(session: CallSession) {
+        if (session.dropIn) return
         if (!loggedCallIds.add(session.id)) return
         model.scope.launch {
             val isCaller = session.createdBy == model.accountId
@@ -742,5 +855,20 @@ class CallController(private val model: AppModel, private val context: Context) 
         const val OUTGOING_RING_PERIOD_MS = 3_200L
         const val INCOMING_RING_VOLUME = 55
         const val OUTGOING_RING_VOLUME = 25
+        const val PREFS_NAME = "notes_call_prefs"
+
+        fun loadPeerVolumes(context: Context): Map<String, Float> = runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.all.mapNotNull { (k, v) -> (v as? Float)?.let { k to it.coerceIn(0f, 2f) } }.toMap()
+        }.getOrDefault(emptyMap())
+
+        fun savePeerVolumes(context: Context, map: Map<String, Float>) {
+            runCatching {
+                val ed = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                ed.clear()
+                for ((k, v) in map) ed.putFloat(k, v)
+                ed.apply()
+            }
+        }
     }
 }

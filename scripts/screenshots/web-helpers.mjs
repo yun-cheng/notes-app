@@ -131,13 +131,16 @@ export async function openContextMenu(page, offsetFromEnd = 1) {
  * Clicks a menu item inside a position:fixed context menu using `dispatchEvent('click')`
  * so Playwright's scroll-into-view doesn't fire the menu's scroll-to-close listener.
  */
-export async function clickMenuItem(page, name, offsetFromEnd = 1, { reopenContextMenu = true } = {}) {
+export async function clickMenuItem(page, name, offsetFromEnd = 1, { reopenContextMenu = true, verifySelector = null } = {}) {
   const loc = page.getByRole('menuitem', { name }).first();
   const attempts = reopenContextMenu ? 3 : 1;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       await loc.waitFor({ state: 'visible', timeout: 4_000 });
       await loc.dispatchEvent('click', undefined, { timeout: 4_000 });
+      if (verifySelector) {
+        await page.waitForSelector(verifySelector, { state: 'visible', timeout: 4_000 });
+      }
       return;
     } catch (err) {
       if (attempt === attempts - 1) throw err;
@@ -148,16 +151,23 @@ export async function clickMenuItem(page, name, offsetFromEnd = 1, { reopenConte
 
 /** Opens the inline emoji reaction popover on a plain bubble and waits until `.reaction-menu` is visible. */
 export async function openReactionsPicker(page, offsetFromEnd = 1) {
-  const bubble = await pickPlainBubble(page, offsetFromEnd);
-  await bubble.hover().catch(() => {});
-  await page.waitForTimeout(150);
-  const reactBtn = bubble.locator('button[aria-label="Add a reaction"]').first();
-  if (await reactBtn.count()) {
-    await reactBtn.click({ force: true });
-  } else {
-    const fallbackBtn = page.locator('button[aria-label="Add a reaction"]').last();
-    await fallbackBtn.scrollIntoViewIfNeeded().catch(() => {});
-    await fallbackBtn.click({ force: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const bubble = await pickPlainBubble(page, offsetFromEnd);
+    await bubble.scrollIntoViewIfNeeded().catch(() => {});
+    await bubble.hover().catch(() => {});
+    await page.waitForTimeout(150);
+    const bubbleBtn = bubble.locator('button[aria-label="Add a reaction"]').first();
+    const targetBtn = (await bubbleBtn.count())
+      ? bubbleBtn
+      : page.locator('button[aria-label="Add a reaction"]').last();
+    await targetBtn.scrollIntoViewIfNeeded().catch(() => {});
+    // Dispatch directly so a fixed mobile composer bar overlapping the bubble's bottom edge cannot intercept the click.
+    try {
+      await targetBtn.dispatchEvent('click', undefined, { timeout: 4_000 });
+      await page.waitForSelector('.reaction-menu', { state: 'visible', timeout: 5_000 });
+      return;
+    } catch (err) {
+      if (attempt === 1) throw err;
+    }
   }
-  await page.waitForSelector('.reaction-menu', { state: 'visible', timeout: 5_000 });
 }

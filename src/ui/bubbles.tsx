@@ -44,7 +44,7 @@ import { composing } from './composing';
 import { useCardDrag, type DragParts } from './pages/board';
 import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
-import { googleTranslateUrl, hasTranslatableText, languageName, openOutside, sameLanguageCode, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
+import { deviceLanguage, googleTranslateUrl, hasTranslatableText, languageName, openOutside, sameLanguageCode, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
 import { useSpaceTranslateContext } from './spaceTranslate';
 import { useStartFromTemplate } from './useTemplates';
 import { eventLine, isEventLine } from '../domain/spaceEvents';
@@ -832,18 +832,22 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const plain = named(masked);
   const pieces = [title, ...plain.flatMap((p) => (p.kind === 'text' ? [p.lines.join('\n')] : []))];
   const sourceKey = pieces.join('\n');
+  // The server may translate it, and this device keep the translation, unless it's in an encrypted vault, whose
+  // words never go there and are kept here only encrypted.
+  const server = !keyring.isEncrypted(card.vaultId);
   const spaceTranslate = useSpaceTranslateContext();
-  const autoOn = !skipAutoTranslate && !card.service && !!spaceTranslate?.enabled && spaceTranslate.vaultId === card.vaultId;
+  const autoOn = !skipAutoTranslate && !card.service && !!spaceTranslate?.enabled && (spaceTranslate.vaultId === card.vaultId || server);
   const targetTo = autoOn ? spaceTranslate!.to : undefined;
+  const requestAutoTranslate = spaceTranslate?.requestAutoTranslate;
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const piecesRef = useRef(pieces);
   piecesRef.current = pieces;
 
   // Lazy viewport-aware auto-translation when whole-space translation is turned on.
   useEffect(() => {
-    if (!autoOn || !spaceTranslate || !hasTranslatableText(piecesRef.current)) return;
+    if (!autoOn || !requestAutoTranslate || !hasTranslatableText(piecesRef.current)) return;
     const el = bubbleRef.current;
-    const trigger = () => spaceTranslate.requestAutoTranslate(card.id, piecesRef.current);
+    const trigger = () => requestAutoTranslate(card.id, piecesRef.current);
     if (!el || typeof IntersectionObserver === 'undefined') {
       trigger();
       return;
@@ -859,7 +863,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [autoOn, spaceTranslate, card.id, sourceKey, targetTo]);
+  }, [autoOn, requestAutoTranslate, card.id, sourceKey, targetTo]);
 
   const translation = useTranslation(card.id);
   // Kept while the app is open, for these words (and matching the space's active target language when auto-translating).
@@ -878,12 +882,9 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const text = useFold(card.id, replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked));
   const open = useOpen(card);
   const withGoogle = () => openOutside(googleTranslateUrl(pieces.filter((p) => p.trim()).join('\n\n'), targetTo));
-  // The server may translate it, and this device keep the translation, unless it's in an encrypted vault, whose
-  // words never go there and are kept here only encrypted.
-  const server = !keyring.isEncrypted(card.vaultId);
   const translate = async () => {
     if (kept) return showTranslation(card.id, !kept.shown, !autoOn);
-    if (matched && !autoOn) return showTranslation(card.id, true, true);
+    if (matched && !autoOn && sameLanguageCode(matched.to, deviceLanguage())) return showTranslation(card.id, true, true);
     if (!translatesOnDevice() && !server) return withGoogle();
     const result = await translateEntry(card.id, pieces, { server, keep: server, to: targetTo });
     if (result.kind === 'same') toast(`It's in ${languageName(result.language)} already`);
@@ -948,7 +949,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
         <span className="bubble__bilingual-head">
           <Icon name="translate" size={11} />
           <span>
-            {languageName(done!.from)} → {languageName(done!.to)}
+            {done!.from && done!.from !== 'und' ? `${languageName(done!.from)} → ${languageName(done!.to)}` : `Translated to ${languageName(done!.to)}`}
           </span>
           <button type="button" onClick={(e) => (e.stopPropagation(), showTranslation(card.id, false))}>
             Hide

@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import type { ServerBatchTranslation, ServerBatchTranslationItem, ServerTranslation } from '../src/sync/protocol';
-import { allows, cardAccess, inEncryptedVault } from './access';
+import { allows, cardAccess, inEncryptedVault, SHARED_WITH } from './access';
 import type { AppEnv, Database } from './db';
 
 /** Cloudflare's Workers AI, as a Worker reaches it through its `AI` binding: no key, the account's own. */
@@ -300,20 +300,25 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     if (totalChars > MAX_BATCH_CHARS) return c.json({ error: 'Too long to translate in one batch' }, 413);
 
     const userId = c.get('user').id;
-    const checks = await Promise.all(
-      valid.map(async (item) => {
-        const access = await cardAccess(c.env.DB, userId, item.cardId);
-        if (!allows(access, 'read')) return 'denied' as const;
-        if (await inEncryptedVault(c.env.DB, item.cardId)) return 'encrypted' as const;
-        return 'ok' as const;
-      }),
-    );
+    const placeholders = valid.map(() => '?').join(',');
+    const { results: accessRows } = await c.env.DB.prepare(
+      `SELECT c.id, (v.encryption IS NOT NULL) AS encrypted
+       FROM cards c
+       JOIN vaults v ON v.id = c.vault_id
+       WHERE c.id IN (${placeholders})
+         AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+           OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH}))`,
+    )
+      .bind(...valid.map((item) => item.cardId), userId, userId, userId)
+      .all<{ id: string; encrypted: number }>();
+    const accessById = new Map(accessRows.map((r) => [r.id, r.encrypted !== 0]));
     const allowed: BatchTranslateInput[] = [];
     let anyEncrypted = false;
-    valid.forEach((item, i) => {
-      if (checks[i] === 'ok') allowed.push(item);
-      else if (checks[i] === 'encrypted') anyEncrypted = true;
-    });
+    for (const item of valid) {
+      if (!accessById.has(item.cardId)) continue;
+      if (accessById.get(item.cardId)) anyEncrypted = true;
+      else allowed.push(item);
+    }
     if (!allowed.length) {
       return c.json(
         { error: anyEncrypted ? 'Entries in an encrypted space aren’t sent to the server' : 'Card not found' },

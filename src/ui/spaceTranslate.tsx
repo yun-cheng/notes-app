@@ -96,17 +96,21 @@ export interface SpaceTranslateContextValue {
   enabled: boolean;
   to: string;
   mode: TranslateDisplayMode;
-  status: AutoTranslateStatus;
-  workingCount: number;
   enable: (to?: string) => void;
   disable: () => void;
   setTarget: (to: string) => void;
   setMode: (mode: TranslateDisplayMode) => void;
-  retry: () => void;
   requestAutoTranslate: (cardId: string, pieces: string[]) => void;
 }
 
+interface SpaceTranslateStatusValue {
+  status: AutoTranslateStatus;
+  workingCount: number;
+  retry: () => void;
+}
+
 const SpaceTranslateContext = createContext<SpaceTranslateContextValue | null>(null);
+const SpaceTranslateStatusContext = createContext<SpaceTranslateStatusValue>({ status: 'idle', workingCount: 0, retry: () => undefined });
 
 export function useSpaceTranslateContext(): SpaceTranslateContextValue | null {
   return useContext(SpaceTranslateContext);
@@ -114,6 +118,8 @@ export function useSpaceTranslateContext(): SpaceTranslateContextValue | null {
 
 const BATCH_SIZE = 10;
 const BATCH_MAX_CHARS = 10_000;
+const MAX_ENTRY_CHARS = 7800;
+const MAX_ENTRY_PIECES = 60;
 const DEBOUNCE_MS = 120;
 
 /**
@@ -180,7 +186,7 @@ export function SpaceTranslateProvider({
           const len = pieces.join('').length;
           if (batch.length > 0 && (batch.length >= BATCH_SIZE || chars + len > BATCH_MAX_CHARS)) break;
           pendingRef.current.delete(cardId);
-          if (len > 7800) continue;
+          if (len > MAX_ENTRY_CHARS || pieces.length > MAX_ENTRY_PIECES) continue;
           batch.push({ cardId, pieces });
           chars += len;
         }
@@ -225,6 +231,7 @@ export function SpaceTranslateProvider({
     (cardId: string, pieces: string[]) => {
       if (!vaultId || !config.enabled || haltedRef.current) return;
       if (failedRef.current.has(cardId)) return;
+      if (pieces.length === 0 || pieces.length > MAX_ENTRY_PIECES || pieces.join('').length > MAX_ENTRY_CHARS) return;
       if (!hasTranslatableText(pieces)) return;
       const source = pieces.join('\n');
       if (isKnownSameLanguage(cardId, source, config.to)) return;
@@ -267,20 +274,26 @@ export function SpaceTranslateProvider({
             enabled: config.enabled,
             to: config.to,
             mode: config.mode,
-            status,
-            workingCount,
             enable,
             disable,
             setTarget,
             setMode,
-            retry,
             requestAutoTranslate,
           }
         : null,
-    [vaultId, config.enabled, config.to, config.mode, status, workingCount, enable, disable, setTarget, setMode, retry, requestAutoTranslate],
+    [vaultId, config.enabled, config.to, config.mode, enable, disable, setTarget, setMode, requestAutoTranslate],
   );
 
-  return <SpaceTranslateContext.Provider value={value}>{children}</SpaceTranslateContext.Provider>;
+  const statusValue = useMemo<SpaceTranslateStatusValue>(
+    () => ({ status, workingCount, retry }),
+    [status, workingCount, retry],
+  );
+
+  return (
+    <SpaceTranslateContext.Provider value={value}>
+      <SpaceTranslateStatusContext.Provider value={statusValue}>{children}</SpaceTranslateStatusContext.Provider>
+    </SpaceTranslateContext.Provider>
+  );
 }
 
 /**
@@ -289,6 +302,7 @@ export function SpaceTranslateProvider({
  */
 export function SpaceTranslateBar() {
   const ctx = useSpaceTranslateContext();
+  const { status, workingCount, retry } = useContext(SpaceTranslateStatusContext);
   if (!ctx || !ctx.enabled) return null;
 
   const options = TRANSLATE_LANGUAGES.some((l) => l.code === ctx.to)
@@ -296,16 +310,16 @@ export function SpaceTranslateBar() {
     : [{ code: ctx.to, label: languageName(ctx.to) }, ...TRANSLATE_LANGUAGES];
 
   const statusNode =
-    ctx.status === 'working' ? (
-      <span className="translate-bar__status">Translating{ctx.workingCount > 1 ? ` ${ctx.workingCount}` : ''}…</span>
-    ) : ctx.status === 'limit' ? (
+    status === 'working' ? (
+      <span className="translate-bar__status">Translating{workingCount > 1 ? ` ${workingCount}` : ''}…</span>
+    ) : status === 'limit' ? (
       <span className="translate-bar__status translate-bar__status--warn">Daily limit reached</span>
-    ) : ctx.status === 'unavailable' ? (
+    ) : status === 'unavailable' ? (
       <span className="translate-bar__status translate-bar__status--warn">Encrypted space · needs Chrome on-device translator</span>
-    ) : ctx.status === 'failed' ? (
+    ) : status === 'failed' ? (
       <span className="translate-bar__status translate-bar__status--warn">
         Couldn’t translate{' '}
-        <button type="button" className="translate-bar__retry" onClick={ctx.retry}>
+        <button type="button" className="translate-bar__retry" onClick={retry}>
           Retry
         </button>
       </span>

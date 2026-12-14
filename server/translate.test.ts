@@ -168,6 +168,17 @@ describe('translating on the server', () => {
       ben.cookie,
     );
     expect(denied.status).toBe(404);
+    // Once Ann shares n1 with Ben, Ben can batch-translate it via the single access query.
+    await t.call('/api/cards/n1/shares', { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'view' }) }, ann.cookie);
+    const sharedRes = await t.call(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify({ to: 'en', items: [{ cardId: 'n1', pieces: ['おはよう'] }] }) },
+      ben.cookie,
+    );
+    expect(sharedRes.status).toBe(200);
+    expect(await sharedRes.json()).toEqual({
+      results: [{ cardId: 'n1', kind: 'done', from: 'ja', to: 'en', pieces: ['en: おはよう'] }],
+    });
     // Batch with only encrypted cards returns 403 and never invokes AI.
     const onlyEnc = await t.call(
       '/api/translate/batch',
@@ -175,6 +186,6 @@ describe('translating on the server', () => {
       ann.cookie,
     );
     expect(onlyEnc.status).toBe(403);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 });

@@ -2,6 +2,19 @@ import Foundation
 import NotesKit
 import Observation
 
+struct CallCaptionEntry: Identifiable, Sendable, Hashable {
+    var id: String
+    var peerId: String
+    var speaker: String
+    var isLocal: Bool
+    var text: String
+    var lang: String?
+    var translated: String?
+    var translatedTo: String?
+    var final: Bool
+    var at: Int64
+}
+
 /// Manages live voice, video, and group calls across shared spaces, Telegram chats,
 /// solo invite-link rooms, and `/call/:token` guest links.
 @MainActor
@@ -15,6 +28,10 @@ final class CallController {
     private(set) var muted = false
     private(set) var deafened = false
     private(set) var peerVolumes: [String: Double] = CallController.loadPeerVolumes()
+    private(set) var captionsEnabled = false
+    private(set) var captionTranslateTo: String = CallController.loadCaptionTranslateTo()
+    private(set) var captions: [CallCaptionEntry] = []
+    var captionNotice: String?
     private(set) var videoOn = false
     private(set) var screenOn = false
     private(set) var speakerOn = true
@@ -668,7 +685,14 @@ final class CallController {
                         self.handleMemberStateUpdate(updated, model: model)
                     }
                 },
-                onSignal: { [weak self] signal in
+                onSignal: { [weak self, weak model] signal in
+                    if signal.kind == .caption {
+                        await MainActor.run {
+                            guard let self, let model, self.callGen == gen else { return }
+                            self.handleIncomingCaption(signal, model: model)
+                        }
+                        return
+                    }
                     guard let engine = await self?.currentEngine(forGeneration: gen) else { return }
                     await engine.handleSignal(signal)
                 }
@@ -734,7 +758,14 @@ final class CallController {
                     }
                 }
             },
-            onSignal: { [weak self] signal in
+            onSignal: { [weak self, weak model] signal in
+                if signal.kind == .caption {
+                    await MainActor.run {
+                        guard let self, let model, self.callGen == gen else { return }
+                        self.handleIncomingCaption(signal, model: model)
+                    }
+                    return
+                }
                 guard let engine = await self?.currentEngine(forGeneration: gen) else { return }
                 await engine.handleSignal(signal)
             }
@@ -821,6 +852,9 @@ final class CallController {
         minimized = false
         muted = false
         deafened = false
+        captionsEnabled = false
+        captions = []
+        captionNotice = nil
         prevRemotePeers = []
         videoOn = false
         screenOn = false
@@ -897,7 +931,141 @@ final class CallController {
         model.sync?.schedule(after: 1.0)
     }
 
+    func toggleCaptions(model: AppModel) {
+        captionsEnabled.toggle()
+        captionNotice = nil
+        if captionsEnabled && !captionTranslateTo.isEmpty {
+            let gen = callGen
+            let target = captionTranslateTo
+            let recent = captions.filter { $0.final && $0.translatedTo != target }.suffix(5)
+            for entry in recent {
+                translateCaptionEntry(gen: gen, id: entry.id, text: entry.text, fromLang: entry.lang, toLang: target, model: model)
+            }
+        }
+    }
+
+    func setCaptionTranslateTo(_ lang: String, model: AppModel) {
+        captionTranslateTo = lang
+        Self.saveCaptionTranslateTo(lang)
+        // Always clear stale translations from any previous target language first.
+        captions = captions.map { e in
+            var copy = e
+            copy.translated = nil
+            copy.translatedTo = nil
+            return copy
+        }
+        guard !lang.isEmpty, captionsEnabled else { return }
+        let gen = callGen
+        let recent = captions.filter(\.final).suffix(5)
+        for entry in recent {
+            translateCaptionEntry(gen: gen, id: entry.id, text: entry.text, fromLang: entry.lang, toLang: lang, model: model)
+        }
+    }
+
+    func formattedTranscript() -> String {
+        captions
+            .filter { $0.final && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { line in
+                if let tr = line.translated, !tr.isEmpty, tr != line.text {
+                    return "\(line.speaker): \(tr) (\(line.text))"
+                }
+                return "\(line.speaker): \(line.text)"
+            }
+            .joined(separator: "\n")
+    }
+
+    private func handleIncomingCaption(_ signal: CallSignalEvent, model: AppModel) {
+        guard let text = signal.payload["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return }
+        let rawId = signal.payload["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = "\(signal.fromPeer):\(rawId?.isEmpty == false ? rawId! : "\(Repository.milliseconds())")"
+        let lang = signal.payload["lang"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFinal = signal.payload["final"]?.boolValue ?? true
+        let at = signal.payload["at"]?.intValue ?? Repository.milliseconds()
+        let speaker = currentCall?.participants.first(where: { $0.peerId == signal.fromPeer })?.name
+            ?? currentGuestCall?.session.participants.first(where: { $0.peerId == signal.fromPeer })?.name
+            ?? "Participant"
+        let entry = CallCaptionEntry(
+            id: id,
+            peerId: signal.fromPeer,
+            speaker: speaker,
+            isLocal: false,
+            text: text,
+            lang: lang?.isEmpty == true ? nil : lang,
+            translated: nil,
+            translatedTo: nil,
+            final: isFinal,
+            at: at
+        )
+        if let idx = captions.firstIndex(where: { $0.id == id }) {
+            captions[idx].text = entry.text
+            if let l = entry.lang { captions[idx].lang = l }
+            captions[idx].final = entry.final
+            captions[idx].at = entry.at
+        } else {
+            captions.append(entry)
+            if captions.count > 200 { captions.removeFirst(captions.count - 200) }
+        }
+        if captionsEnabled && isFinal && !captionTranslateTo.isEmpty {
+            translateCaptionEntry(gen: callGen, id: id, text: text, fromLang: entry.lang, toLang: captionTranslateTo, model: model)
+        }
+    }
+
+    private func translateCaptionEntry(
+        gen: UInt64,
+        id: String,
+        text: String,
+        fromLang: String?,
+        toLang: String,
+        model: AppModel
+    ) {
+        guard !toLang.isEmpty else { return }
+        if let fromLang, !fromLang.isEmpty, Self.normLang(fromLang) == Self.normLang(toLang) { return }
+        let memberCallId = currentCall?.id
+        let guestTok = currentGuestCall?.token
+        let myPeer = localPeerId
+        Task { [weak self, weak model] in
+            guard let model else { return }
+            let result: CallTranslateResult?
+            if let memberCallId {
+                result = try? await model.api.translateCallCaption(callId: memberCallId, text: text, to: toLang, from: fromLang)
+            } else if let guestTok {
+                result = try? await model.api.translatePublicCallCaption(token: guestTok, peerId: myPeer, text: text, to: toLang, from: fromLang)
+            } else {
+                result = nil
+            }
+            guard let result else { return }
+            await MainActor.run {
+                guard let self, self.callGen == gen, self.captionTranslateTo == toLang else { return }
+                guard let idx = self.captions.firstIndex(where: { $0.id == id }) else { return }
+                if !result.from.isEmpty { self.captions[idx].lang = result.from }
+                if !result.unchanged {
+                    self.captions[idx].translated = result.text
+                    self.captions[idx].translatedTo = toLang
+                }
+            }
+        }
+    }
+
+    private static func normLang(_ code: String) -> String {
+        let lower = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo") || lower.hasPrefix("zh-hant") {
+            return "zh-hant"
+        }
+        if lower.hasPrefix("zh") { return "zh" }
+        return String(lower.split(separator: "-").first ?? Substring(lower))
+    }
+
     private static let peerVolumesDefaultsKey = "notes.call.peerVolumes"
+    private static let captionTranslateDefaultsKey = "notes.call.captionTranslateTo"
+
+    private static func loadCaptionTranslateTo() -> String {
+        UserDefaults.standard.string(forKey: captionTranslateDefaultsKey) ?? ""
+    }
+
+    private static func saveCaptionTranslateTo(_ lang: String) {
+        UserDefaults.standard.set(lang, forKey: captionTranslateDefaultsKey)
+    }
 
     private static func loadPeerVolumes() -> [String: Double] {
         guard let raw = UserDefaults.standard.dictionary(forKey: peerVolumesDefaultsKey) as? [String: Double] else {

@@ -109,6 +109,31 @@ public enum CallSignalKind: String, Codable, Sendable, Hashable {
     case answer
     case ice
     case bye
+    case caption
+}
+
+public struct CallTranscribeResult: Codable, Sendable, Hashable {
+    public var text: String
+    public var language: String?
+
+    public init(text: String, language: String?) {
+        self.text = text
+        self.language = language
+    }
+}
+
+public struct CallTranslateResult: Codable, Sendable, Hashable {
+    public var text: String
+    public var from: String
+    public var to: String
+    public var unchanged: Bool
+
+    public init(text: String, from: String, to: String, unchanged: Bool) {
+        self.text = text
+        self.from = from
+        self.to = to
+        self.unchanged = unchanged
+    }
 }
 
 public enum ParticipantState: String, Codable, Sendable, Hashable {
@@ -570,6 +595,28 @@ extension ServerAPI {
         ).id
     }
 
+    public func transcribeCallChunk(callId: String, wav: Data, lang: String? = nil) async throws -> CallTranscribeResult {
+        let qs = (lang?.isEmpty == false) ? "?lang=\(Self.part(lang!))" : ""
+        let (data, status) = try await send("/calls/\(Self.part(callId))/transcribe\(qs)", method: "POST", raw: wav, type: "audio/wav")
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+        return try JSONDecoder().decode(CallTranscribeResult.self, from: data)
+    }
+
+    public func translateCallCaption(
+        callId: String,
+        text: String,
+        to: String,
+        from: String? = nil
+    ) async throws -> CallTranslateResult {
+        struct Body: Encodable { let text: String; let to: String; let from: String? }
+        return try await json(
+            CallTranslateResult.self,
+            "/calls/\(Self.part(callId))/translate",
+            method: "POST",
+            body: Body(text: text, to: to, from: from)
+        )
+    }
+
     // MARK: Public Guest Call Endpoints (`/api/public/calls/:token/*`)
 
     public func fetchPublicCall(token: String) async throws -> (call: PublicCallSession, iceServers: [IceServerEntry]) {
@@ -653,6 +700,23 @@ extension ServerAPI {
             body: Body(from_peer: fromPeer, to_peer: toPeer, kind: kind.rawValue, payload: payload),
             authenticated: false
         ).id
+    }
+
+    public func translatePublicCallCaption(
+        token: String,
+        peerId: String,
+        text: String,
+        to: String,
+        from: String? = nil
+    ) async throws -> CallTranslateResult {
+        struct Body: Encodable { let peer_id: String; let text: String; let to: String; let from: String? }
+        return try await json(
+            CallTranslateResult.self,
+            "/public/calls/\(Self.part(token))/translate",
+            method: "POST",
+            body: Body(peer_id: peerId, text: text, to: to, from: from),
+            authenticated: false
+        )
     }
 }
 

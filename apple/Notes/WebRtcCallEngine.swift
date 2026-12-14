@@ -330,6 +330,8 @@ final class WebRtcCallEngine {
         if let to = signal.toPeer, !to.isEmpty, to != localPeerId { return }
 
         switch signal.kind {
+        case .caption:
+            break
         case .bye:
             closePeer(signal.fromPeer)
         case .offer, .answer:

@@ -239,6 +239,7 @@ struct CallStageView: View {
     @State private var volumePopoverPeerId: String?
     @State private var pinnedPeerId: String?
     @State private var dismissedAutoSpotPeerId: String?
+    @State private var showTranscriptSheet = false
 
     private var stageSubtitle: String {
         let state: CallSessionState = model.calls.currentCall?.state ?? model.calls.currentGuestCall?.session.state ?? .ringing
@@ -318,9 +319,15 @@ struct CallStageView: View {
                         .background(Capsule().fill(.white.opacity(0.14)))
                 }
                 participantsStage
+                if model.calls.captionsEnabled {
+                    captionsPanel
+                }
                 controlBar
             }
             .padding(16)
+        }
+        .sheet(isPresented: $showTranscriptSheet) {
+            transcriptSheet
         }
         #if os(macOS)
         .frame(minWidth: 560, minHeight: 460)
@@ -658,6 +665,14 @@ struct CallStageView: View {
                 model.calls.toggleScreenShare(model: model)
             }
 
+            callControlButton(
+                icon: model.calls.captionsEnabled ? "captions.bubble.fill" : "captions.bubble",
+                label: model.calls.captionsEnabled ? "Captions off" : "Live captions",
+                active: model.calls.captionsEnabled
+            ) {
+                model.calls.toggleCaptions(model: model)
+            }
+
             #if os(iOS)
             callControlButton(
                 icon: model.calls.speakerOn ? "speaker.wave.3.fill" : "speaker.fill",
@@ -699,6 +714,163 @@ struct CallStageView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Capsule().fill(.white.opacity(0.10)))
+    }
+
+    private static let captionLanguages: [(code: String, label: String)] = [
+        ("", "Original"),
+        ("en", "English"),
+        ("zh", "中文 (简体)"),
+        ("zh-Hant", "中文 (繁體)"),
+        ("ja", "日本語"),
+        ("ko", "한국어"),
+        ("es", "Español"),
+        ("fr", "Français"),
+        ("de", "Deutsch"),
+        ("pt", "Português"),
+        ("it", "Italiano"),
+        ("ru", "Русский"),
+        ("hi", "हिन्दी"),
+        ("ar", "العربية"),
+    ]
+
+    private var captionsPanel: some View {
+        let currentLabel = Self.captionLanguages.first(where: { $0.code == model.calls.captionTranslateTo })?.label ?? "Original"
+        let recent = Array(model.calls.captions.suffix(3))
+        let finalCount = model.calls.captions.filter(\.final).count
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("CC")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(.green.opacity(0.22)))
+                Menu {
+                    ForEach(Self.captionLanguages, id: \.code) { opt in
+                        Button {
+                            model.calls.setCaptionTranslateTo(opt.code, model: model)
+                        } label: {
+                            if opt.code == model.calls.captionTranslateTo {
+                                Label(opt.label, systemImage: "checkmark")
+                            } else {
+                                Text(opt.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                        Text(model.calls.captionTranslateTo.isEmpty ? "Original" : "→ \(currentLabel)")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(.white.opacity(0.14)))
+                }
+                #if os(macOS)
+                .menuStyle(.borderlessButton)
+                #endif
+                Spacer()
+                Button {
+                    showTranscriptSheet = true
+                } label: {
+                    Text(finalCount > 0 ? "Transcript (\(finalCount))" : "Transcript")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+            }
+            if let notice = model.calls.captionNotice {
+                Text(notice)
+                    .font(.caption2)
+                    .foregroundStyle(.yellow)
+            }
+            if recent.isEmpty {
+                Text(model.calls.captionTranslateTo.isEmpty ? "Listening for live captions…" : "Listening… live translation ready")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.65))
+            } else {
+                ForEach(recent) { line in
+                    let hasTr = (line.translated?.isEmpty == false) && line.translated != line.text
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(line.isLocal ? "You" : line.speaker)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+                        Text(hasTr ? (line.translated ?? line.text) : line.text)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.white)
+                        if hasTr {
+                            Text(line.text)
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.62))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 640, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(.black.opacity(0.72))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.14), lineWidth: 1))
+        )
+    }
+
+    private var transcriptSheet: some View {
+        let finals = model.calls.captions.filter { $0.final && !$0.text.isEmpty }
+        return NavigationStack {
+            Group {
+                if finals.isEmpty {
+                    ContentUnavailableView("No captions yet", systemImage: "captions.bubble", description: Text("Spoken captions will appear here during the call."))
+                } else {
+                    List(finals) { line in
+                        let hasTr = (line.translated?.isEmpty == false) && line.translated != line.text
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(line.isLocal ? "You" : line.speaker)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text(hasTr ? (line.translated ?? line.text) : line.text)
+                                .font(.body)
+                            if hasTr {
+                                Text(line.text)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .navigationTitle("Call Transcript")
+            .toolbar {
+                if !finals.isEmpty {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Copy") {
+                            let text = model.calls.formattedTranscript()
+                            #if os(macOS)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            #else
+                            UIPasteboard.general.string = text
+                            #endif
+                            model.say("Transcript copied")
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showTranscriptSheet = false }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 420)
+        #endif
     }
 
     private func callControlButton(

@@ -571,34 +571,19 @@ private object AndroidScreenshotFixtures {
             savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-reactions.png"))
         }
 
-        if (want("feature-forward-picker")) {
-            resetToJournal()
-            rightClickMiddleBubble()
-            pumpAndSettle(composeRule, 2)
-            composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick()
-            pumpAndSettle(composeRule, 2)
-            savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-forward-picker.png"))
-        }
-
-        if (want("feature-sticker-maker")) {
-            navigateClean(Page.Settings, settingsRoute = SettingsRoute.Stickers, bounce = true)
-            pumpAndSettle(composeRule, 2)
-            val nodes = composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true).fetchSemanticsNodes()
-            assertTrue("Expected 'Make a sticker' button in Stickers settings", nodes.isNotEmpty())
-            // Pause Compose auto-advance around Material3 AlertDialog on Robolectric so continuous dialog
-            // focus/measure ticks don't trip Espresso's 60s waitForIdle timeout.
+        // Pause Compose auto-advance around Material3 AlertDialogs on Robolectric so continuous dialog
+        // focus/cursor/measure ticks (e.g. search TextFields in Forward/Sticker dialogs) don't trip
+        // Espresso's 60s waitForIdle timeout.
+        fun captureAlertDialog(fileName: String, openDialog: () -> Unit, dismissDialog: () -> Unit) {
             composeRule.mainClock.autoAdvance = false
             try {
-                composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true)[nodes.lastIndex].performClick()
+                openDialog()
                 repeat(4) {
                     composeRule.mainClock.advanceTimeBy(64L)
                     runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
                 }
-                savePng(renderActivity(composeRule, includeDialog = true, useUiThread = true), File(variantDir, "feature-sticker-maker.png"))
-                composeRule.runOnUiThread {
-                    model.settingsRoute = null
-                    model.page = Page.Vaults
-                }
+                savePng(renderActivity(composeRule, includeDialog = true, useUiThread = true), File(variantDir, fileName))
+                composeRule.runOnUiThread(dismissDialog)
                 repeat(2) {
                     composeRule.mainClock.advanceTimeBy(64L)
                     runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
@@ -606,6 +591,32 @@ private object AndroidScreenshotFixtures {
             } finally {
                 composeRule.mainClock.autoAdvance = true
             }
+        }
+
+        if (want("feature-forward-picker")) {
+            resetToJournal()
+            rightClickMiddleBubble()
+            pumpAndSettle(composeRule, 2)
+            captureAlertDialog(
+                fileName = "feature-forward-picker.png",
+                openDialog = { composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick() },
+                dismissDialog = { model.page = Page.Vaults },
+            )
+        }
+
+        if (want("feature-sticker-maker")) {
+            navigateClean(Page.Settings, settingsRoute = SettingsRoute.Stickers, bounce = true)
+            pumpAndSettle(composeRule, 2)
+            val nodes = composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true).fetchSemanticsNodes()
+            assertTrue("Expected 'Make a sticker' button in Stickers settings", nodes.isNotEmpty())
+            captureAlertDialog(
+                fileName = "feature-sticker-maker.png",
+                openDialog = { composeRule.onAllNodesWithText("Make a sticker", useUnmergedTree = true)[nodes.lastIndex].performClick() },
+                dismissDialog = {
+                    model.settingsRoute = null
+                    model.page = Page.Vaults
+                },
+            )
         }
 
         if (want("feature-settings-history")) {

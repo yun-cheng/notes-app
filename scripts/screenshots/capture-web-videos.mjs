@@ -75,12 +75,11 @@ const FLOW_HANDLERS = {
     const trimSec = trimSecondsSince(flowStartMs);
     await openContextMenu(page, 1);
     await page.waitForTimeout(850);
-    await clickMenuItem(page, 'More…', 1);
-    await page.waitForSelector('.context-menu[aria-label="More"]', { state: 'visible', timeout: 5_000 });
+    await clickMenuItem(page, 'More…', 1, { verifySelector: '.context-menu[aria-label="More"]' });
     await page.waitForTimeout(950);
     const backBtn = page.locator('button[aria-label="Back to the menu"]').first();
     if (await backBtn.isVisible().catch(() => false)) {
-      await backBtn.dispatchEvent('click');
+      await backBtn.dispatchEvent('click', undefined, { timeout: 2_000 }).catch(() => {});
     }
     await page.waitForTimeout(750);
     await page.keyboard.press('Escape');
@@ -282,8 +281,7 @@ const FLOW_HANDLERS = {
     await clickMenuItem(page, 'Reply', 1);
     await page.waitForTimeout(850);
     await openContextMenu(page, 1);
-    await clickMenuItem(page, 'Forward to…', 1);
-    await page.waitForSelector('.context-menu[aria-label="Forward to"]', { state: 'visible', timeout: 5_000 });
+    await clickMenuItem(page, 'Forward to…', 1, { verifySelector: '.context-menu[aria-label="Forward to"]' });
     await page.waitForTimeout(950);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(300);

@@ -15,6 +15,7 @@ export interface CallParticipant {
   isGuest?: boolean;
   state: ParticipantState;
   muted: boolean;
+  deafened?: boolean;
   video: boolean;
   screen: boolean;
   joinedAt: number;
@@ -27,6 +28,10 @@ export interface CallSession {
   vaultName: string;
   kind: CallKind;
   mode: CallMode;
+  /** True for Discord-style drop-in voice rooms (starts active immediately, never rings). */
+  dropIn?: boolean;
+  /** Optional display name for a drop-in voice room (e.g. "Lounge", "Standup"). */
+  roomName?: string;
   createdBy: string;
   creatorName: string;
   creatorPicture?: string;
@@ -48,6 +53,7 @@ export interface PublicCallParticipant {
   isGuest: boolean;
   state: ParticipantState;
   muted: boolean;
+  deafened?: boolean;
   video: boolean;
   screen: boolean;
   joinedAt: number;
@@ -57,6 +63,8 @@ export interface PublicCallSession {
   id: string;
   kind: CallKind;
   mode: CallMode;
+  dropIn?: boolean;
+  roomName?: string;
   hostName: string;
   hostPicture?: string;
   state: CallSessionState;

@@ -365,4 +365,113 @@ describe('calls signaling & lifecycle API', () => {
     // Explicit delete removes Ann's token.
     expect((await send(ann.cookie, 'DELETE', '/api/calls/push-token', { platform: 'ios_voip', token: 'voip-ann-1' })).status).toBe(200);
   });
+
+  it('supports Discord-style drop-in voice rooms (no ringing push) and deafened state sync', async () => {
+    let pushes = 0;
+    const t = setup({
+      webFetch: async () => {
+        pushes++;
+        return new Response('{}', { status: 200 });
+      },
+    });
+    (t.env as Record<string, unknown>).FCM_PROJECT_ID = 'demo-proj';
+    (t.env as Record<string, unknown>).FCM_ACCESS_TOKEN = 'secret-fcm-token';
+
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+
+    await send(ben.cookie, 'POST', '/api/calls/push-token', { platform: 'android_fcm', token: 'fcm-ben-room' });
+    const shared = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Team' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${shared.id}/members`, { email: ben.user.email, role: 'editor' });
+
+    // Ann opens a drop-in voice room named "Lounge" -> immediately active, never sends ringing push.
+    const loungeRes = await send(ann.cookie, 'POST', '/api/calls', {
+      vault_id: shared.id,
+      kind: 'voice',
+      peer_id: 'peer-ann-lounge',
+      drop_in: true,
+      room_name: 'Lounge',
+    });
+    expect(loungeRes.status).toBe(201);
+    const lounge = ((await loungeRes.json()) as { call: CallSession }).call;
+    expect(lounge.state).toBe('active');
+    expect(lounge.dropIn).toBe(true);
+    expect(lounge.roomName).toBe('Lounge');
+    expect(lounge.mode).toBe('group');
+    expect(pushes).toBe(0);
+
+    // Ben drops into the same room by name (case-insensitive) -> joins existing room.
+    const benJoin = ((await (
+      await send(ben.cookie, 'POST', '/api/calls', {
+        vault_id: shared.id,
+        kind: 'voice',
+        peer_id: 'peer-ben-lounge',
+        drop_in: true,
+        room_name: 'lounge',
+      })
+    ).json()) as { call: CallSession }).call;
+    expect(benJoin.id).toBe(lounge.id);
+    expect(benJoin.participants.filter((p) => p.state === 'joined')).toHaveLength(2);
+
+    // Distinct room name spawns a second concurrent voice room in the same space.
+    const standupRes = await send(ann.cookie, 'POST', '/api/calls', {
+      vault_id: shared.id,
+      kind: 'voice',
+      peer_id: 'peer-ann-standup',
+      drop_in: true,
+      room_name: 'Standup',
+    });
+    expect(standupRes.status).toBe(201);
+    const standup = ((await standupRes.json()) as { call: CallSession }).call;
+    expect(standup.id).not.toBe(lounge.id);
+    expect(standup.roomName).toBe('Standup');
+
+    // Deafening forces muted=true, and unmuting alone (muted=false) clears deafened cleanly.
+    await send(ben.cookie, 'POST', `/api/calls/${lounge.id}/state`, { peer_id: 'peer-ben-lounge', deafened: true });
+    let snap = ((await (await send(ann.cookie, 'GET', `/api/calls/${lounge.id}`)).json()) as { call: CallSession }).call;
+    expect(snap.participants.find((p) => p.peerId === 'peer-ben-lounge')).toMatchObject({ deafened: true, muted: true });
+
+    await send(ben.cookie, 'POST', `/api/calls/${lounge.id}/state`, {
+      peer_id: 'peer-ben-lounge',
+      muted: false,
+    });
+    snap = ((await (await send(ann.cookie, 'GET', `/api/calls/${lounge.id}`)).json()) as { call: CallSession }).call;
+    expect(snap.participants.find((p) => p.peerId === 'peer-ben-lounge')?.deafened).toBeUndefined();
+    expect(snap.participants.find((p) => p.peerId === 'peer-ben-lounge')?.muted).toBe(false);
+
+    // Enforces max 5 concurrent drop-in rooms per space.
+    for (const extra of ['Room 3', 'Room 4', 'Room 5']) {
+      expect(
+        (
+          await send(ann.cookie, 'POST', '/api/calls', {
+            vault_id: shared.id,
+            kind: 'voice',
+            peer_id: `peer-ann-${extra.replace(/\s+/g, '')}`,
+            drop_in: true,
+            room_name: extra,
+          })
+        ).status,
+      ).toBe(201);
+    }
+    const sixth = await send(ann.cookie, 'POST', '/api/calls', {
+      vault_id: shared.id,
+      kind: 'voice',
+      peer_id: 'peer-ann-6',
+      drop_in: true,
+      room_name: 'Room 6',
+    });
+    expect(sixth.status).toBe(400);
+
+    // Leaving leaves room open while 1 participant stays, and ends cleanly once last participant leaves.
+    const afterAnn = ((await (
+      await send(ann.cookie, 'POST', `/api/calls/${lounge.id}/leave`, { peer_id: 'peer-ann-lounge' })
+    ).json()) as { call: CallSession }).call;
+    expect(afterAnn.state).toBe('active');
+    const afterBen = ((await (
+      await send(ben.cookie, 'POST', `/api/calls/${lounge.id}/leave`, { peer_id: 'peer-ben-lounge' })
+    ).json()) as { call: CallSession }).call;
+    expect(afterBen.state).toBe('ended');
+  });
 });

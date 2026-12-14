@@ -2244,6 +2244,15 @@ body:has(.viewer) .context-menu { z-index: 70; }
   background: var(--surface); color: var(--text); font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
+.translate-bar__send-toggle {
+  padding: 3px 8px; border-radius: 7px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--muted); font: inherit; font-weight: 500; cursor: pointer;
+}
+.translate-bar__send-toggle:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.translate-bar__send-toggle.is-active {
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
 .translate-bar__status { font-size: 11px; color: var(--muted); }
 .translate-bar__status--warn { color: var(--accent); font-weight: 500; }
 .translate-bar__retry {
@@ -2256,6 +2265,30 @@ body:has(.viewer) .context-menu { z-index: 70; }
   background: none; color: var(--muted); cursor: pointer; flex-shrink: 0;
 }
 .translate-bar__close:hover { background: var(--sunken); color: var(--text); }
+.composer__translate {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  padding: 4px 8px 4px 10px; margin-bottom: 6px; border-radius: 9px;
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line));
+  color: var(--accent); font-size: 12px;
+}
+.composer__translate-label { font-weight: 600; }
+.composer__translate-select {
+  height: 24px; padding: 0 6px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--text);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.composer__translate-preview {
+  padding: 2px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: var(--surface); color: var(--accent); font: inherit; font-weight: 600; cursor: pointer;
+}
+.composer__translate-preview:disabled { opacity: 0.45; cursor: default; }
+.composer__translate-close {
+  margin-left: auto; display: inline-grid; place-items: center;
+  width: 22px; height: 22px; border: 0; border-radius: 6px;
+  background: none; color: var(--muted); cursor: pointer;
+}
+.composer__translate-close:hover { background: var(--sunken); color: var(--text); }
 .pinned-banner__main {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
   background: none; border: none; padding: 0; text-align: left; cursor: pointer; color: inherit;

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { TranslationStore } from '../storage/types';
-import { fetchTranslations, translateBatchOnServer, translateOnServer } from '../sync/http';
+import { fetchTranslations, translateBatchOnServer, translateOnServer, translateTextOnServer } from '../sync/http';
 import type { SyncedTranslation } from '../sync/protocol';
 
 /**
@@ -512,6 +512,55 @@ export async function translateEntriesBatch(
   for (const e of todo) restore(e.cardId);
   changed();
   return { kind: hitLimit ? 'limit' : 'failed', translated: 0, same: 0 };
+}
+
+export interface DraftTranslateResult {
+  kind: 'done' | 'same' | 'limit' | 'unavailable' | 'failed';
+  from?: string;
+  to?: string;
+  pieces?: string[];
+  language?: string;
+}
+
+/**
+ * Translates unsaved composer text ("translate as you send"). Uses the server when allowed (`server: true`),
+ * falling back to Chrome's on-device Translator when offline/capped or for encrypted spaces.
+ */
+export async function translateDraftText(
+  pieces: string[],
+  { to, server = false }: { to: string; server?: boolean },
+): Promise<DraftTranslateResult> {
+  if (!hasTranslatableText(pieces)) return { kind: 'same', language: to };
+  const found = api();
+  if (!found && !server) return { kind: 'unavailable' };
+
+  let out: Outcome = { kind: 'unavailable' };
+  if (server) {
+    try {
+      const res = await within(translateTextOnServer(pieces, to), 30_000);
+      out = res.kind === 'same' ? { kind: 'same', language: res.from } : res;
+    } catch {
+      out = { kind: 'failed' };
+    }
+  }
+  if (found && (out.kind === 'unavailable' || out.kind === 'failed' || out.kind === 'limit')) {
+    const device = await onDevice(found, pieces, to).catch((): Outcome => ({ kind: 'failed' }));
+    if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') out = device;
+  }
+  if (out.kind === 'done') return { kind: 'done', from: out.from, to: out.to, pieces: out.pieces };
+  if (out.kind === 'same') return { kind: 'same', language: out.language };
+  return { kind: out.kind };
+}
+
+/** Seeds a known translation for a newly sent card (e.g. keeping the sender's original text in bilingual view). */
+export function seedLocalTranslation(
+  cardId: string,
+  { source, pieces, from, to, keep = false, auto = true }: { source: string; pieces: string[]; from: string; to: string; keep?: boolean; auto?: boolean },
+) {
+  const made: Translation = { source, pieces, from, to, shown: true, saved: keep, auto };
+  translations.set(cardId, made);
+  changed();
+  if (keep) save(cardId, made);
 }
 
 /** Opens a page in a new tab, with nothing of this app's sent along. */

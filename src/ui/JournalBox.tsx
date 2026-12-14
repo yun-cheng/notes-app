@@ -22,7 +22,8 @@ import { count as plural } from '../domain/plural';
 import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/repeat';
 import { isGroupName } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
-import { displayTitle, formatLocation } from '../domain/content';
+import { displayTitle, formatLocation, previewParts } from '../domain/content';
+import { applyDocPieces, applyEntriesPieces, extractDocPieces, extractEntriesPieces } from '../domain/translateDoc';
 import { trackEvent } from '../state/telemetry';
 import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { getCurrentLocation, warmPlace } from './location';
@@ -54,6 +55,8 @@ import { tagsFor } from '../domain/tagScope';
 import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
 import { sendTelegramTyping } from '../telegram/presence';
+import { useSpaceTranslateContext } from './spaceTranslate';
+import { hasTranslatableText, languageName, sameLanguageCode, seedLocalTranslation, TRANSLATE_LANGUAGES, translateDraftText } from './translate';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -169,6 +172,9 @@ export function JournalBox({
   // The vault to unlock before the text can be saved (a `#diary` line, say); its PIN is asked for right above the box.
   const [unlock, setUnlock] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [translatingDraft, setTranslatingDraft] = useState(false);
+  const lastPreviewedRef = useRef<{ docJson: string; to: string; from: string | null; originalEntries: Entry[] } | null>(null);
+  const spaceTranslate = useSpaceTranslateContext();
   const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; waiting?: boolean } | null>(null);
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -223,8 +229,8 @@ export function JournalBox({
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId });
-  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId };
+  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate });
+  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate };
 
   // Throttled typing indicator in shared spaces and linked Telegram chats: fires at most once per 3.5s while typing, and clears on send/blur/idle.
   const typingRef = useRef<{ vaultId: string | null; mode: 'shared' | 'telegram' | null; active: boolean; lastSent: number; timer: number | undefined }>({
@@ -328,15 +334,59 @@ export function JournalBox({
     if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
   };
 
-  const submit = async () => {
+  const isEncryptedTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) => {
+    const diaryOf = diaryVault(vs, accountId)?.id;
+    const home = f.vaultId ?? quickNotesVault(vs, accountId)?.id;
+    return entries.some((e) => !!vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home))?.encryption);
+  };
+
+  const bubblePiecesOf = (e: Entry) => {
+    const parts = previewParts(e.content, () => '', { hidden: 'mask' });
+    return [e.title.trim(), ...parts.flatMap((p) => (p.kind === 'text' ? [p.lines.join('\n')] : []))];
+  };
+
+  const previewTranslate = async () => {
     const editor = editorRef.current;
-    if (!editor || latest.current.saving) return;
+    const st = latest.current.spaceTranslate;
+    if (!editor || !st || !st.sendEnabled || latest.current.saving || latest.current.translatingDraft) return;
+    const doc = editor.getJSON() as JSONNode;
+    const pieces = extractDocPieces(doc);
+    if (!hasTranslatableText(pieces)) return;
+    const entries = entriesFromDoc(doc, latest.current.today);
+    const encrypted = isEncryptedTarget(entries, latest.current.filter, latest.current.vaults);
+    setTranslatingDraft(true);
+    try {
+      const res = await translateDraftText(pieces, { to: st.sendTo, server: !encrypted });
+      if (res.kind === 'done' && res.pieces && !editor.isDestroyed) {
+        const nextDoc = applyDocPieces(doc, res.pieces);
+        lastPreviewedRef.current = { docJson: JSON.stringify(nextDoc), to: st.sendTo, from: res.from ?? null, originalEntries: entries };
+        editor.commands.setContent(nextDoc, { emitUpdate: false });
+        keepDraft(nextDoc);
+        redraw((n) => n + 1);
+      } else if (res.kind === 'same') {
+        toast(`Already in ${languageName(st.sendTo)}`);
+      } else if (res.kind === 'limit') {
+        toast("That's all the translating for today. More tomorrow.");
+      } else if (res.kind === 'unavailable') {
+        toast('Encrypted spaces translate on-device only (supported in Chrome).');
+      } else {
+        toast("Couldn't translate right now.");
+      }
+    } finally {
+      setTranslatingDraft(false);
+    }
+  };
+
+  const submit = async (skipOutgoingTranslate = false) => {
+    const editor = editorRef.current;
+    if (!editor || latest.current.saving || latest.current.translatingDraft) return;
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
       return;
     }
-    const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
-    const read = entriesFromDoc(editor.getJSON() as JSONNode, day);
+    const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply, vaults: vs, spaceTranslate: st } = latest.current;
+    const docJsonObj = editor.getJSON() as JSONNode;
+    const read = entriesFromDoc(docJsonObj, day);
     // A template stays one, however many photos it starts with.
     let entries = f.template ? read : splitPureMediaEntries(read, () => crypto.randomUUID());
     if (!entries.length && loc) {
@@ -347,11 +397,74 @@ export function JournalBox({
       ];
     }
     if (!entries.length) return;
+
+    const encrypted = isEncryptedTarget(entries, f, vs);
+    let originalEntries = entries;
+    let translatedFrom: string | null = null;
+    const previewHit =
+      lastPreviewedRef.current &&
+      st?.sendEnabled &&
+      lastPreviewedRef.current.to === st.sendTo &&
+      lastPreviewedRef.current.docJson === JSON.stringify(docJsonObj)
+        ? lastPreviewedRef.current
+        : null;
+    lastPreviewedRef.current = null;
+
+    if (previewHit) {
+      originalEntries = previewHit.originalEntries;
+      translatedFrom = previewHit.from;
+    } else if (!skipOutgoingTranslate && st?.sendEnabled && !f.template) {
+      const pieces = extractEntriesPieces(entries);
+      if (hasTranslatableText(pieces)) {
+        setSaving(true);
+        let res;
+        try {
+          res = await translateDraftText(pieces, { to: st.sendTo, server: !encrypted });
+        } catch {
+          res = { kind: 'failed' as const };
+        }
+        if (res.kind === 'done' && res.pieces) {
+          entries = applyEntriesPieces(entries, res.pieces);
+          translatedFrom = res.from ?? null;
+        } else if (res.kind !== 'same') {
+          setSaving(false);
+          const msg =
+            res.kind === 'limit'
+              ? "That's all the translating for today."
+              : res.kind === 'unavailable'
+                ? 'Encrypted spaces translate on-device only (supported in Chrome).'
+                : "Couldn't translate before sending.";
+          toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true) } });
+          return;
+        }
+      }
+    }
+
     setSaving(true);
     try {
       const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
+        // When space translation is active in the language we typed from, seed our original text for instant bilingual display.
+        if (st?.enabled && st.sendEnabled && translatedFrom && sameLanguageCode(st.to, translatedFrom)) {
+          result.ids.forEach((id, i) => {
+            const orig = originalEntries[i];
+            const sentEntry = entries[i];
+            if (!orig || !sentEntry) return;
+            const sentPieces = bubblePiecesOf(sentEntry);
+            const origPieces = bubblePiecesOf(orig);
+            if (sentPieces.length === origPieces.length) {
+              seedLocalTranslation(id, {
+                source: sentPieces.join('\n'),
+                pieces: origPieces,
+                from: st.sendTo,
+                to: st.to,
+                keep: !encrypted,
+                auto: true,
+              });
+            }
+          });
+        }
         sent(f, clearReply);
       }
     } catch (err) {
@@ -776,6 +889,46 @@ export function JournalBox({
           {mentionHandle(vaultAlias) ? ` (@${mentionHandle(vaultAlias)})` : ''}
         </div>
       )}
+      {spaceTranslate?.sendEnabled && !filter.template && (
+        <div className="composer__translate" role="region" aria-label="Translate on send">
+          <Icon name="translate" size={13} />
+          <span className="composer__translate-label">Send in</span>
+          <select
+            className="composer__translate-select"
+            aria-label="Translate outgoing message to"
+            value={spaceTranslate.sendTo}
+            onChange={(e) => spaceTranslate.setSendTo(e.target.value)}
+          >
+            {(TRANSLATE_LANGUAGES.some((l) => l.code === spaceTranslate.sendTo)
+              ? TRANSLATE_LANGUAGES
+              : [{ code: spaceTranslate.sendTo, label: languageName(spaceTranslate.sendTo) }, ...TRANSLATE_LANGUAGES]
+            ).map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="composer__translate-preview"
+            disabled={empty || saving || translatingDraft}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void previewTranslate()}
+            title="Translate what you typed right now to review before sending"
+          >
+            {translatingDraft ? 'Translating…' : 'Preview'}
+          </button>
+          <button
+            type="button"
+            className="composer__translate-close"
+            aria-label="Turn off translate on send"
+            title="Turn off translate on send"
+            onClick={() => spaceTranslate.setSendEnabled(false)}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      )}
       {stickersOpen && (
         <Suspense fallback={null}>
           <StickerPicker
@@ -877,6 +1030,27 @@ export function JournalBox({
                   <Icon name="map" size={18} />
                   <span>Choose on map</span>
                 </button>
+                {spaceTranslate && !filter.template && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={spaceTranslate.sendEnabled}
+                    className="composer__menu-item"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setPlusOpen(false);
+                      spaceTranslate.setSendEnabled(!spaceTranslate.sendEnabled);
+                    }}
+                  >
+                    <Icon name="translate" size={18} />
+                    <span>
+                      {spaceTranslate.sendEnabled
+                        ? `Translate on send · ${languageName(spaceTranslate.sendTo)}`
+                        : 'Translate on send'}
+                    </span>
+                    {spaceTranslate.sendEnabled && <Icon name="check" size={16} />}
+                  </button>
+                )}
               </div>
               {isAndroidBrowser() && <span className="context-menu__note">Android removes photo locations from browser uploads</span>}
             </div>
@@ -902,7 +1076,13 @@ export function JournalBox({
           <Icon name="mic" size={20} />
         </button>
         {!empty && (
-          <button type="submit" className="composer__send" aria-label="Save" disabled={saving}>
+          <button
+            type="submit"
+            className="composer__send"
+            aria-label={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(spaceTranslate.sendTo)} and send` : 'Save'}
+            title={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(spaceTranslate.sendTo)} and send` : 'Save'}
+            disabled={saving || translatingDraft}
+          >
             <Icon name="send" size={20} />
           </button>
         )}

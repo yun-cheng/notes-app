@@ -28,20 +28,36 @@ export interface SpaceTranslateConfig {
   enabled: boolean;
   to: string;
   mode: TranslateDisplayMode;
+  /** Turrit-style "translate as you send": translates outgoing composer text into `sendTo` before sending. */
+  sendEnabled: boolean;
+  sendTo: string;
 }
 
 const VALID_LANG = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const localListeners = new Set<() => void>();
 const notifyLocal = () => localListeners.forEach((l) => l());
 
+export function defaultSendLanguage(incomingTo: string): string {
+  return sameLanguageCode(incomingTo, 'en') ? 'zh-Hans' : 'en';
+}
+
 export function parseSpaceTranslate(raw: unknown): SpaceTranslateConfig {
-  const def: SpaceTranslateConfig = { enabled: false, to: defaultTargetLanguage(), mode: 'bilingual' };
+  const defTo = defaultTargetLanguage();
+  const def: SpaceTranslateConfig = {
+    enabled: false,
+    to: defTo,
+    mode: 'bilingual',
+    sendEnabled: false,
+    sendTo: defaultSendLanguage(defTo),
+  };
   if (!raw || typeof raw !== 'object') return def;
   const o = raw as Partial<SpaceTranslateConfig>;
   const enabled = o.enabled === true;
   const to = typeof o.to === 'string' && VALID_LANG.test(o.to) ? o.to : def.to;
   const mode: TranslateDisplayMode = o.mode === 'replace' ? 'replace' : 'bilingual';
-  return { enabled, to, mode };
+  const sendEnabled = o.sendEnabled === true;
+  const sendTo = typeof o.sendTo === 'string' && VALID_LANG.test(o.sendTo) ? o.sendTo : defaultSendLanguage(to);
+  return { enabled, to, mode, sendEnabled, sendTo };
 }
 
 export function readSpaceTranslate(drafts: Drafts, vaultId: string): SpaceTranslateConfig {
@@ -97,10 +113,14 @@ export interface SpaceTranslateContextValue {
   enabled: boolean;
   to: string;
   mode: TranslateDisplayMode;
+  sendEnabled: boolean;
+  sendTo: string;
   enable: (to?: string) => void;
   disable: () => void;
   setTarget: (to: string) => void;
   setMode: (mode: TranslateDisplayMode) => void;
+  setSendEnabled: (enabled: boolean) => void;
+  setSendTo: (to: string) => void;
   requestAutoTranslate: (cardId: string, pieces: string[]) => void;
 }
 
@@ -281,6 +301,8 @@ export function SpaceTranslateProvider({
   const disable = useCallback(() => update({ enabled: false }), [update]);
   const setTarget = useCallback((to: string) => update({ to, enabled: true }), [update]);
   const setMode = useCallback((mode: TranslateDisplayMode) => update({ mode }), [update]);
+  const setSendEnabled = useCallback((sendEnabled: boolean) => update({ sendEnabled }), [update]);
+  const setSendTo = useCallback((sendTo: string) => update({ sendTo, sendEnabled: true }), [update]);
   const retry = useCallback(() => setRetryEpoch((n) => n + 1), []);
 
   const value = useMemo<SpaceTranslateContextValue | null>(
@@ -291,14 +313,18 @@ export function SpaceTranslateProvider({
             enabled: config.enabled,
             to: config.to,
             mode: config.mode,
+            sendEnabled: config.sendEnabled,
+            sendTo: config.sendTo,
             enable,
             disable,
             setTarget,
             setMode,
+            setSendEnabled,
+            setSendTo,
             requestAutoTranslate,
           }
         : null,
-    [vaultId, config.enabled, config.to, config.mode, enable, disable, setTarget, setMode, requestAutoTranslate],
+    [vaultId, config.enabled, config.to, config.mode, config.sendEnabled, config.sendTo, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, requestAutoTranslate],
   );
 
   const statusValue = useMemo<SpaceTranslateStatusValue>(
@@ -382,6 +408,15 @@ export function SpaceTranslateBar() {
           Translated
         </button>
       </div>
+      <button
+        type="button"
+        className={`translate-bar__send-toggle${ctx.sendEnabled ? ' is-active' : ''}`}
+        aria-pressed={ctx.sendEnabled}
+        onClick={() => ctx.setSendEnabled(!ctx.sendEnabled)}
+        title={ctx.sendEnabled ? `Translating outgoing messages to ${languageName(ctx.sendTo)}` : 'Automatically translate messages you send'}
+      >
+        {ctx.sendEnabled ? `Send → ${languageName(ctx.sendTo)}` : 'Translate on send'}
+      </button>
       {statusNode}
       <button
         type="button"

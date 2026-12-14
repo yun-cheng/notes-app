@@ -511,4 +511,35 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const results: ServerBatchTranslationItem[] = valid.map((item) => resolved.get(item.cardId) ?? { cardId: item.cardId, kind: 'skipped' });
     return c.json<ServerBatchTranslation>({ results });
   });
+
+  /**
+   * `POST /translate/text {pieces, to}` translates unsaved composer text ("translate as you send").
+   * Requires an authenticated session and counts against `DAILY_TRANSLATIONS`. Nothing is persisted in D1.
+   */
+  app.post('/translate/text', async (c) => {
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
+    const body = await c.req.json<{ pieces?: unknown; to?: unknown }>().catch(() => null);
+    const { pieces, to } = body ?? {};
+    if (
+      !Array.isArray(pieces) ||
+      !pieces.length ||
+      pieces.length > MAX_PIECES ||
+      !pieces.every((p) => typeof p === 'string') ||
+      typeof to !== 'string' ||
+      !LANGUAGE.test(to)
+    ) {
+      return c.json({ error: 'Invalid translation' }, 400);
+    }
+    if ((pieces as string[]).join('').length > MAX_CHARS) return c.json({ error: 'Too long to translate here' }, 413);
+    if (!(await countTranslation(c.env.DB, c.get('user').id, utcDay(now())))) {
+      return c.json({ error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has` }, 429);
+    }
+
+    const text = pieces as string[];
+    const done = await translatePieces(ai, text, to);
+    if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
+    if (sameLanguage(done.from, to)) return c.json<ServerTranslation>({ kind: 'same', from: done.from });
+    return c.json<ServerTranslation>({ kind: 'done', from: done.from, to, pieces: done.pieces });
+  });
 }

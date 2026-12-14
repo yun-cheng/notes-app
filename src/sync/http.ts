@@ -109,6 +109,14 @@ export async function translateBatchOnServer(
   return (await res.json()) as ServerBatchTranslation;
 }
 
+/** Translates unsaved composer text ("translate as you send"). Nothing is persisted on the server. */
+export async function translateTextOnServer(pieces: string[], to: string): Promise<ServerTranslation | { kind: 'limit' }> {
+  const res = await rawRequest('/translate/text', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pieces, to }) });
+  if (res.status === 429) return { kind: 'limit' };
+  if (!res.ok) throw new Error(`Translating text failed with status ${res.status}`);
+  return (await res.json()) as ServerTranslation;
+}
+
 /** Fetches durable saved translations from D1 (for a single space or incrementally across all readable spaces). */
 export async function fetchTranslations({
   vaultId,

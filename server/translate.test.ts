@@ -243,4 +243,24 @@ describe('translating on the server', () => {
     expect(onlyEnc.status).toBe(403);
     expect(calls).toHaveLength(1);
   });
+
+  it('translates unsaved composer text via POST /api/translate/text without persisting in D1', async () => {
+    const { ai, calls } = fakeAi('en');
+    const { ann, call, db } = await withNote(ai);
+
+    const res = await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['See you at 5'], to: 'ja' }) }, ann.cookie);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ kind: 'done', from: 'en', to: 'ja', pieces: ['ja: See you at 5'] });
+    expect(calls).toHaveLength(1);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM card_translations').first()).toEqual({ n: 0 });
+
+    // Already in target language returns kind: 'same'.
+    const sameRes = await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['Hello'], to: 'en' }) }, ann.cookie);
+    expect(sameRes.status).toBe(200);
+    expect(await sameRes.json()).toEqual({ kind: 'same', from: 'en' });
+
+    // Rejects invalid language or empty pieces.
+    expect((await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: [], to: 'ja' }) }, ann.cookie)).status).toBe(400);
+    expect((await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['hi'], to: 'bad!' }) }, ann.cookie)).status).toBe(400);
+  });
 });

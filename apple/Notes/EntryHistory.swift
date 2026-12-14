@@ -13,7 +13,9 @@ struct EntryHistory: View {
     @State private var versions: [VersionInfo] = []
     @State private var picked: VersionInfo.ID?
     @State private var shown: Card?
+    @State private var cache: [Int64: Card] = [:]
     @State private var failed = false
+    @State private var versionFailed = false
 
     private var compact: Bool {
         #if os(iOS)
@@ -28,30 +30,7 @@ struct EntryHistory: View {
             if compact {
                 VStack(spacing: 0) {
                     if !versions.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(versions) { v in
-                                    let active = picked == v.id
-                                    Button { picked = v.id } label: {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(Date(ms: v.saved_at).formatted(date: .abbreviated, time: .shortened))
-                                                .font(.caption.weight(active ? .semibold : .regular))
-                                            let by = [v.author, v.via.map { "with \($0)" }].compactMap { $0 }.joined(separator: " ")
-                                            if !by.isEmpty {
-                                                Text(by).font(.caption2).foregroundStyle(Theme.muted)
-                                            }
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : Theme.surface))
-                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Theme.accent : Theme.line))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                        }
+                        compactVersionStrip
                         Divider()
                     }
                     versionDetail
@@ -62,7 +41,10 @@ struct EntryHistory: View {
                     List(versions, selection: $picked) { v in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(Date(ms: v.saved_at).formatted(date: .abbreviated, time: .shortened))
-                            Text([v.author, v.via.map { "with \($0)" }].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(Theme.muted)
+                            let by = Self.authorLine(v)
+                            if !by.isEmpty {
+                                Text(by).font(.caption).foregroundStyle(Theme.muted)
+                            }
                         }
                         .tag(v.id)
                     }
@@ -72,15 +54,50 @@ struct EntryHistory: View {
                 }
             }
         }
-        .navigationTitle("History")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .inlineNavigationTitle("History")
         .task { await load() }
-        .onChange(of: picked) { _, v in
-            guard let v else { return }
-            Task { await show(v) }
+        .task(id: picked) {
+            guard let picked else { return }
+            await show(picked)
         }
+    }
+
+    private var compactVersionStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(versions) { v in
+                    let active = picked == v.id
+                    Button { picked = v.id } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Date(ms: v.saved_at).formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption.weight(active ? .semibold : .regular))
+                            let by = Self.authorLine(v)
+                            if !by.isEmpty {
+                                Text(by).font(.caption2).foregroundStyle(Theme.muted)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : Theme.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Theme.accent : Theme.line))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private var emptyStateMessage: String {
+        if failed { return "History needs a connection." }
+        if versionFailed { return "Couldn't load this version." }
+        if versions.isEmpty { return "No versions yet." }
+        return "Loading version…"
+    }
+
+    private static func authorLine(_ version: VersionInfo) -> String {
+        [version.author, version.via.map { "with \($0)" }].compactMap { $0 }.joined(separator: " ")
     }
 
     private var versionDetail: some View {
@@ -96,7 +113,7 @@ struct EntryHistory: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Text(failed ? "History needs a connection." : versions.isEmpty ? "No versions yet." : "Loading version…")
+                Text(emptyStateMessage)
                     .foregroundStyle(Theme.muted).padding()
             }
         }
@@ -108,7 +125,6 @@ struct EntryHistory: View {
             versions = loaded
             if picked == nil, let first = loaded.first {
                 picked = first.id
-                await show(first.id)
             }
         } catch {
             failed = true
@@ -116,13 +132,23 @@ struct EntryHistory: View {
     }
 
     private func show(_ versionId: Int64) async {
+        versionFailed = false
+        if let cached = cache[versionId] {
+            shown = cached
+            return
+        }
         guard let card = model.card(id), let v = try? await model.api.version(id, versionId),
             let payload = model.repo.openPayload(v.payload, id: id, vaultId: card.vaultId)
         else {
+            guard !Task.isCancelled, picked == versionId else { return }
             shown = nil
+            versionFailed = true
             return
         }
-        shown = Card(id: id, vaultId: card.vaultId, updatedAt: v.saved_at, deleted: false, seq: 0, payload: payload)
+        guard !Task.isCancelled, picked == versionId else { return }
+        let decoded = Card(id: id, vaultId: card.vaultId, updatedAt: v.saved_at, deleted: false, seq: 0, payload: payload)
+        cache[versionId] = decoded
+        shown = decoded
     }
 
     private func restore(_ version: Card) {

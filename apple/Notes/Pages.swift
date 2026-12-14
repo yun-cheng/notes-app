@@ -1052,14 +1052,15 @@ struct CommandPalette: View {
         let q = parsed.text
         let marked = !onlyCommands && !model.viewOnly && isMarked(q)
         let vaultNames = Dictionary(uniqueKeysWithValues: model.vaults.map { ($0.id, $0.name) })
-        let matching = marked ? [] : Self.rankCommands(commands, words: parsed.words, onlyCommands: onlyCommands)
+        let showHome = parsed.words.isEmpty && !onlyCommands && kind == .all
+        let matching = (marked || showHome) ? [] : Self.rankCommands(commands, words: parsed.words, onlyCommands: onlyCommands)
         let allHits = (q.isEmpty || onlyCommands) ? [] : model.searchHits(q).filter { includeArchived || $0.card.type == .tag || !$0.card.archived }
         let (taggedHits, kindCounts) = Self.summarizeKinds(allHits)
         let hits: [CardSearch.Hit] = kind == .all
             ? Array(allHits.prefix(25))
             : Array(taggedHits.lazy.filter { Self.matches($0.hit.card, kinds: $0.kinds, filter: kind) }.prefix(25).map(\.hit))
         let matchedSpaces = (q.isEmpty || onlyCommands) ? [] : model.shownVaults.filter { $0.name.localizedCaseInsensitiveContains(q) }.prefix(5)
-        let groupedCommands = parsed.words.isEmpty ? Self.groupCommands(matching) : []
+        let groupedCommands = (parsed.words.isEmpty && onlyCommands) ? Self.groupCommands(matching) : []
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: onlyCommands ? "command" : "magnifyingglass")
@@ -1076,7 +1077,7 @@ struct CommandPalette: View {
                         } else if kind == .all, let space = matchedSpaces.first {
                             window.page = Page.forSpace(space, locked: model.lockedVaults.contains(space.id))
                             dismiss()
-                        } else if kind == .all, let first = matching.first {
+                        } else if kind == .all, !parsed.words.isEmpty, let first = matching.first {
                             first.run()
                             dismiss()
                         } else if let hit = hits.first {
@@ -1125,75 +1126,8 @@ struct CommandPalette: View {
                         dismiss()
                     }
                 }
-                if parsed.words.isEmpty && !onlyCommands && kind == .all {
-                    let jumpKeys = ["today", "upcoming", "calendar", "timeline", "photos", "links", "files", "map", "archive", "templates"]
-                    let jumps = jumpKeys.compactMap { k in Page.destinations.first { $0.key == k } }
-                    Section("Jump to") {
-                        FlowLayout(spacing: 6) {
-                            ForEach(jumps, id: \.key) { dest in
-                                Button {
-                                    window.page = dest.page
-                                    dismiss()
-                                } label: {
-                                    Label(dest.title, systemImage: dest.icon)
-                                        .font(.subheadline)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(Capsule().fill(Theme.sunken))
-                                        .foregroundStyle(Theme.text)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                        .listRowBackground(Theme.surface)
-                    }
-                    let pinnedTags = model.index.tags.filter(\.pinned).prefix(12)
-                    if !pinnedTags.isEmpty {
-                        Section("Pinned tags") {
-                            FlowLayout(spacing: 6) {
-                                ForEach(Array(pinnedTags)) { tag in
-                                    Button {
-                                        window.page = .journal(StreamFilter(tagId: tag.id))
-                                        dismiss()
-                                    } label: {
-                                        Label(tag.displayTitle, systemImage: "tag")
-                                            .font(.subheadline)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .background(Capsule().fill(Theme.accentSoft))
-                                            .foregroundStyle(Theme.accent)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                            .listRowBackground(Theme.surface)
-                        }
-                    }
-                    let homeSpaces = model.shownVaults.prefix(12)
-                    if !homeSpaces.isEmpty {
-                        Section("Spaces") {
-                            FlowLayout(spacing: 6) {
-                                ForEach(Array(homeSpaces)) { v in
-                                    Button {
-                                        window.page = Page.forSpace(v, locked: model.lockedVaults.contains(v.id))
-                                        dismiss()
-                                    } label: {
-                                        Label(v.name, systemImage: model.lockedVaults.contains(v.id) ? "lock" : "tray")
-                                            .font(.subheadline)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .background(Capsule().fill(Theme.sunken))
-                                            .foregroundStyle(Theme.text)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                            .listRowBackground(Theme.surface)
-                        }
-                    }
+                if showHome {
+                    homeSections
                 }
                 if !matching.isEmpty && (kind == .all || onlyCommands) {
                     if parsed.words.isEmpty && onlyCommands {
@@ -1271,6 +1205,76 @@ struct CommandPalette: View {
                 .padding(.vertical, 5)
                 .background(Capsule().fill(active ? Theme.accentSoft : Theme.sunken))
                 .foregroundStyle(active ? Theme.accent : Theme.text)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private static let homeJumpKeys = ["today", "upcoming", "calendar", "timeline", "photos", "links", "files", "map", "archive", "templates"]
+
+    private func homeDestinations() -> [Page.Destination] {
+        let planningOn = model.isFeatureEnabled(FeatureFlags.planning)
+        let templatesOn = model.isFeatureEnabled(FeatureFlags.templates)
+        return Self.homeJumpKeys.compactMap { key in
+            if (key == "calendar" || key == "timeline") && !planningOn { return nil }
+            if key == "templates" && !templatesOn { return nil }
+            return Page.destinations.first { $0.key == key }
+        }
+    }
+
+    @ViewBuilder
+    private var homeSections: some View {
+        Section("Jump to") {
+            FlowLayout(spacing: 6) {
+                ForEach(homeDestinations(), id: \.key) { dest in
+                    paletteChip(dest.title, systemImage: dest.icon) {
+                        window.page = dest.page
+                        dismiss()
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+            .listRowBackground(Theme.surface)
+        }
+        let pinnedTags = Array(model.index.tags.lazy.filter(\.pinned).prefix(12))
+        if !pinnedTags.isEmpty {
+            Section("Pinned tags") {
+                FlowLayout(spacing: 6) {
+                    ForEach(pinnedTags) { tag in
+                        paletteChip(tag.displayTitle, systemImage: "tag", accent: true) {
+                            window.page = .journal(StreamFilter(tagId: tag.id))
+                            dismiss()
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(Theme.surface)
+            }
+        }
+        let homeSpaces = Array(model.shownVaults.prefix(12))
+        if !homeSpaces.isEmpty {
+            Section("Spaces") {
+                FlowLayout(spacing: 6) {
+                    ForEach(homeSpaces) { v in
+                        paletteChip(v.name, systemImage: model.lockedVaults.contains(v.id) ? "lock" : "tray") {
+                            window.page = Page.forSpace(v, locked: model.lockedVaults.contains(v.id))
+                            dismiss()
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(Theme.surface)
+            }
+        }
+    }
+
+    private func paletteChip(_ title: String, systemImage: String, accent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(accent ? Theme.accentSoft : Theme.sunken))
+                .foregroundStyle(accent ? Theme.accent : Theme.text)
         }
         .buttonStyle(.plain)
     }

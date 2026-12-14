@@ -1820,235 +1820,234 @@ private fun PhotoEditorDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         NotesTheme(dark = true, syncActivityBars = false) {
-            SyncDialogSystemBars(dark = true)
             Column(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding().padding(top = statusBarTop())) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = dismiss, enabled = !saving) { Text("Cancel") }
-                Text("Edit photo", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Theme.text, modifier = Modifier.weight(1f))
-                if (facts?.edit != null) {
-                    TextButton(onClick = { model.revertPhotoEdit(card.id, photoId); dismiss() }, enabled = !saving) { Text("Revert") }
-                }
-                TextButton(onClick = { edit = PhotoEdit(); aspectId = "free" }, enabled = !edit.isEmpty && !saving) { Text("Reset") }
-                Button(
-                    onClick = {
-                        val raw = sourceData ?: return@Button
-                        if (saving) return@Button
-                        if (edit.isEmpty) {
-                            model.revertPhotoEdit(card.id, photoId)
-                            dismiss()
-                            return@Button
-                        }
-                        saving = true
-                        scope.launch {
-                            val rendered = withContext(Dispatchers.Default) {
-                                Attachments.renderEditedPhoto(raw, edit, maxEdge = 2048)
-                            }
-                            if (rendered != null) {
-                                model.savePhotoEdit(card.id, photoId, edit, rendered.first, rendered.second.first, rendered.second.second)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = dismiss, enabled = !saving) { Text("Cancel") }
+                    Text("Edit photo", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Theme.text, modifier = Modifier.weight(1f))
+                    if (facts?.edit != null) {
+                        TextButton(onClick = { model.revertPhotoEdit(card.id, photoId); dismiss() }, enabled = !saving) { Text("Revert") }
+                    }
+                    TextButton(onClick = { edit = PhotoEdit(); aspectId = "free" }, enabled = !edit.isEmpty && !saving) { Text("Reset") }
+                    Button(
+                        onClick = {
+                            val raw = sourceData ?: return@Button
+                            if (saving) return@Button
+                            if (edit.isEmpty) {
+                                model.revertPhotoEdit(card.id, photoId)
                                 dismiss()
-                            } else {
-                                model.say("Couldn't render the edited photo.")
+                                return@Button
                             }
-                            saving = false
-                        }
-                    },
-                    enabled = !saving && sourceData != null,
-                ) { Text(if (saving) "Saving…" else "Save") }
-            }
-            HorizontalDivider(color = Theme.line)
-
-            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).background(Color.Black.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
-                val bmp = if (comparingOriginal) sourceBitmap else (previewBitmap ?: sourceBitmap)
-                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                    val density = LocalDensity.current
-                    val padPx = with(density) { 16.dp.toPx() }
-                    val boxW = with(density) { maxWidth.toPx() }
-                    val boxH = with(density) { maxHeight.toPx() }
-                    val availW = (boxW - padPx * 2f).coerceAtLeast(1f)
-                    val availH = (boxH - padPx * 2f).coerceAtLeast(1f)
-                    val imgAspect = bmp.width.toFloat() / bmp.height.toFloat()
-                    val fitW = if (availW / availH > imgAspect) availH * imgAspect else availW
-                    val fitH = fitW / imgAspect
-                    val imgLeft = (boxW - fitW) / 2f
-                    val imgTop = (boxH - fitH) / 2f
-
-                    Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
-
-                    if (!comparingOriginal) {
-                        val activeCrop = edit.crop ?: PhotoCrop.FULL
-                        val latestCrop by rememberUpdatedState(activeCrop)
-                        val latestOriented by rememberUpdatedState(orientedAspect)
-                        val latestLocked by rememberUpdatedState(lockedAspect)
-                        val touchSlopPx = with(density) { 30.dp.toPx() }
-                        val handleLenPx = with(density) { 18.dp.toPx() }
-                        val handleStrokePx = with(density) { 3.5.dp.toPx() }
-                        val borderStrokePx = with(density) { 1.5.dp.toPx() }
-                        val gridStrokePx = with(density) { 0.8.dp.toPx() }
-
-                        Canvas(
-                            Modifier
-                                .fillMaxSize()
-                                .pointerInput(imgLeft, imgTop, fitW, fitH) {
-                                    var activeHandle: CropHandle? = null
-                                    var startCrop = PhotoCrop.FULL
-                                    var accumX = 0f
-                                    var accumY = 0f
-                                    detectDragGestures(
-                                        onDragStart = { pos ->
-                                            val c = latestCrop
-                                            val l = imgLeft + (c.x * fitW).toFloat()
-                                            val t = imgTop + (c.y * fitH).toFloat()
-                                            val r = imgLeft + ((c.x + c.w) * fitW).toFloat()
-                                            val b = imgTop + ((c.y + c.h) * fitH).toFloat()
-                                            val corners = listOf(
-                                                CropHandle.nw to Offset(l, t),
-                                                CropHandle.ne to Offset(r, t),
-                                                CropHandle.sw to Offset(l, b),
-                                                CropHandle.se to Offset(r, b),
-                                            )
-                                            val nearCorner = corners
-                                                .map { (h, pt) -> h to (pos - pt).getDistance() }
-                                                .filter { it.second <= touchSlopPx }
-                                                .minByOrNull { it.second }
-                                                ?.first
-                                            activeHandle = nearCorner ?: if (pos.x in l..r && pos.y in t..b) CropHandle.move else null
-                                            startCrop = c
-                                            accumX = 0f
-                                            accumY = 0f
-                                        },
-                                        onDragEnd = { activeHandle = null },
-                                        onDragCancel = { activeHandle = null },
-                                        onDrag = { change, dragAmount ->
-                                            val h = activeHandle ?: return@detectDragGestures
-                                            change.consume()
-                                            accumX += dragAmount.x
-                                            accumY += dragAmount.y
-                                            val next = startCrop.drag(
-                                                handle = h,
-                                                dx = (accumX / fitW).toDouble(),
-                                                dy = (accumY / fitH).toDouble(),
-                                                orientedAspect = latestOriented,
-                                                lockedAspect = latestLocked,
-                                            ).normalized()
-                                            edit = edit.copy(crop = next)
-                                        },
-                                    )
-                                },
-                        ) {
-                            val l = imgLeft + (activeCrop.x * fitW).toFloat()
-                            val t = imgTop + (activeCrop.y * fitH).toFloat()
-                            val w = (activeCrop.w * fitW).toFloat()
-                            val h = (activeCrop.h * fitH).toFloat()
-                            val r = l + w
-                            val b = t + h
-                            val scrim = Color.Black.copy(alpha = 0.56f)
-                            // Four scrim strips around the crop rectangle (clamped to the image bounds).
-                            if (t > imgTop) drawRect(scrim, Offset(imgLeft, imgTop), Size(fitW, t - imgTop))
-                            if (b < imgTop + fitH) drawRect(scrim, Offset(imgLeft, b), Size(fitW, imgTop + fitH - b))
-                            if (l > imgLeft) drawRect(scrim, Offset(imgLeft, t), Size(l - imgLeft, h))
-                            if (r < imgLeft + fitW) drawRect(scrim, Offset(r, t), Size(imgLeft + fitW - r, h))
-
-                            // Rule-of-thirds gridlines inside the crop rectangle.
-                            val gridColor = Color.White.copy(alpha = 0.35f)
-                            for (k in 1..2) {
-                                val gx = l + w * k / 3f
-                                val gy = t + h * k / 3f
-                                drawLine(gridColor, Offset(gx, t), Offset(gx, b), strokeWidth = gridStrokePx)
-                                drawLine(gridColor, Offset(l, gy), Offset(r, gy), strokeWidth = gridStrokePx)
-                            }
-                            // Crisp outer border.
-                            drawRect(Color.White, Offset(l, t), Size(w, h), style = Stroke(width = borderStrokePx))
-                            // Bold L-shaped corner handles: each corner draws one horizontal and one vertical arm inward.
-                            val arm = minOf(handleLenPx, w / 3f, h / 3f)
-                            for ((cx, sx) in listOf(l to 1f, r to -1f)) {
-                                for ((cy, sy) in listOf(t to 1f, b to -1f)) {
-                                    drawLine(Color.White, Offset(cx, cy), Offset(cx + sx * arm, cy), strokeWidth = handleStrokePx)
-                                    drawLine(Color.White, Offset(cx, cy), Offset(cx, cy + sy * arm), strokeWidth = handleStrokePx)
+                            saving = true
+                            scope.launch {
+                                val rendered = withContext(Dispatchers.Default) {
+                                    Attachments.renderEditedPhoto(raw, edit, maxEdge = 2048)
                                 }
+                                if (rendered != null) {
+                                    model.savePhotoEdit(card.id, photoId, edit, rendered.first, rendered.second.first, rendered.second.second)
+                                    dismiss()
+                                } else {
+                                    model.say("Couldn't render the edited photo.")
+                                }
+                                saving = false
                             }
-                        }
-                    }
-                } else {
-                    CircularProgressIndicator(color = Color.White)
+                        },
+                        enabled = !saving && sourceData != null,
+                    ) { Text(if (saving) "Saving…" else "Save") }
                 }
-                if (comparingOriginal) {
-                    Text(
-                        "Original", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
-                            .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-            }
+                HorizontalDivider(color = Theme.line)
 
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, -90), crop = null); aspectId = "free" }) {
-                        Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
-                    }
-                    OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, 90), crop = null); aspectId = "free" }) {
-                        Icon(Icons.AutoMirrored.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
-                    }
-                    OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
-                        Icon(Icons.Outlined.Flip, "Flip", Modifier.size(18.dp))
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (comparingOriginal) "Original" else "Compare",
-                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (comparingOriginal) Theme.accent else Theme.muted,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(if (comparingOriginal) Theme.accentSoft else Theme.sunken)
-                            .clickable { comparingOriginal = !comparingOriginal }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).background(Color.Black.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
+                    val bmp = if (comparingOriginal) sourceBitmap else (previewBitmap ?: sourceBitmap)
+                    if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                        val density = LocalDensity.current
+                        val padPx = with(density) { 16.dp.toPx() }
+                        val boxW = with(density) { maxWidth.toPx() }
+                        val boxH = with(density) { maxHeight.toPx() }
+                        val availW = (boxW - padPx * 2f).coerceAtLeast(1f)
+                        val availH = (boxH - padPx * 2f).coerceAtLeast(1f)
+                        val imgAspect = bmp.width.toFloat() / bmp.height.toFloat()
+                        val fitW = if (availW / availH > imgAspect) availH * imgAspect else availW
+                        val fitH = fitW / imgAspect
+                        val imgLeft = (boxW - fitW) / 2f
+                        val imgTop = (boxH - fitH) / 2f
 
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                    if (edit.crop != null) {
-                        Text(
-                            "Full",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Theme.text,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Theme.sunken)
-                                .clickable { edit = edit.copy(crop = null); aspectId = "free" }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                    for ((id, label, ratio) in aspectPresets) {
-                        val active = aspectId == id
-                        Text(
-                            label,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) Theme.accent else Theme.text,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (active) Theme.accentSoft else Theme.sunken)
-                                .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(50))
-                                .clickable {
-                                    aspectId = id
-                                    if (ratio != null) {
-                                        edit = edit.copy(crop = PhotoCrop.forAspect(orientedAspect, ratio).normalized())
+                        Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
+
+                        if (!comparingOriginal) {
+                            val activeCrop = edit.crop ?: PhotoCrop.FULL
+                            val latestCrop by rememberUpdatedState(activeCrop)
+                            val latestOriented by rememberUpdatedState(orientedAspect)
+                            val latestLocked by rememberUpdatedState(lockedAspect)
+                            val touchSlopPx = with(density) { 30.dp.toPx() }
+                            val handleLenPx = with(density) { 18.dp.toPx() }
+                            val handleStrokePx = with(density) { 3.5.dp.toPx() }
+                            val borderStrokePx = with(density) { 1.5.dp.toPx() }
+                            val gridStrokePx = with(density) { 0.8.dp.toPx() }
+
+                            Canvas(
+                                Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(imgLeft, imgTop, fitW, fitH) {
+                                        var activeHandle: CropHandle? = null
+                                        var startCrop = PhotoCrop.FULL
+                                        var accumX = 0f
+                                        var accumY = 0f
+                                        detectDragGestures(
+                                            onDragStart = { pos ->
+                                                val c = latestCrop
+                                                val l = imgLeft + (c.x * fitW).toFloat()
+                                                val t = imgTop + (c.y * fitH).toFloat()
+                                                val r = imgLeft + ((c.x + c.w) * fitW).toFloat()
+                                                val b = imgTop + ((c.y + c.h) * fitH).toFloat()
+                                                val corners = listOf(
+                                                    CropHandle.nw to Offset(l, t),
+                                                    CropHandle.ne to Offset(r, t),
+                                                    CropHandle.sw to Offset(l, b),
+                                                    CropHandle.se to Offset(r, b),
+                                                )
+                                                val nearCorner = corners
+                                                    .map { (h, pt) -> h to (pos - pt).getDistance() }
+                                                    .filter { it.second <= touchSlopPx }
+                                                    .minByOrNull { it.second }
+                                                    ?.first
+                                                activeHandle = nearCorner ?: if (pos.x in l..r && pos.y in t..b) CropHandle.move else null
+                                                startCrop = c
+                                                accumX = 0f
+                                                accumY = 0f
+                                            },
+                                            onDragEnd = { activeHandle = null },
+                                            onDragCancel = { activeHandle = null },
+                                            onDrag = { change, dragAmount ->
+                                                val h = activeHandle ?: return@detectDragGestures
+                                                change.consume()
+                                                accumX += dragAmount.x
+                                                accumY += dragAmount.y
+                                                val next = startCrop.drag(
+                                                    handle = h,
+                                                    dx = (accumX / fitW).toDouble(),
+                                                    dy = (accumY / fitH).toDouble(),
+                                                    orientedAspect = latestOriented,
+                                                    lockedAspect = latestLocked,
+                                                ).normalized()
+                                                edit = edit.copy(crop = next)
+                                            },
+                                        )
+                                    },
+                            ) {
+                                val l = imgLeft + (activeCrop.x * fitW).toFloat()
+                                val t = imgTop + (activeCrop.y * fitH).toFloat()
+                                val w = (activeCrop.w * fitW).toFloat()
+                                val h = (activeCrop.h * fitH).toFloat()
+                                val r = l + w
+                                val b = t + h
+                                val scrim = Color.Black.copy(alpha = 0.56f)
+                                // Four scrim strips around the crop rectangle (clamped to the image bounds).
+                                if (t > imgTop) drawRect(scrim, Offset(imgLeft, imgTop), Size(fitW, t - imgTop))
+                                if (b < imgTop + fitH) drawRect(scrim, Offset(imgLeft, b), Size(fitW, imgTop + fitH - b))
+                                if (l > imgLeft) drawRect(scrim, Offset(imgLeft, t), Size(l - imgLeft, h))
+                                if (r < imgLeft + fitW) drawRect(scrim, Offset(r, t), Size(imgLeft + fitW - r, h))
+
+                                // Rule-of-thirds gridlines inside the crop rectangle.
+                                val gridColor = Color.White.copy(alpha = 0.35f)
+                                for (k in 1..2) {
+                                    val gx = l + w * k / 3f
+                                    val gy = t + h * k / 3f
+                                    drawLine(gridColor, Offset(gx, t), Offset(gx, b), strokeWidth = gridStrokePx)
+                                    drawLine(gridColor, Offset(l, gy), Offset(r, gy), strokeWidth = gridStrokePx)
+                                }
+                                // Crisp outer border.
+                                drawRect(Color.White, Offset(l, t), Size(w, h), style = Stroke(width = borderStrokePx))
+                                // Bold L-shaped corner handles: each corner draws one horizontal and one vertical arm inward.
+                                val arm = minOf(handleLenPx, w / 3f, h / 3f)
+                                for ((cx, sx) in listOf(l to 1f, r to -1f)) {
+                                    for ((cy, sy) in listOf(t to 1f, b to -1f)) {
+                                        drawLine(Color.White, Offset(cx, cy), Offset(cx + sx * arm, cy), strokeWidth = handleStrokePx)
+                                        drawLine(Color.White, Offset(cx, cy), Offset(cx, cy + sy * arm), strokeWidth = handleStrokePx)
                                     }
                                 }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            }
+                        }
+                    } else {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                    if (comparingOriginal) {
+                        Text(
+                            "Original", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
+                                .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
                 }
 
-                EditSliderRow("Brightness", edit.brightness) { edit = edit.copy(brightness = it) }
-                EditSliderRow("Contrast", edit.contrast) { edit = edit.copy(contrast = it) }
-                EditSliderRow("Saturation", edit.saturation) { edit = edit.copy(saturation = it) }
-                EditSliderRow("Warmth", edit.warmth) { edit = edit.copy(warmth = it) }
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, -90), crop = null); aspectId = "free" }) {
+                            Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
+                        }
+                        OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, 90), crop = null); aspectId = "free" }) {
+                            Icon(Icons.AutoMirrored.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
+                        }
+                        OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
+                            Icon(Icons.Outlined.Flip, "Flip", Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (comparingOriginal) "Original" else "Compare",
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (comparingOriginal) Theme.accent else Theme.muted,
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(if (comparingOriginal) Theme.accentSoft else Theme.sunken)
+                                .clickable { comparingOriginal = !comparingOriginal }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                        if (edit.crop != null) {
+                            Text(
+                                "Full",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Theme.text,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Theme.sunken)
+                                    .clickable { edit = edit.copy(crop = null); aspectId = "free" }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                        for ((id, label, ratio) in aspectPresets) {
+                            val active = aspectId == id
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) Theme.accent else Theme.text,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (active) Theme.accentSoft else Theme.sunken)
+                                    .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(50))
+                                    .clickable {
+                                        aspectId = id
+                                        if (ratio != null) {
+                                            edit = edit.copy(crop = PhotoCrop.forAspect(orientedAspect, ratio).normalized())
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+
+                    EditSliderRow("Brightness", edit.brightness) { edit = edit.copy(brightness = it) }
+                    EditSliderRow("Contrast", edit.contrast) { edit = edit.copy(contrast = it) }
+                    EditSliderRow("Saturation", edit.saturation) { edit = edit.copy(saturation = it) }
+                    EditSliderRow("Warmth", edit.warmth) { edit = edit.copy(warmth = it) }
+                }
             }
-        }
         }
     }
 }

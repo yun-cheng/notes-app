@@ -176,10 +176,7 @@ struct CalendarPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(title)
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .inlineNavigationTitle(title)
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -533,10 +530,7 @@ struct TimelinePage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(title)
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .inlineNavigationTitle(title)
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

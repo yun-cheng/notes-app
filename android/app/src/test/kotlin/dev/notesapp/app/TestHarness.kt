@@ -11,6 +11,8 @@ import dev.notesapp.core.Report
 import dev.notesapp.core.SessionInfo
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.Vault
+import dev.notesapp.core.VersionInfo
+import dev.notesapp.core.VersionResponse
 import dev.notesapp.core.arr
 import dev.notesapp.core.bool
 import dev.notesapp.core.j
@@ -143,6 +145,8 @@ class FakeNotesHttpServer : AutoCloseable {
     val sessionsByToken = java.util.concurrent.ConcurrentHashMap<String, Pair<Account, List<Vault>>>()
     val records: MutableMap<String, CardRecord> = java.util.Collections.synchronizedMap(linkedMapOf())
     val commentsByCard = linkedMapOf<String, MutableList<CardComment>>()
+    val versionsByCard = java.util.concurrent.ConcurrentHashMap<String, CopyOnWriteArrayList<VersionResponse>>()
+    val failedVersionIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     val chatFolders = mutableListOf<ChatFolder>()
     val reports = mutableListOf<Report>()
     var features = dev.notesapp.core.FeatureFlags.defaultState()
@@ -331,6 +335,28 @@ class FakeNotesHttpServer : AutoCloseable {
                         list.add(msg)
                     }
                     Triple(200, "application/json", jobj("comments" to JsonArray(list.map { json.encodeToJsonElement(CardComment.serializer(), it) })).toString())
+                }
+                purePath.startsWith("/api/cards/") && purePath.endsWith("/versions/seal") && method == "POST" -> {
+                    Triple(200, "application/json", """{"ok":true}""")
+                }
+                purePath.startsWith("/api/cards/") && purePath.endsWith("/versions") && method == "GET" -> {
+                    val cid = purePath.removePrefix("/api/cards/").removeSuffix("/versions")
+                    val infos = versionsByCard[cid].orEmpty().map {
+                        VersionInfo(id = it.id, started_at = it.started_at, saved_at = it.saved_at, author = it.author, via = it.via)
+                    }
+                    Triple(200, "application/json", jobj("versions" to JsonArray(infos.map { json.encodeToJsonElement(VersionInfo.serializer(), it) })).toString())
+                }
+                purePath.startsWith("/api/cards/") && purePath.contains("/versions/") && method == "GET" -> {
+                    val rest = purePath.removePrefix("/api/cards/")
+                    val cid = rest.substringBefore("/versions/")
+                    val vid = rest.substringAfter("/versions/").toLongOrNull()
+                    if (vid != null && vid in failedVersionIds) {
+                        Triple(500, "application/json", """{"error":"forced failure"}""")
+                    } else {
+                        val found = versionsByCard[cid].orEmpty().firstOrNull { it.id == vid }
+                        if (found == null) Triple(404, "application/json", """{"error":"not found"}""")
+                        else Triple(200, "application/json", json.encodeToString(VersionResponse.serializer(), found))
+                    }
                 }
                 purePath == "/api/chat-folders" && method == "PUT" -> {
                     val fArr = parseJson(body).obj?.get("folders")?.arr.orEmpty()

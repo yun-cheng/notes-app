@@ -515,7 +515,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
                 }
             }
             Box(Modifier.width(1.dp).height(headHeight + 34.dp * rows.size + 8.dp).background(Theme.line))
-            Column(Modifier.weight(1f).clipToBounds().horizontalScroll(hScroll)) {
+            Column(Modifier.weight(1f).horizontalScroll(hScroll)) {
                 Row {
                     for (cell in dayCells) {
                         val today = cell.key == model.today
@@ -599,7 +599,7 @@ private fun weekOf(day: String): String {
 }
 
 @Composable
-private fun TimelineBar(span: Span, at: Int, length: Int, days: List<String>, dayWidth: Dp, showLabel: Boolean, modifier: Modifier) {
+private fun TimelineBar(span: Span, at: Int, length: Int, days: List<String>, dayWidth: Dp, showLabel: Boolean, modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val density = LocalDensity.current
     var drag by remember { mutableFloatStateOf(0f) }

@@ -9,11 +9,12 @@ enum DocFormatAction: Equatable {
 }
 
 struct DocFormatTrigger: Equatable {
+    // Unique ID ensures `.onChange(of: formatTrigger)` still fires when the same action is tapped twice in a row.
     let id = UUID()
     let action: DocFormatAction
 }
 
-/// Docked rich-text formatting toolbar (B/I/U/S + lists/heading/quote/code/hidden) shown when Aa is active.
+/// Docked rich-text formatting toolbar shown when Aa is active.
 struct DocFormatBar: View {
     let showHidden: Bool
     let onAction: (DocFormatAction) -> Void
@@ -77,11 +78,8 @@ struct DocFormatBar: View {
 /// without it they're named in the text ([Photo], [File: name]).
 struct DocEditor: View {
     let editable: Bool
-    /// The formatting buttons, under the text, as the web sheet's Aa shows them.
-    var tools = false
-    /// External formatting command trigger when the toolbar is docked in `EntrySheet`.
     var formatTrigger: DocFormatTrigger? = nil
-    var onShowHiddenChange: ((Bool) -> Void)? = nil
+    @Binding var showHidden: Bool
     var placeholder = ""
     var card: Card? = nil
     let content: JSONValue
@@ -99,7 +97,6 @@ struct DocEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
 
-    @State private var showHidden = false
     /// The last paste while the text is still as it left it, offered in the other distinct styles (`PasteStyle`).
     @State private var pasted: PasteOffer?
     /// Part currently receiving a programmatic text edit (paste, backticks, slash) so `.onChange` doesn't re-enter.
@@ -121,17 +118,16 @@ struct DocEditor: View {
         var length: Int
     }
 
-    init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, tools: Bool = false, formatTrigger: DocFormatTrigger? = nil, onShowHiddenChange: ((Bool) -> Void)? = nil, placeholder: String = "", card: Card? = nil, onSave: @escaping (JSONValue) -> Void) {
+    init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, formatTrigger: DocFormatTrigger? = nil, showHidden: Binding<Bool> = .constant(false), placeholder: String = "", card: Card? = nil, onSave: @escaping (JSONValue) -> Void) {
         self.editable = editable
-        self.tools = tools
         self.formatTrigger = formatTrigger
-        self.onShowHiddenChange = onShowHiddenChange
+        self._showHidden = showHidden
         self.placeholder = placeholder
         self.card = card
         self.content = content
         self.titleOf = titleOf
         self.onSave = onSave
-        _parts = State(initialValue: DocPart.split(content, inline: card != nil, titleOf: titleOf, showHidden: false))
+        _parts = State(initialValue: DocPart.split(content, inline: card != nil, titleOf: titleOf, showHidden: showHidden.wrappedValue))
     }
 
     /// Selected words in an editable text part, when the entry can be quoted in a reply.
@@ -261,9 +257,6 @@ struct DocEditor: View {
             if editable, let pasted, pasted.styles.count > 1 {
                 PasteChoiceChip(style: pasted.style, styles: pasted.styles, pick: { repaste($0) }, dismiss: { self.pasted = nil })
             }
-            if editable && tools && onShowHiddenChange == nil {
-                DocFormatBar(showHidden: showHidden) { runFormat($0) }
-            }
         }
         .font(DocText.bodyFont)
         .dynamicTypeSize(DisplayPrefs.shared.entryDynamicTypeSize)
@@ -272,14 +265,22 @@ struct DocEditor: View {
             guard let trigger else { return }
             runFormat(trigger.action)
         }
+        .onChange(of: showHidden) { _, shown in
+            for i in parts.indices where parts[i].isText { Self.dress(&parts[i].doc.text, showHidden: shown) }
+        }
         // Changed elsewhere while open, as a voice message's transcript is written in: the attachments take it.
         .onChange(of: content) { _, new in refresh(from: new) }
         .onAppear { if saved == nil { saved = output() } }
         .onDisappear { saveNow() }
         .background {
-            if editable && !tools {
+            if editable {
                 Button("Code") { toggleCode() }
                     .keyboardShortcut("e", modifiers: [.command])
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                Button("Hide") { hide() }
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
                     .frame(width: 0, height: 0)
                     .opacity(0)
                     .accessibilityHidden(true)
@@ -419,14 +420,6 @@ struct DocEditor: View {
         change(&text, &selection)
         parts[i].doc.text = text
         parts[i].selection = selection
-    }
-
-    private func tool(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).frame(width: 34, height: 30).background(RoundedRectangle(cornerRadius: 7).fill(Theme.sunken)).contentShape(Rectangle())
-        }
-        .help(label)
-        .accessibilityLabel(label)
     }
 
     /// How the text looks, as the web editor shows it, without changing what it reads back as: a heading's # marks
@@ -580,12 +573,14 @@ struct DocEditor: View {
         }
     }
 
+    private enum InlineTrait { case bold, italic }
+
     private func runFormat(_ action: DocFormatAction) {
         switch action {
-        case .bold: toggleInlineFont(bold: true)
-        case .italic: toggleInlineFont(italic: true)
-        case .underline: toggleUnderline()
-        case .strike: toggleStrike()
+        case .bold: toggleInlineTrait(.bold)
+        case .italic: toggleInlineTrait(.italic)
+        case .underline: toggleLineStyle(\.underlineStyle)
+        case .strike: toggleLineStyle(\.strikethroughStyle)
         case .heading: toggleMarker("## ")
         case .checklist: toggleMarker("☐ ")
         case .tick: tick()
@@ -596,49 +591,101 @@ struct DocEditor: View {
         case .hide: hide()
         case .toggleHidden:
             showHidden.toggle()
-            onShowHiddenChange?(showHidden)
-            for i in parts.indices where parts[i].isText { Self.dress(&parts[i].doc.text, showHidden: showHidden) }
         }
     }
 
-    private func toggleInlineFont(bold: Bool = false, italic: Bool = false) {
+    private func toggleInlineTrait(_ trait: InlineTrait) {
         let ctx = fontContext
+        let shown = showHidden
         edit(focus ?? current) { t, sel in
             guard case .ranges(let ranges) = sel.indices(in: t) else { return }
+            let nonEmpty = ranges.ranges.filter { !$0.isEmpty }
+            guard !nonEmpty.isEmpty else { return }
+            let enable = !Self.selectionHasTrait(trait, in: t, ranges: nonEmpty, context: ctx)
             t.transform(updating: &sel) { text in
-                for range in ranges.ranges where !range.isEmpty {
-                    let allBold = text[range].runs.allSatisfy { $0.font?.resolve(in: ctx).isBold == true }
-                    let allItalic = text[range].runs.allSatisfy { $0.font?.resolve(in: ctx).isItalic == true }
-                    let nextBold = bold ? !allBold : allBold
-                    let nextItalic = italic ? !allItalic : allItalic
-                    var f = DocText.bodyFont
-                    if nextBold { f = f.bold() }
-                    if nextItalic { f = f.italic() }
-                    text[range].font = f
+                var cachedLineStart: AttributedString.Index?
+                var cachedHeadingHashes = 0
+                for range in nonEmpty {
+                    let runSnapshots = text[range].runs.map { ($0.range, $0.font) }
+                    for (runRange, runFont) in runSnapshots {
+                        let resolved = runFont?.resolve(in: ctx)
+                        let baseFont: Font
+                        if resolved?.isMonospaced == true {
+                            baseFont = Font.body.monospaced()
+                        } else {
+                            let (lineStart, hashes) = Self.lineHeadingLevel(
+                                at: runRange.lowerBound,
+                                in: text,
+                                cachedStart: cachedLineStart,
+                                cachedHashes: cachedHeadingHashes
+                            )
+                            cachedLineStart = lineStart
+                            cachedHeadingHashes = hashes
+                            baseFont = hashes > 0 ? DocText.headingFont(hashes) : DocText.bodyFont
+                        }
+                        text[runRange].font = Self.fontApplying(trait, enabled: enable, to: baseFont, resolved: resolved)
+                    }
                 }
+            }
+            Self.dress(&t, showHidden: shown)
+        }
+    }
+
+    private static func selectionHasTrait(
+        _ trait: InlineTrait,
+        in text: AttributedString,
+        ranges: [Range<AttributedString.Index>],
+        context: Font.Context
+    ) -> Bool {
+        ranges.allSatisfy { range in
+            text[range].runs.allSatisfy { run in
+                guard let resolved = run.font?.resolve(in: context) else { return false }
+                return trait == .bold ? resolved.isBold : resolved.isItalic
             }
         }
     }
 
-    private func toggleUnderline() {
-        edit(focus ?? current) { t, sel in
-            guard case .ranges(let ranges) = sel.indices(in: t) else { return }
-            t.transform(updating: &sel) { text in
-                for range in ranges.ranges where !range.isEmpty {
-                    let all = text[range].runs.allSatisfy { $0.underlineStyle != nil }
-                    text[range].underlineStyle = all ? nil : .single
-                }
-            }
+    private static func lineHeadingLevel(
+        at pos: AttributedString.Index,
+        in text: AttributedString,
+        cachedStart: AttributedString.Index?,
+        cachedHashes: Int
+    ) -> (AttributedString.Index, Int) {
+        var start = pos
+        while start > text.startIndex, text.characters[text.characters.index(before: start)] != "\n" {
+            start = text.characters.index(before: start)
         }
+        if start == cachedStart { return (start, cachedHashes) }
+        var cur = start
+        var hashes = 0
+        while hashes < 3, cur < text.endIndex, text.characters[cur] == "#" {
+            hashes += 1
+            cur = text.characters.index(after: cur)
+        }
+        let level = (hashes > 0 && cur < text.endIndex && text.characters[cur] == " ") ? hashes : 0
+        return (start, level)
     }
 
-    private func toggleStrike() {
+    private static func fontApplying(_ trait: InlineTrait, enabled: Bool, to base: Font, resolved: Font.Resolved?) -> Font {
+        let nextBold = trait == .bold ? enabled : (resolved?.isBold == true)
+        let nextItalic = trait == .italic ? enabled : (resolved?.isItalic == true)
+        var font = base
+        if nextBold { font = font.bold() }
+        if nextItalic { font = font.italic() }
+        return font
+    }
+
+    private func toggleLineStyle(_ keyPath: WritableKeyPath<AttributeContainer, Text.LineStyle?>) {
         edit(focus ?? current) { t, sel in
             guard case .ranges(let ranges) = sel.indices(in: t) else { return }
+            let nonEmpty = ranges.ranges.filter { !$0.isEmpty }
+            guard !nonEmpty.isEmpty else { return }
+            let enable = !nonEmpty.allSatisfy { range in
+                t[range].runs.allSatisfy { $0.attributes[keyPath: keyPath] != nil }
+            }
             t.transform(updating: &sel) { text in
-                for range in ranges.ranges where !range.isEmpty {
-                    let all = text[range].runs.allSatisfy { $0.strikethroughStyle != nil }
-                    text[range].strikethroughStyle = all ? nil : .single
+                for range in nonEmpty {
+                    text[range][keyPath: keyPath] = enable ? .single : nil
                 }
             }
         }

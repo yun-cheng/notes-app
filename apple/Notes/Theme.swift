@@ -283,6 +283,15 @@ extension View {
             .background(Theme.bg.ignoresSafeArea())
             .tint(Theme.accent)
     }
+
+    /// Sets `.navigationTitle` with inline display mode on iOS so top filter bars never collide with a large title.
+    func inlineNavigationTitle(_ title: String) -> some View {
+        self
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+    }
 }
 
 /// A PIN typed in, hidden, that the system doesn't take for an account's password: no strong-password offer, no

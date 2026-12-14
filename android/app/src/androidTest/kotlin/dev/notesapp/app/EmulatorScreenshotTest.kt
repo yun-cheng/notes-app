@@ -6,11 +6,16 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
+import android.view.inspector.WindowInspector
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.onFirst
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import androidx.compose.runtime.CompositionLocalProvider
@@ -507,13 +512,21 @@ class EmulatorScreenshotTest {
 
     private fun dismissKeyboard() {
         composeRule.runOnUiThread {
-            val activities = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
-            for (activity in activities) {
-                val decor = activity.window?.decorView ?: continue
-                activity.currentFocus?.clearFocus()
-                WindowCompat.getInsetsController(activity.window, decor).hide(WindowInsetsCompat.Type.ime())
-                val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.hideSoftInputFromWindow(decor.windowToken, 0)
+            val imm = ApplicationProvider.getApplicationContext<Context>()
+                .getSystemService(InputMethodManager::class.java)
+            // Global window roots cover both Dialog-hosted TextFields (e.g. TagPicker) and resumed Activities.
+            val roots = runCatching { WindowInspector.getGlobalWindowViews() }.getOrDefault(emptyList())
+                .ifEmpty {
+                    ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(Stage.RESUMED)
+                        .mapNotNull { it.window?.decorView }
+                }
+            for (root in roots) {
+                root.findFocus()?.clearFocus()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    root.windowInsetsController?.hide(WindowInsets.Type.ime())
+                }
+                imm?.hideSoftInputFromWindow(root.windowToken, 0)
             }
         }
     }
@@ -710,7 +723,9 @@ class EmulatorScreenshotTest {
                         composeRule.onAllNodesWithTag("reaction-add", useUnmergedTree = true)[idx].performClick()
                         pumpFrames(900L)
                         runCatching {
-                            composeRule.onNodeWithText("👍", useUnmergedTree = true).performClick()
+                            composeRule.onAllNodes(hasText("👍") and hasAnyAncestor(isPopup()), useUnmergedTree = true)
+                                .onFirst()
+                                .performClick()
                             pumpFrames(900L)
                         }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId pick emoji", it) }
                     }

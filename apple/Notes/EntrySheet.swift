@@ -55,7 +55,6 @@ struct EntrySheet: View {
     #if os(macOS)
     var maxScrollHeight: CGFloat = 640
     #endif
-    var initialTools: Bool = false
     @State private var page = 0
     /// How tall its content is, so the sheet on a Mac fits it, as the web's does, up to most of the window.
     @State private var contentHeight: CGFloat = 240
@@ -77,13 +76,11 @@ struct EntrySheet: View {
     init(id: String, maxScrollHeight: CGFloat = 640, initialTools: Bool = false) {
         self.id = id
         self.maxScrollHeight = maxScrollHeight
-        self.initialTools = initialTools
         self._tools = State(initialValue: initialTools)
     }
     #else
     init(id: String, initialTools: Bool = false) {
         self.id = id
-        self.initialTools = initialTools
         self._tools = State(initialValue: initialTools)
     }
     #endif
@@ -97,9 +94,8 @@ struct EntrySheet: View {
             NavigationStack { frame }
             #endif
         }
-        .onAppear {
-            if initialTools { tools = true }
-        }
+        .onChange(of: page) { _, _ in showHidden = false }
+        .onChange(of: id) { _, _ in showHidden = false }
     }
 
     @ViewBuilder
@@ -163,9 +159,8 @@ struct EntrySheet: View {
                         content: pages[page],
                         editable: edit,
                         titleOf: model.index.titleOf,
-                        tools: tools,
                         formatTrigger: formatTrigger,
-                        onShowHiddenChange: { showHidden = $0 },
+                        showHidden: $showHidden,
                         placeholder: page > 0 ? "Page \(page + 1)" : isTodo ? "Details" : "Note",
                         card: card
                     ) { doc in
@@ -195,16 +190,18 @@ struct EntrySheet: View {
             // As tall as what's in it, as the web's sheet on a phone, up to most of the screen.
             .presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720))])
             #endif
-            if edit && tools {
-                Divider()
-                DocFormatBar(showHidden: showHidden) { action in
-                    formatTrigger = DocFormatTrigger(action: action)
+            VStack(spacing: 0) {
+                if edit && tools {
+                    Divider()
+                    DocFormatBar(showHidden: showHidden) { action in
+                        formatTrigger = DocFormatTrigger(action: action)
+                    }
                 }
-            }
-            Divider()
-            SheetBar(card: card, edit: edit, tools: $tools, titled: $titled, showTitle: showTitle, addPage: { page = stored.count }, behind: behind, original: original) {
-                saveTitle(card)
-                close()
+                Divider()
+                SheetBar(card: card, edit: edit, tools: $tools, titled: $titled, showTitle: showTitle, addPage: { page = stored.count }, behind: behind, original: original) {
+                    saveTitle(card)
+                    close()
+                }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
         }
@@ -732,10 +729,7 @@ struct TagPicker: View {
                     }
                 }
             }
-            .navigationTitle("Tags")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            .inlineNavigationTitle("Tags")
         }
     }
 
@@ -825,10 +819,7 @@ struct DuePicker: View {
                 }
             }
             .themedForm()
-            .navigationTitle("Due date")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            .inlineNavigationTitle("Due date")
         }
     }
 

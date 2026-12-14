@@ -540,7 +540,7 @@ private fun ChangeRow(change: Change, current: Card?) {
                 if (compared) Text(if (open) "Hide changes" else "Show changes", Modifier.clickable { open = !open }, fontSize = 13.sp, color = Theme.muted, textDecoration = TextDecoration.Underline)
                 if (change.by != null && card != null && !change.sealed) Text("Version history", Modifier.clickable { model.panel = EntryPanel.History(card.id) }, fontSize = 13.sp, color = Theme.muted, textDecoration = TextDecoration.Underline)
             }
-            if (open && compared) ChangeComparison(change)
+            if (open && compared) DiffLinesBox(change.before, change.after)
         }
         if (undoable) androidx.compose.material3.OutlinedButton(onClick = {
             if (change.n < 0) { model.perform { it.takeBack(change) }; model.say("Undone", undoable = true) } else model.perform { it.revert(listOf(change.n), true) }
@@ -551,11 +551,11 @@ private fun ChangeRow(change: Change, current: Card?) {
 
 /** What a change did to the words, as the web's comparison: the lines it took out and put in, with a line of what's around each. */
 @Composable
-internal fun DiffLinesBox(before: Card?, after: Card?) {
-    val lines = remember(before?.id, before?.updatedAt, after?.id, after?.updatedAt) { diffLines(changeText(before), changeText(after)) }
+internal fun DiffLinesBox(before: Card?, after: Card?, modifier: Modifier = Modifier) {
+    val lines = remember(before, after) { diffLines(changeText(before), changeText(after)) }
     val added = Theme.p.added
     val removed = Theme.p.removed
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(10.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(10.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
         if (lines.none { it.first != ' ' }) Text("Only the formatting changed.", color = Theme.muted, fontSize = 14.sp)
         for ((kind, text) in lines) when (kind) {
             '…' -> Text("…", color = Theme.muted)
@@ -566,18 +566,13 @@ internal fun DiffLinesBox(before: Card?, after: Card?) {
     }
 }
 
-@Composable
-private fun ChangeComparison(change: Change) {
-    DiffLinesBox(change.before, change.after)
-}
-
-internal fun changeText(card: Card?): List<String> {
+private fun changeText(card: Card?): List<String> {
     card ?: return emptyList()
     return (if (card.title.isEmpty()) emptyList() else listOf(card.title)) + (listOf(card.content) + card.morePages).flatMap { Doc.previewLines(it, hidden = Doc.Hidden.mask) }
 }
 
 /** The lines that differ, by the longest run they share, with one line of context around each change: ' ', '+', '-' or '…' for a gap. */
-internal fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
+private fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
     // Trim common prefix and suffix first so edits to large notes stay small.
     var prefix = 0
     val minLen = minOf(a.size, b.size)

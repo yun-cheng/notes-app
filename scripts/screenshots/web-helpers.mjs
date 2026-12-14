@@ -43,31 +43,35 @@ export async function settle(page, extraMs = 450, { waitForImages = false } = {}
   await page.waitForTimeout(extraMs);
 }
 
-/** Waits until background sync completes (`Sync: Synced`) and the journal feed has stabilized with bubbles. */
+/** Waits until background sync is idle after completing a sync and the journal feed has stabilized with bubbles. */
 export async function waitForSyncedFeed(page, { timeoutMs = 30_000, settleMs = 600 } = {}) {
   await page.waitForFunction(
     () => {
       const badge = document.querySelector('.sync-badge.is-synced');
       if (!badge) return false;
-      const label = (badge.getAttribute('aria-label') || '').toLowerCase();
-      if (label.includes('syncing')) return false;
+      const syncState = badge.getAttribute('data-sync-state');
+      const synced = badge.getAttribute('data-synced');
+      if (syncState && syncState !== 'idle') return false;
+      if (synced && synced !== '1') return false;
       return document.querySelectorAll('.bubble').length >= 3;
     },
     { timeout: timeoutMs },
   );
   // Wait briefly until the header card count / bubble list stops changing from trailing sync batches.
-  let prev = '';
-  for (let i = 0; i < 6; i++) {
-    await page.waitForTimeout(300);
-    const cur = await page.evaluate(() => {
-      const heading = document.querySelector('h1, .page-head, .bar__title')?.textContent?.trim() || '';
+  const readFeedKey = () =>
+    page.evaluate(() => {
+      const heading = document.querySelector('.page__head h1, .page__head')?.textContent?.trim() || '';
       const count = document.querySelectorAll('.bubble').length;
       return `${heading}|${count}`;
     });
+  let prev = await readFeedKey();
+  for (let i = 0; i < 6; i++) {
+    await page.waitForTimeout(300);
+    const cur = await readFeedKey();
     if (cur === prev) break;
     prev = cur;
   }
-  await page.waitForTimeout(settleMs);
+  if (settleMs > 0) await page.waitForTimeout(settleMs);
 }
 
 /**

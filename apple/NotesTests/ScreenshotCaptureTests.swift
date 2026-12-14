@@ -259,7 +259,6 @@ final class ScreenshotCaptureTests: XCTestCase {
                             if let card = model.card(cardId) {
                                 PhotoEditorSheet(photoId: photoId, card: card, facts: nil, dismiss: {})
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(Color(red: 0.09, green: 0.10, blue: 0.10).ignoresSafeArea())
                             }
                         }
                     #endif

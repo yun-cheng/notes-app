@@ -375,10 +375,13 @@ async function main() {
         const vaultParam = encodeURIComponent(personalVaultId);
         // Hydrate IndexedDB fully before capturing any route so mobile/tablet `journal.png` never snaps mid-sync.
         await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-        await waitForSyncedFeed(page, { timeoutMs: 35_000, settleMs: 600 });
+        await waitForSyncedFeed(page, { timeoutMs: 35_000, settleMs: 300 });
+        if (want('journal')) {
+          await settle(page, 200, { waitForImages: true });
+          await page.screenshot({ path: join(variantDir, 'journal.png'), animations: 'disabled' });
+        }
 
         const routes = [
-          { id: 'journal', path: `/journal?vault=${vaultParam}`, extraMs: 700, waitForSelector: '.bubble' },
           { id: 'board', path: `/journal?vault=${vaultParam}&board=state`, extraMs: 600 },
           { id: 'today', path: '/today', extraMs: 500 },
           { id: 'upcoming', path: '/upcoming', extraMs: 500 },
@@ -407,9 +410,9 @@ async function main() {
           { id: 'settings-feedback', path: '/feedback', extraMs: 600, fullPage: true },
         ];
 
-        for (const { id, path, extraMs, fullPage, waitForSelector } of routes) {
+        for (const { id, path, extraMs, fullPage } of routes) {
           if (!want(id)) continue;
-          await capturePage(page, vp, variantDir, id, path, { extraMs, fullPage, waitForSelector });
+          await capturePage(page, vp, variantDir, id, path, { extraMs, fullPage });
         }
 
         if (want('entry-sheet')) {

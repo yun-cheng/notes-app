@@ -89,13 +89,75 @@ export function linkOptions(index: CardIndex, rawQuery: string, selfId?: string)
   return options;
 }
 
-interface MenuState {
+const LINK_MENU_MAX_WIDTH = 320;
+const LINK_MENU_MARGIN = 12;
+const LINK_MENU_CARET_GAP = 6;
+const LINK_MENU_MIN_HEIGHT = 80;
+const LINK_MENU_MIN_UPWARD_SPACE = 60;
+const LINK_MENU_ROW_HEIGHT = 40;
+const LINK_MENU_MAX_VIEWPORT_FRACTION = 0.4;
+
+export interface LinkMenuRect {
+  left: number;
+  top: number;
+  bottom: number;
+}
+
+export interface LinkMenuViewport {
+  innerWidth: number;
+  innerHeight: number;
+  visualWidth?: number;
+  visualHeight?: number;
+  visualOffsetTop?: number;
+}
+
+export type LinkMenuPosition = {
+  left: number;
+  maxHeight: number;
+} & (
+  | { top: number; bottom?: undefined }
+  | { top?: undefined; bottom: number }
+);
+
+/** Computes viewport-clamped fixed coordinates for the `[[` card-link menu, flipping above the caret near the bottom. */
+export function computeLinkMenuPosition(
+  rect: LinkMenuRect | null | undefined,
+  itemCount: number,
+  viewport: LinkMenuViewport,
+): LinkMenuPosition {
+  const vw = viewport.visualWidth ?? viewport.innerWidth;
+  const vh = viewport.visualHeight ?? viewport.innerHeight;
+  const vTop = viewport.visualOffsetTop ?? 0;
+  const vBottom = vTop + vh;
+  const width = Math.min(LINK_MENU_MAX_WIDTH, vw - LINK_MENU_MARGIN * 2);
+  const below = (rect?.bottom ?? (vTop + LINK_MENU_MIN_HEIGHT)) + LINK_MENU_CARET_GAP;
+  const above = (rect?.top ?? (vTop + LINK_MENU_MIN_HEIGHT)) - LINK_MENU_CARET_GAP;
+  const spaceAbove = Math.max(0, above - vTop - LINK_MENU_MARGIN);
+  const spaceBelow = Math.max(0, vBottom - below - LINK_MENU_MARGIN);
+  const estHeight = Math.min(vh * LINK_MENU_MAX_VIEWPORT_FRACTION, Math.max(1, itemCount) * LINK_MENU_ROW_HEIGHT + LINK_MENU_MARGIN);
+  const openUp =
+    below + estHeight > vBottom - LINK_MENU_MARGIN
+    && spaceAbove > spaceBelow
+    && spaceAbove >= LINK_MENU_MIN_UPWARD_SPACE;
+  const maxHeight = Math.max(
+    LINK_MENU_MIN_HEIGHT,
+    Math.min(vh * LINK_MENU_MAX_VIEWPORT_FRACTION, openUp ? spaceAbove : spaceBelow),
+  );
+  const minClampInset = LINK_MENU_MIN_HEIGHT + LINK_MENU_MARGIN;
+  return {
+    left: Math.max(LINK_MENU_MARGIN, Math.min(rect?.left ?? LINK_MENU_MARGIN, vw - width - LINK_MENU_MARGIN)),
+    maxHeight,
+    // `position: fixed; bottom` anchors to the layout viewport (`innerHeight`), while `rect`/`vTop` use `visualViewport`.
+    ...(openUp
+      ? { bottom: Math.max(LINK_MENU_MARGIN, Math.min(viewport.innerHeight - above, viewport.innerHeight - vTop - minClampInset)) }
+      : { top: Math.max(vTop + LINK_MENU_MARGIN, Math.min(below, vBottom - minClampInset)) }),
+  };
+}
+
+type MenuState = LinkMenuPosition & {
   items: LinkOption[];
   selected: number;
-  left: number;
-  top?: number;
-  bottom?: number;
-}
+};
 
 interface Tool {
   label: string;
@@ -231,18 +293,24 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
   const showMenu = (props: SuggestionProps<LinkOption, LinkOption>) => {
     command.current = props.command;
     const rect = props.clientRect?.();
-    const width = Math.min(320, window.innerWidth - 24);
-    const below = (rect?.bottom ?? 80) + 6;
-    const above = (rect?.top ?? 80) - 6;
-    const estHeight = Math.min(window.innerHeight * 0.4, Math.max(1, props.items.length) * 40 + 12);
-    // Open upward when opening downward would clip past the viewport bottom and there is more room above.
-    const openUp = below + estHeight > window.innerHeight - 12 && above > window.innerHeight - below;
-    setMenu({
-      items: props.items,
-      selected: 0,
-      left: Math.max(12, Math.min((rect?.left ?? 12), window.innerWidth - width - 12)),
-      ...(openUp ? { bottom: Math.max(12, window.innerHeight - above) } : { top: Math.max(12, below) }),
-    });
+    const vv = window.visualViewport;
+    const viewport: LinkMenuViewport = {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      visualWidth: vv?.width,
+      visualHeight: vv?.height,
+      visualOffsetTop: vv?.offsetTop,
+    };
+    if (!rect) {
+      setMenu((prev) =>
+        prev
+          ? { ...prev, items: props.items, selected: 0 }
+          : { items: props.items, selected: 0, ...computeLinkMenuPosition(null, props.items.length, viewport) },
+      );
+      return;
+    }
+    const pos = computeLinkMenuPosition(rect, props.items.length, viewport);
+    setMenu({ items: props.items, selected: 0, ...pos });
   };
 
   /** What `/` offers: blocks, a photo, or a link to another card. */
@@ -432,7 +500,7 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
           className="link-menu"
           role="listbox"
           aria-label="Link to a card"
-          style={menu.bottom !== undefined ? { left: menu.left, bottom: menu.bottom } : { left: menu.left, top: menu.top }}
+          style={{ left: menu.left, top: menu.top, bottom: menu.bottom, maxHeight: menu.maxHeight }}
         >
           {menu.items.length === 0 && <li className="link-menu__hint">Type a title to link or create a note</li>}
           {menu.items.map((item, i) => (

@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { toBase64 } from '../src/domain/base64';
 import type { CallKind } from '../src/domain/calls';
 import type {
   CallEndReason,
@@ -8,6 +9,9 @@ import type {
   CallSessionState,
   CallSignalEvent,
   CallSignalKind,
+  CallSummaryResponse,
+  CallTranscribeResponse,
+  CallTranslateResponse,
   IceServerEntry,
   ParticipantState,
   PublicCallSession,
@@ -16,6 +20,8 @@ import type { Account } from '../src/sync/protocol';
 import { pushSender } from './chatNotify';
 import type { AppEnv, Bindings, Database } from './db';
 import { wakeUsers } from './live';
+import { isPieceWav, TRANSCRIBE_MODEL } from './transcribe';
+import { TRANSLATE_MODEL, translatePieces, type AiBinding } from './translate';
 import type { WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 
@@ -121,7 +127,172 @@ interface SignalRow {
 }
 
 const VALID_KINDS = new Set<CallKind>(['voice', 'video']);
-const VALID_SIGNALS = new Set<CallSignalKind>(['offer', 'answer', 'ice', 'bye']);
+const VALID_SIGNALS = new Set<CallSignalKind>(['offer', 'answer', 'ice', 'bye', 'caption']);
+const CALL_CAPTION_MAX_WAV_BYTES = 44 + 16 * 16_000 * 2; // Up to 16s of 16 kHz 16-bit mono PCM WAV.
+const CALL_CAPTION_MAX_TEXT_LEN = 600;
+const CALL_SUMMARY_MAX_LINES = 400;
+const CALL_SUMMARY_MAX_CHARS = 24_000;
+const BCP47_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+
+function normalizedLangTag(code: string): string {
+  const lower = code.trim().toLowerCase();
+  if (/^zh-(tw|hk|mo|hant)/.test(lower)) return 'zh-hant';
+  if (lower.startsWith('zh')) return 'zh';
+  return lower.split('-')[0] || lower;
+}
+
+async function callVaultMeta(
+  db: Database,
+  callId: string,
+): Promise<{ vaultId: string; vaultName: string; encrypted: boolean; state: CallSessionState } | null> {
+  const row = await db
+    .prepare(`SELECT c.vault_id, c.state, v.name AS vault_name, v.encryption FROM calls c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`)
+    .bind(callId)
+    .first<{ vault_id: string; state: CallSessionState; vault_name: string; encryption: string | null }>();
+  if (!row) return null;
+  return { vaultId: row.vault_id, vaultName: row.vault_name, encrypted: !!row.encryption, state: row.state };
+}
+
+/** Filters common Whisper silence hallucinations so background hum doesn't spam fake captions. */
+function cleanWhisperCaption(raw: string): string {
+  const text = raw.trim().replace(/\s+/g, ' ');
+  if (!text) return '';
+  const stripped = text.replace(/[.!?…,，。！？\s\-–—_[\]()（）]+/g, '');
+  if (!stripped) return '';
+  return text;
+}
+
+async function transcribeCallAudio(
+  ai: AiBinding,
+  bytes: Uint8Array,
+  langHint?: string,
+): Promise<{ status: number; body: CallTranscribeResponse | { error: string } }> {
+  if (bytes.length > CALL_CAPTION_MAX_WAV_BYTES) {
+    return { status: 413, body: { error: 'Audio chunk too long for live captions' } };
+  }
+  if (!isPieceWav(bytes)) {
+    return { status: 400, body: { error: 'Invalid WAV audio chunk' } };
+  }
+  const input: Record<string, unknown> = {
+    audio: toBase64(bytes),
+    vad_filter: true,
+    condition_on_previous_text: false,
+  };
+  if (langHint && BCP47_RE.test(langHint)) {
+    input.language = langHint.split('-')[0].toLowerCase();
+  }
+  const out = (await ai.run(TRANSCRIBE_MODEL, input)) as {
+    text?: unknown;
+    transcription_info?: { language?: unknown };
+  };
+  if (typeof out?.text !== 'string') {
+    return { status: 502, body: { error: 'Could not transcribe audio chunk' } };
+  }
+  const language = typeof out.transcription_info?.language === 'string' ? out.transcription_info.language : null;
+  return { status: 200, body: { text: cleanWhisperCaption(out.text), language } };
+}
+
+async function translateCallText(
+  ai: AiBinding,
+  text: string,
+  to: string,
+  from?: string,
+): Promise<{ status: number; body: CallTranslateResponse | { error: string } }> {
+  const clean = text.trim();
+  if (!clean || clean.length > CALL_CAPTION_MAX_TEXT_LEN) {
+    return { status: 400, body: { error: 'Caption text must be 1–600 characters' } };
+  }
+  const target = to.trim();
+  if (!BCP47_RE.test(target)) {
+    return { status: 400, body: { error: 'Invalid target language' } };
+  }
+  const sourceHint = typeof from === 'string' && BCP47_RE.test(from.trim()) ? from.trim() : null;
+  if (sourceHint && normalizedLangTag(sourceHint) === normalizedLangTag(target)) {
+    return { status: 200, body: { text: clean, from: sourceHint, to: target, unchanged: true } };
+  }
+  const res = await translatePieces(ai, [clean], target);
+  if (!res) {
+    return { status: 502, body: { error: 'Could not translate caption' } };
+  }
+  const unchanged = normalizedLangTag(res.from) === normalizedLangTag(target);
+  return {
+    status: 200,
+    body: {
+      text: unchanged ? clean : res.pieces[0],
+      from: res.from,
+      to: target,
+      unchanged,
+    },
+  };
+}
+
+async function summarizeCallTranscript(
+  ai: AiBinding,
+  vaultName: string,
+  lines: { speaker: string; text: string }[],
+  language?: string,
+): Promise<CallSummaryResponse | null> {
+  const transcriptText = lines.map((l) => `${l.speaker}: ${l.text}`).join('\n').slice(0, CALL_SUMMARY_MAX_CHARS);
+  const langClause =
+    language && BCP47_RE.test(language)
+      ? `Write the summary, key points, and action items in language code "${language}".`
+      : 'Write the summary, key points, and action items in the primary language used in the call.';
+  const out = (await ai.run(TRANSLATE_MODEL, {
+    messages: [
+      {
+        role: 'system',
+        content:
+          `You summarize a call transcript from the space "${vaultName}". ${langClause} ` +
+          'Answer with JSON only: {"summary": concise 1-3 sentence overview, "keyPoints": array of crisp bullet strings (max 6), "actionItems": array of concrete follow-up items with owner if mentioned (max 8, or empty array if none)}. ' +
+          'Be faithful to what was actually said; never invent details.',
+      },
+      { role: 'user', content: transcriptText },
+    ],
+    response_format: {
+      type: 'json_schema',
+      json_schema: {
+        name: 'call_summary',
+        strict: true,
+        schema: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            keyPoints: { type: 'array', items: { type: 'string' } },
+            actionItems: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['summary', 'keyPoints', 'actionItems'],
+          additionalProperties: false,
+        },
+      },
+    },
+    chat_template_kwargs: { enable_thinking: false },
+    temperature: 0.2,
+    max_completion_tokens: 1200,
+  })) as { choices?: { message?: { content?: unknown } }[]; response?: unknown };
+  const raw = out?.choices?.[0]?.message?.content ?? out?.response;
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+    } catch {
+      return null;
+    }
+  }
+  const obj = parsed as { summary?: unknown; keyPoints?: unknown; actionItems?: unknown } | null;
+  if (
+    !obj ||
+    typeof obj.summary !== 'string' ||
+    !Array.isArray(obj.keyPoints) ||
+    !Array.isArray(obj.actionItems)
+  ) {
+    return null;
+  }
+  return {
+    summary: obj.summary.trim(),
+    keyPoints: obj.keyPoints.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim()),
+    actionItems: obj.actionItems.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim()),
+  };
+}
 
 function validPeerId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -900,6 +1071,55 @@ export function callPublicRoutes(
           .run(),
     });
   });
+
+  /** Guest live-caption audio chunk transcription via Workers AI Whisper (non-encrypted spaces only). */
+  app.post('/public/calls/:token/transcribe', async (c) => {
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Live captions AI isn’t configured on this server' }, 501);
+    const token = c.req.param('token').trim();
+    const peerId = validPeerId(c.req.query('peer'));
+    if (!peerId) return c.json({ error: 'Missing peer' }, 400);
+    const callRow = await c.env.DB.prepare(`SELECT id FROM calls WHERE invite_token = ?`).bind(token).first<{ id: string }>();
+    if (!callRow) return c.json({ error: 'Call not found' }, 404);
+    const joined = await c.env.DB
+      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND peer_id = ? AND is_guest = 1 AND state = 'joined'`)
+      .bind(callRow.id, peerId)
+      .first<{ ok: number }>();
+    if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
+    const meta = await callVaultMeta(c.env.DB, callRow.id);
+    if (!meta) return c.json({ error: 'Call not found' }, 404);
+    if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
+    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    const langHint = c.req.query('lang')?.trim() || undefined;
+    const res = await transcribeCallAudio(ai, bytes, langHint);
+    return c.json(res.body, res.status as 200);
+  });
+
+  /** Guest live-caption translation via Workers AI Gemma 4 (non-encrypted spaces only). */
+  app.post('/public/calls/:token/translate', async (c) => {
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Live translation isn’t configured on this server' }, 501);
+    const token = c.req.param('token').trim();
+    const body = await c.req.json<{ peer_id?: unknown; text?: unknown; to?: unknown; from?: unknown }>().catch(() => null);
+    const peerId = validPeerId(body?.peer_id);
+    if (!peerId || typeof body?.text !== 'string' || typeof body?.to !== 'string') {
+      return c.json({ error: 'Specify peer_id, text, and to' }, 400);
+    }
+    const callRow = await c.env.DB.prepare(`SELECT id FROM calls WHERE invite_token = ?`).bind(token).first<{ id: string }>();
+    if (!callRow) return c.json({ error: 'Call not found' }, 404);
+    const joined = await c.env.DB
+      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND peer_id = ? AND is_guest = 1 AND state = 'joined'`)
+      .bind(callRow.id, peerId)
+      .first<{ ok: number }>();
+    if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
+    const meta = await callVaultMeta(c.env.DB, callRow.id);
+    if (!meta) return c.json({ error: 'Call not found' }, 404);
+    if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
+    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    const res = await translateCallText(ai, body.text, body.to, typeof body.from === 'string' ? body.from : undefined);
+    return c.json(res.body, res.status as 200);
+  });
 }
 
 export function callRoutes(
@@ -1389,5 +1609,79 @@ export function callRoutes(
           .bind(now(), callId, peerId, user.id)
           .run(),
     });
+  });
+
+  /** Live-caption audio chunk transcription via Workers AI Whisper (16 kHz mono WAV, <= 16s). */
+  app.post('/calls/:id/transcribe', async (c) => {
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Live captions AI isn’t configured on this server' }, 501);
+    const user = c.get('user');
+    const callId = c.req.param('id');
+    const joined = await c.env.DB
+      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND user_id = ? AND state = 'joined'`)
+      .bind(callId, user.id)
+      .first<{ ok: number }>();
+    if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
+    const meta = await callVaultMeta(c.env.DB, callId);
+    if (!meta) return c.json({ error: 'Call not found' }, 404);
+    if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
+    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    const langHint = c.req.query('lang')?.trim() || undefined;
+    const res = await transcribeCallAudio(ai, bytes, langHint);
+    return c.json(res.body, res.status as 200);
+  });
+
+  /** Live-caption translation via Workers AI Gemma 4 (with fast same-language short-circuit). */
+  app.post('/calls/:id/translate', async (c) => {
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Live translation isn’t configured on this server' }, 501);
+    const user = c.get('user');
+    const callId = c.req.param('id');
+    const body = await c.req.json<{ text?: unknown; to?: unknown; from?: unknown }>().catch(() => null);
+    if (typeof body?.text !== 'string' || typeof body?.to !== 'string') {
+      return c.json({ error: 'Specify text and to' }, 400);
+    }
+    const joined = await c.env.DB
+      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND user_id = ? AND state = 'joined'`)
+      .bind(callId, user.id)
+      .first<{ ok: number }>();
+    if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
+    const meta = await callVaultMeta(c.env.DB, callId);
+    if (!meta) return c.json({ error: 'Call not found' }, 404);
+    if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
+    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    const res = await translateCallText(ai, body.text, body.to, typeof body.from === 'string' ? body.from : undefined);
+    return c.json(res.body, res.status as 200);
+  });
+
+  /** Generates a concise AI meeting summary + action items from a call's caption transcript. */
+  app.post('/calls/:id/summarize', async (c) => {
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'AI summary isn’t configured on this server' }, 501);
+    const user = c.get('user');
+    const callId = c.req.param('id');
+    const meta = await callVaultMeta(c.env.DB, callId);
+    if (!meta || !(await userHasVaultAccess(c.env.DB, user.id, meta.vaultId))) {
+      return c.json({ error: 'Call not found' }, 404);
+    }
+    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    const body = await c.req.json<{ lines?: unknown; language?: unknown }>().catch(() => null);
+    if (!Array.isArray(body?.lines) || body.lines.length === 0) {
+      return c.json({ error: 'Provide at least one transcript line' }, 400);
+    }
+    const lines = body.lines
+      .slice(0, CALL_SUMMARY_MAX_LINES)
+      .flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const speaker = typeof (item as { speaker?: unknown }).speaker === 'string' ? (item as { speaker: string }).speaker.trim().slice(0, 60) : '';
+        const text = typeof (item as { text?: unknown }).text === 'string' ? (item as { text: string }).text.trim().slice(0, CALL_CAPTION_MAX_TEXT_LEN) : '';
+        return speaker && text ? [{ speaker, text }] : [];
+      });
+    if (lines.length === 0) return c.json({ error: 'Provide at least one valid transcript line' }, 400);
+    const language = typeof body.language === 'string' ? body.language.trim() : undefined;
+    const summary = await summarizeCallTranscript(ai, meta.vaultName, lines, language);
+    if (!summary) return c.json({ error: 'Could not generate call summary' }, 502);
+    return c.json(summary);
   });
 }

@@ -4,8 +4,35 @@ import type { CallKind } from '../domain/calls';
 export type CallSessionState = 'ringing' | 'active' | 'ended';
 export type CallMode = 'direct' | 'group';
 export type CallEndReason = 'ended' | 'missed' | 'declined' | 'cancelled';
-export type CallSignalKind = 'offer' | 'answer' | 'ice' | 'bye';
+export type CallSignalKind = 'offer' | 'answer' | 'ice' | 'bye' | 'caption';
 export type ParticipantState = 'joined' | 'declined' | 'left';
+
+/** Payload broadcast inside a `kind: 'caption'` call signal. */
+export interface CallCaptionPayload {
+  id: string;
+  text: string;
+  lang?: string | null;
+  final: boolean;
+  at: number;
+}
+
+export interface CallTranscribeResponse {
+  text: string;
+  language: string | null;
+}
+
+export interface CallTranslateResponse {
+  text: string;
+  from: string;
+  to: string;
+  unchanged: boolean;
+}
+
+export interface CallSummaryResponse {
+  summary: string;
+  keyPoints: string[];
+  actionItems: string[];
+}
 
 export interface CallParticipant {
   userId: string;

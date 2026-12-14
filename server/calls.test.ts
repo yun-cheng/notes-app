@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { CallSession, PublicCallSession } from '../src/calls/protocol';
+import type { CallSession, CallSummaryResponse, CallTranscribeResponse, CallTranslateResponse, PublicCallSession } from '../src/calls/protocol';
+import { wavBytes } from '../src/domain/voice';
 import { CALL_INVITE_RING_TIMEOUT_MS, CALL_RING_TIMEOUT_MS, CALL_STALE_PEER_MS } from './calls';
 import { removeExpired } from './cleanup';
 import { people, setup } from './testHarness';
+import { TRANSCRIBE_MODEL } from './transcribe';
+import { TRANSLATE_MODEL, type AiBinding } from './translate';
 
 async function readStreamText(res: Response): Promise<string> {
   const reader = res.body!.getReader();
@@ -473,5 +476,190 @@ describe('calls signaling & lifecycle API', () => {
       await send(ben.cookie, 'POST', `/api/calls/${lounge.id}/leave`, { peer_id: 'peer-ben-lounge' })
     ).json()) as { call: CallSession }).call;
     expect(afterBen.state).toBe('ended');
+  });
+
+  it('supports live caption signaling, Whisper chunk transcription, live translation, and AI summary', async () => {
+    const aiCalls: string[] = [];
+    const ai: AiBinding = {
+      run: async (model, input) => {
+        aiCalls.push(model);
+        if (model === TRANSCRIBE_MODEL) {
+          return { text: '今天下午三点开会', transcription_info: { language: 'zh' } };
+        }
+        const req = input as { response_format?: { json_schema?: { name?: string } }; messages?: { content: string }[] };
+        if (req.response_format?.json_schema?.name === 'call_summary') {
+          return {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: 'Confirmed the 3pm sync.',
+                    keyPoints: ['Meeting at 3pm today'],
+                    actionItems: ['Ann to share slides'],
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        const pieces = JSON.parse(req.messages![1].content) as string[];
+        return {
+          choices: [{ message: { content: JSON.stringify({ from: 'zh', pieces: pieces.map(() => 'Meeting at 3pm today') }) } }],
+        };
+      },
+    };
+
+    const t = setup({ ai });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const shared = (await (
+      await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Global Team' }) }, ann.cookie)
+    ).json()) as { id: string };
+    await t.call(`/api/vaults/${shared.id}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, ann.cookie);
+
+    const started = (await (
+      await t.call(
+        '/api/calls',
+        { method: 'POST', body: JSON.stringify({ vault_id: shared.id, kind: 'voice', peer_id: 'p-ann', invite: true }) },
+        ann.cookie,
+      )
+    ).json()) as { call: CallSession };
+    const callId = started.call.id;
+    const token = started.call.inviteToken!;
+    await t.call(`/api/calls/${callId}/join`, { method: 'POST', body: JSON.stringify({ peer_id: 'p-ben', video: false }) }, ben.cookie);
+
+    // 1. Caption broadcast signal delivers to peers over SSE.
+    const sseRes = await t.call(`/api/calls/${callId}/events?peer=p-ben&after=0&timeout=2500`, {}, ben.cookie);
+    const ssePromise = readStreamText(sseRes);
+    await new Promise((r) => setTimeout(r, 20));
+    const capRes = await t.call(
+      `/api/calls/${callId}/signal`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          from_peer: 'p-ann',
+          kind: 'caption',
+          payload: { id: 'c1', text: '今天下午三点开会', lang: 'zh', final: true, at: Date.now() },
+        }),
+      },
+      ann.cookie,
+    );
+    expect(capRes.status).toBe(201);
+
+    // 2. Live WAV chunk transcription works for joined member.
+    const wav = wavBytes(new Float32Array(1600));
+    const trRes = await t.call(`/api/calls/${callId}/transcribe`, { method: 'POST', body: wav }, ann.cookie);
+    expect(trRes.status).toBe(200);
+    expect(await trRes.json()).toEqual<CallTranscribeResponse>({ text: '今天下午三点开会', language: 'zh' });
+
+    // 3. Live translation translates zh -> en, and short-circuits zh -> zh without AI call.
+    const tlRes = await t.call(
+      `/api/calls/${callId}/translate`,
+      { method: 'POST', body: JSON.stringify({ text: '今天下午三点开会', from: 'zh', to: 'en' }) },
+      ben.cookie,
+    );
+    expect(tlRes.status).toBe(200);
+    expect(await tlRes.json()).toEqual<CallTranslateResponse>({
+      text: 'Meeting at 3pm today',
+      from: 'zh',
+      to: 'en',
+      unchanged: false,
+    });
+    const beforeShortCircuit = aiCalls.length;
+    const sameRes = await t.call(
+      `/api/calls/${callId}/translate`,
+      { method: 'POST', body: JSON.stringify({ text: '今天下午三点开会', from: 'zh-CN', to: 'zh' }) },
+      ben.cookie,
+    );
+    expect(sameRes.status).toBe(200);
+    expect(await sameRes.json()).toEqual<CallTranslateResponse>({
+      text: '今天下午三点开会',
+      from: 'zh-CN',
+      to: 'zh',
+      unchanged: true,
+    });
+    expect(aiCalls.length).toBe(beforeShortCircuit);
+
+    // 4. Guest can also transcribe and translate when joined via invite link.
+    await t.call(`/api/public/calls/${token}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ peer_id: 'g-guest', name: 'Carlos', video: false }),
+    });
+    const gTr = await t.call(`/api/public/calls/${token}/transcribe?peer=g-guest`, { method: 'POST', body: wav });
+    expect(gTr.status).toBe(200);
+    const gTl = await t.call(`/api/public/calls/${token}/translate`, {
+      method: 'POST',
+      body: JSON.stringify({ peer_id: 'g-guest', text: '今天下午三点开会', from: 'zh', to: 'en' }),
+    });
+    expect(gTl.status).toBe(200);
+
+    // 5. AI meeting summary works for vault member.
+    const sumRes = await t.call(
+      `/api/calls/${callId}/summarize`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          lines: [{ speaker: 'Ann', text: '今天下午三点开会' }],
+          language: 'en',
+        }),
+      },
+      ann.cookie,
+    );
+    expect(sumRes.status).toBe(200);
+    expect(await sumRes.json()).toEqual<CallSummaryResponse>({
+      summary: 'Confirmed the 3pm sync.',
+      keyPoints: ['Meeting at 3pm today'],
+      actionItems: ['Ann to share slides'],
+    });
+    expect(aiCalls).toContain(TRANSCRIBE_MODEL);
+    expect(aiCalls).toContain(TRANSLATE_MODEL);
+
+    // Leave to finish SSE stream and confirm caption signal arrived.
+    await t.call(`/api/calls/${callId}/leave`, { method: 'POST', body: JSON.stringify({ peer_id: 'p-ann' }) }, ann.cookie);
+    await t.call(`/api/calls/${callId}/leave`, { method: 'POST', body: JSON.stringify({ peer_id: 'p-ben' }) }, ben.cookie);
+    const sseOut = await ssePromise;
+    expect(sseOut).toContain('"kind":"caption"');
+    expect(sseOut).toContain('今天下午三点开会');
+
+    // 6. Encrypted space calls never send speech or text to server AI (403).
+    const encVault = (await (
+      await t.call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: 'Secret Room',
+            pin: { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 },
+            encryption: {
+              version: 1,
+              kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 },
+              wrapped: 'd3JhcHBlZA==',
+              recovery: 'cmVjb3Zlcnk=',
+            },
+          }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+    const encCall = (await (
+      await t.call(
+        '/api/calls',
+        { method: 'POST', body: JSON.stringify({ vault_id: encVault.id, kind: 'voice', peer_id: 'p-enc-ann', invite: true }) },
+        ann.cookie,
+      )
+    ).json()) as { call: CallSession };
+    expect((await t.call(`/api/calls/${encCall.call.id}/transcribe`, { method: 'POST', body: wav }, ann.cookie)).status).toBe(403);
+    expect(
+      (await t.call(`/api/calls/${encCall.call.id}/translate`, { method: 'POST', body: JSON.stringify({ text: 'secret', to: 'en' }) }, ann.cookie)).status,
+    ).toBe(403);
+    expect(
+      (
+        await t.call(
+          `/api/calls/${encCall.call.id}/summarize`,
+          { method: 'POST', body: JSON.stringify({ lines: [{ speaker: 'Ann', text: 'secret' }] }) },
+          ann.cookie,
+        )
+      ).status,
+    ).toBe(403);
   });
 });

@@ -78,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -474,12 +475,16 @@ fun CallOverlayHost() {
     }
     val onLeave = { if (memberCall != null) calls.leaveCall() else calls.leaveGuestCall() }
 
+    val localSpeaking = myPeer in calls.media.speakingPeers
+    val localLevel = calls.media.localAudioLevel
+
     if (calls.minimized) {
         val place = if (memberCall?.dropIn == true) "in room" else "in call"
         MinimizedCallBar(
             title = title,
             subtitle = "$statusLine · ${stagePeers.size} $place",
             muted = calls.media.muted,
+            speaking = localSpeaking,
             onExpand = { calls.minimized = false },
             onToggleMute = { calls.toggleMute() },
             onLeave = onLeave,
@@ -492,6 +497,13 @@ fun CallOverlayHost() {
         onDismissRequest = { calls.minimized = true },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        val stageView = LocalView.current
+        DisposableEffect(stageView) {
+            val prev = stageView.keepScreenOn
+            stageView.keepScreenOn = true
+            onDispose { stageView.keepScreenOn = prev }
+        }
+        val runStagePerms = rememberCallPermissionRunner()
         Column(
             Modifier
                 .fillMaxSize()
@@ -515,6 +527,7 @@ fun CallOverlayHost() {
                         calls.media.quality?.let { q ->
                             CallSignalBars(quality = q)
                         }
+                        MicLevelBars(level = localLevel, muted = calls.media.muted)
                     }
                 }
                 calls.media.safetyEmojis?.let { emojis ->
@@ -594,7 +607,18 @@ fun CallOverlayHost() {
                                 CallVideoSurface(track = track, eglContext = egl, mirror = p.isMe && calls.media.frontCamera)
                             } else {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    PersonAvatar(p.peerId, p.name, p.picture, 68.dp)
+                                    Box(
+                                        Modifier
+                                            .then(
+                                                if (speaking) {
+                                                    Modifier
+                                                        .border(3.dp, CallGreen, CircleShape)
+                                                        .padding(4.dp)
+                                                } else Modifier
+                                            ),
+                                    ) {
+                                        PersonAvatar(p.peerId, p.name, p.picture, 68.dp)
+                                    }
                                     Text(p.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     val stateText = calls.media.connectionStates[p.peerId]
                                     if (!p.isMe && stateText != null && stateText != "connected") {
@@ -627,6 +651,7 @@ fun CallOverlayHost() {
                                 }
                                 if (p.deafened) Icon(Icons.Outlined.HeadsetOff, "Deafened", Modifier.size(13.dp), tint = CallRed)
                                 if (p.muted) Icon(Icons.Outlined.MicOff, "Muted", Modifier.size(13.dp), tint = CallRed)
+                                else if (speaking) Icon(Icons.Outlined.Mic, "Speaking", Modifier.size(13.dp), tint = CallGreen)
                             }
                             if (!p.isMe) {
                                 var showVolDialog by remember(p.peerId) { mutableStateOf(false) }
@@ -707,10 +732,19 @@ fun CallOverlayHost() {
                             .padding(8.dp)
                             .size(width = 104.dp, height = 144.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .border(
+                                width = if (localSpeaking) 2.5.dp else 1.5.dp,
+                                color = if (localSpeaking) CallGreen else Color.White.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(14.dp),
+                            )
                             .background(Color.Black),
                     ) {
-                        CallVideoSurface(track = localTrack, eglContext = egl, mirror = calls.media.frontCamera)
+                        CallVideoSurface(
+                            track = localTrack,
+                            eglContext = egl,
+                            mirror = calls.media.frontCamera,
+                            zOrderMediaOverlay = true,
+                        )
                     }
                 }
             }
@@ -724,15 +758,22 @@ fun CallOverlayHost() {
                 }
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 18.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CallControlCircle(
                     icon = if (calls.media.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
                     label = if (calls.media.muted) "Unmute" else "Mute",
                     active = calls.media.muted,
-                    onClick = { calls.toggleMute() },
+                    speakingLevel = if (calls.media.muted) 0f else if (localSpeaking) maxOf(localLevel, 0.35f) else localLevel,
+                    onClick = {
+                        if (calls.media.muted && !calls.media.hasMic) {
+                            runStagePerms(false) { calls.toggleMute() }
+                        } else {
+                            calls.toggleMute()
+                        }
+                    },
                 )
                 CallControlCircle(
                     icon = if (calls.deafened) Icons.Outlined.HeadsetOff else Icons.Outlined.Headset,
@@ -744,7 +785,13 @@ fun CallOverlayHost() {
                     icon = if (calls.media.video) Icons.Outlined.Videocam else Icons.Outlined.VideocamOff,
                     label = if (calls.media.video) "Camera off" else "Camera on",
                     active = !calls.media.video,
-                    onClick = { calls.toggleVideo() },
+                    onClick = {
+                        if (!calls.media.video) {
+                            runStagePerms(true) { calls.toggleVideo() }
+                        } else {
+                            calls.toggleVideo()
+                        }
+                    },
                 )
                 if (calls.media.video && !calls.media.screen) {
                     CallControlCircle(
@@ -801,13 +848,13 @@ fun CallOverlayHost() {
                 }
                 Box(
                     Modifier
-                        .size(56.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
                         .background(CallRed)
                         .clickable(onClick = onLeave),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.CallEnd, "End call", Modifier.size(26.dp), tint = Color.White)
+                    Icon(Icons.Outlined.CallEnd, "End call", Modifier.size(24.dp), tint = Color.White)
                 }
             }
         }
@@ -840,22 +887,91 @@ private fun CallSignalBars(quality: String) {
 }
 
 @Composable
-private fun CallControlCircle(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+private fun MicLevelBars(level: Float, muted: Boolean) {
+    if (muted) {
+        Icon(Icons.Outlined.MicOff, "Microphone muted", Modifier.size(13.dp), tint = CallRed.copy(alpha = 0.85f))
+        return
+    }
+    val clamped = level.coerceIn(0f, 1f)
+    val weights = listOf(0.65f, 1.0f, 0.8f)
+    val isLive = clamped > 0.05f
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier.height(12.dp),
+    ) {
+        Icon(
+            Icons.Outlined.Mic,
+            if (isLive) "Speaking" else "Microphone active",
+            Modifier.size(12.dp),
+            tint = if (isLive) CallGreen else Color.White.copy(alpha = 0.55f),
+        )
+        weights.forEach { w ->
+            val h = (3f + clamped * w * 9f).dp
+            Box(
+                Modifier
+                    .width(2.5.dp)
+                    .height(h)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (isLive) CallGreen else Color.White.copy(alpha = 0.28f)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallControlCircle(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    speakingLevel: Float = 0f,
+    onClick: () -> Unit,
+) {
+    val speaking = !active && speakingLevel > 0.05f
     Box(
         Modifier
-            .size(50.dp)
+            .size(46.dp)
             .clip(CircleShape)
-            .background(if (active) Color.White else Color.White.copy(alpha = 0.16f))
+            .then(
+                if (speaking) {
+                    Modifier.border(
+                        width = (2f + speakingLevel.coerceIn(0f, 1f) * 1.5f).dp,
+                        color = CallGreen,
+                        shape = CircleShape,
+                    )
+                } else Modifier
+            )
+            .background(
+                when {
+                    active -> Color.White
+                    speaking -> CallGreen.copy(alpha = 0.24f)
+                    else -> Color.White.copy(alpha = 0.16f)
+                },
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, Modifier.size(22.dp), tint = if (active) CallStageBg else Color.White)
+        Icon(
+            icon,
+            label,
+            Modifier.size(22.dp),
+            tint = when {
+                active -> CallStageBg
+                speaking -> CallGreen
+                else -> Color.White
+            },
+        )
     }
 }
 
 /** Wraps WebRTC `SurfaceViewRenderer` safely inside Compose; separates track sink rebinding from renderer release. */
 @Composable
-private fun CallVideoSurface(track: VideoTrack, eglContext: EglBase.Context, mirror: Boolean) {
+private fun CallVideoSurface(
+    track: VideoTrack,
+    eglContext: EglBase.Context,
+    mirror: Boolean,
+    zOrderMediaOverlay: Boolean = false,
+) {
     var rendererRef by remember(eglContext) { mutableStateOf<SurfaceViewRenderer?>(null) }
     AndroidView(
         factory = { ctx ->
@@ -864,6 +980,7 @@ private fun CallVideoSurface(track: VideoTrack, eglContext: EglBase.Context, mir
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                 setEnableHardwareScaler(true)
                 setMirror(mirror)
+                if (zOrderMediaOverlay) setZOrderMediaOverlay(true)
                 rendererRef = this
             }
         },
@@ -997,6 +1114,7 @@ private fun MinimizedCallBar(
     title: String,
     subtitle: String,
     muted: Boolean,
+    speaking: Boolean = false,
     onExpand: () -> Unit,
     onToggleMute: () -> Unit,
     onLeave: () -> Unit,
@@ -1019,8 +1137,20 @@ private fun MinimizedCallBar(
                 Text(title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = Color.White.copy(alpha = 0.72f), fontSize = 11.5.sp)
             }
-            IconButton(onClick = onToggleMute, Modifier.size(34.dp)) {
-                Icon(if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, "Toggle mute", tint = Color.White)
+            IconButton(
+                onClick = onToggleMute,
+                modifier = Modifier
+                    .size(34.dp)
+                    .then(
+                        if (!muted && speaking) Modifier.border(2.dp, CallGreen, CircleShape)
+                        else Modifier
+                    ),
+            ) {
+                Icon(
+                    if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                    "Toggle mute",
+                    tint = if (!muted && speaking) CallGreen else Color.White,
+                )
             }
             Box(
                 Modifier.size(34.dp).clip(CircleShape).background(CallRed).clickable(onClick = onLeave),

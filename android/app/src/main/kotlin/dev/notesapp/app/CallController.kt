@@ -87,7 +87,9 @@ class CallController(private val model: AppModel, private val context: Context) 
         if (deafened && tone != ToneGenerator.TONE_PROP_ACK && tone != ToneGenerator.TONE_PROP_NACK) return
         model.scope.launch(Dispatchers.Default) {
             runCatching {
-                val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, volume)
+                // Use STREAM_MUSIC (not STREAM_VOICE_CALL) so short chimes never trigger Android's
+                // AudioDeviceBroker to drop or reset the active speakerphone/Bluetooth communication route.
+                val tg = ToneGenerator(AudioManager.STREAM_MUSIC, volume)
                 try {
                     tg.startTone(tone, durationMs)
                     delay(durationMs.toLong() + 40L)
@@ -702,8 +704,25 @@ class CallController(private val model: AppModel, private val context: Context) 
         val rtc = engine ?: return
         val want = !rtc.snapshot().video
         model.scope.launch {
+            if (want) {
+                // Android 14+ requires FOREGROUND_SERVICE_TYPE_CAMERA before opening the camera mid-call.
+                val title = currentCall?.let {
+                    if (it.dropIn) "${it.roomName ?: "Voice Room"} · ${it.vaultName}"
+                    else it.vaultName.ifBlank { it.creatorName }
+                } ?: guestCall?.let { "Call with ${it.hostName}" } ?: "Ongoing call"
+                CallForegroundService.startOrUpdate(
+                    context = context,
+                    title = title,
+                    isVideo = true,
+                    isMuted = media.muted,
+                    isScreen = media.screen,
+                    startedAt = currentCall?.answeredAt ?: guestCall?.answeredAt ?: 0L,
+                )
+                delay(80L)
+            }
             val actual = withContext(Dispatchers.Default) { rtc.setVideo(want) }
             syncMediaPatch(video = actual)
+            syncCallService()
         }
     }
 

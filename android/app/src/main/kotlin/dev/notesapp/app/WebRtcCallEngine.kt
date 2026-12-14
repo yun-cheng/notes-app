@@ -7,7 +7,10 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -51,9 +54,14 @@ import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import org.webrtc.audio.AudioDeviceModule
+import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /** An output route available during a call (Earpiece, Speaker, Bluetooth, or Wired headset). */
 data class CallAudioRoute(
@@ -69,6 +77,8 @@ data class CallMediaSnapshot(
     val remoteVideoTracks: Map<String, VideoTrack> = emptyMap(),
     val connectionStates: Map<String, String> = emptyMap(),
     val speakingPeers: Set<String> = emptySet(),
+    /** Live normalized local microphone level in `0f..1f` for real-time speaking animations. */
+    val localAudioLevel: Float = 0f,
     /** One of `"good"`, `"fair"`, `"poor"`, or null while connecting. */
     val quality: String? = null,
     val rttMs: Int? = null,
@@ -139,6 +149,7 @@ class WebRtcCallEngine(
     private val peerVolumes = ConcurrentHashMap<String, Double>()
     @Volatile private var deafened = false
     private var eglBase: EglBase? = null
+    private var audioDeviceModule: AudioDeviceModule? = null
     private var factory: PeerConnectionFactory? = null
     private var audioSource: AudioSource? = null
     private var micTrack: AudioTrack? = null
@@ -156,6 +167,11 @@ class WebRtcCallEngine(
     private var audioConfigured = false
     private var audioFocusRequest: AudioFocusRequest? = null
     private var commDeviceListener: Any? = null
+    @Volatile private var desiredRouteKind: String? = null
+    @Volatile private var desiredRouteId: String? = null
+    @Volatile private var prevExternalRouteIds: Set<String> = emptySet()
+    @Volatile private var lastRouteReassertMs: Long = 0L
+    @Volatile private var cameraCapturing: Boolean = false
 
     @Volatile private var muted = false
     @Volatile private var video = false
@@ -164,6 +180,15 @@ class WebRtcCallEngine(
     @Volatile private var audioRoutes: List<CallAudioRoute> = emptyList()
     @Volatile private var selectedAudioRoute: CallAudioRoute? = null
     @Volatile private var speakingPeers: Set<String> = emptySet()
+    @Volatile private var localAudioLevel: Float = 0f
+    @Volatile private var rawMicRms: Float = 0f
+    @Volatile private var lastWebRtcMicSampleAtMs: Long = 0L
+    @Volatile private var localSpeakUntilMs: Long = 0L
+    private val peerSpeakUntilMs = ConcurrentHashMap<String, Long>()
+    private val soloMicLock = Any()
+    private var soloRecorder: AudioRecord? = null
+    private var soloMicJob: Job? = null
+    private var audioMeterJob: Job? = null
     @Volatile private var quality: String? = null
     @Volatile private var rttMs: Int? = null
     @Volatile private var frontCamera = true
@@ -178,6 +203,7 @@ class WebRtcCallEngine(
         remoteVideoTracks = peers.values.mapNotNull { slot -> slot.remoteVideo?.let { slot.peerId to it } }.toMap(),
         connectionStates = peers.values.associate { it.peerId to it.connState },
         speakingPeers = speakingPeers,
+        localAudioLevel = localAudioLevel,
         quality = quality,
         rttMs = rttMs,
         muted = muted,
@@ -211,7 +237,14 @@ class WebRtcCallEngine(
             eglBase = egl
             val enc = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
             val dec = DefaultVideoDecoderFactory(egl.eglBaseContext)
+            val adm = JavaAudioDeviceModule.builder(context.applicationContext)
+                .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
+                .setUseHardwareNoiseSuppressor(JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
+                .setSamplesReadyCallback { samples -> onWebRtcMicSamples(samples) }
+                .createAudioDeviceModule()
+            audioDeviceModule = adm
             factory = PeerConnectionFactory.builder()
+                .setAudioDeviceModule(adm)
                 .setVideoEncoderFactory(enc)
                 .setVideoDecoderFactory(dec)
                 .createPeerConnectionFactory()
@@ -242,9 +275,132 @@ class WebRtcCallEngine(
                 else "Microphone and camera unavailable — listening in receive-only mode."
             }
         }
+        startAudioMeter()
         startStatsMonitor()
+        if (micTrack != null && peers.isEmpty()) startSoloMicMonitor()
         emit()
         return muted to video
+    }
+
+    private fun onWebRtcMicSamples(samples: JavaAudioDeviceModule.AudioSamples) {
+        if (destroyed || muted) {
+            rawMicRms = 0f
+            return
+        }
+        if (samples.audioFormat != AudioFormat.ENCODING_PCM_16BIT) return
+        val bytes = samples.data
+        val count = bytes.size / 2
+        if (count <= 0) return
+        var sumSq = 0.0
+        var i = 0
+        while (i + 1 < bytes.size) {
+            val lo = bytes[i].toInt() and 0xFF
+            val hi = bytes[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toDouble() / 32768.0
+            sumSq += sample * sample
+            i += 2
+        }
+        rawMicRms = sqrt(sumSq / count).toFloat()
+        lastWebRtcMicSampleAtMs = System.currentTimeMillis()
+    }
+
+    private fun startSoloMicMonitor() {
+        if (destroyed || muted || micTrack == null || peers.isNotEmpty()) return
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) return
+        synchronized(soloMicLock) {
+            if (soloMicJob?.isActive == true || peers.isNotEmpty() || destroyed) return
+            val sampleRate = 16_000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) return
+            val rec = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf, 2048),
+                )
+            }.getOrNull() ?: return
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { rec.release() }
+                return
+            }
+            if (runCatching { rec.startRecording() }.isFailure) {
+                runCatching { rec.release() }
+                return
+            }
+            soloRecorder = rec
+            soloMicJob = scope.launch(Dispatchers.IO) {
+                val buf = ShortArray(640) // 40ms @ 16kHz
+                while (isActive && !destroyed && peers.isEmpty()) {
+                    val r = synchronized(soloMicLock) { soloRecorder } ?: break
+                    val read = runCatching { r.read(buf, 0, buf.size) }.getOrDefault(-1)
+                    if (read <= 0) break
+                    if (muted) {
+                        rawMicRms = 0f
+                        continue
+                    }
+                    var sumSq = 0.0
+                    for (j in 0 until read) {
+                        val s = buf[j].toDouble() / 32768.0
+                        sumSq += s * s
+                    }
+                    rawMicRms = sqrt(sumSq / read).toFloat()
+                    lastWebRtcMicSampleAtMs = System.currentTimeMillis()
+                }
+            }
+        }
+    }
+
+    private fun stopSoloMicMonitor() {
+        synchronized(soloMicLock) {
+            soloMicJob?.cancel()
+            soloMicJob = null
+            soloRecorder?.let { rec ->
+                runCatching { rec.stop() }
+                runCatching { rec.release() }
+            }
+            soloRecorder = null
+        }
+    }
+
+    private fun startAudioMeter() {
+        audioMeterJob?.cancel()
+        audioMeterJob = scope.launch(Dispatchers.Default) {
+            while (isActive && !destroyed) {
+                delay(120L)
+                if (destroyed) break
+                val now = System.currentTimeMillis()
+                val freshRms = if (muted || now - lastWebRtcMicSampleAtMs > 400L) 0f else rawMicRms
+                // Scale RMS (normal speech ~0.02..0.25) smoothly into 0..1 for visual bars/rings.
+                val targetLevel = if (freshRms < 0.008f) 0f else min(1f, ((freshRms - 0.008f) / 0.16f))
+                val smoothed = if (targetLevel > localAudioLevel) {
+                    localAudioLevel * 0.35f + targetLevel * 0.65f
+                } else {
+                    localAudioLevel * 0.6f + targetLevel * 0.4f
+                }
+                val nextLevel = if (smoothed < 0.02f) 0f else smoothed
+                if (freshRms > 0.015f) {
+                    localSpeakUntilMs = now + 350L
+                }
+                val nextSpeaking = HashSet<String>()
+                if (!muted && now < localSpeakUntilMs) nextSpeaking.add(myPeerId)
+                for ((pid, until) in peerSpeakUntilMs) {
+                    if (now < until && peers.containsKey(pid)) nextSpeaking.add(pid)
+                }
+                val levelChanged = abs(nextLevel - localAudioLevel) >= 0.04f ||
+                    (nextLevel == 0f && localAudioLevel != 0f)
+                if (levelChanged || nextSpeaking != speakingPeers) {
+                    localAudioLevel = nextLevel
+                    speakingPeers = nextSpeaking
+                    emit()
+                }
+            }
+        }
     }
 
     private fun configureAudio(speaker: Boolean) {
@@ -266,11 +422,9 @@ class WebRtcCallEngine(
                 audioFocusRequest = req
                 am.requestAudioFocus(req)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val listener = AudioManager.OnCommunicationDeviceChangedListener {
-                        if (!destroyed) {
-                            refreshAudioRoutes(am)
-                            emit()
-                        }
+                    val listener = AudioManager.OnCommunicationDeviceChangedListener { activeDev ->
+                        if (destroyed) return@OnCommunicationDeviceChangedListener
+                        handleCommunicationDeviceChanged(am, activeDev)
                     }
                     commDeviceListener = listener
                     am.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
@@ -280,6 +434,7 @@ class WebRtcCallEngine(
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = am.availableCommunicationDevices
+                prevExternalRouteIds = devices.filter { isBluetoothOrWired(it.type) }.map { it.id.toString() }.toSet()
                 // Prefer connected Bluetooth/wired headset automatically on initial start, else requested speaker/earpiece.
                 val preferred = if (!speaker) {
                     devices.firstOrNull { isBluetoothOrWired(it.type) }
@@ -288,14 +443,24 @@ class WebRtcCallEngine(
                 } else {
                     devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 }
-                if (preferred != null) {
-                    am.setCommunicationDevice(preferred)
-                }
                 refreshAudioRoutes(am)
+                if (preferred != null) {
+                    val kind = routeKindFor(preferred.type)
+                    desiredRouteKind = kind
+                    desiredRouteId = preferred.id.toString()
+                    val ok = am.setCommunicationDevice(preferred)
+                    if (!ok && kind == "speaker") {
+                        @Suppress("DEPRECATION")
+                        am.isSpeakerphoneOn = true
+                    }
+                    selectedAudioRoute = audioRoutes.firstOrNull { it.id == preferred.id.toString() } ?: selectedAudioRoute
+                    speakerOn = kind == "speaker"
+                }
             } else {
                 @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = speaker
                 speakerOn = speaker
+                desiredRouteKind = if (speaker) "speaker" else "earpiece"
                 audioRoutes = listOf(
                     CallAudioRoute("earpiece", "Earpiece", "earpiece"),
                     CallAudioRoute("speaker", "Speaker", "speaker"),
@@ -305,6 +470,79 @@ class WebRtcCallEngine(
         }
     }
 
+    private fun routeKindFor(type: Int): String? = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bluetooth"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
+        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET) "bluetooth" else null
+    }
+
+    private fun handleCommunicationDeviceChanged(am: AudioManager, activeDev: AudioDeviceInfo?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || destroyed) return
+        val devices = am.availableCommunicationDevices
+        val externalNow = devices.filter { isBluetoothOrWired(it.type) }.map { it.id.toString() }.toSet()
+        val newlyConnectedExternal = externalNow - prevExternalRouteIds
+        prevExternalRouteIds = externalNow
+
+        // If a Bluetooth/wired headset was just connected, honor the hardware switch.
+        if (newlyConnectedExternal.isNotEmpty() && activeDev != null && activeDev.id.toString() in newlyConnectedExternal) {
+            desiredRouteKind = routeKindFor(activeDev.type)
+            desiredRouteId = activeDev.id.toString()
+            refreshAudioRoutes(am)
+            emit()
+            return
+        }
+
+        // Android 12+ AudioDeviceBroker can auto-revert communicationDevice back to earpiece after a few seconds
+        // (e.g., before peer audio starts or when a track initializes). Re-assert the user's explicit route.
+        val wantKind = desiredRouteKind
+        val activeKind = activeDev?.let { routeKindFor(it.type) }
+        if (wantKind != null && activeKind != wantKind) {
+            val now = System.currentTimeMillis()
+            if (now - lastRouteReassertMs > 400L) {
+                lastRouteReassertMs = now
+                val target = devices.firstOrNull { it.id.toString() == desiredRouteId }
+                    ?: devices.firstOrNull { routeKindFor(it.type) == wantKind }
+                if (target != null) {
+                    runCatching {
+                        am.mode = AudioManager.MODE_IN_COMMUNICATION
+                        am.setCommunicationDevice(target)
+                    }
+                    refreshAudioRoutes(am, overrideSelectedId = target.id.toString())
+                    emit()
+                    return
+                }
+            }
+        }
+        refreshAudioRoutes(am)
+        emit()
+    }
+
+    private fun reapplyDesiredAudioRoute() {
+        if (destroyed) return
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val wantKind = desiredRouteKind ?: return
+        runCatching {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val target = devices.firstOrNull { it.id.toString() == desiredRouteId }
+                    ?: devices.firstOrNull { routeKindFor(it.type) == wantKind }
+                if (target != null) {
+                    lastRouteReassertMs = System.currentTimeMillis()
+                    am.setCommunicationDevice(target)
+                    refreshAudioRoutes(am, overrideSelectedId = target.id.toString())
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = (wantKind == "speaker")
+                speakerOn = (wantKind == "speaker")
+            }
+        }
+        emit()
+    }
+
     private fun isBluetoothOrWired(type: Int): Boolean =
         type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
             type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
@@ -312,17 +550,11 @@ class WebRtcCallEngine(
             type == AudioDeviceInfo.TYPE_USB_HEADSET ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET)
 
-    private fun refreshAudioRoutes(am: AudioManager) {
+    private fun refreshAudioRoutes(am: AudioManager, overrideSelectedId: String? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val devices = am.availableCommunicationDevices
         val routes = devices.mapNotNull { dev ->
-            val kind = when (dev.type) {
-                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
-                AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
-                AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "bluetooth"
-                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
-                else -> null
-            } ?: return@mapNotNull null
+            val kind = routeKindFor(dev.type) ?: return@mapNotNull null
             val label = when (kind) {
                 "speaker" -> "Speaker"
                 "earpiece" -> "Earpiece"
@@ -333,8 +565,8 @@ class WebRtcCallEngine(
             CallAudioRoute(dev.id.toString(), label, kind)
         }
         audioRoutes = routes
-        val active = am.communicationDevice
-        val matched = active?.let { a -> routes.firstOrNull { it.id == a.id.toString() } }
+        val activeId = overrideSelectedId ?: am.communicationDevice?.id?.toString()
+        val matched = activeId?.let { id -> routes.firstOrNull { it.id == id } }
         selectedAudioRoute = matched ?: routes.firstOrNull()
         speakerOn = selectedAudioRoute?.kind == "speaker"
     }
@@ -342,14 +574,25 @@ class WebRtcCallEngine(
     fun selectAudioRoute(routeId: String) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val dev = am.availableCommunicationDevices.firstOrNull { it.id.toString() == routeId }
                 if (dev != null) {
-                    am.setCommunicationDevice(dev)
-                    refreshAudioRoutes(am)
+                    val kind = routeKindFor(dev.type)
+                    desiredRouteKind = kind
+                    desiredRouteId = routeId
+                    lastRouteReassertMs = System.currentTimeMillis()
+                    val ok = am.setCommunicationDevice(dev)
+                    if (!ok && kind == "speaker") {
+                        @Suppress("DEPRECATION")
+                        am.isSpeakerphoneOn = true
+                    }
+                    refreshAudioRoutes(am, overrideSelectedId = routeId)
                 }
             } else {
                 val wantSpeaker = routeId == "speaker"
+                desiredRouteKind = if (wantSpeaker) "speaker" else "earpiece"
+                desiredRouteId = routeId
                 @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = wantSpeaker
                 speakerOn = wantSpeaker
@@ -380,7 +623,9 @@ class WebRtcCallEngine(
             surfaceHelper = helper
             videoSource = src
             cameraTrack = track
+            cameraCapturing = true
             video = true
+            if (notice?.contains("Camera", ignoreCase = true) == true) notice = null
             true
         }.getOrDefault(false)
     }
@@ -418,6 +663,8 @@ class WebRtcCallEngine(
     }
 
     private fun createPeer(remotePeerId: String): PeerSlot? {
+        // Release standalone solo mic monitor synchronously before WebRTC opens AudioRecord.
+        stopSoloMicMonitor()
         val f = factory ?: return null
         val config = PeerConnection.RTCConfiguration(rtcIceServers()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -559,6 +806,11 @@ class WebRtcCallEngine(
             )
         }
         peers[remotePeerId] = slot
+        // Re-assert user's chosen audio route (e.g. Speaker) shortly after WebRTC initializes audio I/O for this peer.
+        scope.launch(Dispatchers.Default) {
+            delay(350L)
+            reapplyDesiredAudioRoute()
+        }
         return slot
     }
 
@@ -684,12 +936,45 @@ class WebRtcCallEngine(
     }
 
     fun setMuted(next: Boolean): Boolean {
+        if (!next && micTrack == null && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            val f = factory
+            if (f != null) {
+                runCatching {
+                    val src = f.createAudioSource(MediaConstraints())
+                    val track = f.createAudioTrack("notes-audio-$myPeerId", src).apply { setEnabled(true) }
+                    audioSource = src
+                    micTrack = track
+                    if (notice?.contains("Microphone", ignoreCase = true) == true) notice = null
+                    for (slot in peers.values) {
+                        val existing = slot.pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+                        if (existing != null) {
+                            existing.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                            existing.sender.setTrack(track, false)
+                            slot.audioSender = existing.sender
+                            if (slot.pc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                                scope.launch(Dispatchers.Default) { negotiateOffer(slot) }
+                            }
+                        } else {
+                            slot.audioSender = runCatching { slot.pc.addTrack(track, listOf("notes-local")) }.getOrNull()
+                        }
+                    }
+                }
+            }
+        }
         val mic = micTrack
         if (mic != null) {
             mic.setEnabled(!next)
             muted = next
         } else {
             muted = true
+        }
+        if (muted) {
+            rawMicRms = 0f
+            localAudioLevel = 0f
+            localSpeakUntilMs = 0L
+            speakingPeers = speakingPeers - myPeerId
+        } else if (peers.isEmpty() && micTrack != null) {
+            startSoloMicMonitor()
         }
         emit()
         return muted
@@ -725,16 +1010,27 @@ class WebRtcCallEngine(
                     emit()
                     return false
                 }
+            } else if (!cameraCapturing) {
+                runCatching {
+                    cameraCapturer?.startCapture(1280, 720, 30)
+                    cameraCapturing = true
+                }
             }
             val cam = cameraTrack
             if (cam != null) {
                 cam.setEnabled(true)
                 video = true
+                if (notice?.contains("Camera", ignoreCase = true) == true) notice = null
                 if (!screen) attachVideoTrackToPeers(cam)
             }
         } else {
             cameraTrack?.setEnabled(false)
+            if (cameraCapturing) {
+                runCatching { cameraCapturer?.stopCapture() }
+                cameraCapturing = false
+            }
             video = false
+            if (!screen) attachVideoTrackToPeers(null)
         }
         emit()
         return video
@@ -744,14 +1040,36 @@ class WebRtcCallEngine(
         for (slot in peers.values) {
             val sender = slot.videoSender
             val transceiver = slot.videoTransceiver
+                ?: slot.pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+            var needsRenegotiate = false
             when {
-                sender != null -> runCatching { sender.setTrack(track, false) }
-                track != null && transceiver != null -> runCatching {
-                    transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
-                    transceiver.sender.setTrack(track, false)
-                    slot.videoSender = transceiver.sender
+                sender != null -> {
+                    runCatching { sender.setTrack(track, false) }
+                    if (track != null && transceiver != null &&
+                        transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV &&
+                        transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                    ) {
+                        runCatching { transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV }
+                        needsRenegotiate = true
+                    }
                 }
-                track != null -> slot.videoSender = runCatching { slot.pc.addTrack(track, listOf("notes-local")) }.getOrNull()
+                track != null && transceiver != null -> {
+                    runCatching {
+                        val wasSending = transceiver.direction == RtpTransceiver.RtpTransceiverDirection.SEND_RECV ||
+                            transceiver.direction == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                        transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                        transceiver.sender.setTrack(track, false)
+                        slot.videoSender = transceiver.sender
+                        if (!wasSending) needsRenegotiate = true
+                    }
+                }
+                track != null -> {
+                    slot.videoSender = runCatching { slot.pc.addTrack(track, listOf("notes-local")) }.getOrNull()
+                    needsRenegotiate = true
+                }
+            }
+            if (needsRenegotiate && slot.pc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                scope.launch(Dispatchers.Default) { negotiateOffer(slot) }
             }
         }
     }
@@ -844,35 +1162,40 @@ class WebRtcCallEngine(
     private fun removePeer(remotePeerId: String) {
         val slot = peers.remove(remotePeerId) ?: return
         peerVolumes.remove(remotePeerId)
+        peerSpeakUntilMs.remove(remotePeerId)
         slot.disconnectJob?.cancel()
         slot.disconnectJob = null
         runCatching { slot.pc.close() }
         runCatching { slot.pc.dispose() }
+        if (peers.isEmpty() && !destroyed && !muted && micTrack != null) {
+            startSoloMicMonitor()
+        }
     }
 
     private fun startStatsMonitor() {
         statsJob?.cancel()
         statsJob = scope.launch(Dispatchers.Default) {
+            var tick = 0
             while (isActive && !destroyed) {
-                delay(1500L)
+                delay(300L)
                 if (destroyed) break
-                pollStats()
+                tick++
+                pollStats(includeQuality = tick % 5 == 0)
             }
         }
     }
 
-    private suspend fun pollStats() {
+    private suspend fun pollStats(includeQuality: Boolean) {
         val currentPeers = peers.entries.toList()
         if (currentPeers.isEmpty()) {
-            if (speakingPeers.isNotEmpty() || quality != null || rttMs != null) {
-                speakingPeers = emptySet()
+            if (quality != null || rttMs != null) {
                 quality = null
                 rttMs = null
                 emit()
             }
             return
         }
-        val nextSpeaking = HashSet<String>()
+        val now = System.currentTimeMillis()
         var worstRtt: Int? = null
         var worstLoss = 0.0
         for ((peerId, slot) in currentPeers) {
@@ -888,7 +1211,7 @@ class WebRtcCallEngine(
             for (stat in report.statsMap.values) {
                 val members = stat.members
                 when (stat.type) {
-                    "candidate-pair" -> {
+                    "candidate-pair" -> if (includeQuality) {
                         if (members["state"] == "succeeded") {
                             val rtt = (members["currentRoundTripTime"] as? Number)?.toDouble()
                             if (rtt != null) {
@@ -899,40 +1222,46 @@ class WebRtcCallEngine(
                     }
                     "inbound-rtp" -> {
                         val kind = members["kind"]?.toString() ?: members["mediaType"]?.toString()
-                        if (kind == "audio" || kind == "video") {
+                        if (includeQuality && (kind == "audio" || kind == "video")) {
                             lost += ((members["packetsLost"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
                             recv += ((members["packetsReceived"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
                         }
                         if (kind == "audio") {
                             val level = (members["audioLevel"] as? Number)?.toDouble() ?: 0.0
-                            if (level > 0.04) nextSpeaking.add(peerId)
+                            if (level > 0.015) peerSpeakUntilMs[peerId] = now + 450L
                         }
                     }
                     "media-source" -> {
-                        if (!muted && members["kind"]?.toString() == "audio") {
+                        // Fallback if samples callback wasn't triggered on a given OEM device.
+                        if (!muted && members["kind"]?.toString() == "audio" && now - lastWebRtcMicSampleAtMs > 500L) {
                             val level = (members["audioLevel"] as? Number)?.toDouble() ?: 0.0
-                            if (level > 0.04) nextSpeaking.add(myPeerId)
+                            if (level > 0.015) {
+                                rawMicRms = level.toFloat()
+                                lastWebRtcMicSampleAtMs = now
+                                localSpeakUntilMs = now + 450L
+                            }
                         }
                     }
                 }
             }
-            val dLost = (lost - slot.prevLost).coerceAtLeast(0L)
-            val dRecv = (recv - slot.prevRecv).coerceAtLeast(0L)
-            slot.prevLost = lost
-            slot.prevRecv = recv
-            if (dRecv + dLost > 10L) {
-                worstLoss = maxOf(worstLoss, dLost.toDouble() / (dRecv + dLost).toDouble())
+            if (includeQuality) {
+                val dLost = (lost - slot.prevLost).coerceAtLeast(0L)
+                val dRecv = (recv - slot.prevRecv).coerceAtLeast(0L)
+                slot.prevLost = lost
+                slot.prevRecv = recv
+                if (dRecv + dLost > 10L) {
+                    worstLoss = maxOf(worstLoss, dLost.toDouble() / (dRecv + dLost).toDouble())
+                }
             }
         }
-        if (destroyed) return
+        if (destroyed || !includeQuality) return
         val nextQuality = when {
             worstRtt == null -> null
             worstRtt > 350 || worstLoss > 0.08 -> "poor"
             worstRtt > 160 || worstLoss > 0.03 -> "fair"
             else -> "good"
         }
-        if (nextSpeaking != speakingPeers || nextQuality != quality || worstRtt != rttMs) {
-            speakingPeers = nextSpeaking
+        if (nextQuality != quality || worstRtt != rttMs) {
             quality = nextQuality
             rttMs = worstRtt
             emit()
@@ -942,8 +1271,14 @@ class WebRtcCallEngine(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        stopSoloMicMonitor()
+        audioMeterJob?.cancel()
+        audioMeterJob = null
         statsJob?.cancel()
         statsJob = null
+        peerSpeakUntilMs.clear()
+        rawMicRms = 0f
+        localAudioLevel = 0f
         for (id in peers.keys.toList()) removePeer(id)
         stopScreenShare()
         runCatching { cameraCapturer?.stopCapture() }
@@ -961,6 +1296,8 @@ class WebRtcCallEngine(
         audioSource = null
         runCatching { factory?.dispose() }
         factory = null
+        runCatching { audioDeviceModule?.release() }
+        audioDeviceModule = null
         runCatching { eglBase?.release() }
         eglBase = null
         if (audioConfigured) {

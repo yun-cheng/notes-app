@@ -251,16 +251,13 @@ struct EmojiStickersTray: View {
         }
         .task(id: "\(mode == .stickers)|\(canLoadLiveTelegram)|\(model.accountId)|\(model.stickers.favorites.count)|\(model.stickers.collections.count)|\(model.stickers.telegramPackDocs.count)|\(model.stickers.telegramFaved.count)") {
             guard mode == .stickers, canLoadLiveTelegram else { return }
-            func queueIfUnbacked(_ s: Stickers.FavoriteSticker) {
-                guard !s.isDriveBacked else { return }
+            let candidates = visibleFavorites + visibleCollections.flatMap(\.stickers)
+            for s in candidates {
+                guard !s.isDriveBacked else { continue }
                 let key = "\(model.accountId):\(s.sourceId ?? s.id)"
-                guard let doc = model.stickers.telegramDoc(forSaved: s) else { return }
-                guard attemptedDriveBackups.insert(key).inserted else { return }
+                guard let doc = model.stickers.telegramDoc(forSaved: s) else { continue }
+                guard attemptedDriveBackups.insert(key).inserted else { continue }
                 model.backupTelegramStickerToDrive(doc)
-            }
-            for s in visibleFavorites { queueIfUnbacked(s) }
-            for col in visibleCollections {
-                for s in col.stickers { queueIfUnbacked(s) }
             }
         }
         .task(id: recentStickersTaskKey) {

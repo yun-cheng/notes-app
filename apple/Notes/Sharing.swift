@@ -44,15 +44,25 @@ struct SharePanel: View {
             }
             if shares != nil && (!isPrivate || confirmed) && home?.isEncrypted != true {
                 Section("People") {
+                    #if os(iOS)
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("Email address", text: $email)
+                            .keyboardType(.emailAddress).textInputAutocapitalization(.never)
+                            .onSubmit(addPerson)
+                        HStack {
+                            Picker("", selection: $role) { ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().fixedSize()
+                            Spacer()
+                            Button("Share", action: addPerson).buttonStyle(.borderedProminent).disabled(email.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }
+                    #else
                     HStack {
                         TextField("Email address", text: $email)
-                            #if os(iOS)
-                            .keyboardType(.emailAddress).textInputAutocapitalization(.never)
-                            #endif
                             .onSubmit(addPerson)
                         Picker("", selection: $role) { ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().fixedSize()
                         Button("Share", action: addPerson).buttonStyle(.borderedProminent).disabled(email.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
+                    #endif
                     ForEach(shares?.people ?? []) { person in
                         row(person.name.isEmpty ? person.email : person.name, detail: person.email, role: person.role) { remove("user", person.user_id) } change: { change(email: person.email, $0) }
                     }
@@ -63,6 +73,13 @@ struct SharePanel: View {
                 let others = model.vaults.filter { $0.id != card?.vaultId && !$0.isEncrypted && !$0.isWithheld && !model.lockedVaults.contains($0.id) }
                 if !others.isEmpty {
                     Section("A space's members") {
+                        #if os(iOS)
+                        Picker("Space", selection: $target) {
+                            Text("Choose a space").tag("")
+                            ForEach(others) { v in Text(v.name + (v.members.map { " (\(people($0)))" } ?? "")).tag(v.id) }
+                        }
+                        Picker("Access", selection: $vaultRole) { ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) } }
+                        #else
                         HStack {
                             Picker("", selection: $target) {
                                 Text("Choose a space").tag("")
@@ -71,6 +88,7 @@ struct SharePanel: View {
                             .labelsHidden()
                             Picker("", selection: $vaultRole) { ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().fixedSize()
                         }
+                        #endif
                         if let chosen = others.first(where: { $0.id == target }) {
                             Text("This card is in \(home?.name ?? "its space")\(home?.members.map { " (\(people($0)))" } ?? ""). Share it with \(chosen.name)\(chosen.members.map { " (\(people($0)))" } ?? "")?")
                             Button("Share with \(chosen.name)") {
@@ -127,8 +145,11 @@ struct SharePanel: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .themedForm()
         .navigationTitle("Share “\(card?.displayTitle ?? "")”")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .task {
             confirmed = !isPrivate
             run(missing: "This card can't be shared until it has synced.") { try await $0.shares(id) }

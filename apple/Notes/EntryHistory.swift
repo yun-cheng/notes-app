@@ -6,41 +6,76 @@ import SwiftUI
 struct EntryHistory: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     let id: String
     @State private var versions: [VersionInfo] = []
     @State private var picked: VersionInfo.ID?
     @State private var shown: Card?
     @State private var failed = false
 
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            List(versions, selection: $picked) { v in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Date(ms: v.saved_at).formatted(date: .abbreviated, time: .shortened))
-                    Text([v.author, v.via.map { "with \($0)" }].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(Theme.muted)
-                }
-                .tag(v.id)
-            }
-            .frame(minWidth: 200, maxWidth: 260)
-            Divider()
-            ScrollView {
-                if let shown {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !shown.title.isEmpty { Text(shown.title).font(.title3.weight(.semibold)) }
-                        ForEach(Array(Doc.previewLines(shown.content, titleOf: model.index.titleOf, full: true).enumerated()), id: \.offset) { Text($0.element) }
-                        if let card = model.card(id), model.canEdit(card) {
-                            Button("Restore this version") { restore(shown) }.buttonStyle(.borderedProminent).padding(.top, 8)
+        Group {
+            if compact {
+                VStack(spacing: 0) {
+                    if !versions.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(versions) { v in
+                                    let active = picked == v.id
+                                    Button { picked = v.id } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(Date(ms: v.saved_at).formatted(date: .abbreviated, time: .shortened))
+                                                .font(.caption.weight(active ? .semibold : .regular))
+                                            let by = [v.author, v.via.map { "with \($0)" }].compactMap { $0 }.joined(separator: " ")
+                                            if !by.isEmpty {
+                                                Text(by).font(.caption2).foregroundStyle(Theme.muted)
+                                            }
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : Theme.surface))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Theme.accent : Theme.line))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                         }
+                        Divider()
                     }
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text(failed ? "History needs a connection." : versions.isEmpty ? "No versions yet." : "Pick a version to see it.")
-                        .foregroundStyle(Theme.muted).padding()
+                    versionDetail
+                }
+                .background(Theme.bg)
+            } else {
+                HStack(spacing: 0) {
+                    List(versions, selection: $picked) { v in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Date(ms: v.saved_at).formatted(date: .abbreviated, time: .shortened))
+                            Text([v.author, v.via.map { "with \($0)" }].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(Theme.muted)
+                        }
+                        .tag(v.id)
+                    }
+                    .frame(minWidth: 200, maxWidth: 260)
+                    Divider()
+                    versionDetail
                 }
             }
         }
         .navigationTitle("History")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .task { await load() }
         .onChange(of: picked) { _, v in
             guard let v else { return }
@@ -48,9 +83,33 @@ struct EntryHistory: View {
         }
     }
 
+    private var versionDetail: some View {
+        ScrollView {
+            if let shown {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !shown.title.isEmpty { Text(shown.title).font(.title3.weight(.semibold)) }
+                    ForEach(Array(Doc.previewLines(shown.content, titleOf: model.index.titleOf, full: true).enumerated()), id: \.offset) { Text($0.element) }
+                    if let card = model.card(id), model.canEdit(card) {
+                        Button("Restore this version") { restore(shown) }.buttonStyle(.borderedProminent).padding(.top, 8)
+                    }
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(failed ? "History needs a connection." : versions.isEmpty ? "No versions yet." : "Loading version…")
+                    .foregroundStyle(Theme.muted).padding()
+            }
+        }
+    }
+
     private func load() async {
         do {
-            versions = try await model.api.versions(id).sorted { $0.saved_at > $1.saved_at }
+            let loaded = try await model.api.versions(id).sorted { $0.saved_at > $1.saved_at }
+            versions = loaded
+            if picked == nil, let first = loaded.first {
+                picked = first.id
+                await show(first.id)
+            }
         } catch {
             failed = true
         }

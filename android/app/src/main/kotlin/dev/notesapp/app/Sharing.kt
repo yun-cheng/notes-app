@@ -2,7 +2,9 @@ package dev.notesapp.app
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -246,23 +248,82 @@ fun EntryHistory(id: String, dismiss: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Long?>(null) }
     var shown by remember { mutableStateOf<Card?>(null) }
+    var previous by remember { mutableStateOf<Card?>(null) }
+    var showFull by remember { mutableStateOf(false) }
     LaunchedEffect(id) {
-        try { versions = model.api.versions(id).sortedByDescending { it.saved_at } } catch (_: Exception) { failed = true }
+        try {
+            val loaded = model.api.versions(id).sortedByDescending { it.saved_at }
+            versions = loaded
+            if (picked == null && loaded.isNotEmpty()) picked = loaded.first().id
+        } catch (_: Exception) {
+            failed = true
+        }
     }
-    LaunchedEffect(picked) {
+    LaunchedEffect(picked, versions) {
         val v = picked ?: return@LaunchedEffect
         val card = model.card(id) ?: return@LaunchedEffect
-        val r = runCatching { model.api.version(id, v) }.getOrNull()
-        val payload = r?.let { model.repo.keyring.decode(it.payload, id, card.vaultId) }
-        shown = if (r == null || payload == null) null else Card(id, card.vaultId, r.saved_at, false, 0, modernPayload(payload))
+        suspend fun loadVersion(versionId: Long): Card? {
+            val r = runCatching { model.api.version(id, versionId) }.getOrNull() ?: return null
+            val payload = model.repo.keyring.decode(r.payload, id, card.vaultId) ?: return null
+            return Card(id, card.vaultId, r.saved_at, false, 0, modernPayload(payload))
+        }
+        shown = loadVersion(v)
+        val idx = versions.indexOfFirst { it.id == v }
+        val prevId = if (idx >= 0 && idx + 1 < versions.size) versions[idx + 1].id else null
+        previous = prevId?.let { loadVersion(it) }
     }
     Column(Modifier.fillMaxSize()) {
+        if (failed || versions.isEmpty()) {
+            FormText(if (failed) "History needs a connection." else "No versions yet.")
+            return@Column
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (v in versions) {
+                val active = v.id == picked
+                Column(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (active) Theme.accentSoft else Theme.surface)
+                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(10.dp))
+                        .clickable { picked = v.id }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(formatMillis(v.saved_at), fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, color = Theme.text)
+                    val by = listOfNotNull(v.author, v.via?.let { "with $it" }).joinToString(" ")
+                    if (by.isNotEmpty()) Text(by, fontSize = 11.sp, color = Theme.muted)
+                }
+            }
+        }
+        HorizontalDivider(color = Theme.line)
         val s = shown
         if (s != null) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { shown = null; picked = null }) { Text("‹ All versions") }
-                if (s.title.isNotEmpty()) Text(s.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
-                for (line in Doc.previewLines(s.content, model.index.titleOf, full = true)) Text(line, color = Theme.text)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for ((label, isFull) in listOf("Changes" to false, "Full text" to true)) {
+                        val active = showFull == isFull
+                        Text(
+                            label,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) Theme.accent else Theme.muted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) Theme.accentSoft else Theme.sunken)
+                                .clickable { showFull = isFull }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                if (!showFull) {
+                    DiffLinesBox(previous, s)
+                } else {
+                    if (s.title.isNotEmpty()) Text(s.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                    for (line in Doc.previewLines(s.content, model.index.titleOf, full = true)) Text(line, color = Theme.text)
+                }
                 val card = model.card(id)
                 if (card != null && model.canEdit(card)) Button(onClick = {
                     val fields = s.restoreFields()
@@ -275,18 +336,6 @@ fun EntryHistory(id: String, dismiss: () -> Unit) {
                     model.say("Restored", undoable = true)
                     dismiss()
                 }, Modifier.padding(top = 8.dp)) { Text("Restore this version") }
-            }
-        } else {
-            if (failed || versions.isEmpty()) FormText(if (failed) "History needs a connection." else "No versions yet.")
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                for (v in versions) {
-                    Column(Modifier.fillMaxWidth().clickable { picked = v.id }.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                        Text(formatMillis(v.saved_at), color = Theme.text)
-                        val by = listOfNotNull(v.author, v.via?.let { "with $it" }).joinToString(" ")
-                        if (by.isNotEmpty()) Text(by, fontSize = 12.sp, color = Theme.muted)
-                    }
-                    HorizontalDivider(color = Theme.line)
-                }
             }
         }
     }

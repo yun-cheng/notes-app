@@ -645,6 +645,9 @@ struct JournalView: View {
         }
         .pageBackground()
         .navigationTitle(title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .pageSearchBar(
             isPresented: $searching,
             when: locked == nil && picked.isEmpty,

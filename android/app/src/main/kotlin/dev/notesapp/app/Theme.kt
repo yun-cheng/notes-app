@@ -1,17 +1,24 @@
 package dev.notesapp.app
 
+import android.app.Activity
+import android.os.Build
+import android.view.Window
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import dev.notesapp.core.CardColor
 import java.text.DateFormat
 import java.util.Date
@@ -75,9 +82,30 @@ object Theme {
     fun entrySp(base: Float = 16f) = (base * Settings.entryScale).sp
 }
 
+internal fun applySystemBarAppearance(window: Window?, dark: Boolean) {
+    window ?: return
+    WindowCompat.getInsetsController(window, window.decorView).run {
+        isAppearanceLightStatusBars = !dark
+        isAppearanceLightNavigationBars = !dark
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // Prevent Android from painting a white contrast scrim over the gesture/3-button nav bar in dark sheets.
+        window.isNavigationBarContrastEnforced = false
+    }
+}
+
 @Composable
-fun NotesTheme(content: @Composable () -> Unit) {
-    val dark = appDark()
+fun SyncDialogSystemBars(dark: Boolean = appDark()) {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window
+            ?: (view.context as? Activity)?.window
+        applySystemBarAppearance(window, dark)
+    }
+}
+
+@Composable
+fun NotesTheme(dark: Boolean = appDark(), syncActivityBars: Boolean = true, content: @Composable () -> Unit) {
     val p = if (dark) DarkPalette else LightPalette
     val scheme = if (dark) darkColorScheme(
         primary = p.accent, onPrimary = p.onAccent, primaryContainer = p.accentSoft, onPrimaryContainer = p.text, background = p.bg, onBackground = p.text,
@@ -88,6 +116,14 @@ fun NotesTheme(content: @Composable () -> Unit) {
         surface = p.surface, onSurface = p.text, surfaceVariant = p.sunken, onSurfaceVariant = p.muted, outline = p.line, outlineVariant = p.line, error = p.alert,
         surfaceContainer = p.surface, surfaceContainerHigh = p.raised, surfaceContainerLow = p.surface, surfaceContainerHighest = p.raised, secondaryContainer = p.accentSoft,
     )
+    if (syncActivityBars) {
+        val view = LocalView.current
+        SideEffect {
+            val window = (view.parent as? DialogWindowProvider)?.window
+                ?: (view.context as? Activity)?.window
+            applySystemBarAppearance(window, dark)
+        }
+    }
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

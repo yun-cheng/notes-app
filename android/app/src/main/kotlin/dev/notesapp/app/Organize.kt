@@ -551,8 +551,8 @@ private fun ChangeRow(change: Change, current: Card?) {
 
 /** What a change did to the words, as the web's comparison: the lines it took out and put in, with a line of what's around each. */
 @Composable
-private fun ChangeComparison(change: Change) {
-    val lines = remember(change.group, change.cardId, change.n, change.until) { diffLines(changeText(change.before), changeText(change.after)) }
+internal fun DiffLinesBox(before: Card?, after: Card?) {
+    val lines = remember(before?.id, before?.updatedAt, after?.id, after?.updatedAt) { diffLines(changeText(before), changeText(after)) }
     val added = Theme.p.added
     val removed = Theme.p.removed
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(10.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -566,13 +566,18 @@ private fun ChangeComparison(change: Change) {
     }
 }
 
-private fun changeText(card: Card?): List<String> {
+@Composable
+private fun ChangeComparison(change: Change) {
+    DiffLinesBox(change.before, change.after)
+}
+
+internal fun changeText(card: Card?): List<String> {
     card ?: return emptyList()
     return (if (card.title.isEmpty()) emptyList() else listOf(card.title)) + (listOf(card.content) + card.morePages).flatMap { Doc.previewLines(it, hidden = Doc.Hidden.mask) }
 }
 
 /** The lines that differ, by the longest run they share, with one line of context around each change: ' ', '+', '-' or '…' for a gap. */
-private fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
+internal fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
     // Trim common prefix and suffix first so edits to large notes stay small.
     var prefix = 0
     val minLen = minOf(a.size, b.size)

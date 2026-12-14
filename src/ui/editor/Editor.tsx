@@ -93,7 +93,8 @@ interface MenuState {
   items: LinkOption[];
   selected: number;
   left: number;
-  top: number;
+  top?: number;
+  bottom?: number;
 }
 
 interface Tool {
@@ -231,11 +232,16 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
     command.current = props.command;
     const rect = props.clientRect?.();
     const width = Math.min(320, window.innerWidth - 24);
+    const below = (rect?.bottom ?? 80) + 6;
+    const above = (rect?.top ?? 80) - 6;
+    const estHeight = Math.min(window.innerHeight * 0.4, Math.max(1, props.items.length) * 40 + 12);
+    // Open upward when opening downward would clip past the viewport bottom and there is more room above.
+    const openUp = below + estHeight > window.innerHeight - 12 && above > window.innerHeight - below;
     setMenu({
       items: props.items,
       selected: 0,
       left: Math.max(12, Math.min((rect?.left ?? 12), window.innerWidth - width - 12)),
-      top: (rect?.bottom ?? 80) + 6,
+      ...(openUp ? { bottom: Math.max(12, window.innerHeight - above) } : { top: Math.max(12, below) }),
     });
   };
 
@@ -422,7 +428,12 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
       {slash.view}
       {photoInput.input}
       {menu && (
-        <ul className="link-menu" role="listbox" aria-label="Link to a card" style={{ left: menu.left, top: menu.top }}>
+        <ul
+          className="link-menu"
+          role="listbox"
+          aria-label="Link to a card"
+          style={menu.bottom !== undefined ? { left: menu.left, bottom: menu.bottom } : { left: menu.left, top: menu.top }}
+        >
           {menu.items.length === 0 && <li className="link-menu__hint">Type a title to link or create a note</li>}
           {menu.items.map((item, i) => (
             <li key={item.kind === 'card' ? item.id : 'create'} role="option" aria-selected={i === menu.selected}>

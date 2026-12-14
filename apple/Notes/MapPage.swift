@@ -300,6 +300,9 @@ struct MapPage: View {
         }
         .pageBackground()
         .navigationTitle(title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search the map")
         .navigationSubtitle(points.isEmpty ? "" : shown.count.formatted())
         .toolbar {

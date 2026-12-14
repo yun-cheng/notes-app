@@ -3,6 +3,74 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum DocFormatAction: Equatable {
+    case bold, italic, underline, strike
+    case heading, checklist, tick, bullet, ordered, quote, code, hide, toggleHidden
+}
+
+struct DocFormatTrigger: Equatable {
+    let id = UUID()
+    let action: DocFormatAction
+}
+
+/// Docked rich-text formatting toolbar (B/I/U/S + lists/heading/quote/code/hidden) shown when Aa is active.
+struct DocFormatBar: View {
+    let showHidden: Bool
+    let onAction: (DocFormatAction) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                textButton("B", weight: .bold, help: "Bold") { onAction(.bold) }
+                textButton("I", italic: true, help: "Italic") { onAction(.italic) }
+                textButton("U", underline: true, help: "Underline") { onAction(.underline) }
+                textButton("S", strike: true, help: "Strikethrough") { onAction(.strike) }
+                Divider().frame(height: 16).padding(.horizontal, 2)
+                iconButton("textformat.size", "Heading") { onAction(.heading) }
+                iconButton("checklist", "Checklist") { onAction(.checklist) }
+                iconButton("checkmark.square", "Tick") { onAction(.tick) }
+                iconButton("list.bullet", "Bulleted list") { onAction(.bullet) }
+                iconButton("list.number", "Numbered list") { onAction(.ordered) }
+                iconButton("text.quote", "Quote") { onAction(.quote) }
+                iconButton("chevron.left.forwardslash.chevron.right", "Code (⌘E)") { onAction(.code) }
+                iconButton("eye.slash", "Hide the selected words") { onAction(.hide) }
+                iconButton(showHidden ? "eye" : "eye.circle", showHidden ? "Cover hidden words" : "Show hidden words") { onAction(.toggleHidden) }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.text)
+        .background(Theme.surface)
+    }
+
+    private func textButton(_ label: String, weight: Font.Weight = .medium, italic: Bool = false, underline: Bool = false, strike: Bool = false, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 14, weight: weight))
+                .italic(italic)
+                .underline(underline)
+                .strikethrough(strike)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sunken.opacity(0.6)))
+        }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func iconButton(_ systemImage: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(Theme.muted)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
 /// Edits a card body as rich text. Lists continue when Return is pressed, and end on an empty item. With the entry
 /// it's in (`card`), its photos, videos, voice messages and files show where they are in the text, as the web's editor
 /// shows them, each with its menu (and Remove, where it can be changed), the text around them edited as before;
@@ -11,6 +79,9 @@ struct DocEditor: View {
     let editable: Bool
     /// The formatting buttons, under the text, as the web sheet's Aa shows them.
     var tools = false
+    /// External formatting command trigger when the toolbar is docked in `EntrySheet`.
+    var formatTrigger: DocFormatTrigger? = nil
+    var onShowHiddenChange: ((Bool) -> Void)? = nil
     var placeholder = ""
     var card: Card? = nil
     let content: JSONValue
@@ -50,9 +121,11 @@ struct DocEditor: View {
         var length: Int
     }
 
-    init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, tools: Bool = false, placeholder: String = "", card: Card? = nil, onSave: @escaping (JSONValue) -> Void) {
+    init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, tools: Bool = false, formatTrigger: DocFormatTrigger? = nil, onShowHiddenChange: ((Bool) -> Void)? = nil, placeholder: String = "", card: Card? = nil, onSave: @escaping (JSONValue) -> Void) {
         self.editable = editable
         self.tools = tools
+        self.formatTrigger = formatTrigger
+        self.onShowHiddenChange = onShowHiddenChange
         self.placeholder = placeholder
         self.card = card
         self.content = content
@@ -188,32 +261,17 @@ struct DocEditor: View {
             if editable, let pasted, pasted.styles.count > 1 {
                 PasteChoiceChip(style: pasted.style, styles: pasted.styles, pick: { repaste($0) }, dismiss: { self.pasted = nil })
             }
-            if editable && tools {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) {
-                        tool("checklist", "Checklist") { toggleMarker("☐ ") }
-                        tool("checkmark.square", "Tick") { tick() }
-                        tool("list.bullet", "Bulleted list") { toggleMarker("• ") }
-                        tool("list.number", "Numbered list") { toggleMarker("1. ") }
-                        tool("textformat.size", "Heading") { toggleMarker("## ") }
-                        tool("text.quote", "Quote") { toggleMarker("> ") }
-                        tool("chevron.left.forwardslash.chevron.right", "Code (⌘E)") { toggleCode() }
-                            .keyboardShortcut("e", modifiers: [.command])
-                        tool("eye.slash", "Hide the selected words") { hide() }
-                            .keyboardShortcut("h", modifiers: [.command, .shift])
-                        tool(showHidden ? "eye" : "eye.circle", showHidden ? "Cover hidden words" : "Show hidden words") {
-                            showHidden.toggle()
-                            for i in parts.indices where parts[i].isText { Self.dress(&parts[i].doc.text, showHidden: showHidden) }
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.muted)
+            if editable && tools && onShowHiddenChange == nil {
+                DocFormatBar(showHidden: showHidden) { runFormat($0) }
             }
         }
         .font(DocText.bodyFont)
         .dynamicTypeSize(DisplayPrefs.shared.entryDynamicTypeSize)
         .onChange(of: focus) { _, id in if let id { current = id } }
+        .onChange(of: formatTrigger) { _, trigger in
+            guard let trigger else { return }
+            runFormat(trigger.action)
+        }
         // Changed elsewhere while open, as a voice message's transcript is written in: the attachments take it.
         .onChange(of: content) { _, new in refresh(from: new) }
         .onAppear { if saved == nil { saved = output() } }
@@ -518,6 +576,70 @@ struct DocEditor: View {
             t.transform(updating: &sel) { text in
                 let end = text.characters.index(at, offsetBy: 1)
                 text.replaceSubrange(at..<end, with: Self.marker(task.checked ? "☐" : "☑"))
+            }
+        }
+    }
+
+    private func runFormat(_ action: DocFormatAction) {
+        switch action {
+        case .bold: toggleInlineFont(bold: true)
+        case .italic: toggleInlineFont(italic: true)
+        case .underline: toggleUnderline()
+        case .strike: toggleStrike()
+        case .heading: toggleMarker("## ")
+        case .checklist: toggleMarker("☐ ")
+        case .tick: tick()
+        case .bullet: toggleMarker("• ")
+        case .ordered: toggleMarker("1. ")
+        case .quote: toggleMarker("> ")
+        case .code: toggleCode()
+        case .hide: hide()
+        case .toggleHidden:
+            showHidden.toggle()
+            onShowHiddenChange?(showHidden)
+            for i in parts.indices where parts[i].isText { Self.dress(&parts[i].doc.text, showHidden: showHidden) }
+        }
+    }
+
+    private func toggleInlineFont(bold: Bool = false, italic: Bool = false) {
+        let ctx = fontContext
+        edit(focus ?? current) { t, sel in
+            guard case .ranges(let ranges) = sel.indices(in: t) else { return }
+            t.transform(updating: &sel) { text in
+                for range in ranges.ranges where !range.isEmpty {
+                    let allBold = text[range].runs.allSatisfy { $0.font?.resolve(in: ctx).isBold == true }
+                    let allItalic = text[range].runs.allSatisfy { $0.font?.resolve(in: ctx).isItalic == true }
+                    let nextBold = bold ? !allBold : allBold
+                    let nextItalic = italic ? !allItalic : allItalic
+                    var f = DocText.bodyFont
+                    if nextBold { f = f.bold() }
+                    if nextItalic { f = f.italic() }
+                    text[range].font = f
+                }
+            }
+        }
+    }
+
+    private func toggleUnderline() {
+        edit(focus ?? current) { t, sel in
+            guard case .ranges(let ranges) = sel.indices(in: t) else { return }
+            t.transform(updating: &sel) { text in
+                for range in ranges.ranges where !range.isEmpty {
+                    let all = text[range].runs.allSatisfy { $0.underlineStyle != nil }
+                    text[range].underlineStyle = all ? nil : .single
+                }
+            }
+        }
+    }
+
+    private func toggleStrike() {
+        edit(focus ?? current) { t, sel in
+            guard case .ranges(let ranges) = sel.indices(in: t) else { return }
+            t.transform(updating: &sel) { text in
+                for range in ranges.ranges where !range.isEmpty {
+                    let all = text[range].runs.allSatisfy { $0.strikethroughStyle != nil }
+                    text[range].strikethroughStyle = all ? nil : .single
+                }
             }
         }
     }

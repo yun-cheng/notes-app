@@ -103,6 +103,9 @@ struct HistoryPage: View {
         }
         .pageBackground()
         .navigationTitle(pageTitle)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .pageSearchBar(
             isPresented: $searching,
             when: !showSettings,

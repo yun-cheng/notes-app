@@ -286,7 +286,6 @@ private struct SettingsAccountPage: View {
     let openData: () -> Void
     @State private var drive: DriveStorageStatus?
     @State private var offline = false
-    @State private var customEmoji = ""
     @State private var savingAvatar = false
     @State private var pickingAvatarPhoto = false
     @State private var pickedAvatarItem: PhotosPickerItem?
@@ -351,18 +350,6 @@ private struct SettingsAccountPage: View {
                             }
                         }
                         .padding(.vertical, 2)
-                    }
-                    HStack {
-                        let trimmedEmoji = customEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let validEmoji = !trimmedEmoji.isEmpty && trimmedEmoji.utf16.count <= 16
-                            && !trimmedEmoji.contains(where: { $0 == "<" || $0 == ">" || $0 == "\r" || $0 == "\n" })
-                        TextField("Or type an emoji…", text: $customEmoji)
-                        Button("Set") {
-                            guard validEmoji else { return }
-                            saveAvatar(trimmedEmoji)
-                            customEmoji = ""
-                        }
-                        .disabled(savingAvatar || !validEmoji)
                     }
                 } header: {
                     Text("Profile avatar")

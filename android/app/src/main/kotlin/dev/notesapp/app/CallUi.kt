@@ -4,13 +4,18 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -89,7 +94,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -118,7 +126,10 @@ import org.webrtc.VideoTrack
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 private val CallGreen = Color(0xFF22C55E)
 private val CallRed = Color(0xFFEF4444)
@@ -1372,17 +1383,25 @@ private fun CallPeerTile(
 
 /**
  * TextureView-backed WebRTC video renderer for Jetpack Compose.
- * Unlike SurfaceViewRenderer, TextureView composites inside Compose's RenderNode hierarchy (cleanly respecting
- * Dialog, RoundedCornerShape clips, and PiP stacking) and never calls SurfaceHolder.setFixedSize on mid-call
- * resolution adaptation — preventing Android video freezes a few seconds into a call.
+ * Monitors actual GPU frame swaps (`onSurfaceTextureUpdated`); if frames keep arriving from WebRTC
+ * but OpenGL ES / ANGLE stops swapping buffers for >1.8s, triggers `onRenderStall` so `CallVideoSurface`
+ * transparently switches to the pure CPU Bitmap renderer.
  */
-private class CallTextureViewRenderer(context: Context) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink {
+private class CallTextureViewRenderer(
+    context: Context,
+    private val onRenderStall: () -> Unit,
+) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink {
     private val eglRenderer = EglRenderer("CallTex")
     @Volatile private var initialized = false
     private var mirror = false
     @Volatile private var fit = false
     @Volatile private var rotatedWidth = 0
     @Volatile private var rotatedHeight = 0
+    private val sinkFrames = AtomicLong(0L)
+    private val drawnFrames = AtomicLong(0L)
+    @Volatile private var surfaceReadyAtMs = 0L
+    @Volatile private var lastDrawMs = 0L
+    private val stallReported = AtomicBoolean(false)
 
     init {
         surfaceTextureListener = this
@@ -1396,6 +1415,8 @@ private class CallTextureViewRenderer(context: Context) : TextureView(context), 
         eglRenderer.setMirror(mirror)
         if (isAvailable) {
             surfaceTexture?.let { st ->
+                surfaceReadyAtMs = System.currentTimeMillis()
+                lastDrawMs = 0L
                 eglRenderer.createEglSurface(st)
                 updateAspectRatio(width, height)
             }
@@ -1447,6 +1468,7 @@ private class CallTextureViewRenderer(context: Context) : TextureView(context), 
 
     override fun onFrame(frame: VideoFrame) {
         if (!initialized) return
+        val count = sinkFrames.incrementAndGet()
         val rw = frame.rotatedWidth
         val rh = frame.rotatedHeight
         if (rw != rotatedWidth || rh != rotatedHeight) {
@@ -1455,10 +1477,23 @@ private class CallTextureViewRenderer(context: Context) : TextureView(context), 
             if (fit) post { requestLayout() }
         }
         eglRenderer.onFrame(frame)
+        val readyAt = surfaceReadyAtMs
+        if (readyAt > 0L && count >= 10L) {
+            val now = System.currentTimeMillis()
+            val lastDraw = lastDrawMs
+            val stalled = (lastDraw == 0L && now - readyAt > 1_800L) ||
+                (lastDraw > 0L && now - lastDraw > 1_800L)
+            if (stalled && stallReported.compareAndSet(false, true)) {
+                Log.w("NotesCall", "CallTextureViewRenderer stalled (in=$count, drawn=${drawnFrames.get()}); switching to Bitmap fallback")
+                post { onRenderStall() }
+            }
+        }
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         if (!initialized) return
+        surfaceReadyAtMs = System.currentTimeMillis()
+        lastDrawMs = 0L
         eglRenderer.createEglSurface(surface)
         updateAspectRatio(width, height)
     }
@@ -1468,6 +1503,7 @@ private class CallTextureViewRenderer(context: Context) : TextureView(context), 
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        surfaceReadyAtMs = 0L
         if (initialized) {
             val latch = CountDownLatch(1)
             eglRenderer.releaseEglSurface { latch.countDown() }
@@ -1476,17 +1512,183 @@ private class CallTextureViewRenderer(context: Context) : TextureView(context), 
         return true
     }
 
-    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+        drawnFrames.incrementAndGet()
+        lastDrawMs = System.currentTimeMillis()
+    }
 
     fun release() {
         if (!initialized) return
         initialized = false
+        surfaceReadyAtMs = 0L
         surfaceTextureListener = null
         runCatching { eglRenderer.release() }
     }
 }
 
-/** Wraps WebRTC `CallTextureViewRenderer` safely inside Compose; separates track sink rebinding from renderer release. */
+/** Converts a WebRTC `I420Buffer` (with 0/90/180/270° rotation) into an ARGB pixel array for pure-Compose fallback rendering. */
+private fun i420ToArgbRotated(
+    i420: VideoFrame.I420Buffer,
+    rotation: Int,
+    step: Int,
+    outPixels: IntArray,
+): Pair<Int, Int> {
+    val sw = i420.width
+    val sh = i420.height
+    val sampleW = (sw + step - 1) / step
+    val sampleH = (sh + step - 1) / step
+    val rot = ((rotation % 360) + 360) % 360
+    val dstW = if (rot == 90 || rot == 270) sampleH else sampleW
+    val dstH = if (rot == 90 || rot == 270) sampleW else sampleH
+    val yBuf = i420.dataY
+    val uBuf = i420.dataU
+    val vBuf = i420.dataV
+    val yStride = i420.strideY
+    val uStride = i420.strideU
+    val vStride = i420.strideV
+
+    var sy = 0
+    var row = 0
+    while (row < sampleH) {
+        val yRow = sy * yStride
+        val uvRow = (sy shr 1)
+        val uRow = uvRow * uStride
+        val vRow = uvRow * vStride
+        var sx = 0
+        var col = 0
+        while (col < sampleW) {
+            val yVal = (yBuf.get(yRow + sx).toInt() and 0xFF) - 16
+            val uvCol = sx shr 1
+            val uVal = (uBuf.get(uRow + uvCol).toInt() and 0xFF) - 128
+            val vVal = (vBuf.get(vRow + uvCol).toInt() and 0xFF) - 128
+            val yScaled = if (yVal < 0) 0 else yVal * 298
+            val r = ((yScaled + 409 * vVal + 128) shr 8).coerceIn(0, 255)
+            val g = ((yScaled - 100 * uVal - 208 * vVal + 128) shr 8).coerceIn(0, 255)
+            val b = ((yScaled + 516 * uVal + 128) shr 8).coerceIn(0, 255)
+            val argb = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            val dx: Int
+            val dy: Int
+            when (rot) {
+                90 -> {
+                    dx = sampleH - 1 - row
+                    dy = col
+                }
+                180 -> {
+                    dx = sampleW - 1 - col
+                    dy = sampleH - 1 - row
+                }
+                270 -> {
+                    dx = row
+                    dy = sampleW - 1 - col
+                }
+                else -> {
+                    dx = col
+                    dy = row
+                }
+            }
+            outPixels[dy * dstW + dx] = argb
+            sx += step
+            col++
+        }
+        sy += step
+        row++
+    }
+    return dstW to dstH
+}
+
+/**
+ * Pure Compose `Image` fallback video renderer (zero OpenGL ES / ANGLE / SurfaceView / TextureView).
+ * Activated automatically if GPU/EGL rendering stalls on a device driver.
+ */
+@Composable
+private fun CallBitmapVideoSurface(
+    track: VideoTrack,
+    mirror: Boolean,
+    fit: Boolean,
+) {
+    var currentBitmap by remember(track) { mutableStateOf<Bitmap?>(null) }
+    var frameSeq by remember(track) { mutableIntStateOf(0) }
+    DisposableEffect(track) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val executor = Executors.newSingleThreadExecutor()
+        val busy = AtomicBoolean(false)
+        val disposed = AtomicBoolean(false)
+        var buffers = arrayOfNulls<Bitmap>(2)
+        var pixels = IntArray(0)
+        var bufIdx = 0
+
+        val sink = VideoSink { frame ->
+            if (disposed.get() || !busy.compareAndSet(false, true)) return@VideoSink
+            frame.retain()
+            try {
+                executor.execute {
+                    var i420: VideoFrame.I420Buffer? = null
+                    try {
+                        if (disposed.get()) return@execute
+                        i420 = frame.buffer.toI420() ?: return@execute
+                        val step = if (i420.width * i420.height > 921_600) 2 else 1
+                        val sampleW = (i420.width + step - 1) / step
+                        val sampleH = (i420.height + step - 1) / step
+                        val needed = sampleW * sampleH
+                        if (pixels.size < needed) pixels = IntArray(needed)
+                        val (dstW, dstH) = i420ToArgbRotated(i420, frame.rotation, step, pixels)
+                        if (dstW <= 0 || dstH <= 0) return@execute
+                        bufIdx = 1 - bufIdx
+                        var bmp = buffers[bufIdx]
+                        if (bmp == null || bmp.width != dstW || bmp.height != dstH) {
+                            bmp = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+                            buffers[bufIdx] = bmp
+                        }
+                        bmp.setPixels(pixels, 0, dstW, 0, 0, dstW, dstH)
+                        val published = bmp
+                        mainHandler.post {
+                            if (!disposed.get()) {
+                                currentBitmap = published
+                                frameSeq++
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // Drop malformed frame safely.
+                    } finally {
+                        runCatching { i420?.release() }
+                        runCatching { frame.release() }
+                        busy.set(false)
+                    }
+                }
+            } catch (_: Throwable) {
+                runCatching { frame.release() }
+                busy.set(false)
+            }
+        }
+        runCatching { track.addSink(sink) }
+        onDispose {
+            disposed.set(true)
+            runCatching { track.removeSink(sink) }
+            currentBitmap = null
+            runCatching {
+                executor.execute {
+                    for (i in buffers.indices) buffers[i] = null
+                    pixels = IntArray(0)
+                }
+            }
+            executor.shutdown()
+        }
+    }
+    val bmp = currentBitmap
+    // Read frameSeq so Compose redraws when the double-buffered Bitmap pair swaps.
+    if (bmp != null && frameSeq >= 0) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = null,
+            contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { if (mirror) scaleX = -1f },
+        )
+    }
+}
+
+/** Wraps WebRTC `CallTextureViewRenderer` safely inside Compose with automatic pure-Bitmap fallback if EGL stalls. */
 @Composable
 private fun CallVideoSurface(
     track: VideoTrack,
@@ -1494,11 +1696,16 @@ private fun CallVideoSurface(
     mirror: Boolean,
     fit: Boolean = false,
 ) {
+    var useBitmapFallback by remember(track, eglContext) { mutableStateOf(false) }
+    if (useBitmapFallback) {
+        CallBitmapVideoSurface(track = track, mirror = mirror, fit = fit)
+        return
+    }
     var rendererRef by remember(eglContext) { mutableStateOf<CallTextureViewRenderer?>(null) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { ctx ->
-                CallTextureViewRenderer(ctx).apply {
+                CallTextureViewRenderer(ctx, onRenderStall = { useBitmapFallback = true }).apply {
                     setMirrorEnabled(mirror)
                     setFitEnabled(fit)
                     init(eglContext)

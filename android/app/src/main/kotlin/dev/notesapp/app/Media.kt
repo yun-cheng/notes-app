@@ -1,6 +1,7 @@
 package dev.notesapp.app
 
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import dev.notesapp.core.DateKey
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -372,13 +373,44 @@ fun clearStickerCache() {
     stickerJsonCache.evictAll()
 }
 
+@Composable
+internal fun rememberAppAnimationsActive(): Boolean {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    return resumed && windowFocused
+}
+
 /**
  * Plays a Telegram `.tgs` (gzipped Lottie JSON) animated sticker silently in a loop over its still preview while on
- * screen, respecting Android's reduced-motion setting.
+ * screen and the window is focused, respecting Android's reduced-motion setting.
  */
 @Composable
 fun AnimatedStickerOverlay(motionId: String, modifier: Modifier = Modifier) {
     val model = LocalModel.current
+    AnimatedStickerBytesOverlay(
+        cacheKey = motionId,
+        loadBytes = { Attachments.data(motionId, model) },
+        modifier = modifier,
+    )
+}
+
+/** Shared Lottie `.tgs` overlay used by both chat bubbles and sticker picker tiles (local + Telegram). */
+@Composable
+internal fun AnimatedStickerBytesOverlay(
+    cacheKey: String,
+    loadBytes: suspend () -> ByteArray?,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val reducedMotion = remember(context) {
         runCatching {
@@ -386,13 +418,14 @@ fun AnimatedStickerOverlay(motionId: String, modifier: Modifier = Modifier) {
         }.getOrDefault(false)
     }
     if (reducedMotion) return
-    val lottieJson by produceState<String?>(stickerJsonCache.get(motionId), motionId) {
+    val active = rememberAppAnimationsActive()
+    val lottieJson by produceState<String?>(stickerJsonCache.get(cacheKey), cacheKey) {
         if (value != null) return@produceState
-        val bytes = Attachments.data(motionId, model) ?: return@produceState
+        val bytes = loadBytes() ?: return@produceState
         val decoded = withContext(Dispatchers.Default) {
             dev.notesapp.core.StickerFile.readSticker(bytes)
         } ?: return@produceState
-        stickerJsonCache.put(motionId, decoded)
+        stickerJsonCache.put(cacheKey, decoded)
         value = decoded
     }
     val json = lottieJson ?: return
@@ -400,6 +433,7 @@ fun AnimatedStickerOverlay(motionId: String, modifier: Modifier = Modifier) {
     if (comp != null) {
         com.airbnb.lottie.compose.LottieAnimation(
             composition = comp,
+            isPlaying = active,
             iterations = com.airbnb.lottie.compose.LottieConstants.IterateForever,
             modifier = modifier,
         )

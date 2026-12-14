@@ -686,6 +686,24 @@ object TelegramLiveService {
         return deferred.await()
     }
 
+    /** Downloads and caches a small raster icon for a Telegram sticker pack tab (pack thumb or first sticker thumb). */
+    suspend fun downloadStickerPackIcon(model: AppModel, pack: TelegramMtProtoClient.StickerSetSummary): ByteArray? =
+        fetchStickerCached(model, "pack:${pack.id}") { c ->
+            val ref = pack.thumbRef()
+            if (ref != null) {
+                val raw = runCatching {
+                    stickerThumbGate.withPermit { c.downloadFile(model.scope, ref, maxBytes = 1024L * 1024L) }
+                }.getOrNull()
+                val isGzip = raw != null && raw.size >= 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()
+                if (raw != null && raw.isNotEmpty() && !isGzip) return@fetchStickerCached raw
+            }
+            val firstDoc = stickerPackDocs[pack.id]?.firstOrNull() ?: run {
+                loadStickerPack(model, pack)
+                stickerPackDocs[pack.id]?.firstOrNull()
+            } ?: return@fetchStickerCached null
+            downloadStickerThumb(model, firstDoc)
+        }
+
     suspend fun downloadStickerThumb(model: AppModel, doc: TelegramMtProtoClient.TelegramStickerDoc): ByteArray? {
         val ref = doc.thumbRef() ?: if (!doc.isAnimated && !doc.isVideo) doc.fileRef() else null
         if (ref != null) {

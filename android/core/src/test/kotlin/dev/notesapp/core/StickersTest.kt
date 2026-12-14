@@ -61,8 +61,35 @@ class StickersTest {
 
         val labels = Stickers.withLabel(emptyMap(), "s1", "party celebrate")
         assertTrue(Stickers.matchesQuery(local, "party", labels["s1"]))
+        assertTrue(Stickers.matchesQuery(local, "celebrate party", labels["s1"]))
         assertTrue(Stickers.matchesQuery(local, "🎉", labels["s1"]))
+        assertTrue(Stickers.matchesQuery(local, "tada", null, matchingEmojis = listOf("🎉")))
         assertFalse(Stickers.matchesQuery(local, "sad", labels["s1"]))
+
+        // Deduplicates legacy animated .tgs stickers without sourceId by motion.size + dimensions + emoji.
+        fun tgsCard(id: String, attId: String, motionId: String, createdAt: Long): Card {
+            val doc = Doc.of(listOf(jobj(
+                "type" to j("photo"),
+                "attrs" to jobj(
+                    "id" to j(attId), "look" to j("sticker"), "width" to j(512), "height" to j(512), "emoji" to j("🎉"),
+                    "motion" to jobj("id" to j(motionId), "mime" to j(StickerFile.MIME), "size" to j(12345L)),
+                ),
+            )))
+            val payload = jobj(
+                "type" to j("note"),
+                "title" to j(""),
+                "content" to doc,
+                "tags" to jarr(emptyList()),
+                "media" to j("photo"),
+                "createdAt" to j(createdAt),
+                "author" to CardAuthor("me", "Me").json,
+            )
+            return Card(id, "v1", createdAt, false, 1L, payload)
+        }
+        val tgs1 = tgsCard("t1", "att-tgs-1", "m1", 100L)
+        val tgs2 = tgsCard("t2", "att-tgs-2", "m2", 200L)
+        val dedupedTgs = Stickers.recentStickers(listOf(tgs1, tgs2), "me", emptySet())
+        assertEquals(listOf("att-tgs-2"), dedupedTgs.map { it.id })
     }
 
     @Test

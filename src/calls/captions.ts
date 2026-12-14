@@ -570,9 +570,10 @@ export class CallCaptionsEngine {
         },
         async (wav) => {
           try {
-            const res = await this.cfg.transcribeChunk(wav);
+            const res = await this.cfg.transcribeChunk(wav, this.spokenLang || undefined);
             if (this.destroyed || !this.enabled || !res.text) return;
             const speaker = this.remoteStreams.get(peerId)?.speaker ?? 'Participant';
+            const detectedLang = res.language || (this.spokenLang || null);
             const id = `${peerId}:w-${this.nextId()}`;
             const at = Date.now();
             this.upsertEntry({
@@ -581,12 +582,12 @@ export class CallCaptionsEngine {
               speaker,
               isLocal: false,
               text: res.text,
-              lang: res.language,
+              lang: detectedLang,
               final: true,
               at,
             });
             if (this.translateTo) {
-              void this.translateEntry(id, res.text, res.language, this.translateTo);
+              void this.translateEntry(id, res.text, detectedLang, this.translateTo);
             }
           } catch {
             // Ignore transient chunk errors so live captions stay unobtrusive.

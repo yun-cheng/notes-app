@@ -1062,7 +1062,21 @@ export default function CallOverlay() {
                 <Icon name="captions" size={13} />
                 <span>CC</span>
               </span>
-              <label className="call-captions__lang">
+              <label className="call-captions__lang" title="Speaker's original language">
+                <Icon name="mic" size={13} />
+                <select
+                  aria-label="Speaker language"
+                  value={captionSpokenLang}
+                  onChange={(e) => setCaptionSpokenLang(e.target.value)}
+                >
+                  {CAPTION_SPOKEN_LANGUAGES.map((opt) => (
+                    <option key={opt.code || 'auto'} value={opt.code}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="call-captions__lang" title="Translate captions into">
                 <Icon name="translate" size={13} />
                 <select
                   aria-label="Translate captions to"

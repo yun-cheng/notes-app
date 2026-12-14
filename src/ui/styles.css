@@ -4671,7 +4671,8 @@ body:has(.viewer) .reaction-menu { z-index: 75; }
   .call-grid--2,
   .call-grid--4 { grid-template-columns: 1fr; }
   .call-incoming { right: 12px; left: 12px; width: auto; }
-  .call-ctrl { min-width: 58px; padding: 9px 10px; }
+  .call-controls { gap: 6px; padding: 10px 10px max(14px, env(safe-area-inset-bottom)); }
+  .call-ctrl { min-width: 54px; padding: 8px 8px; border-radius: 14px; font-size: 0.68rem; }
   .call-popover--up { right: -40px; }
 }
 

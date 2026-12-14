@@ -11,6 +11,7 @@ import {
   updatePublicCallState,
 } from '../../calls/api';
 import {
+  CAPTION_SPOKEN_LANGUAGES,
   CAPTION_TRANSLATE_LANGUAGES,
   captionLangBadge,
   type CallCaptionEntry,
@@ -241,6 +242,7 @@ export function GuestCallPage() {
   const [showSafety, setShowSafety] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
+  const [captionSpokenLang, setCaptionSpokenLang] = useState('');
   const [captionTranslateTo, setCaptionTranslateTo] = useState('');
   const [captions, setCaptions] = useState<CallCaptionEntry[]>([]);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
@@ -718,7 +720,25 @@ export function GuestCallPage() {
               <Icon name="captions" size={13} />
               <span>CC</span>
             </span>
-            <label className="call-captions__lang">
+            <label className="call-captions__lang" title="Speaker's original language">
+              <Icon name="mic" size={13} />
+              <select
+                aria-label="Speaker language"
+                value={captionSpokenLang}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCaptionSpokenLang(next);
+                  captionsEngineRef.current?.setSpokenLang(next);
+                }}
+              >
+                {CAPTION_SPOKEN_LANGUAGES.map((opt) => (
+                  <option key={opt.code || 'auto'} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="call-captions__lang" title="Translate captions into">
               <Icon name="translate" size={13} />
               <select
                 aria-label="Translate captions to"

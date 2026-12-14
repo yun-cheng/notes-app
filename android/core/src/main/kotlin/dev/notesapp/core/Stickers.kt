@@ -75,6 +75,7 @@ object Stickers {
         val tgFileId = attrs["tgFileId"].str?.takeIf { it.isNotBlank() }
         val stickerKey = attrs["stickerKey"].str?.takeIf { it.isNotBlank() }
         val sourceId = tgFileId?.let { "tg:$it" } ?: stickerKey
+        val tgPackId = if (tgFileId != null || sourceId?.startsWith("tg:") == true) "tg" else null
         if (first["type"].str == "file") {
             val mime = attrs["mime"].str.orEmpty()
             if (!mime.startsWith("video/")) return null
@@ -84,6 +85,7 @@ object Stickers {
                 isVideo = true,
                 poster = attrs["poster"].str?.takeIf { it.isNotBlank() },
                 emoji = emoji,
+                tgPackId = tgPackId,
                 addedAt = card.createdAt,
             )
         }
@@ -94,20 +96,52 @@ object Stickers {
             sourceId = sourceId,
             motionId = motionId,
             emoji = emoji,
+            tgPackId = tgPackId,
             addedAt = card.createdAt,
         )
     }
 
-    /** Collects unique stickers recently sent by `accountId` across unlocked spaces, newest first. */
-    fun recentStickers(cards: List<Card>, accountId: String, lockedVaults: Set<String>, limit: Int = 40): List<FavoriteSticker> {
+    /** Computes a deduplication key for a sticker card so resends and imported duplicates never repeat in Recent. */
+    private fun recentKey(card: Card, item: FavoriteSticker): String {
+        if (!item.sourceId.isNullOrBlank()) return "src:${item.sourceId}"
+        val blocks = card.content["content"].arr.orEmpty()
+        val first = blocks.firstOrNull { it["type"].str == "photo" || it["type"].str == "file" }?.obj
+        val attrs = first?.get("attrs").obj
+        val w = attrs?.get("width").long?.toInt() ?: 0
+        val h = attrs?.get("height").long?.toInt() ?: 0
+        if (item.isVideo == true) {
+            val size = attrs?.get("size").long ?: 0L
+            if (size > 0L) return "vid:$size:${w}x$h:${item.emoji.orEmpty()}"
+        }
+        if (attrs != null) {
+            val motionSize = PhotoMeta.photoFacts(attrs).motion?.takeIf { it.mime == StickerFile.MIME }?.size ?: 0L
+            if (motionSize > 0L) return "tgs:$motionSize:${w}x$h:${item.emoji.orEmpty()}"
+        }
+        return "id:${item.id}"
+    }
+
+    /**
+     * Collects unique stickers recently sent by `accountId` across unlocked spaces, newest first.
+     * When `allowTelegram` is false, excludes `excludedVaults` (linked Telegram chats) and Telegram-sourced stickers.
+     */
+    fun recentStickers(
+        cards: List<Card>,
+        accountId: String,
+        lockedVaults: Set<String>,
+        excludedVaults: Set<String> = emptySet(),
+        allowTelegram: Boolean = true,
+        limit: Int = 40,
+    ): List<FavoriteSticker> {
         val found = mutableListOf<FavoriteSticker>()
         val seen = HashSet<String>()
         val sorted = cards.sortedByDescending { it.createdAt }
         for (card in sorted) {
             if (card.deleted || card.vaultId in lockedVaults) continue
+            if (!allowTelegram && card.vaultId in excludedVaults) continue
             if (card.author != null && card.author?.id != accountId) continue
             val item = stickerOfCard(card) ?: continue
-            val key = item.sourceId?.let { "src:$it" } ?: "id:${item.id}"
+            if (!allowTelegram && (!item.tgPackId.isNullOrBlank() || item.sourceId?.startsWith("tg:") == true)) continue
+            val key = recentKey(card, item)
             val idKey = "id:${item.id}"
             if (key in seen || idKey in seen) continue
             seen.add(key)
@@ -198,15 +232,28 @@ object Stickers {
     /** Strips variation selectors so `❤` and `❤️` match identically. */
     fun normalizeEmoji(s: String?): String = s.orEmpty().replace("\uFE0F", "").replace("\uFE0E", "").trim()
 
-    fun matchesQuery(sticker: FavoriteSticker, query: String, label: String?, extraKeywords: String = ""): Boolean {
+    fun matchesQuery(
+        sticker: FavoriteSticker,
+        query: String,
+        label: String?,
+        extraKeywords: String = "",
+        matchingEmojis: List<String> = emptyList(),
+    ): Boolean {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return true
-        if (!label.isNullOrBlank() && label.lowercase().contains(q)) return true
-        if (extraKeywords.lowercase().contains(q)) return true
-        val normQ = normalizeEmoji(q)
+        val terms = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val cleanLabel = label?.lowercase().orEmpty()
+        if (cleanLabel.isNotEmpty() && terms.all { cleanLabel.contains(it) }) return true
+        val cleanExtra = extraKeywords.lowercase()
+        if (cleanExtra.isNotEmpty() && terms.all { cleanExtra.contains(it) }) return true
         val normEm = normalizeEmoji(sticker.emoji)
-        if (normQ.isNotEmpty() && normEm.isNotEmpty() && normEm.contains(normQ)) return true
-        return false
+        if (normEm.isEmpty()) return false
+        val normQ = normalizeEmoji(q)
+        if (normQ.isNotEmpty() && normEm.contains(normQ)) return true
+        return matchingEmojis.any { candidate ->
+            val nc = normalizeEmoji(candidate)
+            nc.isNotEmpty() && normEm.contains(nc)
+        }
     }
 
     fun parseFavorites(raw: JsonElement?): List<FavoriteSticker> {

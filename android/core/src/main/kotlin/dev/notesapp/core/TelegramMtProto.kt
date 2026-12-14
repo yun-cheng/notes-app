@@ -1555,7 +1555,31 @@ class TelegramMtProtoClient(
         return sendMedia(scope, peerType, peerId, accessHash, geo, TelegramText("", emptyList()), replyToId, randomId)
     }
 
-    data class StickerSetSummary(val id: Long, val accessHash: Long, val shortName: String, val title: String, val count: Int)
+    data class StickerSetSummary(
+        val id: Long,
+        val accessHash: Long,
+        val shortName: String,
+        val title: String,
+        val count: Int,
+        val thumbDcId: Int? = null,
+        val thumbVersion: Int? = null,
+        val hasRasterThumb: Boolean = false,
+    ) {
+        fun thumbRef(): LiveMediaRef? {
+            if (!hasRasterThumb || thumbDcId == null || thumbVersion == null || thumbVersion <= 0) return null
+            return LiveMediaRef(
+                path = "tg-pack-$id",
+                dcId = thumbDcId,
+                location = TlObject(
+                    "inputStickerSetThumb",
+                    mapOf(
+                        "stickerset" to TlObject("inputStickerSetID", mapOf("id" to id, "access_hash" to accessHash)),
+                        "thumb_version" to thumbVersion,
+                    ),
+                ),
+            )
+        }
+    }
 
     data class TelegramStickerDoc(
         val id: Long,
@@ -1684,12 +1708,19 @@ class TelegramMtProtoClient(
         return res.objList("sets").mapNotNull { s ->
             val id = s.long("id") ?: return@mapNotNull null
             if (s.bool("archived") || s.bool("masks") || s.bool("emojis")) return@mapNotNull null
+            val thumbs = s.objList("thumbs")
+            val hasRasterThumb = thumbs.any { t ->
+                (t.name == "photoSize" || t.name == "photoSizeProgressive") && (t.str("type") == "s" || t.str("type") == "m")
+            }
             StickerSetSummary(
                 id = id,
                 accessHash = s.long("access_hash") ?: 0L,
                 shortName = s.str("short_name").orEmpty(),
                 title = s.str("title").orEmpty().ifEmpty { "Stickers" },
                 count = s.int("count") ?: 0,
+                thumbDcId = s.int("thumb_dc_id"),
+                thumbVersion = s.int("thumb_version"),
+                hasRasterThumb = hasRasterThumb,
             )
         }
     }

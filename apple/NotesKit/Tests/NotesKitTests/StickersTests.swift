@@ -192,4 +192,27 @@ final class StickersTests: XCTestCase {
         XCTAssertEqual(filtered.count, 1)
         XCTAssertFalse(filtered[0].isTelegram)
     }
+
+    func testTelegramPackThumbLocationAndLegacyTgsDedup() {
+        let withThumb = TelegramMtProtoClient.TelegramStickerSetSummary(
+            id: 42, accessHash: 99, shortName: "cats", title: "Cats", count: 10,
+            thumbDcId: 2, thumbVersion: 5, hasRasterThumb: true
+        )
+        let loc = withThumb.thumbLocation
+        XCTAssertEqual(loc?.name, "inputStickerSetThumb")
+        XCTAssertEqual(loc?.int("thumb_version"), 5)
+        XCTAssertEqual(loc?.obj("stickerset")?.long("id"), 42)
+
+        let noThumb = TelegramMtProtoClient.TelegramStickerSetSummary(
+            id: 43, accessHash: 100, shortName: "dogs", title: "Dogs", count: 8,
+            thumbDcId: 2, thumbVersion: 5, hasRasterThumb: false
+        )
+        XCTAssertNil(noThumb.thumbLocation)
+
+        // Two legacy animated .tgs cards with identical motion.size + emoji (and no stickerKey) collapse to one recent.
+        let tgs1 = makeStickerCard(id: "t1", photoId: "p-t1", motionId: "m-t1", emoji: "🎉", createdAt: 100)
+        let tgs2 = makeStickerCard(id: "t2", photoId: "p-t2", motionId: "m-t2", emoji: "🎉", createdAt: 200)
+        let recents = Stickers.recentStickers(cards: [tgs1, tgs2], accountId: "acct-me", lockedVaults: [])
+        XCTAssertEqual(recents.map(\.id), ["p-t2"])
+    }
 }

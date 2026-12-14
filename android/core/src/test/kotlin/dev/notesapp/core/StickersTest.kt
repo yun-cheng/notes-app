@@ -61,8 +61,35 @@ class StickersTest {
 
         val labels = Stickers.withLabel(emptyMap(), "s1", "party celebrate")
         assertTrue(Stickers.matchesQuery(local, "party", labels["s1"]))
+        assertTrue(Stickers.matchesQuery(local, "celebrate party", labels["s1"]))
         assertTrue(Stickers.matchesQuery(local, "🎉", labels["s1"]))
+        assertTrue(Stickers.matchesQuery(local, "tada", null, matchingEmojis = listOf("🎉")))
         assertFalse(Stickers.matchesQuery(local, "sad", labels["s1"]))
+
+        // Deduplicates legacy animated .tgs stickers without sourceId by motion.size + dimensions + emoji.
+        fun tgsCard(id: String, attId: String, motionId: String, createdAt: Long): Card {
+            val doc = Doc.of(listOf(jobj(
+                "type" to j("photo"),
+                "attrs" to jobj(
+                    "id" to j(attId), "look" to j("sticker"), "width" to j(512), "height" to j(512), "emoji" to j("🎉"),
+                    "motion" to jobj("id" to j(motionId), "mime" to j(StickerFile.MIME), "size" to j(12345L)),
+                ),
+            )))
+            val payload = jobj(
+                "type" to j("note"),
+                "title" to j(""),
+                "content" to doc,
+                "tags" to jarr(emptyList()),
+                "media" to j("photo"),
+                "createdAt" to j(createdAt),
+                "author" to CardAuthor("me", "Me").json,
+            )
+            return Card(id, "v1", createdAt, false, 1L, payload)
+        }
+        val tgs1 = tgsCard("t1", "att-tgs-1", "m1", 100L)
+        val tgs2 = tgsCard("t2", "att-tgs-2", "m2", 200L)
+        val dedupedTgs = Stickers.recentStickers(listOf(tgs1, tgs2), "me", emptySet())
+        assertEquals(listOf("att-tgs-2"), dedupedTgs.map { it.id })
     }
 
     @Test
@@ -82,5 +109,42 @@ class StickersTest {
         val (cols2, inColAfterToggle) = Stickers.toggleInCollection(cols1, "col-cats", androidDoc)
         assertFalse(inColAfterToggle)
         assertTrue(cols2[0].stickers.isEmpty())
+    }
+
+    @Test
+    fun `recentStickers respects Telegram privacy scope and StickerSetSummary thumbRef checks version`() {
+        val localCard = stickerCard("c-local", "att-local", 100L, emoji = "🎉")
+        val tgStickerCard = stickerCard("c-tg-src", "att-tg-src", 200L, emoji = "🔥", tgFileId = "999")
+        val tgVaultCard = stickerCard("c-tg-vault", "att-tg-v", 300L, emoji = "😎").copy(vaultId = "v-tg")
+
+        val restricted = Stickers.recentStickers(
+            cards = listOf(localCard, tgStickerCard, tgVaultCard),
+            accountId = "me",
+            lockedVaults = emptySet(),
+            excludedVaults = setOf("v-tg"),
+            allowTelegram = false,
+        )
+        assertEquals(listOf("att-local"), restricted.map { it.id })
+
+        val allowed = Stickers.recentStickers(
+            cards = listOf(localCard, tgStickerCard, tgVaultCard),
+            accountId = "me",
+            lockedVaults = emptySet(),
+            excludedVaults = emptySet(),
+            allowTelegram = true,
+        )
+        assertEquals(listOf("att-tg-v", "att-tg-src", "att-local"), allowed.map { it.id })
+
+        val validPack = TelegramMtProtoClient.StickerSetSummary(
+            id = 42L, accessHash = 99L, shortName = "cats", title = "Cats", count = 10,
+            thumbDcId = 2, thumbVersion = 3, hasRasterThumb = true,
+        )
+        assertNotNull(validPack.thumbRef())
+
+        val zeroVersionPack = validPack.copy(thumbVersion = 0)
+        assertEquals(null, zeroVersionPack.thumbRef())
+
+        val noRasterPack = validPack.copy(hasRasterThumb = false)
+        assertEquals(null, noRasterPack.thumbRef())
     }
 }

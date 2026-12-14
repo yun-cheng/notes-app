@@ -161,22 +161,35 @@ final class StickerCache {
     }
 }
 
-/// Frameless sticker view that shows the still image until the `.tgs` Lottie animation is ready (or under Reduce Motion).
+/// Frameless sticker view that shows the still image until the `.tgs` Lottie animation is ready (or under Reduce Motion),
+/// pausing playback when the window/app loses focus.
 struct StickerMediaView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    #endif
     let photoId: String
     let facts: PhotoFacts?
     @State private var still: PlatformImage?
     @State private var animation: LottieAnimation?
     @State private var loaded = false
 
+    private var animationsActive: Bool {
+        #if os(macOS)
+        scenePhase == .active && controlActiveState != .inactive
+        #else
+        scenePhase == .active
+        #endif
+    }
+
     var body: some View {
         let displayId = Doc.displayPhotoId(photoId, facts: facts)
         Group {
             if let animation, !reduceMotion {
                 LottieView(animation: animation)
-                    .playing(loopMode: .loop)
+                    .playbackMode(animationsActive ? .playing(.fromProgress(0, toProgress: 1, loopMode: .loop)) : .paused)
                     .resizable()
                     .scaledToFit()
             } else if let still {

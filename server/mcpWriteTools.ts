@@ -861,7 +861,7 @@ export const WRITE_TOOLS: Tool[] = [
       }
       if (!clipped) throw new ToolError('Could not read a webpage at that URL.');
 
-      const title = customTitle || clipped.title || new URL(rawUrl).hostname;
+      const title = customTitle || clipped.title || new URL(clipped.url).hostname;
       const safeSite = (clipped.site || new URL(clipped.url).hostname).replace(/[\[\]]/g, '');
       const safeUrl = clipped.url.replace(/\(/g, '%28').replace(/\)/g, '%29');
 
@@ -944,6 +944,7 @@ export const WRITE_TOOLS: Tool[] = [
         const color = colorArg(rec, 'color');
         const itemTagIds = tagIds(w, names(rec, 'tags') ?? [], vault, createdTags);
         const content = fromMarkdown(markdown, resolver(w.scope));
+        // Increment timestamp per item so batch entries keep deterministic creation order.
         const createdAt = ts++;
 
         if (kind === 'todo') {

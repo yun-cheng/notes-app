@@ -326,13 +326,13 @@ struct SaveToNotesIntent: AppIntent {
         guard let model = AppModel.sharedCaptureModel else {
             return .result(dialog: "Open Notes and sign in first.")
         }
-        // Wait briefly for cold-launch session load when invoked from Siri / Shortcuts in the background.
+        // Wait briefly for cold-launch session & vault load when invoked from Siri / Shortcuts in the background.
         var attempts = 0
-        while model.phase == .loading && attempts < 30 {
+        while (model.phase == .loading || (model.phase == .signedIn && !model.loaded)) && attempts < 50 {
             try? await Task.sleep(for: .milliseconds(100))
             attempts += 1
         }
-        guard model.phase == .signedIn else {
+        guard model.phase == .signedIn, model.loaded else {
             return .result(dialog: "Open Notes and sign in first.")
         }
         guard !model.viewOnly else {

@@ -14,11 +14,11 @@ export interface MarkdownFile {
   text: string;
 }
 
-const FOLDER = { note: 'notes', todo: 'todos', tag: 'tags' } as const;
+export const FOLDER = { note: 'notes', todo: 'todos', tag: 'tags' } as const;
 
-function safeName(title: string): string {
+export function safeName(title: string, fallback = 'Untitled'): string {
   const name = title.replace(/[/\\:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
-  return name.slice(0, 80).trim() || 'Untitled';
+  return name.slice(0, 80).trim() || fallback;
 }
 
 const yamlString = (s: string) => JSON.stringify(s);

@@ -57,6 +57,7 @@ const STATIC_ROUTES = new Set([
   '/pair',
   '/today',
   '/upcoming',
+  '/capture',
 ]);
 
 const SETTINGS_GROUPS = new Set(['account', 'notifications', 'appearance', 'writing', 'stickers', 'privacy', 'data', 'delete']);

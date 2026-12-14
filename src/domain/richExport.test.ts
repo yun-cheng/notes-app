@@ -94,34 +94,72 @@ describe('richExport (Markdown+Media ZIP, Printable HTML, Outgoing ICS, Web Clip
     expect(md).toContain('[rail-pass.pdf](../assets/rail-pass.pdf)');
   });
 
-  it('renders clean printable HTML with escaped text and inline images', () => {
-    const index = buildIndex(sampleCards);
-    const imgs = new Map([['photo-abc', 'data:image/jpeg;base64,AQIDBA==']]);
-    const html = cardsToPrintableHtml(index, sampleCards, { title: 'Japan <2026>', imageDataUrls: imgs });
-    expect(html).toContain('<title>Japan &lt;2026&gt;</title>');
-    expect(html).toContain('Kyoto Trip');
-    expect(html).toContain('data:image/jpeg;base64,AQIDBA==');
-    expect(html).toContain('#Travel');
+  it('fetches edited photo renders, skips unreferenced RAW/motion/deleted media, and deduplicates packed assets', async () => {
+    const editedCard: Card = {
+      id: 'note-edited',
+      vaultId: 'v1',
+      type: 'note',
+      title: 'Edited Photo',
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'photo',
+            attrs: {
+              id: 'photo-base',
+              alt: 'Sunset',
+              edited: 'photo-edited-v2',
+              original: { id: 'photo-raw-dng', name: 'IMG_001.DNG' },
+              motion: { id: 'photo-live-mov' },
+            },
+          },
+          { type: 'photo', attrs: { id: 'photo-alias', alt: 'Same edit', edited: 'photo-edited-v2' } },
+          { type: 'file', attrs: { id: 'file-audio', name: 'memo', mime: 'audio/mp4' } },
+        ],
+      },
+      tags: [],
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+      deleted: false,
+      seq: 5,
+    };
+    const deletedCard: Card = {
+      id: 'note-deleted',
+      vaultId: 'v1',
+      type: 'note',
+      title: 'Trashed',
+      content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-trashed' } }] },
+      tags: [],
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+      deleted: true,
+      seq: 6,
+    };
+    const requested: string[] = [];
+    const index = buildIndex([editedCard, deletedCard]);
+    const res = await buildMarkdownMediaZip(index, [editedCard, deletedCard], async (id) => {
+      requested.push(id);
+      if (id === 'photo-edited-v2') return new Blob([new Uint8Array([9, 8, 7])], { type: 'image/jpeg' });
+      if (id === 'file-audio') return new Blob([new Uint8Array([1, 2])], { type: '' });
+      return null;
+    });
+
+    expect(requested).toEqual(['photo-edited-v2', 'file-audio']);
+    expect(requested).not.toContain('photo-raw-dng');
+    expect(requested).not.toContain('photo-live-mov');
+    expect(requested).not.toContain('photo-trashed');
+    expect(res.cardCount).toBe(1);
+    expect(res.assetCount).toBe(2);
+
+    const files = unzipSync(res.zipBytes);
+    expect(Object.keys(files)).toContain('assets/photo-base.jpg');
+    expect(Object.keys(files)).toContain('assets/memo.m4a');
+    const md = strFromU8(files['notes/Edited Photo.md']);
+    expect(md).toContain('![Sunset](../assets/photo-base.jpg)');
+    expect(md).toContain('![Same edit](../assets/photo-base.jpg)');
   });
 
-  it('generates valid RFC 5545 .ics calendar for timed and multi-day todos', () => {
-    const ics = todosToIcs(sampleCards, { calendarName: 'My Tasks', now: 1_700_000_000_000 });
-    expect(ics).toContain('BEGIN:VCALENDAR');
-    expect(ics).toContain('X-WR-CALNAME:My Tasks');
-    expect(ics).toContain('SUMMARY:Book Shinkansen');
-    expect(ics).toContain('DTSTART:20261015T090000');
-    expect(ics).toContain('DTEND:20261015T100000');
-    expect(ics).toContain('SUMMARY:All-day packing');
-    expect(ics).toContain('DTSTART;VALUE=DATE:20261012');
-    expect(ics).toContain('DTEND;VALUE=DATE:20261015');
-  });
-
-  it('builds a valid Web Clipper bookmarklet URL and resists HTML/SVG XSS & special filenames', async () => {
-    const href = makeWebClipperBookmarklet('https://notes.example.com/');
-    expect(href.startsWith('javascript:')).toBe(true);
-    expect(decodeURIComponent(href)).toContain('https://notes.example.com/capture');
-
-    // Special chars (#, parentheses) in attachment filenames are safely percent-encoded in Markdown links
+  it('percent-encodes special characters (# and parentheses) in Markdown asset links', async () => {
     const trickyCard: Card = {
       id: 'note-tricky',
       vaultId: 'v1',
@@ -129,11 +167,7 @@ describe('richExport (Markdown+Media ZIP, Printable HTML, Outgoing ICS, Web Clip
       title: 'Special',
       content: {
         type: 'doc',
-        content: [
-          { type: 'heading', attrs: { level: Number.NaN }, content: [{ type: 'text', text: 'Safe Heading' }] },
-          { type: 'photo', attrs: { id: 'p-svg', alt: 'XSS' } },
-          { type: 'file', attrs: { id: 'f-tricky', name: 'report #1 (final).pdf' } },
-        ],
+        content: [{ type: 'file', attrs: { id: 'f-tricky', name: 'report #1 (final).pdf' } }],
       },
       tags: [],
       createdAt: 1_700_000_000_000,
@@ -147,17 +181,59 @@ describe('richExport (Markdown+Media ZIP, Printable HTML, Outgoing ICS, Web Clip
     );
     const md = strFromU8(unzipSync(zipRes.zipBytes)['notes/Special.md']);
     expect(md).toContain('(../assets/report%20%231%20%28final%29.pdf)');
+  });
 
-    // Reject SVG and quote-injection data URLs + sanitize NaN heading level
-    const html = cardsToPrintableHtml(idx, [trickyCard], {
-      title: 'Security',
-      imageDataUrls: new Map([['p-svg', 'data:image/svg+xml;base64,PHN2Zy8+" onerror="alert(1)']]),
-    });
+  it('renders clean printable HTML with escaped text, inline images, stack entries, and SVG XSS protection', () => {
+    const stackCard: Card = {
+      id: 'stack-1',
+      vaultId: 'v1',
+      type: 'note',
+      title: 'Trip Itinerary',
+      stack: ['note-1', 'todo-1'],
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'heading', attrs: { level: Number.NaN }, content: [{ type: 'text', text: 'Safe Heading' }] },
+          { type: 'photo', attrs: { id: 'p-svg', alt: 'XSS' } },
+        ],
+      },
+      tags: [],
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+      deleted: false,
+      seq: 7,
+    };
+    const all = [...sampleCards, stackCard];
+    const index = buildIndex(all);
+    const imgs = new Map([
+      ['photo-abc', 'data:image/jpeg;base64,AQIDBA=='],
+      ['p-svg', 'data:image/svg+xml;base64,PHN2Zy8+" onerror="alert(1)'],
+    ]);
+    const html = cardsToPrintableHtml(index, all, { title: 'Japan <2026>', imageDataUrls: imgs });
+    expect(html).toContain('<title>Japan &lt;2026&gt;</title>');
+    expect(html).toContain('Kyoto Trip');
+    expect(html).toContain('data:image/jpeg;base64,AQIDBA==');
+    expect(html).toContain('#Travel');
+    expect(html).toContain('In this stack');
+    expect(html).toContain('<li>Kyoto Trip</li>');
+    expect(html).toContain('<li>Book Shinkansen</li>');
     expect(html).toContain('<h2>Safe Heading</h2>');
     expect(html).not.toContain('onerror=');
     expect(html).not.toContain('image/svg+xml');
+  });
 
-    // RFC 5545 VEVENT uses STATUS:CONFIRMED (never STATUS:COMPLETED) and rolls 23:30 across midnight
+  it('generates valid RFC 5545 .ics calendar with folding, escaping, midnight rollover, and cardLink redaction', () => {
+    const ics = todosToIcs(sampleCards, { calendarName: 'My Tasks, Q4; Plan', now: 1_700_000_000_000 });
+    expect(ics).toContain('BEGIN:VCALENDAR');
+    expect(ics).toContain('X-WR-CALNAME:My Tasks\\, Q4\\; Plan');
+    expect(ics).toContain('SUMMARY:Book Shinkansen');
+    expect(ics).toContain('DTSTART:20261015T090000');
+    expect(ics).toContain('DTEND:20261015T100000');
+    expect(ics).toContain('SUMMARY:All-day packing');
+    expect(ics).toContain('DTSTART;VALUE=DATE:20261012');
+    expect(ics).toContain('DTEND;VALUE=DATE:20261015');
+
+    // RFC 5545 VEVENT uses STATUS:CONFIRMED, folds long emoji lines at <=75 UTF-8 octets, rolls 23:30 across midnight, and respects titleOf
     const lateTodo: Card = {
       id: 'todo-late',
       vaultId: 'v1',
@@ -167,17 +243,51 @@ describe('richExport (Markdown+Media ZIP, Printable HTML, Outgoing ICS, Web Clip
       due: '2026-10-15',
       dueTime: '23:30',
       completedAt: 1_700_000_000_000,
-      content: { type: 'doc', content: [] },
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Check ' },
+              { type: 'cardLink', attrs: { id: 'secret-card', label: 'Top Secret Label' } },
+            ],
+          },
+        ],
+      },
       tags: [],
       createdAt: 1_700_000_000_000,
       updatedAt: 1_700_000_000_000,
       deleted: false,
       seq: 6,
     };
-    const ics = todosToIcs([lateTodo], { includeDone: true, now: 1_700_000_000_000 });
-    expect(ics).toContain('DTSTART:20261015T233000');
-    expect(ics).toContain('DTEND:20261016T003000');
-    expect(ics).toContain('STATUS:CONFIRMED');
-    expect(ics).not.toContain('STATUS:COMPLETED');
+    const lateIcs = todosToIcs([lateTodo], {
+      includeDone: true,
+      now: 1_700_000_000_000,
+      titleOf: (id) => (id === 'secret-card' ? 'Locked' : id),
+    });
+    expect(lateIcs).toContain('DTSTART:20261015T233000');
+    expect(lateIcs).toContain('DTEND:20261016T003000');
+    expect(lateIcs).toContain('STATUS:CONFIRMED');
+    expect(lateIcs).not.toContain('STATUS:COMPLETED');
+    expect(lateIcs).toContain('DESCRIPTION:Check Locked');
+    expect(lateIcs).not.toContain('Top Secret Label');
+    expect(lateIcs).not.toContain('\uFFFD');
+
+    const rawLines = lateIcs.trimEnd().split('\r\n');
+    expect(rawLines.some((l) => l.startsWith(' '))).toBe(true);
+    for (const line of rawLines) {
+      expect(new TextEncoder().encode(line).byteLength).toBeLessThanOrEqual(75);
+    }
+  });
+
+  it('builds a safe Web Clipper bookmarklet URL and falls back on non-http origins', () => {
+    const href = makeWebClipperBookmarklet('https://notes.example.com/');
+    expect(href.startsWith('javascript:')).toBe(true);
+    expect(decodeURIComponent(href)).toContain('https://notes.example.com/capture');
+
+    const unsafe = makeWebClipperBookmarklet('javascript:alert(1)');
+    expect(decodeURIComponent(unsafe)).toContain('https://notes.example.com/capture');
+    expect(decodeURIComponent(unsafe)).not.toContain('alert(1)');
   });
 });

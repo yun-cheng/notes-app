@@ -172,39 +172,40 @@ function resolveHref(raw: string, baseUrl: string): string | null {
   }
 }
 
+const STRIP_SELF_CLOSING_IN_ARTICLE = /<(?:script|style|noscript|svg|template|nav|footer|aside|form|button|iframe)\b[^>]*\/>/gi;
+const STRIP_PAIRED_IN_ARTICLE = /<(script|style|noscript|svg|template|nav|footer|aside|form|button|iframe)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
+const STRIP_SELF_CLOSING_FULL = /<(?:script|style|noscript|svg|template|nav|footer|aside|header|form|button|iframe)\b[^>]*\/>/gi;
+const STRIP_PAIRED_FULL = /<(script|style|noscript|svg|template|nav|footer|aside|header|form|button|iframe)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
+
 /** Extracts readable Markdown from an HTML document, preferring `<article>` / `<main>` and stripping boilerplate. */
 export function htmlToReadableMarkdown(html: string, pageUrl: string): string {
   const articleMatch = /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(html);
-  const mainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(html);
-  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html);
-  const pickedArticle = !!(articleMatch && articleMatch[1].length > 200);
-  let src =
-    (pickedArticle ? articleMatch![1] : null) ??
-    (mainMatch && mainMatch[1].length > 200 ? mainMatch[1] : null) ??
-    bodyMatch?.[1] ??
-    html;
+  const articleBody = articleMatch?.[1] && articleMatch[1].length > 200 ? articleMatch[1] : null;
+  const mainMatch = articleBody ? null : /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(html);
+  const mainBody = mainMatch?.[1] && mainMatch[1].length > 200 ? mainMatch[1] : null;
+  const bodyMatch = articleBody || mainBody ? null : /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html);
+  let src = articleBody ?? mainBody ?? bodyMatch?.[1] ?? html;
 
-  // Strip non-content boilerplate blocks (including unclosed trailing <script>/<style> and spaced closing tags).
-  // Keep <header> when inside <article> so article titles/bylines are preserved.
-  const stripTags = pickedArticle
-    ? 'script|style|noscript|svg|template|nav|footer|aside|form|button|iframe'
-    : 'script|style|noscript|svg|template|nav|footer|aside|header|form|button|iframe';
+  // Strip non-content boilerplate (self-closing tags first so `<svg ... />` cannot eat the rest of the doc).
+  // Keep <header> inside <article> so article titles/bylines survive.
   src = src
     .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(new RegExp(`<(${stripTags})\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'gi'), '\n')
-    .replace(/<(script|style|noscript|svg|iframe)\b[^>]*\/?>/gi, '');
+    .replace(articleBody ? STRIP_SELF_CLOSING_IN_ARTICLE : STRIP_SELF_CLOSING_FULL, ' ')
+    .replace(articleBody ? STRIP_PAIRED_IN_ARTICLE : STRIP_PAIRED_FULL, '\n');
 
   // Stash <pre> code blocks behind placeholders so subsequent tag-stripping and whitespace collapsing preserve code verbatim.
   const codeBlocks: string[] = [];
   src = src.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre\s*>/gi, (_, inner: string) => {
     const code = decode(inner.replace(/<[^>]+>/g, '')).replace(/^\n+|\n+$/g, '');
     if (!code) return '\n';
+    const fence = code.includes('```') ? '~~~' : '```';
     const token = `\u0000CODEBLOCK_${codeBlocks.length}\u0000`;
-    codeBlocks.push(`\n\n\`\`\`\n${code}\n\`\`\`\n\n`);
-    return token;
+    codeBlocks.push(`${fence}\n${code}\n${fence}`);
+    return `\n\n${token}\n\n`;
   });
 
-  // Inline links & formatting (single-pass decode happens once at the end to avoid double-decoding).
+  // Inline links & formatting (bounded inner match prevents ReDoS or spanning across unclosed <a> tags;
+  // single-pass entity decode happens once at the end to avoid double-decoding).
   src = src
     .replace(/<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([^<]{0,500}(?:<(?!\/a\b)[^>]*>[^<]{0,500})*)<\/a\s*>/gi, (_, a, b, c, inner: string) => {
       const href = resolveHref(a ?? b ?? c ?? '', pageUrl);
@@ -253,10 +254,11 @@ export function htmlToReadableMarkdown(html: string, pageUrl: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  // Restore stashed <pre> blocks verbatim after whitespace normalization.
+  // Restore stashed <pre> blocks verbatim after whitespace normalization (preserving blank lines inside code).
   if (codeBlocks.length > 0) {
-    cleaned = cleaned.replace(/\u0000CODEBLOCK_(\d+)\u0000/g, (_, idx: string) => codeBlocks[Number(idx)] ?? '');
-    cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+    cleaned = cleaned
+      .replace(/\n*\u0000CODEBLOCK_(\d+)\u0000\n*/g, (_, idx: string) => `\n\n${codeBlocks[Number(idx)] ?? ''}\n\n`)
+      .trim();
   }
 
   if (cleaned.length <= MAX_CLIP_MARKDOWN) return cleaned;
@@ -284,8 +286,8 @@ export async function clipWebUrl(url: string, fetcher: WebFetch): Promise<Clippe
 }
 
 /**
- * `POST /unfurl {url}` returns what a link's page says about itself, for a preview card. The address goes in the
- * body, not the query string, so it stays out of request logs. Pages that can't be read give just the address.
+ * Authenticated `POST /clip-url` (readable article Markdown extraction) and `POST /unfurl` (Open Graph preview).
+ * Both take the URL in the request body so it stays out of access logs.
  */
 export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
   app.post('/clip-url', async (c) => {

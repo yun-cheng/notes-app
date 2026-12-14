@@ -972,10 +972,11 @@ export async function uploadDriveBackup(
   json: string,
   filename?: string,
 ): Promise<{ ok: true; fileId: string; filename: string; bytes: number; lastBackupAt: number }> {
-  const res = await rawRequest('/drive/backup', {
+  const qs = filename ? `?filename=${encodeURIComponent(filename)}` : '';
+  const res = await rawRequest(`/drive/backup${qs}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ json, ...(filename ? { filename } : {}) }),
+    body: json,
   });
   const body = (await res.json().catch(() => ({}))) as {
     ok?: true;

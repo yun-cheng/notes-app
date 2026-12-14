@@ -1,6 +1,6 @@
 import { plainText } from './content';
 import { isDateKey, isTimeKey } from './dates';
-import type { Card } from './types';
+import type { Card, TodoCard } from './types';
 
 function escapeIcs(raw: string): string {
   return raw
@@ -18,7 +18,7 @@ function utf8BytesOfChar(ch: string): number {
   return 4;
 }
 
-/** RFC 5545 section 3.1: fold lines longer than 75 UTF-8 octets using CRLF + single space (allocation-light). */
+/** RFC 5545 §3.1: fold lines longer than 75 UTF-8 octets with CRLF + single space. */
 function foldIcsLine(line: string): string {
   let total = 0;
   for (const ch of line) total += utf8BytesOfChar(ch);
@@ -71,7 +71,7 @@ function icsUtcStamp(ms: number): string | null {
  */
 export function todosToIcs(
   cards: Card[],
-  opts?: { calendarName?: string; includeDone?: boolean; now?: number },
+  opts?: { calendarName?: string; includeDone?: boolean; now?: number; titleOf?: (id: string, fallback: string) => string },
 ): string {
   const calName = (opts?.calendarName ?? 'Notes Todos').trim() || 'Notes Todos';
   const includeDone = opts?.includeDone ?? false;
@@ -89,7 +89,7 @@ export function todosToIcs(
 
   const datedTodos = cards
     .filter(
-      (c) =>
+      (c): c is TodoCard & { due: string } =>
         c.type === 'todo' &&
         !c.deleted &&
         !c.archived &&
@@ -98,14 +98,14 @@ export function todosToIcs(
         isDateKey(c.due) &&
         (includeDone || c.status !== 'done'),
     )
-    .sort((a, b) => (a.type === 'todo' && b.type === 'todo' ? (a.due ?? '').localeCompare(b.due ?? '') : 0));
+    .sort((a, b) => a.due.localeCompare(b.due));
 
   for (const card of datedTodos) {
-    if (card.type !== 'todo' || !card.due || !isDateKey(card.due)) continue;
     const validStart = card.start && isDateKey(card.start) && card.start <= card.due ? card.start : card.due;
     const endDate = card.due;
-    const summary = (card.title.trim() || plainText(card.content).split('\n')[0]?.trim() || 'Untitled todo').slice(0, 200);
-    const body = plainText(card.content).trim();
+    const text = plainText(card.content, opts?.titleOf);
+    const summary = (card.title.trim() || text.split('\n')[0]?.trim() || 'Untitled todo').slice(0, 200);
+    const body = text.trim();
     const safeUid = card.id.replace(/[\r\n\s]+/g, '-');
     const stamp = icsUtcStamp(card.updatedAt) ?? fallbackStamp;
 
@@ -113,6 +113,7 @@ export function todosToIcs(
     lines.push(`UID:${safeUid}@notes-app`);
     lines.push(`DTSTAMP:${stamp}`);
     if (card.dueTime && isTimeKey(card.dueTime) && validStart === endDate) {
+      // Emit floating local time (no Z/TZID) so wall-clock dueTime stays local in subscriber calendars.
       const hhmm = card.dueTime.replace(':', '');
       const end = addOneHour(endDate, card.dueTime);
       lines.push(`DTSTART:${validStart.replace(/-/g, '')}T${hhmm}00`);

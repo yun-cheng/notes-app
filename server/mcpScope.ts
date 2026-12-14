@@ -490,6 +490,30 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
     return buildTargetedScope(meta, sharedInto, [...tags, ...tpl, ...links]);
   }
 
+  if (tool.name === 'clip_url') {
+    const needTags = Array.isArray(args.tags) && args.tags.length > 0;
+    const wikiTitles = extractWikiTitles([typeof args.note === 'string' ? args.note : undefined]);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
+    const [tags, links] = await Promise.all([
+      needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
+      fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
+    ]);
+    return buildTargetedScope(meta, sharedInto, [...tags, ...links]);
+  }
+
+  if (tool.name === 'batch_create_cards') {
+    const items = Array.isArray(args.cards) ? args.cards : [];
+    const needTags = items.some((it) => it && typeof it === 'object' && Array.isArray((it as { tags?: unknown }).tags) && (it as { tags: unknown[] }).tags.length > 0);
+    const mdTexts = items.map((it) => (it && typeof it === 'object' && typeof (it as { markdown?: unknown }).markdown === 'string' ? (it as { markdown: string }).markdown : undefined));
+    const wikiTitles = extractWikiTitles(mdTexts);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
+    const [tags, links] = await Promise.all([
+      needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
+      fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
+    ]);
+    return buildTargetedScope(meta, sharedInto, [...tags, ...links]);
+  }
+
   if (tool.name === 'edit_card') {
     const id = typeof args.id === 'string' ? args.id : '';
     const needTags =

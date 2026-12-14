@@ -4,7 +4,7 @@ import { connectAi, rec, setup } from './testHarness';
 import { htmlToReadableMarkdown } from './unfurl';
 
 describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP boosters', () => {
-  it('extracts clean readable Markdown from HTML while preserving pre blocks, article headers, and stripping scripts', () => {
+  it('extracts clean readable Markdown while preserving pre blocks, article headers, self-closing boilerplate, and fences', () => {
     const html = `<!doctype html>
       <html>
         <head><title>Ignored</title></head>
@@ -12,8 +12,10 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
           <nav><a href="/home">Home</a></nav>
           <article>
             <header><h1>Great Post</h1></header>
+            <svg class="icon" viewBox="0 0 24 24" />
             <p>Hello <strong>world</strong> and <a href="/docs(v2)">docs</a>. Literal &amp;lt;tag&amp;gt;.</p>
-            <pre><code>function id&lt;T&gt;(x: T) {\n  return x;\n}</code></pre>
+            <pre><code>function id&lt;T&gt;(x: T) {\n\n  return x;\n}</code></pre>
+            <pre><code>\`\`\`ts\nconst x = 1;\n\`\`\`</code></pre>
             <script>alert("xss")</script >
             <ul><li>First item</li><li>Second item</li></ul>
             <blockquote>Wise quote</blockquote>
@@ -27,7 +29,10 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     expect(md).toContain('**world**');
     expect(md).toContain('[docs](https://example.com/docs%28v2%29)');
     expect(md).toContain('Literal &lt;tag&gt;.');
-    expect(md).toContain('function id<T>(x: T) {\n  return x;\n}');
+    // Blank line inside <pre> is preserved verbatim
+    expect(md).toContain('```\nfunction id<T>(x: T) {\n\n  return x;\n}\n```');
+    // Embedded triple backticks switch to ~~~ fences so Markdown parsers don't break
+    expect(md).toContain('~~~\n```ts\nconst x = 1;\n```\n~~~');
     expect(md).toContain('- First item');
     expect(md).toContain('> Wise quote');
     expect(md).not.toContain('alert("xss")');
@@ -35,8 +40,7 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     expect(md).not.toContain('Copyright');
   });
 
-  it('clips public URLs, blocks private URLs, serves token-protected .ics todo feeds, uploads Drive backups, and runs MCP clip_url + batch_create_cards', async () => {
-    let uploadedFilename: string | null = null;
+  it('clips public URLs and blocks private/loopback addresses via POST /api/clip-url', async () => {
     const t = setup({
       clientSecret: 'secret',
       webFetch: async (url) => {
@@ -49,24 +53,9 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
         }
         return new Response('not found', { status: 404 });
       },
-      googleFetch: async (url, init) => {
-        const s = String(url);
-        if (s.includes('/drive/v3/files?fields=id')) {
-          return new Response(JSON.stringify({ id: 'drive-folder-1' }), { status: 200, headers: { 'content-type': 'application/json' } });
-        }
-        if (s.includes('/upload/drive/v3/files')) {
-          const text = new TextDecoder().decode(init?.body as ArrayBuffer);
-          const m = /"name":"([^"]+)"/.exec(text);
-          uploadedFilename = m?.[1] ?? null;
-          return new Response(JSON.stringify({ id: 'drive-backup-file-1' }), { status: 200, headers: { 'content-type': 'application/json' } });
-        }
-        return new Response('not found', { status: 404 });
-      },
     });
-
     const ann = await t.signIn('ann');
 
-    // 1) POST /api/clip-url
     expect(
       (await t.call('/api/clip-url', { method: 'POST', body: JSON.stringify({ url: 'http://127.0.0.1/secret' }) }, ann.cookie)).status,
     ).toBe(400);
@@ -81,8 +70,12 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     expect(clip.title).toBe('Deep Work Guide');
     expect(clip.site).toBe('Example Blog');
     expect(clip.markdown).toContain('Focus without distractions');
+  });
 
-    // 2) Outgoing .ics feed: seed open timed todo, open all-day todo, done todo, and encrypted-vault todo
+  it('serves token-protected .ics todo feeds, excludes private vaults, redacts locked cardLinks, and supports rotation/disable', async () => {
+    const t = setup({ clientSecret: 'secret' });
+    const ann = await t.signIn('ann');
+
     const privRes = await t.call(
       '/api/vaults',
       { method: 'POST', body: JSON.stringify({ name: 'Private', pin: { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 } }) },
@@ -92,6 +85,15 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     const privVaultId = ((await privRes.json()) as { id: string }).id;
 
     await t.push(ann.cookie, [
+      rec(ann.vault, 'open-ref', {
+        payload: JSON.stringify({
+          type: 'note',
+          title: 'Release Checklist',
+          content: { type: 'doc', content: [] },
+          tags: [],
+          createdAt: 900,
+        }),
+      }),
       rec(ann.vault, 'todo-open', {
         payload: JSON.stringify({
           type: 'todo',
@@ -100,7 +102,20 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
           due: '2026-12-20',
           dueTime: '14:30',
           completedAt: null,
-          content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Check CI first' }] }] },
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  { type: 'text', text: 'See ' },
+                  { type: 'cardLink', attrs: { id: 'open-ref', label: 'Stale Name' } },
+                  { type: 'text', text: ' and ' },
+                  { type: 'cardLink', attrs: { id: 'todo-secret', label: 'Leaked Secret Title' } },
+                ],
+              },
+            ],
+          },
           tags: [],
           createdAt: 1000,
         }),
@@ -125,13 +140,10 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     const feedSt0 = (await (await t.call('/api/export/calendar-feed/status', {}, ann.cookie)).json()) as { enabled: boolean };
     expect(feedSt0.enabled).toBe(false);
 
-    // Reject encrypted vault filter
-    const badVaultFeed = await t.call(
-      '/api/export/calendar-feed/enable',
-      { method: 'POST', body: JSON.stringify({ vaultId: privVaultId }) },
-      ann.cookie,
-    );
-    expect(badVaultFeed.status).toBe(400);
+    // Reject encrypted/PIN vault filter
+    expect(
+      (await t.call('/api/export/calendar-feed/enable', { method: 'POST', body: JSON.stringify({ vaultId: privVaultId }) }, ann.cookie)).status,
+    ).toBe(400);
 
     const enabled = (await (
       await t.call('/api/export/calendar-feed/enable', { method: 'POST', body: JSON.stringify({}) }, ann.cookie)
@@ -148,6 +160,9 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     expect(icsText).toContain('SUMMARY:Ship release');
     expect(icsText).toContain('DTSTART:20261220T143000');
     expect(icsText).toContain('DTEND:20261220T153000');
+    // Open cardLink resolves its live title, while private cardLink is redacted to Locked
+    expect(icsText).toContain('DESCRIPTION:See Release Checklist and Locked');
+    expect(icsText).not.toContain('Leaked Secret Title');
     expect(icsText).not.toContain('Already finished');
     expect(icsText).not.toContain('todo-secret');
 
@@ -162,18 +177,60 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     // Disable revokes feed
     expect((await t.call('/api/export/calendar-feed', { method: 'DELETE' }, ann.cookie)).status).toBe(200);
     expect((await t.call(new URL(rotated.url).pathname)).status).toBe(404);
+  });
 
-    // 3) Google Drive backup snapshot
+  it('uploads Google Drive backups via direct raw JSON (multipart <=4 MiB and resumable >4 MiB) and supports drive_backup leases', async () => {
+    let uploadedFilename: string | null = null;
+    let resumableStarted = false;
+    let resumableChunks = 0;
+
+    const t = setup({
+      clientSecret: 'secret',
+      googleFetch: async (url, init) => {
+        const s = String(url);
+        if (s.includes('/drive/v3/files?fields=id')) {
+          return new Response(JSON.stringify({ id: 'drive-folder-1' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (s.includes('upload_id=sess-1')) {
+          resumableChunks++;
+          const cr = new Headers(init?.headers).get('content-range') ?? '';
+          const m = /bytes (\d+)-(\d+)\/(\d+)/.exec(cr);
+          const end = m ? Number(m[2]) : 0;
+          const total = m ? Number(m[3]) : 0;
+          if (end + 1 < total) {
+            return new Response('', { status: 308, headers: { range: `bytes=0-${end}` } });
+          }
+          return new Response(JSON.stringify({ id: 'drive-backup-resumable-1' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (s.includes('uploadType=resumable')) {
+          resumableStarted = true;
+          const meta = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
+          uploadedFilename = meta.name ?? null;
+          return new Response('', {
+            status: 200,
+            headers: { location: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=sess-1' },
+          });
+        }
+        if (s.includes('uploadType=multipart')) {
+          const text = new TextDecoder().decode(init?.body as ArrayBuffer);
+          const m = /"name":"([^"]+)"/.exec(text);
+          uploadedFilename = m?.[1] ?? null;
+          return new Response(JSON.stringify({ id: 'drive-backup-file-1' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    const ann = await t.signIn('ann');
     const backupJson = JSON.stringify(makeBackup([], []));
-    // Disconnected Drive returns 409
-    const noDrive = await t.call(
-      '/api/drive/backup',
-      { method: 'POST', body: JSON.stringify({ json: backupJson }) },
-      ann.cookie,
-    );
-    expect(noDrive.status).toBe(409);
 
-    // Connect Drive row directly in DB for test
+    // Disconnected Drive returns 409
+    expect(
+      (await t.call('/api/drive/backup?filename=notes-backup.json', { method: 'POST', body: backupJson }, ann.cookie)).status,
+    ).toBe(409);
+
     await t.db
       .prepare(
         `INSERT INTO drive_accounts (user_id, email, refresh_token, access_token, access_expires_at, folder_id, connected_at)
@@ -184,12 +241,13 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
 
     // Reject invalid backup format
     expect(
-      (await t.call('/api/drive/backup', { method: 'POST', body: JSON.stringify({ json: '{"bad":true}' }) }, ann.cookie)).status,
+      (await t.call('/api/drive/backup', { method: 'POST', body: '{"bad":true}' }, ann.cookie)).status,
     ).toBe(400);
 
+    // Direct raw JSON body + ?filename=... (primary client path, multipart)
     const upRes = await t.call(
-      '/api/drive/backup',
-      { method: 'POST', body: JSON.stringify({ filename: 'notes-backup-2026-12-13.json', json: backupJson }) },
+      '/api/drive/backup?filename=notes-backup-2026-12-13.json',
+      { method: 'POST', body: backupJson },
       ann.cookie,
     );
     expect(upRes.status).toBe(200);
@@ -202,6 +260,34 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     };
     expect(bkSt).toMatchObject({ driveConnected: true, filename: 'notes-backup-2026-12-13.json', fileId: 'drive-backup-file-1' });
 
+    // >4 MiB backup switches to Drive resumable chunk upload
+    const padding = 'a'.repeat(4_500_000);
+    const largeBackup = JSON.stringify({
+      ...makeBackup([], []),
+      cards: [{ id: 'big', vaultId: ann.vault, type: 'note', title: padding }],
+    });
+    const bigRes = await t.call(
+      '/api/drive/backup?filename=notes-backup-large.json',
+      { method: 'POST', body: largeBackup },
+      ann.cookie,
+    );
+    expect(bigRes.status).toBe(200);
+    expect(resumableStarted).toBe(true);
+    expect(resumableChunks).toBe(2);
+    expect(uploadedFilename).toBe('notes-backup-large.json');
+
+    // Invalid >4 MiB payload (missing backup format marker) returns 400
+    const badLarge = `{"notBackup":"${'x'.repeat(4_300_000)}"}`;
+    expect((await t.call('/api/drive/backup', { method: 'POST', body: badLarge }, ann.cookie)).status).toBe(400);
+
+    // Rejects >20 MiB via Content-Length upfront with 413
+    const tooBigRes = await t.call(
+      '/api/drive/backup',
+      { method: 'POST', headers: { 'content-length': String(21 * 1024 * 1024) }, body: backupJson },
+      ann.cookie,
+    );
+    expect(tooBigRes.status).toBe(413);
+
     // Coordinator accepts drive_backup lease
     const leaseRes = await t.call(
       '/api/integrations/drive_backup/lease',
@@ -209,8 +295,35 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
       ann.cookie,
     );
     expect(leaseRes.status).toBe(200);
+  });
 
-    // 4) MCP clip_url and batch_create_cards
+  it('runs MCP clip_url (without auto-linking untrusted HTML) and atomic batch_create_cards', async () => {
+    const t = setup({
+      clientSecret: 'secret',
+      webFetch: async (url) => {
+        if (url === 'https://blog.example.com/article') {
+          return new Response(
+            `<html><head><meta property="og:title" content="Deep Work Guide"/><meta property="og:site_name" content="Example Blog"/></head>
+             <body><article><h1>Deep Work Guide</h1><p>Focus without distractions and see [[Private Diary]].</p></article></body></html>`,
+            { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    const ann = await t.signIn('ann');
+    await t.push(ann.cookie, [
+      rec(ann.vault, 'note-private-diary', {
+        payload: JSON.stringify({
+          type: 'note',
+          title: 'Private Diary',
+          content: { type: 'doc', content: [] },
+          tags: [],
+          createdAt: 900,
+        }),
+      }),
+    ]);
+
     await t.call(`/api/vaults/${ann.vault}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'write' }) }, ann.cookie);
     const ai = await connectAi(t.call, ann.cookie);
     const mcpCall = async (name: string, args: Record<string, unknown>) => {
@@ -229,6 +342,13 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     });
     expect(mcpClip.result?.isError).toBeFalsy();
     expect(mcpClip.result?.content[0].text).toContain('Clipped "Deep Work Guide"');
+
+    // Untrusted webpage text `[[Private Diary]]` must stay plain text, never resolving into a cardLink
+    const pulled = await t.db
+      .prepare(`SELECT payload FROM cards WHERE vault_id = ? AND json_extract(payload, '$.title') = 'Deep Work Guide'`)
+      .bind(ann.vault)
+      .first<{ payload: string }>();
+    expect(pulled?.payload).not.toContain('"type":"cardLink"');
 
     // Unreachable/404 URL must fail loudly instead of creating a stub note
     const mcpClipMissing = await mcpCall('clip_url', { url: 'https://blog.example.com/missing' });

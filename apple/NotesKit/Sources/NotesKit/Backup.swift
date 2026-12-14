@@ -148,29 +148,7 @@ public enum Backup {
 
     /// Files in a zip, stored as they are (no compression), names in UTF-8.
     public static func zip(_ files: [File]) -> Data {
-        var out = Data()
-        var central = Data()
-        func le16(_ v: Int, _ d: inout Data) { withUnsafeBytes(of: UInt16(truncatingIfNeeded: v).littleEndian) { d.append(contentsOf: $0) } }
-        func le32(_ v: UInt32, _ d: inout Data) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
-        for f in files {
-            let name = Data(f.path.utf8)
-            let body = Data(f.text.utf8)
-            let crc = crc32(body)
-            let offset = UInt32(out.count)
-            le32(0x0403_4B50, &out); le16(20, &out); le16(0x0800, &out); le16(0, &out); le16(0, &out); le16(0x21, &out)
-            le32(crc, &out); le32(UInt32(body.count), &out); le32(UInt32(body.count), &out); le16(name.count, &out); le16(0, &out)
-            out.append(name)
-            out.append(body)
-            le32(0x0201_4B50, &central); le16(20, &central); le16(20, &central); le16(0x0800, &central); le16(0, &central); le16(0, &central); le16(0x21, &central)
-            le32(crc, &central); le32(UInt32(body.count), &central); le32(UInt32(body.count), &central); le16(name.count, &central)
-            le16(0, &central); le16(0, &central); le16(0, &central); le16(0, &central); le32(0, &central); le32(offset, &central)
-            central.append(name)
-        }
-        let start = UInt32(out.count)
-        out.append(central)
-        le32(0x0605_4B50, &out); le16(0, &out); le16(0, &out); le16(files.count, &out); le16(files.count, &out)
-        le32(UInt32(central.count), &out); le32(start, &out); le16(0, &out)
-        return out
+        RichExport.zipData(files.map { ($0.path, Data($0.text.utf8)) })
     }
 }
 

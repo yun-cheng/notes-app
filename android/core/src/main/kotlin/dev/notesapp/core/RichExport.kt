@@ -3,24 +3,28 @@ package dev.notesapp.core
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.util.Locale
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
  * Rich export helpers across Android:
- * - RFC 5545 `.ics` calendar export for dated Todo cards (matches Web & Server byte-for-byte in structure)
+ * - RFC 5545 `.ics` calendar export for dated Todo cards
  * - Scoped Markdown + Media `.zip` archive with `assets/` and relative Markdown link rewriting
  * - Self-contained printable HTML document
  */
 object RichExport {
     data class MediaZipResult(val zipBytes: ByteArray, val cardCount: Int, val assetCount: Int)
+    data class MediaZipStats(val cardCount: Int, val assetCount: Int)
     data class AssetBytes(val bytes: ByteArray, val mime: String = "application/octet-stream", val name: String? = null)
+    data class AssetRef(val refId: String, val fetchId: String, val name: String? = null, val mime: String? = null)
 
     private val SAFE_NAME_INVALID = Regex("""[/\\:*?"<>|\x00-\x1f]""")
     private val SPACES = Regex("""\s+""")
@@ -57,12 +61,18 @@ object RichExport {
             bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() && bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
         ) return "image/webp"
         if (bytes.size >= 4 && bytes[0] == '%'.code.toByte() && bytes[1] == 'P'.code.toByte() && bytes[2] == 'D'.code.toByte() && bytes[3] == 'F'.code.toByte()) return "application/pdf"
+        if (bytes.size >= 4 && bytes[0] == 'O'.code.toByte() && bytes[1] == 'g'.code.toByte() && bytes[2] == 'g'.code.toByte() && bytes[3] == 'S'.code.toByte()) return "audio/ogg"
+        if (bytes.size >= 4 && bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() && bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()) return "video/webm"
+        if (bytes.size >= 3 && ((bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()) ||
+                (bytes[0] == 0xFF.toByte() && (bytes[1].toInt() and 0xE0) == 0xE0))
+        ) return "audio/mpeg"
         if (bytes.size >= 12 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() && bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()) {
             val brand = String(bytes, 8, 4, Charsets.US_ASCII).lowercase(Locale.US)
             return when {
                 brand.startsWith("hei") || brand == "mif1" -> "image/heic"
                 brand.startsWith("avi") -> "image/avif"
                 brand == "qt  " -> "video/quicktime"
+                brand.startsWith("m4a") -> "audio/mp4"
                 else -> "video/mp4"
             }
         }
@@ -86,19 +96,153 @@ object RichExport {
         return candidate
     }
 
-    /** Collects primary attachment references `(id, name)` from all pages of `card`. */
-    fun heldAttachments(card: Card): List<Pair<String, String?>> {
-        val seen = LinkedHashMap<String, String?>()
-        val pages = listOf(card.content) + card.turnPages
-        for (page in pages) {
-            for (id in Doc.photoIds(page)) seen.putIfAbsent(id, null)
-            for (f in Doc.files(page)) seen.putIfAbsent(f.id, f.name)
+    /** Collects Markdown-referenced attachments from all pages of `card` (using edited photo IDs and file MIME types). */
+    fun markdownAttachments(card: Card): List<AssetRef> {
+        val seen = LinkedHashMap<String, AssetRef>()
+        fun walk(el: JsonElement?) {
+            val obj = el?.obj ?: return
+            when (obj["type"].str) {
+                "photo" -> {
+                    val attrs = obj["attrs"].obj
+                    val id = attrs?.get("id").str?.takeIf { it.isNotEmpty() }
+                    if (id != null && id !in seen) {
+                        // Markdown embeds reference the original photo ID (`refId`), while export fetches edited render bytes (`fetchId`).
+                        val edited = attrs["edited"].str?.takeIf { it.isNotEmpty() }
+                        seen[id] = AssetRef(refId = id, fetchId = edited ?: id)
+                    }
+                }
+                "file" -> {
+                    val attrs = obj["attrs"].obj
+                    val id = attrs?.get("id").str?.takeIf { it.isNotEmpty() }
+                    if (id != null && id !in seen) {
+                        val name = attrs["name"].str?.takeIf { it.isNotEmpty() }
+                        val mime = attrs["mime"].str?.takeIf { it.isNotEmpty() }
+                        seen[id] = AssetRef(refId = id, fetchId = id, name = name, mime = mime)
+                    }
+                }
+            }
+            for (child in obj["content"].arr.orEmpty()) walk(child)
         }
-        return seen.entries.map { it.key to it.value }
+        for (page in listOf(card.content) + card.turnPages) walk(page)
+        return seen.values.toList()
+    }
+
+    private fun collectAssetRefs(live: List<Card>): List<AssetRef> {
+        val wanted = LinkedHashMap<String, AssetRef>()
+        for (card in live) {
+            for (ref in markdownAttachments(card)) wanted.putIfAbsent(ref.refId, ref)
+        }
+        return wanted.values.toList()
+    }
+
+    private fun writeAssetEntry(
+        z: ZipOutputStream,
+        ref: AssetRef,
+        loaded: AssetBytes?,
+        usedAssets: MutableSet<String>,
+        fetchedByBlob: MutableMap<String, String>,
+        assetMap: MutableMap<String, String>,
+    ) {
+        if (loaded == null || loaded.bytes.isEmpty()) return
+        val resolvedMime = if (loaded.mime.equals("application/octet-stream", ignoreCase = true) && !ref.mime.isNullOrBlank()) {
+            ref.mime
+        } else loaded.mime
+        val fname = assetFilename(ref.refId, loaded.name ?: ref.name, resolvedMime, loaded.bytes, usedAssets)
+        writeStoredEntry(z, "assets/$fname", loaded.bytes)
+        fetchedByBlob[ref.fetchId] = fname
+        assetMap[ref.refId] = fname
     }
 
     private fun encodePathSegment(name: String): String =
         URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+
+    private fun writeStoredEntry(z: ZipOutputStream, path: String, bytes: ByteArray) {
+        val crc = CRC32().apply { update(bytes) }.value
+        val entry = ZipEntry(path).apply {
+            method = ZipEntry.STORED
+            size = bytes.size.toLong()
+            compressedSize = bytes.size.toLong()
+            this.crc = crc
+        }
+        z.putNextEntry(entry)
+        z.write(bytes)
+        z.closeEntry()
+    }
+
+    private fun writeMarkdownCards(z: ZipOutputStream, index: CardIndex, live: List<Card>, assetMap: Map<String, String>) {
+        val folder = mapOf(CardType.note to "notes", CardType.todo to "todos", CardType.tag to "tags")
+        val usedPaths = mutableSetOf<String>()
+        for (card in live) {
+            val base = safeName(card.title.ifBlank { card.displayTitle })
+            var path = "${folder[card.type]}/$base.md"
+            var n = 2
+            while (path.lowercase(Locale.US) in usedPaths) path = "${folder[card.type]}/$base (${n++}).md"
+            usedPaths.add(path.lowercase(Locale.US))
+
+            val front = mutableListOf("id: ${card.id}", "type: ${card.type.name}", "title: ${j(card.title)}")
+            if (card.template) front.add("template: true")
+            if (card.type == CardType.todo) {
+                front.add("status: ${if (card.isDone) "done" else "open"}")
+                card.start?.let { front.add("start: $it") }
+                card.due?.let { d ->
+                    front.add("due: $d")
+                    card.dueTime?.let { front.add("time: \"$it\"") }
+                    card.repeat?.let { front.add("repeat: ${it.word}") }
+                }
+            }
+            val tags = index.resolveTags(card.tags)
+            if (tags.isNotEmpty()) front.add("tags: [${tags.joinToString(", ") { j(it.title).toString() }}]")
+            front.add("created: ${Instant.ofEpochMilli(card.createdAt)}")
+            front.add("updated: ${Instant.ofEpochMilli(card.updatedAt)}")
+
+            val pages = card.turnPages.withIndex().joinToString("") { (i, p) -> "\n\n## Page ${i + 2}\n\n" + Markdown.from(p, index.titleOf) }
+            val entries = if (card.isStack) index.stackEntries(card) else emptyList()
+            val stacked = if (entries.isEmpty()) "" else "\n\n## In this stack\n\n" + entries.withIndex().joinToString("\n") { (i, e) -> "${i + 1}. [[${index.linkTitle(e.id, e.displayTitle)}]]" }
+            var body = Markdown.from(card.content, index.titleOf) + pages + stacked
+            if (assetMap.isNotEmpty()) {
+                body = ATTACH_LINK.replace(body) { m ->
+                    val file = assetMap[m.groupValues[1]]
+                    if (file != null) "(../assets/${encodePathSegment(file)})" else m.value
+                }
+            }
+            val md = "---\n${front.joinToString("\n")}\n---\n\n# ${card.title.ifBlank { card.displayTitle }}\n\n$body\n"
+            z.putNextEntry(ZipEntry(path))
+            z.write(md.toByteArray(Charsets.UTF_8))
+            z.closeEntry()
+        }
+    }
+
+    /**
+     * Streams a Markdown + Media `.zip` directly to `out`, loading one attachment at a time and storing media
+     * uncompressed (`ZipEntry.STORED`) so large photo/video libraries never OOM or waste CPU re-compressing JPEGs.
+     */
+    suspend fun writeMarkdownMediaZip(
+        out: OutputStream,
+        index: CardIndex,
+        cards: List<Card>,
+        loadAsset: (suspend (AssetRef) -> AssetBytes?)? = null,
+    ): MediaZipStats {
+        val live = cards.filter { !it.deleted && !it.sealed }
+        val assetMap = LinkedHashMap<String, String>()
+        val fetchedByBlob = HashMap<String, String>()
+        val usedAssets = mutableSetOf<String>()
+
+        ZipOutputStream(out).use { z ->
+            if (loadAsset != null) {
+                for (ref in collectAssetRefs(live)) {
+                    val reused = fetchedByBlob[ref.fetchId]
+                    if (reused != null) {
+                        assetMap[ref.refId] = reused
+                    } else {
+                        val loaded = runCatching { loadAsset(ref) }.getOrNull()
+                        writeAssetEntry(z, ref, loaded, usedAssets, fetchedByBlob, assetMap)
+                    }
+                }
+            }
+            writeMarkdownCards(z, index, live, assetMap)
+        }
+        return MediaZipStats(live.size, fetchedByBlob.size)
+    }
 
     fun markdownMediaZip(
         index: CardIndex,
@@ -106,69 +250,26 @@ object RichExport {
         loadAsset: ((id: String, name: String?) -> AssetBytes?)? = null,
     ): MediaZipResult {
         val live = cards.filter { !it.deleted && !it.sealed }
-        val folder = mapOf(CardType.note to "notes", CardType.todo to "todos", CardType.tag to "tags")
         val assetMap = LinkedHashMap<String, String>()
+        val fetchedByBlob = HashMap<String, String>()
         val usedAssets = mutableSetOf<String>()
 
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { z ->
             if (loadAsset != null) {
-                val wanted = LinkedHashMap<String, String?>()
-                for (card in live) {
-                    for ((id, name) in heldAttachments(card)) wanted.putIfAbsent(id, name)
-                }
-                for ((id, name) in wanted) {
-                    val loaded = runCatching { loadAsset(id, name) }.getOrNull() ?: continue
-                    if (loaded.bytes.isEmpty()) continue
-                    val fname = assetFilename(id, loaded.name ?: name, loaded.mime, loaded.bytes, usedAssets)
-                    z.putNextEntry(ZipEntry("assets/$fname"))
-                    z.write(loaded.bytes)
-                    z.closeEntry()
-                    assetMap[id] = fname
-                }
-            }
-
-            val usedPaths = mutableSetOf<String>()
-            for (card in live) {
-                val base = safeName(card.title.ifBlank { card.displayTitle })
-                var path = "${folder[card.type]}/$base.md"
-                var n = 2
-                while (path.lowercase(Locale.US) in usedPaths) path = "${folder[card.type]}/$base (${n++}).md"
-                usedPaths.add(path.lowercase(Locale.US))
-
-                val front = mutableListOf("id: ${card.id}", "type: ${card.type.name}", "title: ${j(card.title)}")
-                if (card.template) front.add("template: true")
-                if (card.type == CardType.todo) {
-                    front.add("status: ${if (card.isDone) "done" else "open"}")
-                    card.start?.let { front.add("start: $it") }
-                    card.due?.let { d ->
-                        front.add("due: $d")
-                        card.dueTime?.let { front.add("time: \"$it\"") }
-                        card.repeat?.let { front.add("repeat: ${it.word}") }
+                for (ref in collectAssetRefs(live)) {
+                    val reused = fetchedByBlob[ref.fetchId]
+                    if (reused != null) {
+                        assetMap[ref.refId] = reused
+                    } else {
+                        val loaded = runCatching { loadAsset(ref.fetchId, ref.name) }.getOrNull()
+                        writeAssetEntry(z, ref, loaded, usedAssets, fetchedByBlob, assetMap)
                     }
                 }
-                val tags = index.resolveTags(card.tags)
-                if (tags.isNotEmpty()) front.add("tags: [${tags.joinToString(", ") { j(it.title).toString() }}]")
-                front.add("created: ${Instant.ofEpochMilli(card.createdAt)}")
-                front.add("updated: ${Instant.ofEpochMilli(card.updatedAt)}")
-
-                val pages = card.turnPages.withIndex().joinToString("") { (i, p) -> "\n\n## Page ${i + 2}\n\n" + Markdown.from(p, index.titleOf) }
-                val entries = if (card.isStack) index.stackEntries(card) else emptyList()
-                val stacked = if (entries.isEmpty()) "" else "\n\n## In this stack\n\n" + entries.withIndex().joinToString("\n") { (i, e) -> "${i + 1}. [[${index.linkTitle(e.id, e.displayTitle)}]]" }
-                var body = Markdown.from(card.content, index.titleOf) + pages + stacked
-                if (assetMap.isNotEmpty()) {
-                    body = ATTACH_LINK.replace(body) { m ->
-                        val file = assetMap[m.groupValues[1]]
-                        if (file != null) "(../assets/${encodePathSegment(file)})" else m.value
-                    }
-                }
-                val md = "---\n${front.joinToString("\n")}\n---\n\n# ${card.title.ifBlank { card.displayTitle }}\n\n$body\n"
-                z.putNextEntry(ZipEntry(path))
-                z.write(md.toByteArray(Charsets.UTF_8))
-                z.closeEntry()
             }
+            writeMarkdownCards(z, index, live, assetMap)
         }
-        return MediaZipResult(out.toByteArray(), live.size, assetMap.size)
+        return MediaZipResult(out.toByteArray(), live.size, fetchedByBlob.size)
     }
 
     // ── Outgoing RFC 5545 .ics calendar export ─────────────────────────────
@@ -239,6 +340,7 @@ object RichExport {
         calendarName: String = "Notes Todos",
         includeDone: Boolean = false,
         now: Long = System.currentTimeMillis(),
+        titleOf: Doc.TitleOf? = null,
     ): String {
         val calName = calendarName.trim().ifEmpty { "Notes Todos" }
         val lines = mutableListOf(
@@ -256,14 +358,14 @@ object RichExport {
         for (card in datedTodos) {
             val due = card.due?.takeIf { DateKey.isKey(it) } ?: continue
             val start = card.start?.takeIf { DateKey.isKey(it) && it <= due } ?: due
-            val body = Doc.plainText(card.content).trim()
+            val body = Doc.plainText(card.content, titleOf).trim()
             val summary = (card.title.trim().ifEmpty { body.lineSequence().firstOrNull()?.trim().orEmpty() }.ifEmpty { "Untitled todo" }).take(200)
             val safeUid = card.id.replace(Regex("[\\r\\n\\s]+"), "-")
             lines.add("BEGIN:VEVENT")
             lines.add("UID:$safeUid@notes-app")
             lines.add("DTSTAMP:${icsUtcStamp(if (card.updatedAt > 0) card.updatedAt else now)}")
             val dueTime = card.dueTime
-            if (!dueTime.isNullOrEmpty() && start == due) {
+            if (!dueTime.isNullOrEmpty() && TimeKey.isKey(dueTime) && start == due) {
                 val (endD, endT) = addOneHour(due, dueTime)
                 lines.add("DTSTART:${start.replace("-", "")}T${dueTime.replace(":", "")}00")
                 lines.add("DTEND:${endD.replace("-", "")}T${endT.replace(":", "")}00")

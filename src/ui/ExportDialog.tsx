@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { makeBackup } from '../domain/backup';
-import { cardPages, photoIds } from '../domain/content';
-import { buildMarkdownMediaZip, cardsToPrintableHtml, todosToIcs } from '../domain/richExport';
+import { linkTitle } from '../domain/cardIndex';
+import { buildMarkdownMediaZip, cardsToPrintableHtml, collectPhotoRefs, SAFE_RASTER_MIMES, todosToIcs } from '../domain/richExport';
 import { useCards, useToday } from '../state/CardsContext';
 import {
   disableCalendarFeed,
@@ -18,9 +18,18 @@ import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
-import { isDriveAutoBackupEnabled, setDriveAutoBackupEnabled } from './useDriveAutoBackup';
+import { cloudExcludedVaultIds, isDriveAutoBackupEnabled, setDriveAutoBackupEnabled } from './useDriveAutoBackup';
 
-const SAFE_RASTER_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
+function driveStatusNote(driveStatus: DriveBackupStatus | null, driveStatusError: boolean): string {
+  if (driveStatus?.driveConnected) {
+    return driveStatus.lastBackupAt
+      ? `Last backed up ${new Date(driveStatus.lastBackupAt).toLocaleString()}${driveStatus.bytes ? ` (${formatBytes(driveStatus.bytes)})` : ''}. Private/encrypted spaces stay local-only.`
+      : 'Google Drive is connected. No backup snapshot uploaded yet. Private/encrypted spaces stay local-only.';
+  }
+  if (driveStatusError) return 'Could not check Google Drive status while offline.';
+  if (driveStatus === null) return 'Checking Google Drive…';
+  return 'Connect Google Drive in Settings → Your data to enable cloud backup snapshots.';
+}
 
 function downloadBytes(data: BlobPart, filename: string, mime: string) {
   const url = URL.createObjectURL(new Blob([data], { type: mime }));
@@ -31,10 +40,10 @@ function downloadBytes(data: BlobPart, filename: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-/** Prints a self-contained HTML document via a sandboxed hidden iframe (no popups, no same-origin script execution). */
+/** Prints a self-contained HTML document via a sandboxed hidden iframe (`allow-same-origin allow-modals`, no scripts). */
 function printHtmlInSandbox(html: string, onFallback: () => void) {
   const iframe = document.createElement('iframe');
-  iframe.setAttribute('sandbox', 'allow-modals');
+  iframe.setAttribute('sandbox', 'allow-same-origin allow-modals');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
   iframe.style.bottom = '0';
@@ -54,6 +63,7 @@ function printHtmlInSandbox(html: string, onFallback: () => void) {
       win.addEventListener('afterprint', cleanup, { once: true });
       win.focus();
       win.print();
+      // Fallback cleanup for browsers that don't fire `afterprint`.
       setTimeout(cleanup, 60_000);
     } catch {
       cleanup();
@@ -100,9 +110,16 @@ export function ExportDialog({
   const [error, setError] = useState<string | null>(null);
 
   const [feed, setFeed] = useState<CalendarFeedStatus | null>(null);
+  const [feedError, setFeedError] = useState(false);
   const [feedVaultId, setFeedVaultId] = useState<string>('');
   const [driveStatus, setDriveStatus] = useState<DriveBackupStatus | null>(null);
+  const [driveStatusError, setDriveStatusError] = useState(false);
   const [autoBackup, setAutoBackup] = useState(() => isDriveAutoBackupEnabled(accountId));
+
+  const unencryptedVaults = useMemo(
+    () => vaults.filter((v) => !v.withheld && v.lock === 'none' && !v.encryption),
+    [vaults],
+  );
 
   const closeSafe = useCallback(() => {
     if (!busy) onClose();
@@ -113,21 +130,34 @@ export function ExportDialog({
 
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      fetchCalendarFeedStatus().catch(() => null),
-      fetchDriveBackupStatus().catch(() => null),
-    ]).then(([f, d]) => {
+    void Promise.allSettled([fetchCalendarFeedStatus(), fetchDriveBackupStatus()]).then(([fRes, dRes]) => {
       if (!active) return;
-      if (f) {
-        setFeed(f);
-        setFeedVaultId(f.vaultId ?? '');
+      if (fRes.status === 'fulfilled') {
+        setFeed(fRes.value);
+        setFeedVaultId(fRes.value.vaultId ?? '');
+        setFeedError(false);
+      } else {
+        setFeedError(true);
       }
-      if (d) setDriveStatus(d);
+      if (dRes.status === 'fulfilled') {
+        setDriveStatus(dRes.value);
+        setDriveStatusError(false);
+      } else {
+        setDriveStatusError(true);
+      }
     });
     return () => {
       active = false;
     };
   }, []);
+
+  // Reset stale feedVaultId if that space was deleted, PIN-locked, or encrypted (skip while vaults are still loading).
+  useEffect(() => {
+    if (!vaults.length) return;
+    if (feedVaultId && !unencryptedVaults.some((v) => v.id === feedVaultId)) {
+      setFeedVaultId('');
+    }
+  }, [feedVaultId, unencryptedVaults, vaults.length]);
 
   const scopedCards = useMemo(() => {
     if (scope.startsWith('card:')) {
@@ -177,25 +207,14 @@ export function ExportDialog({
     setError(null);
     try {
       const imgMap = new Map<string, string>();
-      const uniquePhotoIds: string[] = [];
-      const seenPhotos = new Set<string>();
-      for (const card of scopedCards) {
-        for (const page of [card.content, ...cardPages(card)]) {
-          for (const id of photoIds(page)) {
-            if (!seenPhotos.has(id)) {
-              seenPhotos.add(id);
-              uniquePhotoIds.push(id);
-            }
-          }
-        }
-      }
-      const capped = uniquePhotoIds.slice(0, 60);
+      // Cap inline base64 data URLs (60 photos, 4 MiB each) to keep HTML archival and Print-to-PDF responsive.
+      const capped = collectPhotoRefs(scopedCards).slice(0, 60);
       let done = 0;
-      for (const id of capped) {
-        const blob = await photos.blob(id).catch(() => null);
+      for (const p of capped) {
+        const blob = await photos.blob(p.fetchId).catch(() => null);
         const mime = (blob?.type ?? '').split(';')[0].trim().toLowerCase();
         if (blob && SAFE_RASTER_MIMES.has(mime) && blob.size <= 4 * 1024 * 1024) {
-          imgMap.set(id, await blobToDataUrl(blob));
+          imgMap.set(p.refId, await blobToDataUrl(blob));
         }
         done++;
         if (capped.length > 5) setProgress(`Embedding images ${done}/${capped.length}…`);
@@ -219,12 +238,16 @@ export function ExportDialog({
   };
 
   const handleExportIcs = () => {
-    const ics = todosToIcs(scopedCards, { calendarName: scopeLabel, includeDone: includeDoneIcs });
+    const ics = todosToIcs(scopedCards, {
+      calendarName: scopeLabel,
+      includeDone: includeDoneIcs,
+      titleOf: (id, fallback) => linkTitle(index, id, fallback),
+    });
     downloadBytes(ics, `${safeSlug}-todos-${today}.ics`, 'text/calendar;charset=utf-8');
     toast(`Exported todos calendar (.ics)`);
   };
 
-  const handleToggleFeed = async (rotate = false) => {
+  const handleSaveFeed = async (rotate = false) => {
     setBusy('feed');
     setError(null);
     try {
@@ -256,13 +279,9 @@ export function ExportDialog({
     setBusy('drive-backup');
     setError(null);
     try {
-      // Never upload E2E-encrypted or PIN-locked spaces in plaintext to Google Drive.
-      const excluded = new Set(locked);
-      for (const v of vaults) {
-        if (v.encryption || v.lock === 'pin') excluded.add(v.id);
-      }
+      const excluded = cloudExcludedVaultIds(vaults, locked);
       const { vaults: expVaults, cards } = await repo.exportAll(excluded);
-      const json = JSON.stringify(makeBackup(expVaults, cards), null, 1);
+      const json = JSON.stringify(makeBackup(expVaults, cards));
       const res = await uploadDriveBackup(json, `notes-backup-${today}.json`);
       setDriveStatus({
         driveConnected: true,
@@ -278,11 +297,6 @@ export function ExportDialog({
       setBusy(null);
     }
   };
-
-  const unencryptedVaults = useMemo(
-    () => vaults.filter((v) => !v.withheld && v.lock === 'none' && !v.encryption),
-    [vaults],
-  );
 
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
@@ -369,10 +383,10 @@ export function ExportDialog({
                   >
                     Copy feed URL
                   </button>
-                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleToggleFeed(false)}>
+                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleSaveFeed(false)}>
                     Update scope
                   </button>
-                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleToggleFeed(true)}>
+                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleSaveFeed(true)}>
                     Rotate link
                   </button>
                   <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleDisableFeed()}>
@@ -380,9 +394,11 @@ export function ExportDialog({
                   </button>
                 </div>
               </div>
+            ) : feedError ? (
+              <p className="prose-note">Could not load live calendar feed status while offline.</p>
             ) : (
               <div className="button-row">
-                <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleToggleFeed(false)}>
+                <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleSaveFeed(false)}>
                   {busy === 'feed' ? 'Enabling…' : 'Enable live .ics feed'}
                 </button>
               </div>
@@ -406,13 +422,7 @@ export function ExportDialog({
                 Auto-backup daily on desktop
               </label>
             </div>
-            <p className="prose-note">
-              {driveStatus?.driveConnected
-                ? driveStatus.lastBackupAt
-                  ? `Last backed up ${new Date(driveStatus.lastBackupAt).toLocaleString()}${driveStatus.bytes ? ` (${formatBytes(driveStatus.bytes)})` : ''}. Private/encrypted spaces stay local-only.`
-                  : 'Google Drive is connected. No backup snapshot uploaded yet. Private/encrypted spaces stay local-only.'
-                : 'Connect Google Drive in Settings → Your data to enable cloud backup snapshots.'}
-            </p>
+            <p className="prose-note">{driveStatusNote(driveStatus, driveStatusError)}</p>
             <div className="button-row">
               <button
                 type="button"

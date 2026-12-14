@@ -8,6 +8,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -49,11 +51,14 @@ import dev.notesapp.core.DateKey
 import dev.notesapp.core.DriveBackupStatus
 import dev.notesapp.core.RichExport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
     val model = LocalModel.current
@@ -74,15 +79,67 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
     var pendingToast by remember { mutableStateOf<String?>(null) }
 
     var feed by remember { mutableStateOf<CalendarFeedStatus?>(null) }
+    var feedError by remember { mutableStateOf(false) }
     var feedVaultId by remember { mutableStateOf("") }
     var feedMenu by remember { mutableStateOf(false) }
     var driveStatus by remember { mutableStateOf<DriveBackupStatus?>(null) }
+    var driveError by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        feed = runCatching { model.api.calendarFeedStatus() }.getOrNull()?.also {
-            feedVaultId = it.vaultId.orEmpty()
+        coroutineScope {
+            val feedJob = async { runCatching { model.api.calendarFeedStatus() } }
+            val driveJob = async { runCatching { model.api.driveBackupStatus() } }
+            feedJob.await().onSuccess { status ->
+                feed = status
+                val saved = status.vaultId.orEmpty()
+                feedVaultId = if (saved.isNotEmpty() && unencryptedVaults.any { it.id == saved }) saved else ""
+                feedError = false
+            }.onFailure {
+                feedError = true
+            }
+            driveJob.await().onSuccess {
+                driveStatus = it
+                driveError = false
+            }.onFailure {
+                driveError = true
+            }
         }
-        driveStatus = runCatching { model.api.driveBackupStatus() }.getOrNull()
+    }
+
+    val scopedCards = remember(model.index, scope) {
+        if (scope == "all") model.index.live else model.index.live.filter { it.vaultId == scope }
+    }
+    val scopeLabel = if (scope == "all") "All unlocked spaces" else (model.vault(scope)?.name ?: "Space")
+    val slug = scopeLabel.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "notes" }
+    val closeSafe: () -> Unit = { if (busy == null) onClose() }
+
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = "md-zip"
+        error = null
+        val indexSnap = model.index
+        val cardsSnap = scopedCards
+        model.scope.launch {
+            try {
+                val stats = withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("Couldn’t open file for writing.")
+                    stream.use { out ->
+                        RichExport.writeMarkdownMediaZip(out, indexSnap, cardsSnap) { ref ->
+                            val bytes = Attachments.data(ref.fetchId, model)
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                RichExport.AssetBytes(bytes, mime = ref.mime ?: "application/octet-stream", name = ref.name)
+                            } else null
+                        }
+                    }
+                }
+                model.say("Exported ${stats.cardCount} entries and ${stats.assetCount} media files")
+            } catch (e: Exception) {
+                error = e.message ?: "Export failed."
+            } finally {
+                busy = null
+            }
+        }
     }
 
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
@@ -106,13 +163,6 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
             }
         }
     }
-
-    val scopedCards = remember(model.index, scope) {
-        if (scope == "all") model.index.live else model.index.live.filter { it.vaultId == scope }
-    }
-    val scopeLabel = if (scope == "all") "All unlocked spaces" else (model.vault(scope)?.name ?: "Space")
-    val slug = scopeLabel.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "notes" }
-    val closeSafe: () -> Unit = { if (busy == null) onClose() }
 
     Dialog(onDismissRequest = closeSafe, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -153,36 +203,8 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                     Button(
                         enabled = busy == null && scopedCards.isNotEmpty(),
                         onClick = {
-                            busy = "md-zip"
                             error = null
-                            val indexSnap = model.index
-                            val cardsSnap = scopedCards
-                            model.scope.launch {
-                                try {
-                                    // Pre-load decrypted media in memory via suspending Attachments.data (no runBlocking, no plaintext temp files).
-                                    val preloaded = HashMap<String, RichExport.AssetBytes>()
-                                    val wanted = LinkedHashMap<String, String?>()
-                                    for (card in cardsSnap) {
-                                        for ((id, name) in RichExport.heldAttachments(card)) wanted.putIfAbsent(id, name)
-                                    }
-                                    for ((id, name) in wanted) {
-                                        val bytes = Attachments.data(id, model)
-                                        if (bytes != null && bytes.isNotEmpty()) {
-                                            preloaded[id] = RichExport.AssetBytes(bytes, name = name)
-                                        }
-                                    }
-                                    val res = withContext(Dispatchers.Default) {
-                                        RichExport.markdownMediaZip(indexSnap, cardsSnap) { id, _ -> preloaded[id] }
-                                    }
-                                    pendingBytes = res.zipBytes
-                                    pendingToast = "Exported ${res.cardCount} entries and ${res.assetCount} media files"
-                                    saveFile.launch("$slug-markdown-${DateKey.today()}.zip")
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Export failed."
-                                } finally {
-                                    busy = null
-                                }
-                            }
+                            saveZip.launch("$slug-markdown-${DateKey.today()}.zip")
                         },
                     ) { Text(if (busy == "md-zip") "Bundling…" else "Markdown + Media") }
 
@@ -218,13 +240,14 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                         onClick = {
                             busy = "ics"
                             error = null
+                            val indexSnap = model.index
                             val cardsSnap = scopedCards
                             val titleSnap = scopeLabel
                             val doneSnap = includeDoneIcs
                             model.scope.launch {
                                 try {
                                     val ics = withContext(Dispatchers.Default) {
-                                        RichExport.todosToIcs(cardsSnap, calendarName = titleSnap, includeDone = doneSnap)
+                                        RichExport.todosToIcs(cardsSnap, calendarName = titleSnap, includeDone = doneSnap, titleOf = indexSnap.titleOf)
                                     }
                                     pendingBytes = ics.toByteArray(Charsets.UTF_8)
                                     pendingToast = "Exported todos calendar (.ics)"
@@ -252,8 +275,9 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Feed space:", fontSize = 13.sp, color = Theme.muted)
                     Box {
+                        val selectedFeedVault = unencryptedVaults.firstOrNull { it.id == feedVaultId }
                         OutlinedButton(enabled = busy == null, onClick = { feedMenu = true }) {
-                            Text(if (feedVaultId.isEmpty()) "All non-encrypted" else (model.vault(feedVaultId)?.name ?: "Space"))
+                            Text(selectedFeedVault?.name ?: "All non-encrypted", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         DropdownMenu(expanded = feedMenu, onDismissRequest = { feedMenu = false }) {
                             MenuCheck("All non-encrypted", feedVaultId.isEmpty()) { feedVaultId = ""; feedMenu = false }
@@ -263,55 +287,41 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                         }
                     }
                 }
+                val runFeedAction: (String, suspend () -> CalendarFeedStatus, String) -> Unit = { fallbackErr, block, toastMsg ->
+                    busy = "feed"
+                    error = null
+                    model.scope.launch {
+                        runCatching { block() }
+                            .onSuccess { feed = it; feedError = false; model.say(toastMsg) }
+                            .onFailure { error = it.message ?: fallbackErr }
+                        busy = null
+                    }
+                }
                 val currentFeed = feed
                 val feedUrl = currentFeed?.url
                 if (currentFeed?.enabled == true && !feedUrl.isNullOrBlank()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(enabled = busy == null, onClick = {
                             copyToClipboard(context, feedUrl, "Calendar feed URL")
                             model.say("Calendar feed URL copied")
                         }) { Text("Copy") }
                         OutlinedButton(enabled = busy == null, onClick = {
-                            busy = "feed"
-                            error = null
-                            model.scope.launch {
-                                runCatching { model.api.enableCalendarFeed(feedVaultId.ifEmpty { null }, rotate = false) }
-                                    .onSuccess { feed = it; model.say("Feed scope updated") }
-                                    .onFailure { error = it.message ?: "Couldn’t update feed scope." }
-                                busy = null
-                            }
+                            runFeedAction("Couldn’t update feed scope.", { model.api.enableCalendarFeed(feedVaultId.ifEmpty { null }, rotate = false) }, "Feed scope updated")
                         }) { Text("Save scope") }
                         OutlinedButton(enabled = busy == null, onClick = {
-                            busy = "feed"
-                            error = null
-                            model.scope.launch {
-                                runCatching { model.api.enableCalendarFeed(feedVaultId.ifEmpty { null }, rotate = true) }
-                                    .onSuccess { feed = it; model.say("Calendar link rotated") }
-                                    .onFailure { error = it.message ?: "Couldn’t rotate calendar link." }
-                                busy = null
-                            }
+                            runFeedAction("Couldn’t rotate calendar link.", { model.api.enableCalendarFeed(feedVaultId.ifEmpty { null }, rotate = true) }, "Calendar link rotated")
                         }) { Text("Rotate") }
                         TextButton(enabled = busy == null, onClick = {
-                            busy = "feed"
-                            error = null
-                            model.scope.launch {
-                                runCatching { model.api.disableCalendarFeed() }
-                                    .onSuccess { feed = CalendarFeedStatus(enabled = false); model.say("Calendar feed disabled") }
-                                    .onFailure { error = it.message ?: "Couldn’t disable calendar feed." }
-                                busy = null
-                            }
+                            runFeedAction("Couldn’t disable calendar feed.", { model.api.disableCalendarFeed(); CalendarFeedStatus(enabled = false) }, "Calendar feed disabled")
                         }) { Text("Disable", color = Theme.alert) }
                     }
+                } else if (feedError) {
+                    Text("Couldn’t load live calendar feed status while offline.", fontSize = 12.5.sp, color = Theme.muted)
+                } else if (currentFeed == null) {
+                    Text("Checking live calendar feed…", fontSize = 12.5.sp, color = Theme.muted)
                 } else {
                     OutlinedButton(enabled = busy == null, onClick = {
-                        busy = "feed"
-                        error = null
-                        model.scope.launch {
-                            runCatching { model.api.enableCalendarFeed(feedVaultId.ifEmpty { null }, rotate = false) }
-                                .onSuccess { feed = it; model.say("Live calendar feed enabled") }
-                                .onFailure { error = it.message ?: "Couldn’t enable calendar feed." }
-                            busy = null
-                        }
+                        runFeedAction("Couldn’t enable calendar feed.", { model.api.enableCalendarFeed(feedVaultId.ifEmpty { null }, rotate = false) }, "Live calendar feed enabled")
                     }) { Text(if (busy == "feed") "Enabling…" else "Enable live .ics feed") }
                 }
 
@@ -321,6 +331,7 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                 val ds = driveStatus
                 val lastBackup = ds?.lastBackupAt
                 val statusText = when {
+                    driveError -> "Couldn’t check Google Drive status while offline."
                     ds == null -> "Checking Google Drive…"
                     !ds.driveConnected -> "Connect Google Drive in Settings → Your data to enable cloud backups."
                     lastBackup != null -> "Last backed up ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(lastBackup))}. Private/encrypted spaces stay local-only."

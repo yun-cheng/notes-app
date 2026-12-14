@@ -1170,22 +1170,38 @@ struct ExportFile: FileDocument {
         return types
     }()
     var data: Data
+    var fileURL: URL?
     var type: UTType
     var name: String
 
     init(data: Data, type: UTType, name: String) {
         self.data = data
+        self.fileURL = nil
+        self.type = type
+        self.name = name
+    }
+
+    init(fileURL: URL, type: UTType, name: String) {
+        self.data = Data()
+        self.fileURL = fileURL
         self.type = type
         self.name = name
     }
 
     init(configuration: ReadConfiguration) throws {
         data = configuration.file.regularFileContents ?? Data()
+        fileURL = nil
         type = .json
         name = "file"
     }
 
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        if let fileURL {
+            // Lazy file-backed wrapper avoids buffering large ZIPs in RAM; caller keeps temp file alive until export ends.
+            return try FileWrapper(url: fileURL, options: [])
+        }
+        return FileWrapper(regularFileWithContents: data)
+    }
 }
 
 /// Deleting this account, after it says what goes with it and the account's email is typed to confirm.

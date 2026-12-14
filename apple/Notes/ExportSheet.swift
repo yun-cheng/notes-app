@@ -18,6 +18,8 @@ final class DriveAutoBackupService {
     private var activeAPI: ServerAPI?
     #if os(macOS)
     private var loopTask: Task<Void, Never>?
+    private var inFlight = false
+    private var tooLargeForSession = false
     #endif
 
     static func isEnabled(for accountId: String) -> Bool {
@@ -67,6 +69,8 @@ final class DriveAutoBackupService {
         #if os(macOS)
         loopTask?.cancel()
         loopTask = nil
+        inFlight = false
+        tooLargeForSession = false
         #endif
         activeAPI = nil
         accountId = ""
@@ -87,7 +91,11 @@ final class DriveAutoBackupService {
     }
 
     private func runPass(model: AppModel, deviceId: String, expectedAccount: String) async {
+        guard !inFlight, !tooLargeForSession else { return }
         guard Self.isEnabled(for: expectedAccount), self.accountId == expectedAccount, !model.viewOnly, let api = activeAPI else { return }
+        inFlight = true
+        defer { inFlight = false }
+
         guard let st = try? await api.driveBackupStatus(),
               self.accountId == expectedAccount,
               st.driveConnected else { return }
@@ -95,11 +103,11 @@ final class DriveAutoBackupService {
         if let last = st.lastBackupAt, nowMs - last < 24 * 60 * 60 * 1000 { return }
 
         guard let lease = await api.claimIntegrationSyncLease(provider: "drive_backup", deviceId: deviceId, platform: "mac_desktop"),
-              self.accountId == expectedAccount,
               lease.isLeader else { return }
         defer {
             Task { await api.releaseIntegrationSyncLease(provider: "drive_backup", deviceId: deviceId) }
         }
+        guard self.accountId == expectedAccount else { return }
 
         // Never upload PIN-locked or E2E-encrypted spaces in plaintext to Google Drive.
         let excluded = model.lockedVaults.union(model.vaults.filter { $0.isPrivate || $0.isEncrypted }.map(\.id))
@@ -107,9 +115,19 @@ final class DriveAutoBackupService {
         let cards = model.cards.filter { !excluded.contains($0.vaultId) && !$0.sealed }
         guard !cards.isEmpty else { return }
         let data = try? await runDetached(priority: .utility) { try Backup.make(vaults: vaults, cards: cards) }
-        guard let data, let jsonText = String(data: data, encoding: .utf8), self.accountId == expectedAccount else { return }
+        guard let data, self.accountId == expectedAccount else { return }
+        if data.count > 20 * 1024 * 1024 {
+            tooLargeForSession = true
+            return
+        }
         let filename = "notes-backup-\(DateKey.today()).json"
-        _ = try? await api.uploadDriveBackup(jsonText: jsonText, filename: filename)
+        do {
+            _ = try await api.uploadDriveBackup(jsonData: data, filename: filename)
+        } catch let err as IntegrationAPIError where err.status == 413 {
+            tooLargeForSession = true
+        } catch {
+            // Silent background retry on next hourly tick.
+        }
     }
     #endif
 }
@@ -128,10 +146,14 @@ struct ExportSheet: View {
     @State private var exporting: ExportFile?
 
     @State private var feed: CalendarFeedStatus?
+    @State private var feedError = false
     @State private var feedVaultId: String = ""
     @State private var driveStatus: DriveBackupStatus?
+    @State private var driveError = false
+    @State private var pendingTempURL: URL?
     #if os(macOS)
     @State private var autoBackup = false
+    @State private var autoBackupLoaded = false
     #endif
 
     init(initialVaultId: String? = nil) {
@@ -233,6 +255,14 @@ struct ExportSheet: View {
                             Button("Disable", role: .destructive) { disableFeed() }
                                 .disabled(busy != nil)
                         }
+                    } else if feedError {
+                        Text("Could not load live calendar feed status while offline.")
+                            .font(.callout)
+                            .foregroundStyle(Theme.muted)
+                    } else if feed == nil {
+                        Text("Checking live calendar feed…")
+                            .font(.callout)
+                            .foregroundStyle(Theme.muted)
                     } else {
                         Button(busy == "feed" ? "Enabling…" : "Enable live .ics feed") { enableFeed(rotate: false) }
                             .buttonStyle(.bordered)
@@ -248,6 +278,8 @@ struct ExportSheet: View {
                     #if os(macOS)
                     Toggle("Auto-backup daily on this Mac", isOn: $autoBackup)
                         .onChange(of: autoBackup) { _, on in
+                            // Ignore the initial .task sync so opening the sheet doesn't fire a spurious wake().
+                            guard autoBackupLoaded else { return }
                             DriveAutoBackupService.setEnabled(on, for: model.accountId)
                             if on { model.driveAutoBackup.wake() }
                         }
@@ -266,6 +298,10 @@ struct ExportSheet: View {
                                 .font(.callout)
                                 .foregroundStyle(Theme.muted)
                         }
+                    } else if driveError {
+                        Text("Could not check Google Drive status while offline.")
+                            .font(.callout)
+                            .foregroundStyle(Theme.muted)
                     } else {
                         Text("Checking Google Drive…").font(.callout).foregroundStyle(Theme.muted)
                     }
@@ -292,23 +328,51 @@ struct ExportSheet: View {
         .fileExporter(
             isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }),
             document: exporting,
-            contentType: exporting?.type ?? .zip,
+            contentTypes: [exporting?.type ?? .zip],
             defaultFilename: exporting?.name
         ) { result in
             if case .failure(let err) = result {
                 errorMessage = err.localizedDescription
             }
-            exporting = nil
+            clearExporting()
+        } onCancellation: {
+            clearExporting()
+        }
+        .onDisappear {
+            clearExporting()
         }
         .task {
             #if os(macOS)
             autoBackup = DriveAutoBackupService.isEnabled(for: model.accountId)
+            autoBackupLoaded = true
             #endif
-            if let f = try? await model.api.calendarFeedStatus() {
+            let api = model.api
+            async let feedReq = api.calendarFeedStatus()
+            async let driveReq = api.driveBackupStatus()
+            let f = try? await feedReq
+            let d = try? await driveReq
+            if let f {
                 feed = f
-                feedVaultId = f.vaultId ?? ""
+                let saved = f.vaultId ?? ""
+                feedVaultId = unencryptedVaults.contains(where: { $0.id == saved }) ? saved : ""
+                feedError = false
+            } else {
+                feedError = true
             }
-            driveStatus = try? await model.api.driveBackupStatus()
+            if let d {
+                driveStatus = d
+                driveError = false
+            } else {
+                driveError = true
+            }
+        }
+    }
+
+    private func clearExporting() {
+        exporting = nil
+        if let tmp = pendingTempURL {
+            try? FileManager.default.removeItem(at: tmp)
+            pendingTempURL = nil
         }
     }
 
@@ -324,35 +388,66 @@ struct ExportSheet: View {
 
     private func exportMarkdownMedia() {
         busy = "md-zip"
-        progress = "Collecting attachments…"
+        progress = "Preparing archive…"
         errorMessage = nil
         let indexSnap = model.index
         let cardsSnap = scopedCards
         let fileName = "\(slug)-markdown-\(DateKey.today()).zip"
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("notes-export-\(UUID().uuidString).zip")
         Task {
-            var assets: [String: RichExport.AssetData] = [:]
-            var refs: [(id: String, name: String?)] = []
-            var seen = Set<String>()
-            for card in cardsSnap {
-                for r in RichExport.heldAttachments(card) where seen.insert(r.id).inserted {
-                    refs.append(r)
+            let live = cardsSnap.filter { !$0.deleted && !$0.sealed }
+            var refs: [RichExport.AssetRef] = []
+            var seenIds = Set<String>()
+            for card in live {
+                for ref in RichExport.markdownAttachments(card) where seenIds.insert(ref.refId).inserted {
+                    refs.append(ref)
                 }
             }
-            for (idx, r) in refs.enumerated() {
-                progress = "Loading media \(idx + 1)/\(refs.count)…"
-                if let data = await Attachments.shared.data(r.id, model: model), !data.isEmpty {
-                    assets[r.id] = RichExport.AssetData(data: data, name: r.name)
+            do {
+                let writer = try RichExport.ZipFileWriter(url: tempURL)
+                do {
+                    var assetMap: [String: String] = [:]
+                    var fetchedByBlob: [String: String] = [:]
+                    var usedAssets = Set<String>()
+                    for (idx, ref) in refs.enumerated() {
+                        if let reused = fetchedByBlob[ref.fetchId] {
+                            assetMap[ref.refId] = reused
+                            continue
+                        }
+                        progress = "Bundling media \(idx + 1)/\(refs.count)…"
+                        guard let data = await Attachments.shared.data(ref.fetchId, model: model), !data.isEmpty else {
+                            continue
+                        }
+                        let fname = RichExport.nextAssetFilename(for: ref, mime: ref.mime ?? "application/octet-stream", data: data, used: &usedAssets)
+                        try await writer.add(path: "assets/\(fname)", data: data)
+                        fetchedByBlob[ref.fetchId] = fname
+                        assetMap[ref.refId] = fname
+                    }
+                    progress = "Writing Markdown…"
+                    let finalAssetMap = assetMap
+                    let mdFiles = await runDetached(priority: .userInitiated) {
+                        RichExport.renderMarkdownFiles(index: indexSnap, cards: live, assetMap: finalAssetMap)
+                    }
+                    for file in mdFiles {
+                        try await writer.add(path: file.path, data: file.data)
+                    }
+                    try await writer.finish()
+                    progress = nil
+                    busy = nil
+                    if let old = pendingTempURL { try? FileManager.default.removeItem(at: old) }
+                    pendingTempURL = tempURL
+                    exporting = ExportFile(fileURL: tempURL, type: .zip, name: fileName)
+                    model.say("Prepared \(live.count) entries and \(fetchedByBlob.count) media files")
+                } catch {
+                    await writer.close()
+                    throw error
                 }
+            } catch {
+                try? FileManager.default.removeItem(at: tempURL)
+                progress = nil
+                busy = nil
+                errorMessage = error.localizedDescription
             }
-            progress = "Building archive…"
-            let assetsSnap = assets
-            let res = await runDetached(priority: .userInitiated) {
-                RichExport.markdownMediaZip(index: indexSnap, cards: cardsSnap, assets: assetsSnap)
-            }
-            progress = nil
-            busy = nil
-            exporting = ExportFile(data: res.zipData, type: .zip, name: fileName)
-            model.say("Prepared \(res.cardCount) entries and \(res.assetCount) media files")
         }
     }
 
@@ -375,13 +470,14 @@ struct ExportSheet: View {
     private func exportIcs() {
         busy = "ics"
         errorMessage = nil
+        let indexSnap = model.index
         let cardsSnap = scopedCards
         let titleSnap = scopeLabel
         let doneSnap = includeDoneIcs
         let fileName = "\(slug)-todos-\(DateKey.today()).ics"
         Task {
             let ics = await runDetached(priority: .userInitiated) {
-                RichExport.todosToIcs(cards: cardsSnap, calendarName: titleSnap, includeDone: doneSnap)
+                RichExport.todosToIcs(cards: cardsSnap, calendarName: titleSnap, includeDone: doneSnap, titleOf: indexSnap.titleOf)
             }
             busy = nil
             let icsType = UTType(filenameExtension: "ics") ?? .plainText
@@ -430,10 +526,7 @@ struct ExportSheet: View {
         Task {
             do {
                 let data = try await runDetached(priority: .userInitiated) { try Backup.make(vaults: vaults, cards: cards) }
-                guard let jsonText = String(data: data, encoding: .utf8) else {
-                    throw IntegrationAPIError(message: "Could not encode backup JSON.")
-                }
-                let res = try await model.api.uploadDriveBackup(jsonText: jsonText, filename: "notes-backup-\(DateKey.today()).json")
+                let res = try await model.api.uploadDriveBackup(jsonData: data, filename: "notes-backup-\(DateKey.today()).json")
                 driveStatus = DriveBackupStatus(driveConnected: true, lastBackupAt: res.lastBackupAt, filename: res.filename, bytes: res.bytes, fileId: res.fileId)
                 model.say("Backed up \(cards.count) cards to Google Drive")
             } catch {

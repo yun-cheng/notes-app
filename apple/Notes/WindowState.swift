@@ -175,8 +175,12 @@ final class WindowState: Identifiable {
             #endif
             return
         }
+        // Keep cold-launch deep-link overlays (e.g. pendingCapture) on initial load; only clear when switching accounts.
+        let switchingAccount = initializedAccountId != nil
         initializedAccountId = acctId
-        clearOverlays()
+        if switchingAccount {
+            clearOverlays()
+        }
 
         let fallback = defaultPage(for: model)
         if let requestedPage {

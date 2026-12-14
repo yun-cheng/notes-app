@@ -1,16 +1,14 @@
 import { strToU8, zipSync } from 'fflate';
-import { heldBy } from './attachments';
+import { FOLDER, safeName } from './backup';
 import { todosToIcs } from './calendarExport';
 import { linkTitle, resolveTags, type CardIndex } from './cardIndex';
-import { cardPages, displayTitle } from './content';
+import { cardPages, displayPhotoId, displayTitle, photoFacts } from './content';
 import { toMarkdown } from './markdown';
 import { repeatWord } from './repeat';
 import { isStack, stackEntries, stacksOf } from './stacks';
 import type { Card, JSONNode } from './types';
 
 export { todosToIcs };
-
-const FOLDER = { note: 'notes', todo: 'todos', tag: 'tags' } as const;
 
 const MIME_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -29,11 +27,6 @@ const MIME_EXT: Record<string, string> = {
   'application/pdf': 'pdf',
   'text/plain': 'txt',
 };
-
-function safeName(title: string, fallback = 'Untitled'): string {
-  const name = title.replace(/[/\\:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
-  return name.slice(0, 80).trim() || fallback;
-}
 
 function assetFilename(id: string, givenName: string | null, mime: string, used: Set<string>): string {
   const rawBase = givenName?.trim() ? safeName(givenName, id.slice(0, 12)) : id.slice(0, 16);
@@ -84,9 +77,68 @@ function renderCardMarkdown(index: CardIndex, card: Card, assetMap: Map<string, 
   return `---\n${front.join('\n')}\n---\n\n# ${card.title || displayTitle(card)}\n\n${body}\n`;
 }
 
+export interface ExportPhotoRef {
+  /** Base photo ID referenced in the card document. */
+  refId: string;
+  /** Edited render blob ID when edited, otherwise `refId`. */
+  fetchId: string;
+}
+
+/** Collects unique photo references across all pages of `cards` (resolving edited photo blob IDs). */
+export function collectPhotoRefs(cards: Card[]): ExportPhotoRef[] {
+  const seen = new Map<string, ExportPhotoRef>();
+  const walk = (node: JSONNode | undefined) => {
+    if (!node) return;
+    if (node.type === 'photo' && typeof node.attrs?.id === 'string' && node.attrs.id) {
+      const refId = node.attrs.id;
+      if (!seen.has(refId)) {
+        seen.set(refId, { refId, fetchId: displayPhotoId(refId, photoFacts(node.attrs)) });
+      }
+    }
+    for (const child of node.content ?? []) walk(child);
+  };
+  for (const card of cards) {
+    for (const page of [card.content, ...cardPages(card)]) walk(page);
+  }
+  return [...seen.values()];
+}
+
+interface ExportAssetRef extends ExportPhotoRef {
+  name: string | null;
+  mime: string | null;
+}
+
+function collectMarkdownAssets(cards: Card[]): ExportAssetRef[] {
+  const seen = new Map<string, ExportAssetRef>();
+  const walk = (node: JSONNode | undefined) => {
+    if (!node) return;
+    if (node.type === 'photo' && typeof node.attrs?.id === 'string' && node.attrs.id) {
+      const refId = node.attrs.id;
+      if (!seen.has(refId)) {
+        seen.set(refId, { refId, fetchId: displayPhotoId(refId, photoFacts(node.attrs)), name: null, mime: null });
+      }
+    } else if (node.type === 'file' && typeof node.attrs?.id === 'string' && node.attrs.id) {
+      const refId = node.attrs.id;
+      if (!seen.has(refId)) {
+        seen.set(refId, {
+          refId,
+          fetchId: refId,
+          name: typeof node.attrs?.name === 'string' ? node.attrs.name : null,
+          mime: typeof node.attrs?.mime === 'string' ? node.attrs.mime : null,
+        });
+      }
+    }
+    for (const child of node.content ?? []) walk(child);
+  };
+  for (const card of cards) {
+    for (const page of [card.content, ...cardPages(card)]) walk(page);
+  }
+  return [...seen.values()];
+}
+
 /**
  * Exports a chosen set of cards (single card, single space, or full account) as a Markdown + Media `.zip` bundle
- * with all reachable photos/files packed into `assets/` and relative Markdown links rewritten.
+ * with all reachable Markdown-referenced photos/files packed into `assets/` and relative Markdown links rewritten.
  */
 export async function buildMarkdownMediaZip(
   index: CardIndex,
@@ -95,30 +147,33 @@ export async function buildMarkdownMediaZip(
   onProgress?: (done: number, total: number) => void,
 ): Promise<{ zipBytes: Uint8Array; cardCount: number; assetCount: number }> {
   const live = cards.filter((c) => !c.deleted);
-  const wantedAssets = new Map<string, string | null>();
-  for (const card of live) {
-    for (const ref of heldBy(card)) {
-      if (!wantedAssets.has(ref.id)) wantedAssets.set(ref.id, ref.name);
-    }
-  }
+  const wantedAssets = collectMarkdownAssets(live);
 
   const zipEntries: Record<string, Uint8Array> = {};
-  const assetMap = new Map<string, string>();
-  const usedAssets = new Set<string>();
+  const filenameByRefId = new Map<string, string>();
+  const filenameByBlobId = new Map<string, string>();
+  const usedAssetNames = new Set<string>();
 
-  if (loadBlob && wantedAssets.size > 0) {
+  if (loadBlob && wantedAssets.length > 0) {
     let done = 0;
-    const total = wantedAssets.size;
-    for (const [id, name] of wantedAssets) {
-      try {
-        const blob = await loadBlob(id);
-        if (blob && blob.size > 0) {
-          const file = assetFilename(id, name, blob.type || 'application/octet-stream', usedAssets);
-          zipEntries[`assets/${file}`] = new Uint8Array(await blob.arrayBuffer());
-          assetMap.set(id, file);
+    const total = wantedAssets.length;
+    for (const ref of wantedAssets) {
+      const reused = filenameByBlobId.get(ref.fetchId);
+      if (reused) {
+        filenameByRefId.set(ref.refId, reused);
+      } else {
+        try {
+          const blob = await loadBlob(ref.fetchId);
+          if (blob && blob.size > 0) {
+            const mime = blob.type || ref.mime || 'application/octet-stream';
+            const file = assetFilename(ref.refId, ref.name, mime, usedAssetNames);
+            zipEntries[`assets/${file}`] = new Uint8Array(await blob.arrayBuffer());
+            filenameByBlobId.set(ref.fetchId, file);
+            filenameByRefId.set(ref.refId, file);
+          }
+        } catch {
+          // Skip unreadable attachment without aborting export.
         }
-      } catch {
-        // Skip unreadable attachment without aborting export.
       }
       done++;
       onProgress?.(done, total);
@@ -131,13 +186,13 @@ export async function buildMarkdownMediaZip(
     let path = `${FOLDER[card.type]}/${base}.md`;
     for (let n = 2; usedPaths.has(path.toLowerCase()); n++) path = `${FOLDER[card.type]}/${base} (${n}).md`;
     usedPaths.add(path.toLowerCase());
-    zipEntries[path] = strToU8(renderCardMarkdown(index, card, assetMap));
+    zipEntries[path] = strToU8(renderCardMarkdown(index, card, filenameByRefId));
   }
 
   return {
     zipBytes: zipSync(zipEntries, { level: 0 }),
     cardCount: live.length,
-    assetCount: assetMap.size,
+    assetCount: filenameByBlobId.size,
   };
 }
 
@@ -180,6 +235,15 @@ function renderInlineHtml(nodes: JSONNode[] | undefined, titleOf: (id: string, f
     .join('');
 }
 
+/** Raster MIME allowlist for inline HTML export (excludes SVG to prevent embedded script execution). */
+export const SAFE_RASTER_MIMES: ReadonlySet<string> = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+]);
 const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:jpeg|png|gif|webp|avif|bmp);base64,[A-Za-z0-9+/=]+$/i;
 
 function renderBlockHtml(
@@ -264,13 +328,17 @@ export function cardsToPrintableHtml(
     const pagesHtml = [card.content, ...cardPages(card)]
       .map((p, i) => `${i > 0 ? `<div class="page-sep">Page ${i + 1}</div>` : ''}${renderBlocksHtml(p.content, titleOf, imageDataUrls)}`)
       .join('\n');
+    const entries = isStack(card) ? stackEntries(card, index.byId, stacksOf(index)) : [];
+    const stackHtml = entries.length
+      ? `<div class="page-sep">In this stack</div><ol>${entries.map((e) => `<li>${escapeHtml(titleOf(e.id, displayTitle(e)))}</li>`).join('')}</ol>`
+      : '';
 
     return `<article class="entry">
       <header>
         <h2>${escapeHtml(card.title || displayTitle(card))}</h2>
         <div class="meta">${escapeHtml(metaParts.join(' · '))} ${tagChips}</div>
       </header>
-      <div class="body">${pagesHtml}</div>
+      <div class="body">${pagesHtml}${stackHtml}</div>
     </article>`;
   });
 
@@ -311,6 +379,7 @@ export function cardsToPrintableHtml(
 export function makeWebClipperBookmarklet(origin: string): string {
   const trimmed = origin.trim().replace(/\/+$/, '');
   const cleanOrigin = /^https?:\/\//i.test(trimmed) ? trimmed : 'https://notes.example.com';
+  // Fall back from 2000 → 800 chars when multi-byte/CJK percent-encoding expands the query past browser URL limits.
   const code = `(()=>{const u=location.href,t=document.title,raw=window.getSelection?.()?.toString()||'';let s=encodeURIComponent(raw.slice(0,2000));if(s.length>3500)s=encodeURIComponent(raw.slice(0,800));window.open(${JSON.stringify(cleanOrigin + '/capture')} + '?url=' + encodeURIComponent(u) + '&title=' + encodeURIComponent(t) + (s ? '&text=' + s : ''), '_blank', 'noopener');})()`;
   return `javascript:${encodeURIComponent(code)}`;
 }

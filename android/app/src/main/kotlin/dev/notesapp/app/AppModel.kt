@@ -800,6 +800,14 @@ class AppModel(private val context: Context, val site: String) {
     var addingAccount by mutableStateOf(false)
     /** Text shared into the app from another, for the journal box. */
     var sharedText by mutableStateOf<String?>(null)
+    var pendingCaptureVault by mutableStateOf<String?>(null)
+
+    /** Matches a visible, unlocked, writable space for external capture deep links (never probes hidden spaces). */
+    fun findCaptureVault(query: String): Vault? =
+        vaults.firstOrNull {
+            !it.isWithheld && !it.hidden && it.id !in lockedVaults && it.canPost &&
+                (it.id == query || it.name.equals(query, ignoreCase = true))
+        }
     /** Photos, videos, or files shared into the app via ACTION_SEND / ACTION_SEND_MULTIPLE. */
     var sharedUris by mutableStateOf<List<android.net.Uri>>(emptyList())
     /** Invite link token opened via deep link or "Join via invite link", showing the join preview dialog. */
@@ -1024,7 +1032,7 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** Stops live services, clears per-account caches, and resets in-memory session state. */
-    private fun resetSessionState() {
+    private fun resetSessionState(preservePendingShare: Boolean = false) {
         live?.stop()
         live = null
         TelegramLiveService.stop()
@@ -1045,8 +1053,11 @@ class AppModel(private val context: Context, val site: String) {
         panel = null
         replyingTo = null
         lastSaved = null
-        sharedText = null
-        sharedUris = emptyList()
+        if (!preservePendingShare) {
+            sharedText = null
+            sharedUris = emptyList()
+            pendingCaptureVault = null
+        }
         copyOffer = null
         commandPaletteOpen = false
         shortcutsOpen = false
@@ -1087,7 +1098,9 @@ class AppModel(private val context: Context, val site: String) {
     private suspend fun open(account: Account, token: String, initialVaults: List<Vault>? = null) {
         val oldSync = sync
         sync = null
-        resetSessionState()
+        // Cold-launch ACTION_SEND / capture intents arrive in onCreate before open() finishes.
+        val isColdStart = this.account == null
+        resetSessionState(preservePendingShare = isColdStart)
         oldSync?.stop()
         repo.onChange = null
         repo.keyring.forgetAll()

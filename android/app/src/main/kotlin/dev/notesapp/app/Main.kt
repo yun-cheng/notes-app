@@ -159,8 +159,15 @@ fun Root() {
         UpdateQuestion()
         CallOverlayHost()
         if (model.phase == AppModel.Phase.signedIn && !model.addingAccount) {
-            LaunchedEffect(model.sharedText, model.sharedUris, model.loaded) {
+            LaunchedEffect(model.sharedText, model.sharedUris, model.pendingCaptureVault, model.loaded) {
                 if (!model.loaded) return@LaunchedEffect
+                val capVault = model.pendingCaptureVault
+                if (capVault != null) {
+                    model.pendingCaptureVault = null
+                    model.findCaptureVault(capVault)?.let {
+                        model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = it.id))
+                    }
+                }
                 if (model.sharedText == null && model.sharedUris.isEmpty()) return@LaunchedEffect
                 val cur = model.page
                 if (cur !is Page.Journal || cur.filter.mixesSpaces) {

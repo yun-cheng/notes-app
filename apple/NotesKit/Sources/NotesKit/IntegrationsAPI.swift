@@ -194,19 +194,23 @@ public struct DriveBackupUploadResult: Codable, Sendable, Equatable {
 
 public struct IntegrationAPIError: LocalizedError, Sendable {
     public let message: String
-    public init(message: String) { self.message = message }
+    public let status: Int?
+    public init(message: String, status: Int? = nil) {
+        self.message = message
+        self.status = status
+    }
     public var errorDescription: String? { message }
 }
 
 // MARK: - ServerAPI Extension
 
 public extension ServerAPI {
-    private func parseServerError(_ data: Data, fallback: String) -> IntegrationAPIError {
+    private func parseServerError(_ data: Data, fallback: String, status: Int? = nil) -> IntegrationAPIError {
         if let obj = try? JSONDecoder().decode([String: JSONValue].self, from: data),
            let msg = obj["error"]?.stringValue, !msg.isEmpty {
-            return IntegrationAPIError(message: msg)
+            return IntegrationAPIError(message: msg, status: status)
         }
-        return IntegrationAPIError(message: fallback)
+        return IntegrationAPIError(message: fallback, status: status)
     }
 
     // MARK: Telegram Multi-Device Coordinator
@@ -457,10 +461,16 @@ public extension ServerAPI {
         try await json(DriveBackupStatus.self, "/drive/backup/status")
     }
 
-    func uploadDriveBackup(jsonText: String, filename: String? = nil) async throws -> DriveBackupUploadResult {
-        struct Body: Encodable { let json: String; let filename: String? }
-        let (data, status) = try await send("/drive/backup", method: "POST", body: Body(json: jsonText, filename: filename))
-        guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not upload backup to Google Drive.") }
+    func uploadDriveBackup(jsonData: Data, filename: String? = nil) async throws -> DriveBackupUploadResult {
+        let path = if let filename, !filename.isEmpty {
+            "/drive/backup?filename=\(Self.part(filename))"
+        } else {
+            "/drive/backup"
+        }
+        let (data, status) = try await send(path, method: "POST", raw: jsonData, type: "application/json")
+        guard (200..<300).contains(status) else {
+            throw parseServerError(data, fallback: "Could not upload backup to Google Drive.", status: status)
+        }
         return try JSONDecoder().decode(DriveBackupUploadResult.self, from: data)
     }
 }

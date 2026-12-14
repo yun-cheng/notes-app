@@ -205,12 +205,13 @@ class MainActivity : FragmentActivity() {
                     val isTodo = todoRaw == "1" || todoRaw.equals("true", ignoreCase = true) ||
                         data.getQueryParameter("type").equals("todo", ignoreCase = true)
                     if (capVault.isNotEmpty()) {
-                        // Only match visible, unlocked, writable vaults so external URLs cannot probe hidden spaces.
-                        val matched = model.vaults.firstOrNull {
-                            !it.isWithheld && !it.hidden && it.id !in model.lockedVaults && it.canPost &&
-                                (it.id == capVault || it.name.equals(capVault, ignoreCase = true))
+                        if (model.loaded) {
+                            model.findCaptureVault(capVault)?.let {
+                                model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = it.id))
+                            }
+                        } else {
+                            model.pendingCaptureVault = capVault
                         }
-                        if (matched != null) model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = matched.id))
                     }
                     val pieces = buildList {
                         if (capTitle.isNotEmpty()) add(capTitle)

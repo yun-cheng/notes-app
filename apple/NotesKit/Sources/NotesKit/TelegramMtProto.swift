@@ -1197,6 +1197,8 @@ public actor TelegramMtProtoClient {
     private var layerInitialized = false
     /// Tracks whether we already retried once after an MTProto `-404` transport error; reset on any valid encrypted frame.
     private var triedReconnectOn404 = false
+    /// Permanently set by `close()` so an in-flight `performConnect` never attaches a socket to a closed client.
+    private var closed = false
 
     private var socket: TcpFrameSocket?
     private var connectTask: Task<Void, Error>?
@@ -1269,11 +1271,16 @@ public actor TelegramMtProtoClient {
     }
 
     public func connect(targetDc: Int? = nil) async throws {
+        guard !closed else { throw MtProtoError.disconnected }
         let dc = targetDc ?? dcId
         if socket != nil && dc == dcId && authKey != nil { return }
-        if let existing = connectTask, dc == dcId {
-            try await existing.value
-            return
+        if let existing = connectTask {
+            if dc == dcId {
+                try await existing.value
+                return
+            }
+            existing.cancel()
+            connectTask = nil
         }
         let task = Task<Void, Error> {
             try await self.performConnect(dc: dc)
@@ -1284,6 +1291,8 @@ public actor TelegramMtProtoClient {
     }
 
     private func performConnect(dc: Int) async throws {
+        try Task.checkCancellation()
+        guard !closed else { throw MtProtoError.disconnected }
         disconnectSocket()
         if dc != dcId {
             dcId = dc
@@ -1296,9 +1305,18 @@ public actor TelegramMtProtoClient {
             throw MtProtoError.unknownDC(dc)
         }
         let sock = try TcpFrameSocket(host: hostPort.host, port: hostPort.port)
-        try await sock.connect()
-        // Intermediate MTProto framing header: 0xEEEEEEEE
-        try await sock.send(Data([0xEE, 0xEE, 0xEE, 0xEE]))
+        do {
+            try await sock.connect()
+            try Task.checkCancellation()
+            guard !closed else { throw MtProtoError.disconnected }
+            // Intermediate MTProto framing header: 0xEEEEEEEE
+            try await sock.send(Data([0xEE, 0xEE, 0xEE, 0xEE]))
+            try Task.checkCancellation()
+            guard !closed else { throw MtProtoError.disconnected }
+        } catch {
+            sock.close()
+            throw error
+        }
         socket = sock
         sessionId = Self.randomInt64()
         seqNo = 0
@@ -1308,9 +1326,22 @@ public actor TelegramMtProtoClient {
         layerInitialized = false
 
         if authKey == nil {
-            try await createAuthKey()
-            let snap = snapshotSession()
-            if let cb = onSessionChanged { await cb(snap) }
+            do {
+                try await createAuthKey()
+                try Task.checkCancellation()
+                guard !closed, socket === sock else { throw CancellationError() }
+                let snap = snapshotSession()
+                if let cb = onSessionChanged { await cb(snap) }
+                try Task.checkCancellation()
+                guard !closed, socket === sock else { throw CancellationError() }
+            } catch {
+                if socket === sock { disconnectSocket() } else { sock.close() }
+                throw error
+            }
+        }
+        guard !closed, socket === sock else {
+            sock.close()
+            throw CancellationError()
         }
         startReader()
     }
@@ -1323,6 +1354,7 @@ public actor TelegramMtProtoClient {
     }
 
     public func close() {
+        closed = true
         connectTask?.cancel()
         connectTask = nil
         onSessionChanged = nil
@@ -1812,7 +1844,7 @@ public actor TelegramMtProtoClient {
                 switch retry {
                 case .badSeq:
                     startFreshSession()
-                case .badMsg(let code) where code == BadMsgErrorCode.msgIdTooHigh:
+                case .badMsg(let code) where BadMsgErrorCode.isTimeSkew(code) && (code == BadMsgErrorCode.msgIdTooHigh || !layerInitialized):
                     startFreshSession()
                 case .badServerSalt where !layerInitialized:
                     // A cold-start BAD_SERVER_SALT consumed seq=1 without initializing the layer; reset session
@@ -1843,6 +1875,9 @@ public actor TelegramMtProtoClient {
         sessionId = Self.randomInt64()
         seqNo = 0
         lastMsgId = 0
+        ackFlushTask?.cancel()
+        ackFlushTask = nil
+        ackQueue.removeAll()
         seenServerMsgIds.removeAll()
         seenServerMsgSet.removeAll()
         layerInitialized = false

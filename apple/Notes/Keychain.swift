@@ -1,5 +1,7 @@
 #if os(macOS)
 import CryptoKit
+import Darwin
+import Synchronization
 #endif
 import Foundation
 import Security
@@ -15,6 +17,23 @@ enum Keychain {
     private static let service = AppBuild.kept(AppBuild.id + ".session")
 
     #if os(macOS)
+    /// Per-(service, account) write/clear generation counter so background read migrations never overwrite a newer write or clear.
+    private static let generations = Mutex<[String: UInt64]>([:])
+
+    private static func genKey(service: String, account: String) -> String {
+        "\(service)\0\(account)"
+    }
+
+    private static func currentGeneration(service: String, account: String) -> UInt64 {
+        let key = genKey(service: service, account: account)
+        return generations.withLock { $0[key, default: 0] }
+    }
+
+    private static func bumpGeneration(service: String, account: String) {
+        let key = genKey(service: service, account: account)
+        generations.withLock { $0[key, default: 0] &+= 1 }
+    }
+
     /// True when this macOS binary has no Apple Developer Team ID (ad-hoc signed, e.g. GitHub Actions Mac releases).
     static let isAdHocMacBuild: Bool = {
         var code: SecCode?
@@ -25,14 +44,18 @@ enum Keychain {
         guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
               let dict = info as? [String: Any] else { return false }
         let team = dict[kSecCodeInfoTeamIdentifier as String] as? String
-        return team == nil || team?.isEmpty == true
+        return team?.isEmpty ?? true
     }()
 
     private static func sandboxSecretsFolder(create: Bool) -> URL {
         let dir = AppBuild.folder.appending(path: "secrets", directoryHint: .isDirectory)
         let path = dir.path(percentEncoded: false)
-        if create, !FileManager.default.fileExists(atPath: path) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if create {
+            if !FileManager.default.fileExists(atPath: path) {
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            } else {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+            }
             var target = dir
             var vals = URLResourceValues()
             vals.isExcludedFromBackup = true
@@ -57,18 +80,42 @@ enum Keychain {
 
     @discardableResult
     private static func writeSandboxFile(_ value: String, service: String, account: String) -> Bool {
-        let url = sandboxFileURL(service: service, account: account, createDir: true)
-        do {
-            try Data(value.utf8).write(to: url, options: [.atomic])
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path(percentEncoded: false))
-            var target = url
-            var vals = URLResourceValues()
-            vals.isExcludedFromBackup = true
-            try? target.setResourceValues(vals)
-            return true
-        } catch {
+        let destURL = sandboxFileURL(service: service, account: account, createDir: true)
+        let tmpURL = destURL.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).tmp")
+        let tmpPath = tmpURL.path(percentEncoded: false)
+        let destPath = destURL.path(percentEncoded: false)
+
+        // Create temp file directly with 0600 permissions (never briefly world-readable under default umask).
+        let fd = Darwin.open(tmpPath, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { return false }
+        let bytes = Array(value.utf8)
+        var written = 0
+        var writeFailed = false
+        while written < bytes.count {
+            let n = bytes.withUnsafeBytes { ptr in
+                Darwin.write(fd, ptr.baseAddress!.advanced(by: written), bytes.count - written)
+            }
+            if n <= 0 {
+                if n < 0 && errno == EINTR { continue }
+                writeFailed = true
+                break
+            }
+            written += n
+        }
+        let closeResult = Darwin.close(fd)
+        guard !writeFailed, closeResult == 0 else {
+            Darwin.unlink(tmpPath)
             return false
         }
+        var target = tmpURL
+        var vals = URLResourceValues()
+        vals.isExcludedFromBackup = true
+        try? target.setResourceValues(vals)
+        if Darwin.rename(tmpPath, destPath) != 0 {
+            Darwin.unlink(tmpPath)
+            return false
+        }
+        return true
     }
 
     private static func deleteSandboxFile(service: String, account: String) {
@@ -101,11 +148,17 @@ enum Keychain {
 
     static func secret(service: String, account: String) -> String? {
         #if os(macOS)
+        let gen = currentGeneration(service: service, account: account)
         if isAdHocMacBuild {
             if let kept = readSandboxFile(service: service, account: account) { return kept }
             // One-time migration from legacy CDHash-locked login Keychain item so future Sparkle updates don't prompt/drop.
             if let legacy = readOSKeychain(service: service, account: account), !legacy.isEmpty {
-                if writeSandboxFile(legacy, service: service, account: account) {
+                let key = genKey(service: service, account: account)
+                let migrated: Bool = generations.withLock { map in
+                    guard map[key, default: 0] == gen else { return false }
+                    return writeSandboxFile(legacy, service: service, account: account)
+                }
+                if migrated && currentGeneration(service: service, account: account) == gen {
                     SecItemDelete(query(service: service, account: account) as CFDictionary)
                 }
                 return legacy
@@ -115,7 +168,9 @@ enum Keychain {
         if let kept = readOSKeychain(service: service, account: account), !kept.isEmpty { return kept }
         // Migrate back into OS Keychain if an ad-hoc Mac install later upgrades to a Developer ID Team-signed build.
         if let sandboxed = readSandboxFile(service: service, account: account) {
-            if saveOSKeychain(sandboxed, service: service, account: account) {
+            if currentGeneration(service: service, account: account) == gen,
+               saveOSKeychain(sandboxed, service: service, account: account),
+               currentGeneration(service: service, account: account) == gen {
                 deleteSandboxFile(service: service, account: account)
             }
             return sandboxed
@@ -129,17 +184,23 @@ enum Keychain {
     @discardableResult
     static func saveSecret(_ value: String, service: String, account: String) -> Bool {
         #if os(macOS)
+        bumpGeneration(service: service, account: account)
         if isAdHocMacBuild {
             let ok = writeSandboxFile(value, service: service, account: account)
             if ok { SecItemDelete(query(service: service, account: account) as CFDictionary) }
             return ok
         }
-        #endif
+        let ok = saveOSKeychain(value, service: service, account: account)
+        if ok { deleteSandboxFile(service: service, account: account) }
+        return ok
+        #else
         return saveOSKeychain(value, service: service, account: account)
+        #endif
     }
 
     static func clearSecret(service: String, account: String) {
         #if os(macOS)
+        bumpGeneration(service: service, account: account)
         deleteSandboxFile(service: service, account: account)
         #endif
         SecItemDelete(query(service: service, account: account) as CFDictionary)

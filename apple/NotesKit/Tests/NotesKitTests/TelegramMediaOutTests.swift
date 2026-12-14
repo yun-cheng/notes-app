@@ -255,4 +255,38 @@ final class TelegramMediaOutTests: XCTestCase {
         XCTAssertEqual(Set([rBase, rText, rZero, rOne]).count, 4)
         XCTAssertEqual(rText, TelegramToText.randomId("\(base):text"))
     }
+
+    func testMtProtoResetTransportPreservesAuthKeyAndCloseRejectsReconnect() async {
+        let keyB64 = Data((0..<256).map { UInt8(($0 * 11 + 5) & 0xff) }).base64EncodedString()
+        let client = TelegramMtProtoClient(apiId: 1, apiHash: "hash")
+        await client.restoreSession(TelegramSessionState(
+            dcId: 5,
+            authKeyBase64: keyB64,
+            serverSalt: 987654321,
+            timeOffset: -4,
+            userId: 42,
+            displayName: "Alice",
+            phone: "15550100"
+        ))
+        await client.resetTransport()
+        let snap = await client.snapshotSession(userId: 42, displayName: "Alice", phone: "15550100")
+        XCTAssertEqual(snap.dcId, 5)
+        XCTAssertEqual(snap.authKeyBase64, keyB64)
+        XCTAssertEqual(snap.serverSalt, 987654321)
+        XCTAssertEqual(snap.timeOffset, -4)
+
+        await client.close()
+        do {
+            try await client.connect()
+            XCTFail("Expected closed TelegramMtProtoClient.connect() to throw")
+        } catch let err as MtProtoError {
+            if case .disconnected = err {
+                // Expected
+            } else {
+                XCTFail("Unexpected MtProtoError: \(err)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
 }

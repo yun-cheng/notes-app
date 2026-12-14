@@ -56,7 +56,10 @@ struct TelegramConnectSheet: View {
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 500)
         #endif
-        .onDisappear { tg.stopQRLogin() }
+        .onDisappear { tg.stopQRLogin(forceCloseLogin: true) }
+        .onChange(of: tg.isConnected) { _, connected in
+            if connected { forceSignIn = false }
+        }
         .confirmationDialog("Sign out of Telegram?", isPresented: $confirmSignOut) {
             Button("Sign out of Telegram", role: .destructive) {
                 phoneStep = .phone
@@ -101,6 +104,8 @@ struct TelegramConnectSheet: View {
                         Button("Try again") { tg.retryReconnectNow() }
                             .buttonStyle(.borderedProminent)
                         Button("Sign in again") { forceSignIn = true }
+                            .buttonStyle(.bordered)
+                        Button("Sign out", role: .destructive) { confirmSignOut = true }
                             .buttonStyle(.bordered)
                     }
                 } else {

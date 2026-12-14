@@ -983,6 +983,7 @@ private struct SettingsDataPage: View {
                         HStack(spacing: 10) {
                             Button("Retry connection") { model.telegram.retryReconnectNow() }.buttonStyle(.borderedProminent)
                             Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                            Button("Sign out", role: .destructive) { confirmTelegramSignOut = true }.buttonStyle(.bordered)
                         }
                     } else {
                         LabeledContent("Telegram", value: "Connecting…")

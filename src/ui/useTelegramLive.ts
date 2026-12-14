@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useServices } from '../state/CardsContext';
 import { telegramKeys } from '../telegram/keys';
-import { setStatus, setTelegramOn, telegramOn, useTelegramStatus } from '../telegram/status';
+import { getTelegramStatus, setStatus, setTelegramOn, subscribeTelegramStatus, telegramOn, useTelegramStatus } from '../telegram/status';
 import { useToast } from './Toast';
 import { useAuthor } from './useSaveEntry';
 
@@ -32,15 +32,22 @@ export function useTelegramLive() {
     if (!on || !telegramKeys()) return;
     const stop = new AbortController();
     let wakeSleep: (() => void) | null = null;
+    let backoffMs = 5_000;
     const wake = () => {
       const fn = wakeSleep;
       wakeSleep = null;
       fn?.();
     };
-    const onOnline = () => wake();
+    const onOnline = () => {
+      backoffMs = 5_000;
+      wake();
+    };
     const onVisible = () => {
       if (document.visibilityState === 'visible') wake();
     };
+    const unsubStatus = subscribeTelegramStatus(() => {
+      if (getTelegramStatus(accountId)?.kind === 'on') wake();
+    });
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisible);
 
@@ -59,7 +66,7 @@ export function useTelegramLive() {
       });
 
     const run = async () => {
-      let backoffMs = 5_000;
+      backoffMs = 5_000;
       while (!stop.signal.aborted) {
         let live: typeof import('../telegram/telegramLive');
         try {
@@ -75,16 +82,30 @@ export function useTelegramLive() {
         const client = live.telegramClient(accountId);
         if (!client || stop.signal.aborted) return;
         let me: Awaited<ReturnType<typeof live.signedInAs>> | undefined;
+        let needsPassword = false;
         try {
           me = await live.signedInAs(client);
         } catch (err) {
-          console.warn('Telegram:', err);
+          const code = err && typeof err === 'object' && 'text' in err ? String((err as { text: unknown }).text) : '';
+          if (code === 'SESSION_PASSWORD_NEEDED') {
+            needsPassword = true;
+          } else {
+            console.warn('Telegram:', err);
+          }
           me = undefined;
         }
         if (stop.signal.aborted) return;
+        if (needsPassword) {
+          setStatus(accountId, { kind: 'problem', message: 'Telegram needs your two-step password. Open Settings → Telegram to finish signing in.' });
+          // Pause until the user finishes 2FA (status becomes 'on'), then re-verify and start follow().
+          while (!stop.signal.aborted && getTelegramStatus(accountId)?.kind !== 'on') {
+            await sleepOrWake(60_000);
+          }
+          backoffMs = 5_000;
+          continue;
+        }
         if (me === null) {
-          setTelegramOn(accountId, false);
-          setStatus(accountId, { kind: 'problem', message: 'Telegram ended this device’s sign-in. Connect again to keep your chats up to date.' });
+          setTelegramOn(accountId, false, { kind: 'problem', message: 'Telegram ended this device’s sign-in. Connect again to keep your chats up to date.' });
           return;
         }
         if (!me) {
@@ -115,6 +136,7 @@ export function useTelegramLive() {
     if (navigator.locks) void navigator.locks.request(`telegram-live:${accountId}`, { signal: stop.signal }, run).catch(() => undefined);
     else void run();
     return () => {
+      unsubStatus();
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisible);
       stop.abort();

@@ -429,7 +429,7 @@ class TelegramMtProtoClient(
     private val deviceModel: String = "Android",
     private val systemVersion: String = "Android",
     private val appVersion: String = "1.0",
-    private val onSessionChanged: suspend (TelegramSessionState) -> Unit = {},
+    var onSessionChanged: suspend (TelegramSessionState) -> Unit = {},
 ) {
     companion object {
         private const val AUTH_KEY_BYTES = 256
@@ -469,6 +469,7 @@ class TelegramMtProtoClient(
     private var socket: Socket? = null
     private var input: DataInputStream? = null
     private var output: DataOutputStream? = null
+    private val transportLock = Any()
     private val sendLock = Mutex()
     private val connectLock = Mutex()
     private val pending = LinkedHashMap<Long, CompletableDeferred<Any?>>()
@@ -478,23 +479,31 @@ class TelegramMtProtoClient(
     private var savedUserId: Long? = null
     private var savedDisplayName: String? = null
     private var savedPhone: String? = null
-    private var triedReconnectOn404: Boolean = false
+    @Volatile private var triedReconnectOn404: Boolean = false
     private val dcWorkerLock = Mutex()
     private var readerJob: Job? = null
     private var pingJob: Job? = null
+
+    val isTransportConnected: Boolean
+        get() = synchronized(transportLock) { socket?.isConnected == true && socket?.isClosed == false }
 
     var onUpdate: ((TlObject) -> Unit)? = null
     var onDisconnect: ((Throwable) -> Unit)? = null
 
     fun loadSession(state: TelegramSessionState) {
-        dcId = state.dcId.takeIf { it in 1..5 } ?: 2
-        authKey = state.authKeyBase64?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }?.takeIf { it.size == AUTH_KEY_BYTES }
+        val nextDc = state.dcId.takeIf { it in 1..5 } ?: 2
+        val nextKey = state.authKeyBase64?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }?.takeIf { it.size == AUTH_KEY_BYTES }
+        val keyChanged = nextDc != dcId || !(nextKey contentEquals authKey)
+        dcId = nextDc
+        authKey = nextKey
         authKeyId = authKey?.let { MtProtoCrypto.authKeyId(it) } ?: 0L
         serverSalt = state.serverSalt
         timeOffset = state.timeOffset
         savedUserId = state.userId
         savedDisplayName = state.displayName
         savedPhone = state.phone
+        // Only reset the transient -404 budget when switching to a different DC or auth key.
+        if (keyChanged) triedReconnectOn404 = false
     }
 
     fun snapshotSession(user: TelegramLiveUser? = null): TelegramSessionState {
@@ -514,18 +523,22 @@ class TelegramMtProtoClient(
         )
     }
 
-    /** Closes the active socket and clears session state so the next RPC opens a clean TCP + MTProto session. */
+    /** Closes the active socket and stops reader/ping jobs while preserving the persisted auth key and DC state. */
     fun resetTransport() {
         closeInternal()
     }
 
-    /** Generates a fresh MTProto session_id and resets seqno/msg_id counters after seqno/time/salt rejection. */
-    private fun startFreshSession() {
+    /** Generates a fresh MTProto session_id, clears old acks, and fails in-flight RPCs on the old session so they retry cleanly. */
+    private suspend fun startFreshSessionLocked() {
         sessionId = ByteBuffer.wrap(MtProtoCrypto.randomBytes(8)).long
         seqNo = 0
         lastMsgId = 0L
         layerInitialized = false
+        ackLock.withLock { ackQueue.clear() }
+        failAllPending(TelegramRpcException(BAD_MSG_SEQ_TOO_LOW, "BAD_MSG_SESSION_RESET"))
     }
+
+    // MTProto 2.0 requires client msg_id to be strictly monotonic and congruent to 0 (mod 4).
     private fun nextMsgId(): Long {
         val nowSec = System.currentTimeMillis() / 1000L + timeOffset
         val ms = System.currentTimeMillis() % 1000L
@@ -544,31 +557,44 @@ class TelegramMtProtoClient(
     }
 
     suspend fun connect(scope: CoroutineScope, targetDc: Int = dcId) = connectLock.withLock {
-        if (socket?.isConnected == true && socket?.isClosed == false && dcId == targetDc && authKey != null) return@withLock
+        if (isTransportConnected && dcId == targetDc && authKey != null) return@withLock
         closeInternal()
         if (targetDc != dcId) {
             dcId = targetDc
             authKey = null
             authKeyId = 0L
             serverSalt = 0L
+            triedReconnectOn404 = false
         }
         val (host, port) = PRODUCTION_DCS[dcId] ?: PRODUCTION_DCS.getValue(2)
         withContext(Dispatchers.IO) {
             val s = Socket()
-            s.soTimeout = 60_000
-            s.tcpNoDelay = true
-            s.connect(InetSocketAddress(host, port), 15_000)
-            val dos = DataOutputStream(s.getOutputStream())
-            // Intermediate transport header: 0xeeeeeeee
-            dos.write(byteArrayOf(0xee.toByte(), 0xee.toByte(), 0xee.toByte(), 0xee.toByte()))
-            dos.flush()
-            socket = s
-            output = dos
-            input = DataInputStream(s.getInputStream())
+            try {
+                s.soTimeout = 60_000
+                s.tcpNoDelay = true
+                s.connect(InetSocketAddress(host, port), 15_000)
+                val dos = DataOutputStream(s.getOutputStream())
+                // Intermediate transport header: 0xeeeeeeee
+                dos.write(byteArrayOf(0xee.toByte(), 0xee.toByte(), 0xee.toByte(), 0xee.toByte()))
+                dos.flush()
+                val dis = DataInputStream(s.getInputStream())
+                synchronized(transportLock) {
+                    socket = s
+                    output = dos
+                    input = dis
+                }
+            } catch (e: Throwable) {
+                runCatching { s.close() }
+                throw e
+            }
         }
-        sessionId = ByteBuffer.wrap(MtProtoCrypto.randomBytes(8)).long
-        seqNo = 0
-        layerInitialized = false
+        sendLock.withLock {
+            sessionId = ByteBuffer.wrap(MtProtoCrypto.randomBytes(8)).long
+            seqNo = 0
+            lastMsgId = 0L
+            layerInitialized = false
+        }
+        ackLock.withLock { ackQueue.clear() }
         if (authKey == null) {
             createAuthKey()
             onSessionChanged(snapshotSession())
@@ -735,53 +761,61 @@ class TelegramMtProtoClient(
     }
 
     private fun startReader(scope: CoroutineScope) {
-        readerJob?.cancel()
-        pingJob?.cancel()
-        val mySocket = socket
-        val myInput = input
-        readerJob = scope.launch(Dispatchers.IO) {
+        val (mySocket, myInput) = synchronized(transportLock) {
+            readerJob?.cancel()
+            pingJob?.cancel()
+            socket to input
+        }
+        if (mySocket == null || myInput == null) return
+        val newReader = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 val frame = try {
                     readFrameRaw(myInput)
                 } catch (e: TelegramRpcException) {
                     val is404 = e.code == -404 || e.code == 404
-                    if (is404 && !triedReconnectOn404) {
+                    val isCurrent = synchronized(transportLock) { socket === mySocket }
+                    if (!isCurrent) break
+                    val err: Throwable = if (is404 && !triedReconnectOn404) {
                         // Match @mtcute: retry once on a fresh session before classifying -404 as revoked auth key.
                         triedReconnectOn404 = true
-                        val err = IllegalStateException("Telegram transport -404 (retrying)", e)
-                        val closedCurrent = closeTransportOnly(err, onlyIfSocket = mySocket)
-                        if (isActive && closedCurrent) onDisconnect?.invoke(err)
+                        IllegalStateException("Telegram transport -404 (retrying)", e)
                     } else if (is404) {
-                        val revoked = TelegramRpcException(401, "AUTH_KEY_UNREGISTERED")
-                        val closedCurrent = closeTransportOnly(revoked, onlyIfSocket = mySocket)
-                        if (isActive && closedCurrent) onDisconnect?.invoke(revoked)
+                        TelegramRpcException(401, "AUTH_KEY_UNREGISTERED")
                     } else {
-                        val err = IllegalStateException("Disconnected from Telegram", e)
-                        val closedCurrent = closeTransportOnly(err, onlyIfSocket = mySocket)
-                        if (isActive && closedCurrent) onDisconnect?.invoke(err)
+                        IllegalStateException("Disconnected from Telegram", e)
                     }
+                    closeTransportOnly(err, onlyIfSocket = mySocket, notifyDisconnect = isActive)
                     break
                 } catch (e: Exception) {
                     val err = IllegalStateException("Disconnected from Telegram", e)
-                    val closedCurrent = closeTransportOnly(err, onlyIfSocket = mySocket)
-                    if (isActive && closedCurrent) onDisconnect?.invoke(err)
+                    closeTransportOnly(err, onlyIfSocket = mySocket, notifyDisconnect = isActive)
                     break
                 }
                 try {
-                    handleEncryptedFrame(frame, scope)
-                    triedReconnectOn404 = false
+                    if (handleEncryptedFrame(frame, scope)) {
+                        triedReconnectOn404 = false
+                    }
                 } catch (_: Exception) {
                     // Keep reader alive for subsequent messages
                 }
             }
         }
-        pingJob = scope.launch(Dispatchers.IO) {
+        val newPing = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(PING_INTERVAL_MS)
                 runCatching {
                     val pingId = ByteBuffer.wrap(MtProtoCrypto.randomBytes(8)).long
                     sendEncrypted(TlObject("mt_ping_delay_disconnect", mapOf("ping_id" to pingId, "disconnect_delay" to PING_DISCONNECT_DELAY_SEC)), contentRelated = false)
                 }
+            }
+        }
+        synchronized(transportLock) {
+            if (socket === mySocket) {
+                readerJob = newReader
+                pingJob = newPing
+            } else {
+                newReader.cancel()
+                newPing.cancel()
             }
         }
     }
@@ -807,13 +841,14 @@ class TelegramMtProtoClient(
         }
     }
 
-    private suspend fun handleEncryptedFrame(frame: ByteArray, scope: CoroutineScope) {
-        val key = authKey ?: return
-        val decoded = MtProtoCrypto.decryptIncomingFrame(frame, key, authKeyId, sessionId) ?: return
+    private suspend fun handleEncryptedFrame(frame: ByteArray, scope: CoroutineScope): Boolean {
+        val key = authKey ?: return false
+        val decoded = MtProtoCrypto.decryptIncomingFrame(frame, key, authKeyId, sessionId) ?: return false
         if ((decoded.seqNo and 1) != 0) queueAck(decoded.msgId)
         val obj = TelegramTl.Reader(decoded.body).readObject()
         dispatchIncoming(obj, scope, decoded.msgId)
         flushAcks(scope)
+        return true
     }
 
     private suspend fun dispatchIncoming(obj: Any?, scope: CoroutineScope, frameMsgId: Long) {
@@ -838,29 +873,39 @@ class TelegramMtProtoClient(
                 }
             }
             "mt_bad_server_salt" -> {
-                serverSalt = tl.long("new_server_salt") ?: serverSalt
                 val badId = tl.long("bad_msg_id") ?: return
-                if (!layerInitialized) startFreshSession()
-                onSessionChanged(snapshotSession())
+                val snap = sendLock.withLock {
+                    serverSalt = tl.long("new_server_salt") ?: serverSalt
+                    if (!layerInitialized) startFreshSessionLocked()
+                    snapshotSession()
+                }
+                onSessionChanged(snap)
                 synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(BAD_SERVER_SALT_CODE, "BAD_SERVER_SALT"))
             }
             "mt_bad_msg_notification" -> {
                 val badId = tl.long("bad_msg_id") ?: return
                 val code = tl.int("error_code") ?: 0
-                if ((code == BAD_MSG_TIME_TOO_LOW || code == BAD_MSG_TIME_TOO_HIGH) && frameMsgId != 0L) {
-                    val serverSec = frameMsgId ushr 32
-                    timeOffset = serverSec - (System.currentTimeMillis() / 1000L)
-                    lastMsgId = 0L
-                    if (code == BAD_MSG_TIME_TOO_HIGH) startFreshSession()
-                    onSessionChanged(snapshotSession())
-                } else if (code == BAD_MSG_SEQ_TOO_LOW || code == BAD_MSG_SEQ_TOO_HIGH) {
-                    startFreshSession()
+                val snap = sendLock.withLock {
+                    if ((code == BAD_MSG_TIME_TOO_LOW || code == BAD_MSG_TIME_TOO_HIGH) && frameMsgId != 0L) {
+                        val serverSec = frameMsgId ushr 32
+                        timeOffset = serverSec - (System.currentTimeMillis() / 1000L)
+                        lastMsgId = 0L
+                        if (code == BAD_MSG_TIME_TOO_HIGH || !layerInitialized) startFreshSessionLocked()
+                        snapshotSession()
+                    } else if (code == BAD_MSG_SEQ_TOO_LOW || code == BAD_MSG_SEQ_TOO_HIGH) {
+                        startFreshSessionLocked()
+                        null
+                    } else null
                 }
+                if (snap != null) onSessionChanged(snap)
                 synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(code, "BAD_MSG_$code"))
             }
             "mt_new_session_created" -> {
-                serverSalt = tl.long("server_salt") ?: serverSalt
-                onSessionChanged(snapshotSession())
+                val snap = sendLock.withLock {
+                    serverSalt = tl.long("server_salt") ?: serverSalt
+                    snapshotSession()
+                }
+                onSessionChanged(snap)
             }
             "updates", "updatesCombined", "updateShort", "updateShortMessage", "updateShortChatMessage", "updatesTooLong" -> {
                 onUpdate?.invoke(tl)
@@ -871,7 +916,7 @@ class TelegramMtProtoClient(
     private suspend fun sendEncrypted(
         obj: TlObject,
         contentRelated: Boolean = true,
-        beforeWrite: ((Long) -> Unit)? = null,
+        beforeWrite: ((Long, Socket?) -> Unit)? = null,
     ): Long = sendLock.withLock {
         val key = authKey ?: error("Not authorized")
         val body = TelegramTl.encode(obj)
@@ -896,11 +941,12 @@ class TelegramMtProtoClient(
         ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).putLong(authKeyId)
         System.arraycopy(msgKey, 0, packet, 8, 16)
         System.arraycopy(enc, 0, packet, OUTER_HEADER_BYTES, enc.size)
-        beforeWrite?.invoke(msgId)
+        val mySocket = synchronized(transportLock) { socket }
+        beforeWrite?.invoke(msgId, mySocket)
         try {
             withContext(Dispatchers.IO) { writeFrameRaw(packet) }
         } catch (e: Exception) {
-            closeTransportOnly(IllegalStateException("Disconnected from Telegram", e))
+            closeTransportOnly(IllegalStateException("Disconnected from Telegram", e), onlyIfSocket = mySocket, notifyDisconnect = true)
             throw e
         }
         msgId
@@ -936,15 +982,17 @@ class TelegramMtProtoClient(
 
             val deferred = CompletableDeferred<Any?>()
             var registeredId = 0L
+            var mySocket: Socket? = null
             try {
-                sendEncrypted(payload, contentRelated = true) { mid ->
+                sendEncrypted(payload, contentRelated = true) { mid, sock ->
                     registeredId = mid
+                    mySocket = sock
                     synchronized(pending) { pending[mid] = deferred }
                 }
                 val res = try {
                     withTimeout(RPC_TIMEOUT_MS) { deferred.await() }
                 } catch (e: TimeoutCancellationException) {
-                    closeTransportOnly(TelegramTimeoutException())
+                    closeTransportOnly(TelegramTimeoutException(), onlyIfSocket = mySocket, notifyDisconnect = true)
                     throw TelegramTimeoutException()
                 }
                 layerInitialized = true
@@ -974,23 +1022,34 @@ class TelegramMtProtoClient(
         }
     }
 
-    private fun closeTransportOnly(err: Throwable, onlyIfSocket: Socket? = null): Boolean {
-        if (onlyIfSocket != null && socket !== onlyIfSocket) return false
-        pingJob?.cancel()
-        pingJob = null
-        runCatching { socket?.close() }
-        socket = null
-        input = null
-        output = null
-        layerInitialized = false
+    private fun closeTransportOnly(err: Throwable, onlyIfSocket: Socket? = null, notifyDisconnect: Boolean = false) {
+        val closedSocket = synchronized(transportLock) {
+            if (onlyIfSocket != null && socket !== onlyIfSocket) return
+            val current = socket
+            if (current == null && onlyIfSocket != null) return
+            pingJob?.cancel()
+            pingJob = null
+            socket = null
+            input = null
+            output = null
+            layerInitialized = false
+            current
+        }
+        runCatching { closedSocket?.close() }
         failAllPending(err)
-        return true
+        if (notifyDisconnect && closedSocket != null) {
+            onDisconnect?.invoke(err)
+        }
     }
 
     private fun closeInternal() {
-        readerJob?.cancel()
-        readerJob = null
-        closeTransportOnly(IllegalStateException("Telegram client closed"))
+        val oldReader = synchronized(transportLock) {
+            val r = readerJob
+            readerJob = null
+            r
+        }
+        oldReader?.cancel()
+        closeTransportOnly(IllegalStateException("Telegram client closed"), notifyDisconnect = false)
     }
 
     // --- High-level Telegram API calls ---

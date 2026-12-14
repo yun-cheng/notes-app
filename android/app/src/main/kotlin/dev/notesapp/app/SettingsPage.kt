@@ -1163,6 +1163,10 @@ private fun SettingsDataPage(back: () -> Unit) {
                 when {
                     tgUser != null -> {
                         FormRow("Telegram", "Connected as ${tgUser.displayName}" + (tgUser.phone?.let { " (+$it)" } ?: ""))
+                        if (tgProblem != null) {
+                            FormText(tgProblem)
+                            FormButton("Retry Telegram connection") { TelegramLiveService.retryNow(model) }
+                        }
                         FormButton("Manage Telegram chats…") { connectingTelegram = true }
                     }
                     tgConnecting || (tgHasSession && tgProblem == null) -> {

@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,6 +97,7 @@ import dev.notesapp.core.TelegramRpcException
 import dev.notesapp.core.TelegramSessionState
 import dev.notesapp.core.TelegramSource
 import dev.notesapp.core.TelegramText
+import dev.notesapp.core.TelegramTimeoutException
 import dev.notesapp.core.TelegramToText
 import dev.notesapp.core.TlObject
 import dev.notesapp.core.Vault
@@ -110,6 +112,7 @@ import dev.notesapp.core.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -194,6 +197,8 @@ object TelegramLiveService {
     var problem by mutableStateOf<String?>(null)
         private set
     private var savedAuthKeyBase64: String? = null
+    /** Account ID known to have no persisted Telegram session, avoiding repeated SQLite reads on every `onResume()`. */
+    private var noSessionAccountId: String? = null
     val scrollState = mutableStateMapOf<String, TelegramScrollStatus>()
     val comingCounts = mutableStateMapOf<String, Int>()
     /** Live Telegram presence, read receipts (`readOutboxMaxId`), and typing state per vault ID. */
@@ -203,6 +208,7 @@ object TelegramLiveService {
 
     private var client: TelegramMtProtoClient? = null
     private var connectJob: Job? = null
+    private var reconnectJob: Job? = null
     private var followJob: Job? = null
     private var updateJob: Job? = null
     private var writeBackJob: Job? = null
@@ -262,6 +268,7 @@ object TelegramLiveService {
         stop()
         activeAccountId = model.accountId
         boundModel = model
+        noSessionAccountId = null
         if (!hasKeys) return
         startConnectLoop(model)
     }
@@ -278,7 +285,16 @@ object TelegramLiveService {
             return
         }
         boundModel = model
-        if (currentUser != null) return
+        val user = currentUser
+        val c = client
+        if (user != null && c != null) {
+            // If a post-auth disconnect is in backoff or transport died silently, wake immediately on foreground.
+            if (problem != null || !c.isTransportConnected) {
+                startPostAuthReconnect(model, c, immediate = true)
+            }
+            return
+        }
+        if (noSessionAccountId == model.accountId) return
         if (connectJob?.isActive != true) {
             startConnectLoop(model)
         } else if (hasSavedSession && !connecting) {
@@ -290,106 +306,162 @@ object TelegramLiveService {
     /** Forces an immediate reconnect attempt (e.g. from the Settings "Retry" button), resetting exponential backoff. */
     fun retryNow(model: AppModel) {
         if (!hasKeys || model.accountId.isEmpty()) return
-        connectJob?.cancel()
-        connectJob = null
-        client?.resetTransport()
+        noSessionAccountId = null
         activeAccountId = model.accountId
         boundModel = model
+        val user = currentUser
+        val c = client
+        if (user != null && c != null) {
+            c.resetTransport()
+            startPostAuthReconnect(model, c, immediate = true)
+            return
+        }
+        connectJob?.cancel()
+        connectJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+        client?.resetTransport()
         startConnectLoop(model)
     }
 
     private fun startConnectLoop(model: AppModel) {
         connectJob?.cancel()
         connectJob = model.scope.launch {
+            val myJob = coroutineContext[Job]
             var backoffMs = TG_RECONNECT_INITIAL_MS
             var nullSelfStreak = 0
-            while (isActive && activeAccountId == model.accountId) {
-                val loaded = loadSessionState(model.repo)
-                val saved = when (loaded) {
-                    SessionLoad.None -> {
-                        hasSavedSession = false
-                        connecting = false
-                        savedAuthKeyBase64 = null
-                        return@launch
-                    }
-                    SessionLoad.TransientError -> {
-                        hasSavedSession = true
-                        connecting = false
-                        problem = "Waiting for device storage — retrying Telegram…"
-                        updateBridge()
-                        delay(backoffMs)
-                        backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
-                        continue
-                    }
-                    is SessionLoad.Loaded -> loaded.state
-                }
-                if (saved.authKeyBase64.isNullOrEmpty() || saved.userId == null) {
-                    hasSavedSession = false
-                    connecting = false
-                    savedAuthKeyBase64 = null
-                    return@launch
-                }
-                hasSavedSession = true
-                savedAuthKeyBase64 = saved.authKeyBase64
-                connecting = true
-                try {
-                    val c = ensureClient(model)
-                    c.loadSession(saved)
-                    val who = c.getSelf(model.scope)
-                    if (who != null) {
-                        nullSelfStreak = 0
-                        currentUser = who
-                        connecting = false
-                        problem = null
-                        updateBridge()
-                        saveSession(model.repo, c.snapshotSession(who))
-                        startFollowing(model, c, who)
-                        return@launch
-                    } else {
-                        nullSelfStreak++
-                        c.resetTransport()
-                        if (nullSelfStreak >= 3) {
-                            currentUser = null
-                            connecting = false
-                            problem = "Telegram session expired. Connect Telegram again."
-                            updateBridge()
+            try {
+                while (isActive && activeAccountId == model.accountId) {
+                    val loaded = loadSessionState(model.repo)
+                    val saved = when (loaded) {
+                        SessionLoad.None -> {
+                            noSessionAccountId = model.accountId
+                            hasSavedSession = false
+                            savedAuthKeyBase64 = null
                             return@launch
                         }
-                        problem = "Reconnecting to Telegram…"
-                        updateBridge()
+                        SessionLoad.TransientError -> {
+                            hasSavedSession = true
+                            if (connectJob === myJob) connecting = false
+                            problem = "Waiting for device storage — retrying Telegram…"
+                            updateBridge()
+                            delay(backoffMs)
+                            backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
+                            continue
+                        }
+                        is SessionLoad.Loaded -> loaded.state
                     }
-                } catch (_: TimeoutCancellationException) {
-                    // TimeoutCancellationException is a CancellationException subclass — never rethrow or it kills reconnect silently.
-                    client?.resetTransport()
-                    problem = "Connection to Telegram timed out — retrying…"
-                    updateBridge()
-                } catch (e: CancellationException) {
-                    connecting = false
-                    throw e
-                } catch (e: TelegramRpcException) {
-                    if (e.rpcMessage in setOf("AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "USER_DEACTIVATED", "USER_DEACTIVATED_BAN")) {
-                        currentUser = null
-                        connecting = false
+                    if (saved.authKeyBase64.isNullOrEmpty() || saved.userId == null) {
+                        noSessionAccountId = model.accountId
                         hasSavedSession = false
                         savedAuthKeyBase64 = null
-                        problem = "Telegram sign-in ended elsewhere. Connect Telegram again."
-                        updateBridge()
                         return@launch
                     }
-                    client?.resetTransport()
-                    problem = describeRpcError(e)
-                    updateBridge()
-                } catch (_: Exception) {
-                    client?.resetTransport()
-                    problem = "Offline — Telegram will reconnect when you’re back online."
-                    updateBridge()
+                    noSessionAccountId = null
+                    hasSavedSession = true
+                    savedAuthKeyBase64 = saved.authKeyBase64
+                    if (connectJob === myJob) connecting = true
+                    try {
+                        val c = ensureClient(model)
+                        c.loadSession(saved)
+                        val who = c.getSelf(model.scope)
+                        if (!isActive || activeAccountId != model.accountId || client !== c) return@launch
+                        if (who != null) {
+                            nullSelfStreak = 0
+                            currentUser = who
+                            if (connectJob === myJob) {
+                                connecting = false
+                                connectJob = null
+                            }
+                            problem = null
+                            updateBridge()
+                            saveSession(model.repo, c.snapshotSession(who))
+                            startFollowing(model, c, who)
+                            return@launch
+                        } else {
+                            nullSelfStreak++
+                            c.resetTransport()
+                            if (nullSelfStreak >= 3) {
+                                currentUser = null
+                                problem = "Telegram session expired. Connect Telegram again."
+                                updateBridge()
+                                return@launch
+                            }
+                            problem = "Reconnecting to Telegram…"
+                            updateBridge()
+                        }
+                    } catch (_: TelegramTimeoutException) {
+                        if (!isActive || activeAccountId != model.accountId) return@launch
+                        client?.resetTransport()
+                        problem = "Connection to Telegram timed out — retrying…"
+                        updateBridge()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: TelegramRpcException) {
+                        if (!isActive || activeAccountId != model.accountId) return@launch
+                        if (e.rpcMessage in REVOKED_RPC_MESSAGES) {
+                            handleRevokedSession(model, client)
+                            return@launch
+                        }
+                        client?.resetTransport()
+                        problem = describeRpcError(e)
+                        updateBridge()
+                    } catch (_: Exception) {
+                        if (!isActive || activeAccountId != model.accountId) return@launch
+                        client?.resetTransport()
+                        problem = "Offline — Telegram will reconnect when you’re back online."
+                        updateBridge()
+                    }
+                    if (connectJob === myJob) connecting = false
+                    delay(backoffMs)
+                    backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
                 }
-                connecting = false
-                delay(backoffMs)
-                backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
+            } finally {
+                if (connectJob === myJob) {
+                    connecting = false
+                    connectJob = null
+                }
             }
-            connecting = false
         }
+    }
+
+    private val REVOKED_RPC_MESSAGES = setOf(
+        "AUTH_KEY_UNREGISTERED",
+        "SESSION_REVOKED",
+        "USER_DEACTIVATED",
+        "USER_DEACTIVATED_BAN",
+    )
+
+    private suspend fun handleRevokedSession(model: AppModel, revokedClient: TelegramMtProtoClient?) {
+        connectJob?.cancel()
+        reconnectJob?.cancel()
+        followJob?.cancel()
+        updateJob?.cancel()
+        writeBackJob?.cancel()
+        fillFilesJob?.cancel()
+        leaseJob?.cancel()
+        connectJob = null
+        reconnectJob = null
+        followJob = null
+        updateJob = null
+        writeBackJob = null
+        fillFilesJob = null
+        leaseJob = null
+        isUploadLeader = false
+        if (revokedClient != null) {
+            revokedClient.onDisconnect = null
+            revokedClient.onUpdate = null
+            revokedClient.close()
+            if (client === revokedClient) client = null
+        }
+        saveSession(model.repo, null)
+        noSessionAccountId = model.accountId
+        currentUser = null
+        connecting = false
+        hasSavedSession = false
+        savedAuthKeyBase64 = null
+        problem = "Telegram sign-in ended elsewhere. Connect Telegram again."
+        updateBridge()
     }
 
     fun stop() {
@@ -399,17 +471,20 @@ object TelegramLiveService {
             prevModel.scope.launch { runCatching { prevModel.api.releaseTelegramUploadLease(prevDevice) } }
         }
         connectJob?.cancel()
+        reconnectJob?.cancel()
         followJob?.cancel()
         updateJob?.cancel()
         writeBackJob?.cancel()
         fillFilesJob?.cancel()
         leaseJob?.cancel()
         connectJob = null
+        reconnectJob = null
         followJob = null
         updateJob = null
         writeBackJob = null
         fillFilesJob = null
         leaseJob = null
+        noSessionAccountId = null
         isUploadLeader = false
         activeDeviceId = null
         updateCh.close()
@@ -503,6 +578,16 @@ object TelegramLiveService {
         return SessionLoad.Loaded(parsed)
     }
 
+    enum class UiSessionCheck { Present, TransientError, Absent }
+
+    suspend fun loadSessionStateForUi(repo: Repository): UiSessionCheck = when (val load = loadSessionState(repo)) {
+        SessionLoad.None -> UiSessionCheck.Absent
+        SessionLoad.TransientError -> UiSessionCheck.TransientError
+        is SessionLoad.Loaded ->
+            if (!load.state.authKeyBase64.isNullOrEmpty() && load.state.userId != null) UiSessionCheck.Present
+            else UiSessionCheck.Absent
+    }
+
     suspend fun loadSession(repo: Repository): TelegramSessionState? =
         (loadSessionState(repo) as? SessionLoad.Loaded)?.state
 
@@ -511,6 +596,7 @@ object TelegramLiveService {
         repo.setMetaString(TG_SESSION_KEY, encoded)
         savedAuthKeyBase64 = state?.authKeyBase64
         hasSavedSession = !state?.authKeyBase64.isNullOrEmpty() && state?.userId != null
+        if (hasSavedSession) noSessionAccountId = null
     }
 
     /** Creates an isolated client for interactive QR/phone sign-in so unauthorized handshakes never clobber a saved session. */
@@ -522,6 +608,22 @@ object TelegramLiveService {
         appVersion = BuildConfig.VERSION_NAME,
     )
 
+    private fun sessionChangeHandler(model: AppModel): suspend (TelegramSessionState) -> Unit = { st ->
+        val uid = currentUser?.id ?: st.userId
+        val key = st.authKeyBase64
+        // Never overwrite a saved authorized session with an unauthorized handshake key.
+        if (uid != null && !key.isNullOrEmpty() && (currentUser != null || key == savedAuthKeyBase64)) {
+            saveSession(
+                model.repo,
+                st.copy(
+                    userId = uid,
+                    displayName = currentUser?.displayName ?: st.displayName,
+                    phone = currentUser?.phone ?: st.phone,
+                ),
+            )
+        }
+    }
+
     fun ensureClient(model: AppModel): TelegramMtProtoClient {
         client?.let { return it }
         val c = TelegramMtProtoClient(
@@ -530,33 +632,27 @@ object TelegramLiveService {
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" },
             systemVersion = "Android ${Build.VERSION.RELEASE}",
             appVersion = BuildConfig.VERSION_NAME,
-            onSessionChanged = { st ->
-                val uid = currentUser?.id ?: st.userId
-                val key = st.authKeyBase64
-                // Never overwrite a saved authorized session with an unauthorized handshake key.
-                if (uid != null && !key.isNullOrEmpty() && (currentUser != null || key == savedAuthKeyBase64)) {
-                    saveSession(
-                        model.repo,
-                        st.copy(
-                            userId = uid,
-                            displayName = currentUser?.displayName ?: st.displayName,
-                            phone = currentUser?.phone ?: st.phone,
-                        ),
-                    )
-                }
-            },
+            onSessionChanged = sessionChangeHandler(model),
         )
         client = c
         return c
     }
 
     suspend fun onSignedIn(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser) {
+        connectJob?.cancel()
+        connectJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
         if (client !== c) {
+            client?.onDisconnect = null
+            client?.onUpdate = null
             client?.close()
             client = c
         }
+        c.onSessionChanged = sessionChangeHandler(model)
         activeAccountId = model.accountId
         boundModel = model
+        noSessionAccountId = null
         currentUser = user
         connecting = false
         hasSavedSession = true
@@ -577,12 +673,14 @@ object TelegramLiveService {
         val c = client
         val prevDevice = activeDeviceId
         connectJob?.cancel()
+        reconnectJob?.cancel()
         followJob?.cancel()
         updateJob?.cancel()
         writeBackJob?.cancel()
         fillFilesJob?.cancel()
         leaseJob?.cancel()
         connectJob = null
+        reconnectJob = null
         followJob = null
         updateJob = null
         writeBackJob = null
@@ -591,12 +689,17 @@ object TelegramLiveService {
         isUploadLeader = false
         activeDeviceId = null
         if (prevDevice != null) runCatching { model.api.releaseTelegramUploadLease(prevDevice) }
-        if (c != null) runCatching { c.logOut(model.scope) }
+        if (c != null) {
+            c.onDisconnect = null
+            c.onUpdate = null
+            runCatching { c.logOut(model.scope) }
+        }
         client = null
         currentUser = null
         connecting = false
         hasSavedSession = false
         savedAuthKeyBase64 = null
+        noSessionAccountId = model.accountId
         problem = null
         saveSession(model.repo, null)
         TelegramLocalLinks.clearAll(model.repo)
@@ -1043,56 +1146,16 @@ object TelegramLiveService {
 
         c.onUpdate = { tl -> ch.trySend(tl) }
         c.onDisconnect = { err ->
-            if (activeAccountId == model.accountId && currentUser != null) {
-                if (err is TelegramRpcException && err.rpcMessage == "AUTH_KEY_UNREGISTERED") {
-                    currentUser = null
-                    connecting = false
-                    hasSavedSession = false
-                    savedAuthKeyBase64 = null
-                    problem = "Telegram sign-in ended elsewhere. Connect Telegram again."
-                    updateBridge()
+            val reconnectModel = boundModel ?: model
+            reconnectModel.scope.launch {
+                if (activeAccountId != reconnectModel.accountId || client !== c || currentUser == null) return@launch
+                if (err is TelegramRpcException && err.rpcMessage in REVOKED_RPC_MESSAGES) {
+                    handleRevokedSession(reconnectModel, c)
                 } else {
+                    if (reconnectJob?.isActive == true) return@launch
                     problem = "Offline — reconnecting to Telegram…"
                     updateBridge()
-                    val reconnectModel = boundModel ?: model
-                    if (connectJob?.isActive != true) {
-                        connectJob = reconnectModel.scope.launch {
-                            var backoffMs = TG_RECONNECT_INITIAL_MS
-                            while (isActive && activeAccountId == reconnectModel.accountId) {
-                                delay(backoffMs)
-                                try {
-                                    c.connect(reconnectModel.scope)
-                                    // Call getSelf() so invokeWithLayer/initConnection completes even with 0 linked chats.
-                                    c.getSelf(reconnectModel.scope)
-                                    problem = null
-                                    updateBridge()
-                                    catchUpLinkedChats(reconnectModel, c, user)
-                                    wakeFiles()
-                                    wakeWriteBack()
-                                    return@launch
-                                } catch (_: TimeoutCancellationException) {
-                                    c.resetTransport()
-                                    backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: TelegramRpcException) {
-                                    if (e.rpcMessage in setOf("AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "USER_DEACTIVATED", "USER_DEACTIVATED_BAN")) {
-                                        currentUser = null
-                                        hasSavedSession = false
-                                        savedAuthKeyBase64 = null
-                                        problem = "Telegram sign-in ended elsewhere. Connect Telegram again."
-                                        updateBridge()
-                                        return@launch
-                                    }
-                                    c.resetTransport()
-                                    backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
-                                } catch (_: Exception) {
-                                    c.resetTransport()
-                                    backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
-                                }
-                            }
-                        }
-                    }
+                    startPostAuthReconnect(reconnectModel, c, immediate = false)
                 }
             }
         }
@@ -1931,7 +1994,66 @@ object TelegramLiveService {
         return code.startsWith("FLOOD_WAIT") || code == "RANDOM_ID_DUPLICATE"
     }
 
+    private fun startPostAuthReconnect(model: AppModel, c: TelegramMtProtoClient, immediate: Boolean) {
+        if (!immediate && reconnectJob?.isActive == true) return
+        reconnectJob?.cancel()
+        reconnectJob = model.scope.launch {
+            var backoffMs = TG_RECONNECT_INITIAL_MS
+            var firstAttempt = immediate
+            while (isActive && activeAccountId == model.accountId && client === c && currentUser != null) {
+                if (!firstAttempt) delay(backoffMs)
+                firstAttempt = false
+                try {
+                    c.connect(model.scope)
+                    // Call getSelf() so invokeWithLayer/initConnection completes even with 0 linked chats.
+                    val who = c.getSelf(model.scope)
+                    if (!isActive || activeAccountId != model.accountId || client !== c) return@launch
+                    if (who == null) {
+                        c.resetTransport()
+                        problem = "Reconnecting to Telegram…"
+                        updateBridge()
+                        backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
+                        continue
+                    }
+                    problem = null
+                    updateBridge()
+                    catchUpLinkedChats(model, c, who)
+                    wakeFiles()
+                    wakeWriteBack()
+                    return@launch
+                } catch (_: TelegramTimeoutException) {
+                    if (!isActive || activeAccountId != model.accountId || client !== c) return@launch
+                    c.resetTransport()
+                    problem = "Connection to Telegram timed out — retrying…"
+                    updateBridge()
+                    backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: TelegramRpcException) {
+                    if (!isActive || activeAccountId != model.accountId || client !== c) return@launch
+                    if (e.rpcMessage in REVOKED_RPC_MESSAGES) {
+                        handleRevokedSession(model, c)
+                        return@launch
+                    }
+                    c.resetTransport()
+                    problem = describeRpcError(e)
+                    updateBridge()
+                    backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
+                } catch (_: Exception) {
+                    if (!isActive || activeAccountId != model.accountId || client !== c) return@launch
+                    c.resetTransport()
+                    problem = "Offline — reconnecting to Telegram…"
+                    updateBridge()
+                    backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
+                }
+            }
+        }
+    }
+
     fun describeRpcError(e: Throwable): String {
+        if (e is TelegramTimeoutException || e is TimeoutCancellationException) {
+            return "Connection to Telegram timed out."
+        }
         val code = (e as? TelegramRpcException)?.rpcMessage ?: return e.message ?: "Telegram didn’t answer as expected. Try again."
         Regex("""^FLOOD_WAIT_(\d+)$""").find(code)?.let { m ->
             val mins = ((m.groupValues[1].toIntOrNull() ?: 60) + 59) / 60
@@ -2005,9 +2127,11 @@ private fun tgWhen(at: Long?): String {
 @Composable
 fun TelegramConnectDialog(onClose: () -> Unit) {
     val model = LocalModel.current
+    val dialogScope = rememberCoroutineScope()
     val hasKeys = TelegramLiveService.hasKeys
 
     var stage by remember { mutableStateOf(TgConnectStage.Checking) }
+    var loadedChatsForUserId by remember { mutableStateOf<Long?>(null) }
     var problem by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var qrUrl by remember { mutableStateOf("") }
@@ -2065,13 +2189,17 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
     }
 
     fun loadChats(who: TelegramLiveUser) {
+        if (loadedChatsForUserId == who.id) return
+        loadedChatsForUserId = who.id
         chats = null
-        model.scope.launch {
+        dialogScope.launch {
             try {
                 val c = TelegramLiveService.ensureClient(model)
                 chats = c.getDialogs(model.scope, who.id)
                 linked = TelegramLocalLinks.all(model.repo)
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                loadedChatsForUserId = null
                 problem = TelegramLiveService.describeRpcError(e)
                 chats = emptyList()
             }
@@ -2079,13 +2207,25 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
     }
 
     suspend fun completeSignIn(c: TelegramMtProtoClient): Boolean {
-        val who = c.getSelf(model.scope) ?: return false
+        val who = c.getSelf(model.scope)
+        if (who == null) {
+            problem = "Telegram didn’t return your account. Try again."
+            return false
+        }
+        // Detach before onSignedIn suspends and shield promotion with NonCancellable so closing the dialog mid-save can't leave half-promoted state.
+        if (loginClient === c) loginClient = null
+        withContext(NonCancellable) {
+            TelegramLiveService.onSignedIn(model, c, who)
+        }
         me = who
-        TelegramLiveService.onSignedIn(model, c, who)
-        loginClient = null
         stage = TgConnectStage.Chats
         loadChats(who)
         return true
+    }
+
+    fun resetLoginClient() {
+        loginClient?.close()
+        loginClient = null
     }
 
     fun startQr() {
@@ -2094,7 +2234,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
         qrUrl = ""
         problem = ""
         val c = ensureLoginClient()
-        qrJob = model.scope.launch {
+        qrJob = dialogScope.launch {
             try {
                 c.connect(model.scope)
                 while (isActive) {
@@ -2131,7 +2271,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                 } else if (isActive) {
                     problem = TelegramLiveService.describeRpcError(e)
                 }
-            } catch (_: TimeoutCancellationException) {
+            } catch (_: TelegramTimeoutException) {
                 if (isActive) problem = "Connection to Telegram timed out."
             } catch (e: Exception) {
                 if (isActive && e !is CancellationException) {
@@ -2146,22 +2286,23 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
         val existing = TelegramLiveService.currentUser
         if (existing != null) {
             me = existing
-            stage = TgConnectStage.Chats
+            if (stage != TgConnectStage.Linking) stage = TgConnectStage.Chats
             loadChats(existing)
             return@LaunchedEffect
         }
         if (stage != TgConnectStage.Checking) return@LaunchedEffect
-        // If a saved session already exists, nudge background reconnect instead of racing or overwriting it with QR login.
+        // If a saved session already exists, let the user retry or sign in again without clobbering it.
         if (TelegramLiveService.hasSavedSession) {
-            if (!TelegramLiveService.connecting) TelegramLiveService.retryNow(model)
+            if (!TelegramLiveService.connecting && TelegramLiveService.problem.isNullOrEmpty()) {
+                TelegramLiveService.retryNow(model)
+            }
             return@LaunchedEffect
         }
-        val saved = TelegramLiveService.loadSession(model.repo)
-        if (saved != null && !saved.authKeyBase64.isNullOrEmpty() && saved.userId != null) {
-            TelegramLiveService.retryNow(model)
-            return@LaunchedEffect
+        when (TelegramLiveService.loadSessionStateForUi(model.repo)) {
+            TelegramLiveService.UiSessionCheck.Present,
+            TelegramLiveService.UiSessionCheck.TransientError -> TelegramLiveService.retryNow(model)
+            TelegramLiveService.UiSessionCheck.Absent -> startQr()
         }
-        startQr()
     }
 
     val allChats = chats.orEmpty()
@@ -2291,7 +2432,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                             enabled = !busy && phone.isNotBlank(),
                             onClick = {
                                 busy = true; problem = ""
-                                model.scope.launch {
+                                dialogScope.launch {
                                     try {
                                         val c = ensureLoginClient()
                                         val sent = c.sendCode(model.scope, phone.trim())
@@ -2304,6 +2445,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                             completeSignIn(c)
                                         }
                                     } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
                                         problem = TelegramLiveService.describeRpcError(e)
                                     } finally {
                                         busy = false
@@ -2331,7 +2473,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                             enabled = !busy && code.isNotBlank(),
                             onClick = {
                                 busy = true; problem = ""
-                                model.scope.launch {
+                                dialogScope.launch {
                                     val c = ensureLoginClient()
                                     try {
                                         c.signIn(model.scope, phone.trim(), codeHash, code.trim())
@@ -2345,6 +2487,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                             problem = TelegramLiveService.describeRpcError(e)
                                         }
                                     } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
                                         problem = TelegramLiveService.describeRpcError(e)
                                     } finally {
                                         busy = false
@@ -2371,18 +2514,19 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                     )
                     if (problem.isNotEmpty()) Text(problem, fontSize = 13.sp, color = Theme.alert)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = ::startQr) { Text("Start again") }
+                        TextButton(onClick = { resetLoginClient(); startQr() }) { Text("Start again") }
                         Button(
                             enabled = !busy && password.isNotEmpty(),
                             onClick = {
                                 busy = true; problem = ""
                                 val entered = password
-                                model.scope.launch {
+                                dialogScope.launch {
                                     try {
                                         val c = ensureLoginClient()
                                         c.checkPassword(model.scope, entered)
                                         completeSignIn(c)
                                     } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
                                         problem = TelegramLiveService.describeRpcError(e)
                                     } finally {
                                         password = ""

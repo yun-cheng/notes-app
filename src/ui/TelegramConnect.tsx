@@ -11,7 +11,7 @@ import { trackEvent } from '../state/telemetry';
 import { LOG_LIMIT } from '../storage/repository';
 import { telegramKeys } from '../telegram/keys';
 import type { Linked, LinkProgress, LiveChat } from '../telegram/telegramLive';
-import { setStatus, setTelegramOn } from '../telegram/status';
+import { setTelegramOn } from '../telegram/status';
 import { useBackToClose } from './backStack';
 import { SCROLL_PAGE, type LinkMode } from '../telegram/scroll';
 import { ChatKindTabs, ChatListTools } from './ChatListTools';
@@ -28,9 +28,11 @@ type Me = Awaited<ReturnType<Live['signedInAs']>>;
 
 type Stage = 'checking' | 'qr' | 'phone' | 'code' | 'password' | 'chats' | 'linking';
 
+const rpcText = (err: unknown): string => (err && typeof err === 'object' && 'text' in err ? String((err as { text: unknown }).text) : '');
+
 /** What Telegram's refusal means, said plainly, from its code (`PHONE_CODE_INVALID`, `FLOOD_WAIT_30`, …). */
 function problemText(err: unknown): string {
-  const text = err && typeof err === 'object' && 'text' in err ? String((err as { text: unknown }).text) : '';
+  const text = rpcText(err);
   const wait = /^FLOOD_WAIT_(\d+)$/.exec(text);
   if (wait) {
     const minutes = Math.ceil(Number(wait[1]) / 60);
@@ -120,6 +122,8 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   const linking = useRef<AbortController | null>(null);
   /** The two-step password, for a sign-in by QR code waiting on it. */
   const passwordWanted = useRef<((password: string) => void) | null>(null);
+  const mounted = useRef(true);
+  const checkGen = useRef(0);
 
   const close = () => {
     if (stage === 'linking') {
@@ -142,16 +146,25 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   });
-  useEffect(() => () => (signIn.current?.abort(), linking.current?.abort()), []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      checkGen.current += 1;
+      signIn.current?.abort();
+      linking.current?.abort();
+    };
+  }, []);
 
   const signedIn = async (who: NonNullable<Me>) => {
     signIn.current?.abort();
+    passwordWanted.current = null;
     if (client.current && live.current) {
       await live.current.flushTelegramStorage(client.current);
     }
+    setTelegramOn(accountId, true, { kind: 'on', name: who.displayName, ...(who.phoneNumber ? { phone: who.phoneNumber } : {}) });
+    if (!mounted.current) return;
     setMe(who);
-    setTelegramOn(accountId, true);
-    setStatus(accountId, { kind: 'on', name: who.displayName, ...(who.phoneNumber ? { phone: who.phoneNumber } : {}) });
     setStage('chats');
     await loadChats(who);
   };
@@ -169,50 +182,70 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   };
 
   const startQr = () => {
+    if (!mounted.current || !client.current) return;
     signIn.current?.abort();
+    passwordWanted.current = null;
+    setBusy(false);
     const abort = new AbortController();
     signIn.current = abort;
     setStage('qr');
     setQr('');
     setScanned(false);
     setProblem('');
-    client.current!
+    client.current
       .signInQr({
-        onUrlUpdated: (url) => setQr(url),
-        onQrScanned: () => setScanned(true),
+        onUrlUpdated: (url) => {
+          if (mounted.current) setQr(url);
+        },
+        onQrScanned: () => {
+          if (mounted.current) setScanned(true);
+        },
         password: () =>
           new Promise<string>((give) => {
             passwordWanted.current = give;
-            void client.current!.getPasswordHint().then((h) => setHint(h ?? ''), () => undefined);
-            setStage('password');
+            void client.current!.getPasswordHint().then((h) => {
+              if (mounted.current) setHint(h ?? '');
+            }, () => undefined);
+            if (mounted.current) setStage('password');
           }),
-        invalidPasswordCallback: () => setProblem('That isn’t your Telegram password.'),
+        invalidPasswordCallback: () => {
+          if (mounted.current) setProblem('That isn’t your Telegram password.');
+        },
         abortSignal: abort.signal,
       })
       .then((who) => void signedIn(who))
       .catch((err) => {
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted || !mounted.current) return;
         setProblem(problemText(err));
       });
   };
 
-  const checkExisting = async (isGone?: () => boolean) => {
+  const checkExisting = async () => {
+    const gen = ++checkGen.current;
+    const isStale = () => !mounted.current || checkGen.current !== gen;
     setStage('checking');
     setProblem('');
     try {
       live.current = await import('../telegram/telegramLive');
+      if (isStale()) return;
       client.current = live.current.telegramClient(accountId);
       const who = await live.current.signedInAs(client.current!);
-      if (isGone?.()) return;
+      if (isStale()) return;
       if (who) {
         setMe(who);
-        setTelegramOn(accountId, true);
-        setStatus(accountId, { kind: 'on', name: who.displayName, ...(who.phoneNumber ? { phone: who.phoneNumber } : {}) });
+        setTelegramOn(accountId, true, { kind: 'on', name: who.displayName, ...(who.phoneNumber ? { phone: who.phoneNumber } : {}) });
         setStage('chats');
         await loadChats(who);
       } else startQr();
     } catch (err) {
-      if (!isGone?.()) {
+      if (isStale()) return;
+      if (rpcText(err) === 'SESSION_PASSWORD_NEEDED' && client.current) {
+        passwordWanted.current = null;
+        setHint((await client.current.getPasswordHint().catch(() => null)) ?? '');
+        if (isStale()) return;
+        setPassword('');
+        setStage('password');
+      } else {
         setProblem(problemText(err));
       }
     }
@@ -221,9 +254,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   // Connects, and goes on from where this device is: signed in, its chats; else signing in.
   useEffect(() => {
     if (!keys) return;
-    let gone = false;
-    void checkExisting(() => gone);
-    return () => void (gone = true);
+    void checkExisting();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -254,8 +285,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     try {
       await signedIn(await client.current!.signIn({ phone: phone.trim(), phoneCodeHash: codeSent.hash, phoneCode: code.trim() }));
     } catch (err) {
-      const text = err && typeof err === 'object' && 'text' in err ? String((err as { text: unknown }).text) : '';
-      if (text === 'SESSION_PASSWORD_NEEDED') {
+      if (rpcText(err) === 'SESSION_PASSWORD_NEEDED') {
         setHint((await client.current!.getPasswordHint().catch(() => null)) ?? '');
         setPassword('');
         setStage('password');
@@ -477,6 +507,8 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                 className="btn btn--quiet"
                 onClick={() => {
                   signIn.current?.abort();
+                  passwordWanted.current = null;
+                  setBusy(false);
                   setProblem('');
                   setStage('phone');
                 }}

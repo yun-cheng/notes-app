@@ -222,5 +222,15 @@ class TelegramLiveCoreTest {
         assertEquals(keyB64, snap.authKeyBase64)
         assertEquals(42L, snap.serverSalt)
         assertEquals(-3L, snap.timeOffset)
+        assertEquals(99L, snap.userId)
+        assertTrue(!client.isTransportConnected)
+
+        // Invalid DC clamps back to DC 2 while preserving saved display metadata.
+        client.loadSession(TelegramSessionState(dcId = 99, authKeyBase64 = keyB64, userId = 77L, displayName = "Bob", phone = "15550199"))
+        val clamped = client.snapshotSession()
+        assertEquals(2, clamped.dcId)
+        assertEquals(77L, clamped.userId)
+        assertEquals("Bob", clamped.displayName)
+        assertEquals("15550199", clamped.phone)
     }
 }

@@ -18,7 +18,7 @@ import { reconcileSyncedLinks, startTelegramCoordinator } from './coordinator';
 import { LINKED_KEY } from './deleting';
 import { exportChat, exportChatId, exportMessage, exportPeerId, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
-import { registerTelegramFlusher } from './status';
+import { registerTelegramClientReset, registerTelegramFlusher } from './status';
 import {
   clearTelegramPresence,
   registerTelegramPresenceActions,
@@ -155,11 +155,19 @@ export async function flushAllTelegramStorage(): Promise<void> {
   await Promise.all([...clients.values()].map(flushTelegramStorage));
 }
 
+export function resetTelegramClient(accountId: string): void {
+  const existing = clients.get(accountId);
+  if (!existing) return;
+  clients.delete(accountId);
+  void existing.destroy().catch(() => undefined);
+}
+
 let flushHooksBound = false;
 function bindFlushHooks(): void {
   if (flushHooksBound) return;
   flushHooksBound = true;
   registerTelegramFlusher(flushAllTelegramStorage);
+  registerTelegramClientReset(resetTelegramClient);
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') void flushAllTelegramStorage();
@@ -168,6 +176,12 @@ function bindFlushHooks(): void {
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', () => {
       void flushAllTelegramStorage();
+    });
+    // Evict cached clients when another tab signs out of Telegram so a later re-sign-in doesn't reuse a revoked auth key.
+    window.addEventListener('storage', (e) => {
+      if (e.key?.startsWith('telegram:') && e.newValue !== '1') {
+        resetTelegramClient(e.key.slice('telegram:'.length));
+      }
     });
   }
 }

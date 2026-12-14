@@ -276,7 +276,6 @@ final class ScreenshotCaptureTests: XCTestCase {
                                     onPickEmoji: { _ in },
                                     onPickSavedSticker: { _ in },
                                     onPickTelegramSticker: { _ in },
-                                    onOpenMaker: {},
                                     onOrganize: { _ in },
                                     onClose: {}
                                 )

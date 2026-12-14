@@ -13,6 +13,7 @@ final class StickerStore {
     private(set) var labels: [String: String] = [:]
     private(set) var telegramStickersEverywhere = false
     private(set) var recentEmoji: [String] = []
+    private(set) var lastPickerMode: String = "emoji"
 
     /// Cached Telegram sticker packs & faved stickers loaded lazily when connected.
     private(set) var telegramPacks: [TelegramMtProtoClient.TelegramStickerSetSummary] = []
@@ -39,6 +40,7 @@ final class StickerStore {
         var labels: [String: String] = [:]
         var telegramStickersEverywhere: Bool = false
         var recentEmoji: [String] = []
+        var lastPickerMode: String? = nil
     }
 
     private static let maxRecentEmoji = 24
@@ -78,6 +80,7 @@ final class StickerStore {
         labels = state.labels
         telegramStickersEverywhere = state.telegramStickersEverywhere
         recentEmoji = state.recentEmoji
+        lastPickerMode = (state.lastPickerMode == "stickers") ? "stickers" : "emoji"
     }
 
     func resetTelegramCache(clearDisk: Bool = false) {
@@ -120,7 +123,8 @@ final class StickerStore {
             collections: collections,
             labels: labels,
             telegramStickersEverywhere: telegramStickersEverywhere,
-            recentEmoji: recentEmoji
+            recentEmoji: recentEmoji,
+            lastPickerMode: lastPickerMode
         )
         if let data = try? JSONEncoder().encode(state) {
             UserDefaults.standard.set(data, forKey: Self.storeKey(for: accountId))
@@ -194,6 +198,13 @@ final class StickerStore {
     }
 
     // MARK: - Mutations
+
+    func setLastPickerMode(_ mode: String) {
+        let normalized = (mode == "stickers") ? "stickers" : "emoji"
+        guard lastPickerMode != normalized else { return }
+        lastPickerMode = normalized
+        persistLocal()
+    }
 
     func recordEmoji(_ emoji: String) {
         guard !emoji.isEmpty else { return }
@@ -366,6 +377,46 @@ final class StickerStore {
         )
     }
 
+    /// Loads a raster tab cover icon for a Telegram sticker pack (tries pack thumb, skipping gzipped `.tgs` bytes,
+    /// then falls back to the first sticker's raster thumbnail). Cached in memory + disk under `pack:<packId>`.
+    func telegramPackIcon(_ pack: TelegramMtProtoClient.TelegramStickerSetSummary, telegram: TelegramLiveService) async -> Data? {
+        guard !accountId.isEmpty else { return nil }
+        let expectedAccount = accountId
+        let gen = generation
+        let cacheKey = "pack:\(pack.id)"
+        let nsKey = "\(expectedAccount):\(cacheKey)" as NSString
+        if let hit = tgBlobCache.object(forKey: nsKey) { return hit as Data }
+        if let disk = await Self.readDiskCache(accountId: expectedAccount, key: cacheKey) {
+            guard accountId == expectedAccount && generation == gen else { return nil }
+            tgBlobCache.setObject(disk as NSData, forKey: nsKey, cost: disk.count)
+            return disk
+        }
+
+        if let loc = pack.thumbLocation, let dc = pack.thumbDcId,
+           let bytes = await telegram.downloadStickerBytes(dcId: dc, location: loc, maxBytes: 1024 * 1024) {
+            guard accountId == expectedAccount && generation == gen else { return nil }
+            let isGzip = bytes.count >= 2 && bytes[bytes.startIndex] == 0x1f && bytes[bytes.index(after: bytes.startIndex)] == 0x8b
+            if !isGzip {
+                tgBlobCache.setObject(bytes as NSData, forKey: nsKey, cost: bytes.count)
+                Self.writeDiskCache(accountId: expectedAccount, key: cacheKey, data: bytes)
+                return bytes
+            }
+        }
+
+        if telegramPackDocs[pack.id] == nil {
+            await loadTelegramPack(pack, telegram: telegram)
+        }
+        guard accountId == expectedAccount && generation == gen,
+              let first = telegramPackDocs[pack.id]?.first,
+              let fallback = await telegramStickerThumb(first, telegram: telegram) else {
+            return nil
+        }
+        guard accountId == expectedAccount && generation == gen else { return nil }
+        tgBlobCache.setObject(fallback as NSData, forKey: nsKey, cost: fallback.count)
+        Self.writeDiskCache(accountId: expectedAccount, key: cacheKey, data: fallback)
+        return fallback
+    }
+
     func telegramStickerFull(_ doc: TelegramMtProtoClient.TelegramStickerDoc, telegram: TelegramLiveService) async -> Data? {
         await fetchTelegramStickerBlob(
             cacheKey: "full:\(doc.id)",
@@ -402,9 +453,11 @@ final class StickerStore {
         return data
     }
 
-    /// Resolves a synced Telegram favorite (`sourceId == "tg:<docId>"`) against loaded Telegram faves / packs.
+    /// Resolves a synced Telegram favorite (`sourceId == "tg:<docId>"` or `id == "tg:<docId>"`) against loaded Telegram faves / packs.
     func telegramDoc(forSaved item: Stickers.FavoriteSticker) -> TelegramMtProtoClient.TelegramStickerDoc? {
-        guard let sid = item.sourceId, sid.hasPrefix("tg:"), let docId = Int64(sid.dropFirst("tg:".count)) else { return nil }
+        let raw = (item.sourceId?.hasPrefix("tg:") == true ? item.sourceId : nil)
+            ?? (item.id.hasPrefix("tg:") ? item.id : nil)
+        guard let sid = raw, let docId = Int64(sid.dropFirst("tg:".count)) else { return nil }
         if let hit = telegramFaved.first(where: { $0.id == docId }) { return hit }
         for docs in telegramPackDocs.values {
             if let hit = docs.first(where: { $0.id == docId }) { return hit }

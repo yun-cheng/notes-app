@@ -150,4 +150,15 @@ final class StickersIntegrationTests: XCTestCase {
         XCTAssertTrue(model.stickers.telegramPackErrors.isEmpty)
         XCTAssertNil(model.stickers.telegramPacksError)
     }
+
+    func testLastPickerModePersistsPerAccount() async throws {
+        XCTAssertEqual(model.stickers.lastPickerMode, "emoji")
+        model.stickers.setLastPickerMode("stickers")
+        XCTAssertEqual(model.stickers.lastPickerMode, "stickers")
+        let acctId = model.stickers.accountId
+        model.stickers.load(accountId: acctId)
+        XCTAssertEqual(model.stickers.lastPickerMode, "stickers")
+        model.stickers.setLastPickerMode("unknown")
+        XCTAssertEqual(model.stickers.lastPickerMode, "emoji")
+    }
 }

@@ -33,8 +33,6 @@ struct JournalBox: View {
     @State private var pastedBox: BoxPaste?
     /// Floating Emoji | Stickers composer tray visibility.
     @State private var showEmojiTray = false
-    /// Photo-to-Sticker Maker sheet presentation.
-    @State private var showStickerMaker = false
     /// Organize-sticker sheet target from the tray.
     @State private var organizingSticker: Stickers.FavoriteSticker?
     @Environment(\.fontResolutionContext) private var fontContext
@@ -121,6 +119,7 @@ struct JournalBox: View {
                 let menuTitle = mark == "#" ? "Tags" : (hasMembers ? "People & due dates" : "Due date")
                 TypeaheadMenu(title: menuTitle, items: typeahead(mark, query)) { pickTypeahead($0) }
             }
+            #if os(iOS)
             if showEmojiTray {
                 EmojiStickersTray(
                     vaultId: filter.vaultId,
@@ -133,10 +132,6 @@ struct JournalBox: View {
                     onPickTelegramSticker: { doc in
                         sendFromTray { await model.sendTelegramSticker(doc, toVault: filter.vaultId, replyTo: $0) }
                     },
-                    onOpenMaker: {
-                        showEmojiTray = false
-                        showStickerMaker = true
-                    },
                     onOrganize: { sticker in
                         organizingSticker = sticker
                     },
@@ -144,6 +139,7 @@ struct JournalBox: View {
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            #endif
             if let alias = filter.vaultId.flatMap({ model.vault($0)?.my_alias }), !alias.isEmpty {
                 HStack(spacing: 5) {
                     Image(systemName: "person.fill.questionmark").font(.system(size: 11))
@@ -272,6 +268,9 @@ struct JournalBox: View {
                 .padding(.vertical, 2)
                 #endif
                 Button {
+                    #if os(iOS)
+                    if !showEmojiTray { focused = false }
+                    #endif
                     withAnimation(.easeOut(duration: 0.16)) { showEmojiTray.toggle() }
                 } label: {
                     Image(systemName: showEmojiTray ? "face.smiling.inverse" : "face.smiling")
@@ -283,6 +282,28 @@ struct JournalBox: View {
                 .buttonStyle(.plain)
                 .help("Emoji & stickers")
                 .accessibilityLabel("Emoji and stickers")
+                #if os(macOS)
+                .popover(isPresented: $showEmojiTray, arrowEdge: .top) {
+                    EmojiStickersTray(
+                        vaultId: filter.vaultId,
+                        onPickEmoji: { ch in
+                            insertEmojiAtCursor(ch)
+                        },
+                        onPickSavedSticker: { sticker in
+                            sendFromTray { await model.sendSticker(sticker, toVault: filter.vaultId, replyTo: $0) }
+                        },
+                        onPickTelegramSticker: { doc in
+                            sendFromTray { await model.sendTelegramSticker(doc, toVault: filter.vaultId, replyTo: $0) }
+                        },
+                        onOrganize: { sticker in
+                            showEmojiTray = false
+                            organizingSticker = sticker
+                        },
+                        onClose: { showEmojiTray = false },
+                        embeddedInPopover: true
+                    )
+                }
+                #endif
                 VoiceRecordButton(vaultId: targetVault, recording: recording, start: recordNow) { node in attached.append(node) }
                 if !empty {
                     Button(action: send) {
@@ -388,17 +409,6 @@ struct JournalBox: View {
         }
         .sheet(isPresented: $placing) {
             PlacePicker(initial: location?.place) { location = $0.map { CardLocation(lat: $0.lat, lng: $0.lng) } }
-        }
-        .sheet(isPresented: $showStickerMaker) {
-            let target = window.replyingTo
-            StickerMakerSheet(
-                targetVaultId: targetVault,
-                replyTo: target.map { CardReply.of($0.card, quote: $0.quote) },
-                onSent: {
-                    if window.replyingTo == target { window.replyingTo = nil }
-                    onSent()
-                }
-            )
         }
         .sheet(item: $organizingSticker) { sticker in
             OrganizeStickerSheet(sticker: sticker)

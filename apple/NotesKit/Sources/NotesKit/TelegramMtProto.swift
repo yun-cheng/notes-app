@@ -2631,13 +2631,41 @@ public actor TelegramMtProtoClient {
         public var shortName: String
         public var title: String
         public var count: Int
+        public var thumbDcId: Int?
+        public var thumbVersion: Int?
+        public var hasRasterThumb: Bool
 
-        public init(id: Int64, accessHash: Int64, shortName: String, title: String, count: Int) {
+        public init(
+            id: Int64,
+            accessHash: Int64,
+            shortName: String,
+            title: String,
+            count: Int,
+            thumbDcId: Int? = nil,
+            thumbVersion: Int? = nil,
+            hasRasterThumb: Bool = false
+        ) {
             self.id = id
             self.accessHash = accessHash
             self.shortName = shortName
             self.title = title
             self.count = count
+            self.thumbDcId = thumbDcId
+            self.thumbVersion = thumbVersion
+            self.hasRasterThumb = hasRasterThumb
+        }
+
+        /// TL file location for the pack's raster thumbnail icon when Telegram advertises one.
+        public var thumbLocation: TlObject? {
+            guard hasRasterThumb, let ver = thumbVersion, ver > 0 else { return nil }
+            let set = TlObject("inputStickerSetID", [
+                "id": .long(id),
+                "access_hash": .long(accessHash),
+            ])
+            return TlObject("inputStickerSetThumb", [
+                "stickerset": .object(set),
+                "thumb_version": .int(Int32(ver)),
+            ])
         }
     }
 
@@ -2724,12 +2752,20 @@ public actor TelegramMtProtoClient {
             guard let id = s.long("id"),
                   !s.bool("archived"), !s.bool("masks"), !s.bool("emojis") else { return nil }
             let title = s.str("title") ?? ""
+            let thumbs = s.objects("thumbs")
+            let hasRaster = thumbs.contains { t in
+                (t.name == "photoSize" || t.name == "photoSizeProgressive")
+                    && (t.str("type") == "s" || t.str("type") == "m" || t.str("type") == "a")
+            }
             return TelegramStickerSetSummary(
                 id: id,
                 accessHash: s.long("access_hash") ?? 0,
                 shortName: s.str("short_name") ?? "",
                 title: title.isEmpty ? "Stickers" : title,
-                count: Int(s.int("count") ?? 0)
+                count: Int(s.int("count") ?? 0),
+                thumbDcId: s.int("thumb_dc_id").map(Int.init),
+                thumbVersion: s.int("thumb_version").map(Int.init),
+                hasRasterThumb: hasRaster
             )
         }
     }

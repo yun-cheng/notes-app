@@ -8,7 +8,15 @@ import AppKit
 import UIKit
 #endif
 
-/// Unified floating `Emoji | Stickers` composer tray shown above `JournalBox`.
+private let quickMoodEmojis: [String] = ["👍", "❤️", "😂", "😍", "🔥", "😢", "😡", "🤔", "🎉", "🙏", "😎", "😴"]
+
+/// Unified `Emoji | Stickers` composer tray matching the Web & Android experience:
+/// - Zero exposed input boxes at rest (icon-only top tabs + compact search icon)
+/// - Tapping search expands an auto-focused pill search bar (+ quick mood emoji chips in Stickers mode)
+/// - Merged `★ Favorites` tab (app favorites + Telegram faves, deduplicated)
+/// - Icon-only collection & Telegram pack cover tabs
+/// - Bottom segmented `Emoji | Stickers` mode switcher remembering last mode
+/// - Viewport-only, window-focus-aware animated `.tgs` previews
 struct EmojiStickersTray: View {
     enum Mode: String, CaseIterable {
         case emoji = "Emoji"
@@ -19,7 +27,6 @@ struct EmojiStickersTray: View {
         case favorites
         case recent
         case collection(String)
-        case tgFaved
         case tgPack(Int64)
 
         var isTgPack: Bool {
@@ -33,19 +40,22 @@ struct EmojiStickersTray: View {
     let onPickEmoji: (String) -> Void
     let onPickSavedSticker: (Stickers.FavoriteSticker) -> Void
     let onPickTelegramSticker: (TelegramMtProtoClient.TelegramStickerDoc) -> Void
-    let onOpenMaker: () -> Void
     let onOrganize: (Stickers.FavoriteSticker) -> Void
     let onClose: () -> Void
+    var embeddedInPopover: Bool = false
 
     @State private var mode: Mode = .emoji
+    @State private var initializedMode = false
+    @State private var searchOpen = false
     @State private var query = ""
-    @State private var selectedEmojiGroup = 0
+    @State private var selectedEmojiSection = "emoji-group-0"
     @State private var stickerTab: StickerTab = .favorites
-    @State private var creatingCollection = false
-    @State private var newCollectionName = ""
+    @State private var autoPickedInitialTab = false
     @State private var renamingCollection: Stickers.StickerCollection?
     @State private var renameText = ""
     @State private var recentStickers: [Stickers.FavoriteSticker] = []
+    @State private var searchingAllPacks = false
+    @FocusState private var searchFocused: Bool
 
     private var isTelegramSpace: Bool {
         model.isTelegramSpace(vaultId)
@@ -71,10 +81,37 @@ struct EmojiStickersTray: View {
         Stickers.visibleCollections(model.stickers.collections, allowTelegram: allowTelegramScope)
     }
 
+    /// Telegram faved stickers merged into `★ Favorites`, deduplicated against app-synced favorites.
+    private var extraTgFaved: [TelegramMtProtoClient.TelegramStickerDoc] {
+        guard canLoadLiveTelegram else { return [] }
+        return model.stickers.telegramFaved.filter { doc in
+            let sid = "tg:\(doc.id)"
+            return !visibleFavorites.contains { $0.id == sid || $0.sourceId == sid }
+        }
+    }
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// What recent stickers depend on: the tab, the Telegram scope, the cards and which spaces are locked.
     private var recentStickersTaskKey: String {
         let live = model.index.live
         return "\(mode == .stickers)|\(allowTelegramScope)|\(live.count)|\(live.first?.updatedAt ?? 0)|\(model.lockedVaults.count)"
+    }
+
+    /// Pack IDs referenced by saved Telegram favorites / collections so their thumbnails resolve immediately.
+    private var referencedTgPackIds: [Int64] {
+        var ids = Set<Int64>()
+        for s in visibleFavorites {
+            if let pid = s.tgPackId.flatMap(Int64.init) { ids.insert(pid) }
+        }
+        for col in visibleCollections {
+            for s in col.stickers {
+                if let pid = s.tgPackId.flatMap(Int64.init) { ids.insert(pid) }
+            }
+        }
+        return ids.sorted()
     }
 
     private func recomputeRecentStickers() {
@@ -87,23 +124,81 @@ struct EmojiStickersTray: View {
         )
     }
 
+    private func maybeAutoPickFirstPack() {
+        guard mode == .stickers,
+              !autoPickedInitialTab,
+              stickerTab == .favorites,
+              visibleFavorites.isEmpty,
+              extraTgFaved.isEmpty,
+              recentStickers.isEmpty,
+              visibleCollections.isEmpty,
+              canLoadLiveTelegram,
+              let firstPack = model.stickers.telegramPacks.first else { return }
+        autoPickedInitialTab = true
+        stickerTab = .tgPack(firstPack.id)
+    }
+
+    private func tgFavorite(of doc: TelegramMtProtoClient.TelegramStickerDoc) -> Stickers.FavoriteSticker {
+        Stickers.FavoriteSticker(
+            id: "tg:\(doc.id)",
+            sourceId: "tg:\(doc.id)",
+            isVideo: doc.isVideo ? true : nil,
+            emoji: doc.emoji.isEmpty ? nil : doc.emoji,
+            tgPackId: doc.packId ?? "faved"
+        )
+    }
+
     var body: some View {
-        VStack(spacing: 8) {
-            headerBar
-            searchBar
+        let content = VStack(spacing: 0) {
             if mode == .emoji {
-                emojiBody
+                emojiSection
             } else {
-                stickersBody
+                stickersSection
+            }
+            Divider().overlay(Theme.line)
+            bottomModeSwitcher
+        }
+        .frame(height: 344)
+
+        Group {
+            if embeddedInPopover {
+                content
+                    .frame(width: 348)
+                    .background(Theme.raised)
+            } else {
+                content
+                    .background(
+                        RoundedRectangle(cornerRadius: 16)
+                            .fill(Theme.raised)
+                            .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
             }
         }
-        .padding(10)
-        .frame(height: 310)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.raised).shadow(color: .black.opacity(0.14), radius: 12, y: 4))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
+        .onAppear {
+            if !initializedMode {
+                initializedMode = true
+                mode = (model.stickers.lastPickerMode == "stickers") ? .stickers : .emoji
+            }
+            if mode == .stickers {
+                recomputeRecentStickers()
+                maybeAutoPickFirstPack()
+            }
+        }
+        .onChange(of: mode) { _, next in
+            model.stickers.setLastPickerMode(next == .stickers ? "stickers" : "emoji")
+            query = ""
+            searchOpen = false
+            searchFocused = false
+            if next == .stickers {
+                recomputeRecentStickers()
+                maybeAutoPickFirstPack()
+            }
+        }
         .task(id: "\(mode == .stickers)|\(canLoadLiveTelegram)|\(model.accountId)|\(model.telegram.connectedUserId ?? 0)") {
             if mode == .stickers && canLoadLiveTelegram {
                 await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram)
+                maybeAutoPickFirstPack()
             }
         }
         .task(id: stickerTab) {
@@ -112,20 +207,63 @@ struct EmojiStickersTray: View {
                 await model.stickers.loadTelegramPack(pack, telegram: model.telegram)
             }
         }
+        .task(id: "\(mode == .stickers)|\(canLoadLiveTelegram)|\(model.stickers.telegramPacks.count)|\(referencedTgPackIds)") {
+            guard mode == .stickers, canLoadLiveTelegram, !referencedTgPackIds.isEmpty else { return }
+            let byId = Dictionary(uniqueKeysWithValues: model.stickers.telegramPacks.map { ($0.id, $0) })
+            let toLoad = referencedTgPackIds.compactMap { pid -> TelegramMtProtoClient.TelegramStickerSetSummary? in
+                guard model.stickers.telegramPackDocs[pid] == nil else { return nil }
+                return byId[pid]
+            }
+            for pack in toLoad {
+                if Task.isCancelled { return }
+                await model.stickers.loadTelegramPack(pack, telegram: model.telegram)
+            }
+        }
+        .task(id: "\(trimmedQuery)|\(mode == .stickers)|\(canLoadLiveTelegram)|\(model.stickers.telegramPacks.count)") {
+            guard mode == .stickers, canLoadLiveTelegram, !trimmedQuery.isEmpty else {
+                searchingAllPacks = false
+                return
+            }
+            let unloaded = model.stickers.telegramPacks.filter { model.stickers.telegramPackDocs[$0.id] == nil }
+            guard !unloaded.isEmpty else {
+                searchingAllPacks = false
+                return
+            }
+            let stickers = model.stickers
+            let telegram = model.telegram
+            searchingAllPacks = true
+            defer { searchingAllPacks = false }
+            let batchSize = 3
+            var idx = 0
+            while idx < unloaded.count {
+                if Task.isCancelled { return }
+                let end = min(idx + batchSize, unloaded.count)
+                let slice = Array(unloaded[idx..<end])
+                await withTaskGroup(of: Void.self) { group in
+                    for pack in slice {
+                        group.addTask { @MainActor in
+                            await stickers.loadTelegramPack(pack, telegram: telegram)
+                        }
+                    }
+                }
+                idx = end
+            }
+        }
         .task(id: recentStickersTaskKey) {
             if mode == .stickers {
                 recomputeRecentStickers()
+                maybeAutoPickFirstPack()
             }
         }
         .onChange(of: canLoadLiveTelegram) { _, allowed in
-            if !allowed {
-                if case .tgFaved = stickerTab { stickerTab = .favorites }
-                if case .tgPack = stickerTab { stickerTab = .favorites }
+            if !allowed, case .tgPack = stickerTab {
+                stickerTab = .favorites
             }
         }
         .onChange(of: model.telegram.connectedUserId) { _, _ in
-            if case .tgFaved = stickerTab { stickerTab = .favorites }
-            if case .tgPack = stickerTab { stickerTab = .favorites }
+            if case .tgPack = stickerTab {
+                stickerTab = .favorites
+            }
         }
         .onChange(of: model.stickers.telegramPacks.map(\.id)) { _, ids in
             if case .tgPack(let pid) = stickerTab,
@@ -133,16 +271,7 @@ struct EmojiStickersTray: View {
                !ids.contains(pid) {
                 stickerTab = .favorites
             }
-        }
-        .alert("New sticker collection", isPresented: $creatingCollection) {
-            TextField("Collection name", text: $newCollectionName)
-            Button("Create") {
-                if let col = model.stickers.createCollection(name: newCollectionName) {
-                    stickerTab = .collection(col.id)
-                }
-                newCollectionName = ""
-            }
-            Button("Cancel", role: .cancel) { newCollectionName = "" }
+            maybeAutoPickFirstPack()
         }
         .alert(
             "Rename collection",
@@ -159,127 +288,252 @@ struct EmojiStickersTray: View {
         }
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 8) {
-            Picker("Picker mode", selection: $mode) {
-                ForEach(Mode.allCases, id: \.self) { m in
-                    Text(m.rawValue).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 190)
+    // MARK: - Search Pill & Mood Chips
 
-            Spacer(minLength: 0)
-
-            if mode == .stickers {
-                Button {
-                    onOpenMaker()
-                } label: {
-                    Label("Make", systemImage: "wand.and.stars")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Theme.accentSoft))
-                        .foregroundStyle(Theme.accent)
-                }
-                .buttonStyle(.plain)
-                .help("Make a sticker from a photo")
-            }
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close picker")
-        }
-    }
-
-    private var searchBar: some View {
+    private var expandedSearchHeader: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption)
-                .foregroundStyle(Theme.muted)
-            TextField(mode == .emoji ? "Search emoji…" : "Search stickers by mood, emoji, or label…", text: $query)
-                .textFieldStyle(.plain)
-                .font(.callout)
-            if !query.isEmpty {
-                Button { query = "" } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                TextField(mode == .emoji ? "Search emoji…" : "Search stickers…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                    .focused($searchFocused)
+                Button {
+                    if !query.isEmpty {
+                        query = ""
+                    } else {
+                        searchOpen = false
+                        searchFocused = false
+                    }
+                } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.caption)
+                        .font(.system(size: 13))
                         .foregroundStyle(Theme.muted)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
+                .accessibilityLabel(query.isEmpty ? "Close search" : "Clear search")
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Theme.surface))
+            .overlay(Capsule().stroke(Theme.line))
+
+            closeButton
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .task {
+            searchFocused = true
+        }
     }
 
-    // MARK: - Emoji Tab
-
-    private var emojiBody: some View {
-        VStack(spacing: 6) {
-            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(Array(EmojiData.groups.enumerated()), id: \.offset) { idx, group in
-                            Button {
-                                selectedEmojiGroup = idx
-                            } label: {
-                                Text(group.emoji.first?.char ?? "•")
-                                    .font(.system(size: 16))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(RoundedRectangle(cornerRadius: 7).fill(selectedEmojiGroup == idx ? Theme.accentSoft : .clear))
-                            }
-                            .buttonStyle(.plain)
-                            .help(group.name)
-                        }
+    private var quickMoodChipRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(quickMoodEmojis, id: \.self) { mood in
+                    let active = trimmedQuery == mood
+                    Button {
+                        query = active ? "" : mood
+                    } label: {
+                        Text(mood)
+                            .font(.system(size: 16))
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(active ? Theme.accentSoft : Theme.surface))
+                            .overlay(Circle().stroke(active ? Theme.accent.opacity(0.45) : Theme.line))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Filter by \(mood)")
                 }
             }
+            .padding(.horizontal, 10)
+        }
+        .padding(.bottom, 6)
+    }
 
-            ScrollView {
-                let columns = [GridItem(.adaptive(minimum: 34, maximum: 42), spacing: 4)]
-                if !trimmed.isEmpty {
-                    let hits = EmojiData.search(trimmed)
-                    if hits.isEmpty {
-                        Text("No matching emoji")
-                            .font(.callout)
-                            .foregroundStyle(Theme.muted)
-                            .frame(maxWidth: .infinity, minHeight: 120)
-                    } else {
-                        LazyVGrid(columns: columns, spacing: 4) {
-                            ForEach(hits, id: \.self) { ch in emojiCell(ch) }
-                        }
-                    }
+    private var searchToggleButton: some View {
+        Button {
+            searchOpen = true
+            searchFocused = true
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 28, height: 28)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(mode == .emoji ? "Search emoji" : "Search stickers")
+        .accessibilityLabel(mode == .emoji ? "Search emoji" : "Search stickers")
+    }
+
+    private var closeButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close picker")
+    }
+
+    // MARK: - Bottom Mode Switcher
+
+    private var bottomModeSwitcher: some View {
+        HStack {
+            Spacer(minLength: 0)
+            HStack(spacing: 2) {
+                modePill(.emoji, title: "Emoji", icon: "face.smiling")
+                modePill(.stickers, title: "Stickers", icon: "sparkles")
+            }
+            .padding(2)
+            .background(Capsule().fill(Theme.surface))
+            .overlay(Capsule().stroke(Theme.line))
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+    }
+
+    private func modePill(_ target: Mode, title: String, icon: String) -> some View {
+        let active = mode == target
+        return Button {
+            mode = target
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+                Text(title)
+                    .font(.caption.weight(active ? .semibold : .medium))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(active ? Theme.accentSoft : .clear))
+            .foregroundStyle(active ? Theme.accent : Theme.muted)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Emoji Mode
+
+    private var emojiSection: some View {
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                if searchOpen {
+                    expandedSearchHeader
                 } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !model.stickers.recentEmoji.isEmpty {
-                            Text("Recent").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
-                            LazyVGrid(columns: columns, spacing: 4) {
-                                ForEach(model.stickers.recentEmoji, id: \.self) { ch in emojiCell(ch) }
+                    HStack(spacing: 4) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 2) {
+                                if !model.stickers.recentEmoji.isEmpty {
+                                    emojiTabIcon(
+                                        active: selectedEmojiSection == "emoji-recent",
+                                        helpText: "Recent"
+                                    ) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(selectedEmojiSection == "emoji-recent" ? Theme.accent : Theme.muted)
+                                    } action: {
+                                        selectedEmojiSection = "emoji-recent"
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            proxy.scrollTo("emoji-recent", anchor: .top)
+                                        }
+                                    }
+                                }
+                                ForEach(Array(EmojiData.groups.enumerated()), id: \.offset) { idx, group in
+                                    let sectionId = "emoji-group-\(idx)"
+                                    emojiTabIcon(
+                                        active: selectedEmojiSection == sectionId,
+                                        helpText: group.name
+                                    ) {
+                                        Text(group.emoji.first?.char ?? "•")
+                                            .font(.system(size: 15))
+                                    } action: {
+                                        selectedEmojiSection = sectionId
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            proxy.scrollTo(sectionId, anchor: .top)
+                                        }
+                                    }
+                                }
                             }
                         }
-                        if EmojiData.groups.indices.contains(selectedEmojiGroup) {
-                            let group = EmojiData.groups[selectedEmojiGroup]
-                            Text(group.name).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
-                            LazyVGrid(columns: columns, spacing: 4) {
-                                ForEach(group.emoji, id: \.self) { e in emojiCell(e.char) }
+                        searchToggleButton
+                        closeButton
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
+                }
+
+                Divider().overlay(Theme.line.opacity(0.6))
+
+                ScrollView {
+                    let columns = [GridItem(.adaptive(minimum: 34, maximum: 42), spacing: 4)]
+                    VStack(alignment: .leading, spacing: 8) {
+                        Color.clear.frame(height: 0).id("emoji-grid-top")
+                        if !trimmedQuery.isEmpty {
+                            let hits = EmojiData.search(trimmedQuery)
+                            if hits.isEmpty {
+                                Text("No matching emoji")
+                                    .font(.callout)
+                                    .foregroundStyle(Theme.muted)
+                                    .frame(maxWidth: .infinity, minHeight: 140)
+                            } else {
+                                LazyVGrid(columns: columns, spacing: 4) {
+                                    ForEach(hits, id: \.self) { ch in emojiCell(ch) }
+                                }
+                            }
+                        } else {
+                            if !model.stickers.recentEmoji.isEmpty {
+                                Text("Recent")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.muted)
+                                    .id("emoji-recent")
+                                LazyVGrid(columns: columns, spacing: 4) {
+                                    ForEach(model.stickers.recentEmoji, id: \.self) { ch in emojiCell(ch) }
+                                }
+                            }
+                            ForEach(Array(EmojiData.groups.enumerated()), id: \.offset) { idx, group in
+                                Text(group.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.top, idx == 0 && model.stickers.recentEmoji.isEmpty ? 0 : 4)
+                                    .id("emoji-group-\(idx)")
+                                LazyVGrid(columns: columns, spacing: 4) {
+                                    ForEach(group.emoji, id: \.self) { e in emojiCell(e.char) }
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                }
+                .onChange(of: query) { _, _ in
+                    proxy.scrollTo("emoji-grid-top", anchor: .top)
                 }
             }
         }
+    }
+
+    private func emojiTabIcon<Content: View>(
+        active: Bool,
+        helpText: String,
+        @ViewBuilder content: () -> Content,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            content()
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7).fill(active ? Theme.accentSoft : .clear))
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel(helpText)
     }
 
     private func emojiCell(_ ch: String) -> some View {
@@ -295,31 +549,73 @@ struct EmojiStickersTray: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Stickers Tab
+    // MARK: - Stickers Mode
 
-    private var stickersBody: some View {
-        VStack(spacing: 6) {
-            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                stickerTabStrip
-                stickerGridForActiveTab
+    private var stickersSection: some View {
+        VStack(spacing: 0) {
+            if searchOpen {
+                expandedSearchHeader
+                quickMoodChipRow
             } else {
-                stickerCrossTabSearchResults(trimmed)
+                HStack(spacing: 4) {
+                    stickerIconTabStrip
+                    searchToggleButton
+                    closeButton
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
             }
+
+            Divider().overlay(Theme.line.opacity(0.6))
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Color.clear.frame(height: 0).id("sticker-grid-top")
+                        if !trimmedQuery.isEmpty {
+                            stickerSearchGrid(trimmedQuery)
+                        } else {
+                            stickerActiveTabGrid
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                }
+                .onChange(of: stickerTab) { _, _ in
+                    proxy.scrollTo("sticker-grid-top", anchor: .top)
+                }
+                .onChange(of: query) { _, _ in
+                    proxy.scrollTo("sticker-grid-top", anchor: .top)
+                }
+            }
+
+            telegramStatusFooter
         }
     }
 
-    private var stickerTabStrip: some View {
+    private var stickerIconTabStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                tabPill(title: "Favorites", icon: "star.fill", active: stickerTab == .favorites) {
+            LazyHStack(spacing: 4) {
+                stickerSystemTabIcon(
+                    systemName: "star.fill",
+                    label: "Favorites",
+                    active: stickerTab == .favorites
+                ) {
                     stickerTab = .favorites
                 }
-                tabPill(title: "Recent", icon: "clock", active: stickerTab == .recent) {
+                stickerSystemTabIcon(
+                    systemName: "clock",
+                    label: "Recent",
+                    active: stickerTab == .recent
+                ) {
                     stickerTab = .recent
                 }
                 ForEach(visibleCollections) { col in
-                    tabPill(title: col.name, icon: "folder", active: stickerTab == .collection(col.id)) {
+                    CollectionCoverTab(
+                        collection: col,
+                        active: stickerTab == .collection(col.id)
+                    ) {
                         stickerTab = .collection(col.id)
                     }
                     .contextMenu {
@@ -336,145 +632,137 @@ struct EmojiStickersTray: View {
                         }
                     }
                 }
-                Button {
-                    newCollectionName = ""
-                    creatingCollection = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.muted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Theme.surface))
-                        .overlay(Capsule().stroke(Theme.line))
-                }
-                .buttonStyle(.plain)
-                .help("New sticker collection")
-                .accessibilityLabel("New sticker collection")
-
                 if canLoadLiveTelegram {
-                    if !model.stickers.telegramFaved.isEmpty {
-                        tabPill(title: "TG Faves", icon: "paperplane.fill", active: stickerTab == .tgFaved) {
-                            stickerTab = .tgFaved
-                        }
-                    }
                     if model.stickers.loadingTelegramPacks && model.stickers.telegramPacks.isEmpty {
-                        ProgressView().controlSize(.small).padding(.horizontal, 4)
+                        ProgressView().controlSize(.small).padding(.horizontal, 6)
                     }
                     ForEach(model.stickers.telegramPacks) { pack in
-                        tabPill(title: pack.title, icon: nil, active: stickerTab == .tgPack(pack.id)) {
+                        TelegramPackCoverTab(
+                            pack: pack,
+                            active: stickerTab == .tgPack(pack.id)
+                        ) {
                             stickerTab = .tgPack(pack.id)
                             Task { await model.stickers.loadTelegramPack(pack, telegram: model.telegram) }
                         }
                     }
                 }
             }
+            .padding(.vertical, 1)
         }
+        .frame(height: 32)
     }
 
-    private func tabPill(title: String, icon: String?, active: Bool, action: @escaping () -> Void) -> some View {
+    private func stickerSystemTabIcon(
+        systemName: String,
+        label: String,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                if let icon { Image(systemName: icon).font(.system(size: 10)) }
-                Text(title).font(.caption.weight(active ? .semibold : .regular)).lineLimit(1)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(active ? Theme.accentSoft : Theme.surface))
-            .foregroundStyle(active ? Theme.accent : Theme.text)
-            .overlay(Capsule().stroke(active ? Theme.accent.opacity(0.4) : Theme.line))
+            Image(systemName: systemName)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(active ? Theme.accent : Theme.muted)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : .clear))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Theme.accent.opacity(0.35) : .clear))
+                .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder
-    private var stickerGridForActiveTab: some View {
+    private var stickerActiveTabGrid: some View {
         let columns = [GridItem(.adaptive(minimum: 64, maximum: 76), spacing: 8)]
-        ScrollView {
-            switch stickerTab {
-            case .favorites:
-                if visibleFavorites.isEmpty {
-                    emptyStickersView("No favorite stickers yet. Tap Make to turn a photo into a sticker, or save one from any chat.")
-                } else {
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(visibleFavorites) { item in
-                            savedStickerTile(item, inCollectionId: nil, canReorderFavorites: true)
-                        }
+        switch stickerTab {
+        case .favorites:
+            Text("Favorites")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+            if visibleFavorites.isEmpty && extraTgFaved.isEmpty {
+                emptyStickersView("No favorite stickers yet. Right-click or long-press any sticker to save it, or make one in Settings → Stickers.")
+            } else {
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(visibleFavorites) { item in
+                        savedStickerTile(item, inCollectionId: nil, canReorderFavorites: true)
                     }
-                }
-            case .recent:
-                if recentStickers.isEmpty {
-                    emptyStickersView("Stickers you send will show up here.")
-                } else {
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(recentStickers) { item in
-                            savedStickerTile(item, inCollectionId: nil, canReorderFavorites: false)
-                        }
-                    }
-                }
-            case .collection(let cid):
-                if let col = visibleCollections.first(where: { $0.id == cid }) {
-                    if col.stickers.isEmpty {
-                        emptyStickersView("“\(col.name)” is empty. Right-click any sticker and choose Organize sticker… to add it here.")
-                    } else {
-                        LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(col.stickers) { item in
-                                savedStickerTile(item, inCollectionId: cid, canReorderFavorites: false)
-                            }
-                        }
-                    }
-                } else {
-                    emptyStickersView("Collection not found.")
-                }
-            case .tgFaved:
-                if !canLoadLiveTelegram {
-                    emptyStickersView(allowTelegramScope ? "Reconnect Telegram to load your sticker packs." : "Telegram stickers are only shown in linked Telegram chats.")
-                } else if model.stickers.telegramFaved.isEmpty {
-                    emptyStickersView("No favorited Telegram stickers.")
-                } else {
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(model.stickers.telegramFaved) { doc in
-                            telegramStickerTile(doc)
-                        }
-                    }
-                }
-            case .tgPack(let packId):
-                if !canLoadLiveTelegram {
-                    emptyStickersView(allowTelegramScope ? "Reconnect Telegram to load your sticker packs." : "Telegram stickers are only shown in linked Telegram chats.")
-                } else {
-                    let docs = model.stickers.telegramPackDocs[packId]
-                    let isLoading = model.stickers.loadingTelegramPackIds.contains(packId)
-                    let hasError = model.stickers.telegramPackErrors.contains(packId)
-                    if let docs {
-                        if docs.isEmpty {
-                            emptyStickersView("This pack has no stickers.")
-                        } else {
-                            LazyVGrid(columns: columns, spacing: 8) {
-                                ForEach(docs) { doc in
-                                    telegramStickerTile(doc)
-                                }
-                            }
-                        }
-                    } else if isLoading || (!hasError && model.stickers.telegramPacks.contains(where: { $0.id == packId })) {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 140)
-                    } else {
-                        VStack(spacing: 8) {
-                            Text("Couldn’t load this Telegram sticker pack.")
-                                .font(.callout)
-                                .foregroundStyle(Theme.muted)
-                            if let pack = model.stickers.telegramPacks.first(where: { $0.id == packId }) {
-                                Button("Try again") {
-                                    Task { await model.stickers.loadTelegramPack(pack, telegram: model.telegram, force: true) }
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 140)
+                    ForEach(extraTgFaved) { doc in
+                        telegramStickerTile(doc)
                     }
                 }
             }
+        case .recent:
+            Text("Recent")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+            if recentStickers.isEmpty {
+                emptyStickersView("Stickers you send will show up here.")
+            } else {
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(recentStickers) { item in
+                        savedStickerTile(item, inCollectionId: nil, canReorderFavorites: false)
+                    }
+                }
+            }
+        case .collection(let cid):
+            if let col = visibleCollections.first(where: { $0.id == cid }) {
+                Text(col.name)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                if col.stickers.isEmpty {
+                    emptyStickersView("“\(col.name)” is empty. Right-click or long-press any sticker and choose Organize sticker… to add it here.")
+                } else {
+                    LazyVGrid(columns: columns, spacing: 8) {
+                        ForEach(col.stickers) { item in
+                            savedStickerTile(item, inCollectionId: cid, canReorderFavorites: false)
+                        }
+                    }
+                }
+            } else {
+                emptyStickersView("Collection not found.")
+            }
+        case .tgPack(let packId):
+            let pack = model.stickers.telegramPacks.first(where: { $0.id == packId })
+            if let pack {
+                Text(pack.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+            }
+            if !canLoadLiveTelegram {
+                emptyStickersView(allowTelegramScope ? "Reconnect Telegram to load your sticker packs." : "Telegram stickers are only shown in linked Telegram chats.")
+            } else {
+                let docs = model.stickers.telegramPackDocs[packId]
+                let isLoading = model.stickers.loadingTelegramPackIds.contains(packId)
+                let hasError = model.stickers.telegramPackErrors.contains(packId)
+                if let docs {
+                    if docs.isEmpty {
+                        emptyStickersView("This pack has no stickers.")
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 8) {
+                            ForEach(docs) { doc in
+                                telegramStickerTile(doc)
+                            }
+                        }
+                    }
+                } else if isLoading || (!hasError && pack != nil) {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 140)
+                } else {
+                    VStack(spacing: 8) {
+                        Text("Couldn’t load this Telegram sticker pack.")
+                            .font(.callout)
+                            .foregroundStyle(Theme.muted)
+                        if let pack {
+                            Button("Try again") {
+                                Task { await model.stickers.loadTelegramPack(pack, telegram: model.telegram, force: true) }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 140)
+                }
+            }
         }
-        telegramStatusFooter
     }
 
     @ViewBuilder
@@ -489,6 +777,8 @@ struct EmojiStickersTray: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
         } else if allowTelegramScope && !model.telegram.isConnected {
             HStack(spacing: 8) {
                 if model.telegram.hasSavedSession, case .error(let msg) = model.telegram.state {
@@ -507,69 +797,96 @@ struct EmojiStickersTray: View {
                     Spacer(minLength: 0)
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
         } else if !isTelegramSpace && model.telegram.isConnected && !model.stickers.telegramStickersEverywhere {
             Text("Telegram stickers are set to Linked chats only (Settings → Stickers).")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
         }
     }
 
-    private func stickerCrossTabSearchResults(_ q: String) -> some View {
+    @ViewBuilder
+    private func stickerSearchGrid(_ q: String) -> some View {
         let matchingEmojis = EmojiData.search(q)
         let labels = model.stickers.labels
-        var seenIds = Set<String>()
-        var localMatches: [Stickers.FavoriteSticker] = []
+        let results: (local: [Stickers.FavoriteSticker], tg: [TelegramMtProtoClient.TelegramStickerDoc]) = {
+            var seenIds = Set<String>()
+            var localMatches: [Stickers.FavoriteSticker] = []
 
-        func consider(_ item: Stickers.FavoriteSticker, packTitle: String? = nil) {
-            guard seenIds.insert(item.labelKey).inserted else { return }
-            if Stickers.matchesQuery(
-                emoji: item.emoji,
-                label: labels[item.labelKey],
-                packTitle: packTitle,
-                query: q,
-                matchingEmojis: matchingEmojis
-            ) {
-                localMatches.append(item)
-            }
-        }
-
-        for s in visibleFavorites { consider(s) }
-        for col in visibleCollections {
-            for s in col.stickers { consider(s, packTitle: col.name) }
-        }
-        for s in recentStickers { consider(s) }
-
-        var tgMatches: [TelegramMtProtoClient.TelegramStickerDoc] = []
-        if canLoadLiveTelegram {
-            var seenTg = Set<Int64>()
-            for doc in model.stickers.telegramFaved where seenTg.insert(doc.id).inserted {
-                if Stickers.matchesQuery(emoji: doc.emoji, label: labels["tg:\(doc.id)"], query: q, matchingEmojis: matchingEmojis) {
-                    tgMatches.append(doc)
+            func consider(_ item: Stickers.FavoriteSticker, packTitle: String? = nil) {
+                guard seenIds.insert(item.labelKey).inserted else { return }
+                if Stickers.matchesQuery(
+                    emoji: item.emoji,
+                    label: labels[item.labelKey],
+                    packTitle: packTitle,
+                    query: q,
+                    matchingEmojis: matchingEmojis
+                ) {
+                    localMatches.append(item)
                 }
             }
-            for pack in model.stickers.telegramPacks {
-                for doc in (model.stickers.telegramPackDocs[pack.id] ?? []) where seenTg.insert(doc.id).inserted {
-                    if Stickers.matchesQuery(emoji: doc.emoji, label: labels["tg:\(doc.id)"], packTitle: pack.title, query: q, matchingEmojis: matchingEmojis) {
+
+            for s in visibleFavorites { consider(s) }
+            for col in visibleCollections {
+                for s in col.stickers { consider(s, packTitle: col.name) }
+            }
+            for s in recentStickers { consider(s) }
+
+            var tgMatches: [TelegramMtProtoClient.TelegramStickerDoc] = []
+            if canLoadLiveTelegram {
+                var seenTg = Set<Int64>()
+                for doc in model.stickers.telegramFaved where seenTg.insert(doc.id).inserted {
+                    if seenIds.contains("tg:\(doc.id)") { continue }
+                    if Stickers.matchesQuery(emoji: doc.emoji, label: labels["tg:\(doc.id)"], query: q, matchingEmojis: matchingEmojis) {
                         tgMatches.append(doc)
                     }
                 }
-            }
-        }
-
-        let columns = [GridItem(.adaptive(minimum: 64, maximum: 76), spacing: 8)]
-        return ScrollView {
-            if localMatches.isEmpty && tgMatches.isEmpty {
-                emptyStickersView("No stickers match “\(q)”.")
-            } else {
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(localMatches) { item in
-                        savedStickerTile(item, inCollectionId: nil, canReorderFavorites: false)
-                    }
-                    ForEach(tgMatches) { doc in
-                        telegramStickerTile(doc)
+                for pack in model.stickers.telegramPacks {
+                    for doc in (model.stickers.telegramPackDocs[pack.id] ?? []) where seenTg.insert(doc.id).inserted {
+                        if seenIds.contains("tg:\(doc.id)") { continue }
+                        if Stickers.matchesQuery(emoji: doc.emoji, label: labels["tg:\(doc.id)"], packTitle: pack.title, query: q, matchingEmojis: matchingEmojis) {
+                            tgMatches.append(doc)
+                        }
                     }
                 }
+            }
+            return (localMatches, tgMatches)
+        }()
+
+        let columns = [GridItem(.adaptive(minimum: 64, maximum: 76), spacing: 8)]
+        if results.local.isEmpty && results.tg.isEmpty {
+            if searchingAllPacks {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Searching all sticker packs…")
+                        .font(.callout)
+                        .foregroundStyle(Theme.muted)
+                }
+                .frame(maxWidth: .infinity, minHeight: 140)
+            } else {
+                emptyStickersView("No stickers match “\(q)”.")
+            }
+        } else {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(results.local) { item in
+                    savedStickerTile(item, inCollectionId: nil, canReorderFavorites: false)
+                }
+                ForEach(results.tg) { doc in
+                    telegramStickerTile(doc)
+                }
+            }
+            if searchingAllPacks {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Searching remaining packs…")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+                .padding(.top, 4)
             }
         }
     }
@@ -623,7 +940,9 @@ struct EmojiStickersTray: View {
     }
 
     private func telegramStickerTile(_ doc: TelegramMtProtoClient.TelegramStickerDoc) -> some View {
-        Button {
+        let favItem = tgFavorite(of: doc)
+        let isFav = Stickers.isFavorite(model.stickers.favorites, id: favItem.id, sourceId: favItem.sourceId)
+        return Button {
             onPickTelegramSticker(doc)
         } label: {
             TelegramStickerThumb(doc: doc)
@@ -632,7 +951,20 @@ struct EmojiStickersTray: View {
                 .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(doc.emoji.isEmpty ? "Sticker" : doc.emoji)
+        .accessibilityLabel(model.stickers.labels["tg:\(doc.id)"] ?? (doc.emoji.isEmpty ? "Sticker" : doc.emoji))
+        .contextMenu {
+            Button {
+                let added = model.stickers.toggleFavorite(favItem)
+                model.say(added ? "Added to favorite stickers" : "Removed from favorite stickers")
+            } label: {
+                Label(isFav ? "Remove from favorites" : "Add to favorites", systemImage: isFav ? "star.slash" : "star")
+            }
+            Button {
+                onOrganize(favItem)
+            } label: {
+                Label("Organize sticker…", systemImage: "folder.badge.plus")
+            }
+        }
     }
 
     private func emptyStickersView(_ message: String) -> some View {
@@ -642,6 +974,75 @@ struct EmojiStickersTray: View {
             .multilineTextAlignment(.center)
             .padding(20)
             .frame(maxWidth: .infinity, minHeight: 150)
+    }
+}
+
+/// Icon-only tab button for a custom sticker collection (uses first sticker thumbnail or first character fallback).
+private struct CollectionCoverTab: View {
+    let collection: Stickers.StickerCollection
+    let active: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let first = collection.stickers.first {
+                    SavedStickerThumb(item: first, animate: false)
+                        .padding(3)
+                } else {
+                    Text(String(collection.name.prefix(1)).uppercased())
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(active ? Theme.accent : Theme.muted)
+                }
+            }
+            .frame(width: 30, height: 30)
+            .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Theme.accent.opacity(0.35) : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help(collection.name)
+        .accessibilityLabel(collection.name)
+    }
+}
+
+/// Icon-only tab button for a Telegram sticker pack (uses pack raster thumb or first sticker thumbnail, or initial fallback).
+private struct TelegramPackCoverTab: View {
+    @Environment(AppModel.self) private var model
+    let pack: TelegramMtProtoClient.TelegramStickerSetSummary
+    let active: Bool
+    let action: () -> Void
+
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let image {
+                    Image(platform: image)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(3)
+                } else {
+                    Text(String(pack.title.prefix(1)).uppercased())
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(active ? Theme.accent : Theme.muted)
+                }
+            }
+            .frame(width: 30, height: 30)
+            .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Theme.accent.opacity(0.35) : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help(pack.title)
+        .accessibilityLabel(pack.title)
+        .task(id: "\(pack.id)|\(model.telegram.isConnected)") {
+            guard image == nil, model.telegram.isConnected else { return }
+            if let data = await model.stickers.telegramPackIcon(pack, telegram: model.telegram), !Task.isCancelled {
+                image = PlatformImage(data: data)
+            }
+        }
     }
 }
 
@@ -661,67 +1062,107 @@ private func loadStickerAnimation(cacheKey: String, bytes: @MainActor () async -
     return anim
 }
 
-/// Viewport-only animated/still thumbnail for a saved local sticker.
+/// Viewport-only, window-focus-aware animated/still thumbnail for a saved sticker.
 private struct SavedStickerThumb: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    #endif
     let item: Stickers.FavoriteSticker
+    var animate: Bool = true
 
     @State private var image: PlatformImage?
     @State private var animation: LottieAnimation?
     @State private var visible = false
 
+    private var animationsActive: Bool {
+        #if os(macOS)
+        scenePhase == .active && controlActiveState != .inactive
+        #else
+        scenePhase == .active
+        #endif
+    }
+
     var body: some View {
         Group {
-            if visible, let animation, !reduceMotion {
+            if animate, visible, let animation, !reduceMotion {
                 LottieView(animation: animation)
-                    .playing(loopMode: .loop)
+                    .playbackMode(animationsActive ? .playing(.fromProgress(0, toProgress: 1, loopMode: .loop)) : .paused)
                     .resizable()
                     .scaledToFit()
             } else if let image {
                 Image(platform: image).resizable().scaledToFit()
             } else if let emoji = item.emoji, !emoji.isEmpty {
-                Text(emoji).font(.system(size: 36))
+                Text(emoji).font(.system(size: animate ? 36 : 16))
             } else {
-                Image(systemName: "face.smiling").font(.title2).foregroundStyle(Theme.muted)
+                Image(systemName: "face.smiling")
+                    .font(animate ? .title2 : .caption)
+                    .foregroundStyle(Theme.muted)
             }
         }
         .onAppear { visible = true }
         .onDisappear { visible = false }
-        .task(id: "\(item.id)|\(item.motionId ?? "")|\(visible)") {
+        .task(id: "\(item.id)|\(item.motionId ?? "")|\(visible)|\(item.isTelegram ? model.stickers.telegramPackDocs.count : 0)|\(item.isTelegram ? model.stickers.telegramFaved.count : 0)") {
             guard visible else { return }
             let previewId = item.poster ?? item.id
             let canDecodeStill = item.poster != nil || (item.isVideo != true && item.motionId != item.id)
+            let resolvedTgDoc = item.isTelegram ? model.stickers.telegramDoc(forSaved: item) : nil
+
             if image == nil, canDecodeStill {
-                if let thumb = await Attachments.shared.thumbnail(previewId, pixels: 180, model: model), !Task.isCancelled {
+                if !previewId.hasPrefix("tg:"),
+                   let thumb = await Attachments.shared.thumbnail(previewId, pixels: 180, model: model),
+                   !Task.isCancelled {
                     image = thumb
-                } else if item.isTelegram, let doc = model.stickers.telegramDoc(forSaved: item),
-                          let bytes = await model.stickers.telegramStickerThumb(doc, telegram: model.telegram), !Task.isCancelled {
+                } else if let doc = resolvedTgDoc,
+                          let bytes = await model.stickers.telegramStickerThumb(doc, telegram: model.telegram),
+                          !Task.isCancelled {
                     image = PlatformImage(data: bytes)
                 }
             }
-            if let mid = item.motionId, !reduceMotion, animation == nil {
-                animation = await loadStickerAnimation(cacheKey: mid) { await Attachments.shared.data(mid, model: model) }
+            if animate, !reduceMotion, animation == nil {
+                if let mid = item.motionId {
+                    animation = await loadStickerAnimation(cacheKey: mid) {
+                        await Attachments.shared.data(mid, model: model)
+                    }
+                } else if let doc = resolvedTgDoc, doc.isAnimated {
+                    animation = await loadStickerAnimation(cacheKey: "tg:\(doc.id)") {
+                        await model.stickers.telegramStickerFull(doc, telegram: model.telegram)
+                    }
+                }
             }
         }
     }
 }
 
-/// Viewport-only thumbnail for a Telegram sticker pack document.
+/// Viewport-only, window-focus-aware thumbnail for a Telegram sticker pack document.
 private struct TelegramStickerThumb: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    #endif
     let doc: TelegramMtProtoClient.TelegramStickerDoc
 
     @State private var image: PlatformImage?
     @State private var animation: LottieAnimation?
     @State private var visible = false
 
+    private var animationsActive: Bool {
+        #if os(macOS)
+        scenePhase == .active && controlActiveState != .inactive
+        #else
+        scenePhase == .active
+        #endif
+    }
+
     var body: some View {
         Group {
             if visible, let animation, !reduceMotion {
                 LottieView(animation: animation)
-                    .playing(loopMode: .loop)
+                    .playbackMode(animationsActive ? .playing(.fromProgress(0, toProgress: 1, loopMode: .loop)) : .paused)
                     .resizable()
                     .scaledToFit()
             } else if let image {
@@ -736,7 +1177,7 @@ private struct TelegramStickerThumb: View {
         .onDisappear { visible = false }
         .task(id: "\(doc.id)|\(visible)") {
             guard visible else { return }
-            if image == nil, let bytes = await model.stickers.telegramStickerThumb(doc, telegram: model.telegram) {
+            if image == nil, let bytes = await model.stickers.telegramStickerThumb(doc, telegram: model.telegram), !Task.isCancelled {
                 image = PlatformImage(data: bytes)
             }
             if doc.isAnimated, !reduceMotion, animation == nil {
@@ -749,55 +1190,155 @@ private struct TelegramStickerThumb: View {
 }
 
 /// Sheet to organize a sticker into Favorites / custom Collections and edit its custom search label.
+/// Zero exposed text fields at rest: label and new-collection inputs open inline only on tap.
 struct OrganizeStickerSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let sticker: Stickers.FavoriteSticker
 
-    @State private var labelText = ""
+    @State private var editingLabel = false
+    @State private var labelDraft = ""
+    @State private var creatingCollection = false
     @State private var newCollectionName = ""
+    @FocusState private var labelFieldFocused: Bool
+    @FocusState private var collectionFieldFocused: Bool
+
+    private var currentLabel: String {
+        model.stickers.labels[sticker.labelKey] ?? ""
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     HStack(spacing: 12) {
                         SavedStickerThumb(item: sticker)
                             .frame(width: 56, height: 56)
                             .padding(4)
                             .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Search label").font(.caption).foregroundStyle(Theme.muted)
-                            TextField("e.g. thumbs up, celebration", text: $labelText)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(currentLabel.isEmpty ? (sticker.emoji ?? "Sticker") : currentLabel)
+                                .font(.headline)
+                                .lineLimit(1)
+                            Text("Save to favorites, add a custom search label, or file in collections.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
                         }
                     }
+                    .padding(.vertical, 2)
+
                     let isFav = Stickers.isFavorite(model.stickers.favorites, id: sticker.id, sourceId: sticker.sourceId)
-                    Toggle("Favorite sticker", isOn: Binding(
-                        get: { isFav },
-                        set: { _ in model.stickers.toggleFavorite(sticker) }
-                    ))
+                    Button {
+                        let added = model.stickers.toggleFavorite(sticker)
+                        model.say(added ? "Added to favorite stickers" : "Removed from favorite stickers")
+                    } label: {
+                        HStack {
+                            Label(isFav ? "Remove from favorites" : "Add to favorites", systemImage: isFav ? "star.fill" : "star")
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                            if isFav {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if editingLabel {
+                        HStack(spacing: 8) {
+                            TextField("e.g. thumbs up, celebration", text: $labelDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .focused($labelFieldFocused)
+                                .onSubmit { saveLabel() }
+                            Button("Save") { saveLabel() }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            Button("Cancel") {
+                                editingLabel = false
+                                labelFieldFocused = false
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                        }
+                        .task { labelFieldFocused = true }
+                    } else {
+                        Button {
+                            labelDraft = currentLabel
+                            editingLabel = true
+                        } label: {
+                            HStack {
+                                Label(currentLabel.isEmpty ? "Add label…" : "Label", systemImage: "tag")
+                                    .foregroundStyle(Theme.text)
+                                Spacer()
+                                if !currentLabel.isEmpty {
+                                    Text(currentLabel)
+                                        .font(.callout)
+                                        .foregroundStyle(Theme.muted)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
                 Section("Collections") {
                     ForEach(model.stickers.collections) { col in
                         let inCol = Stickers.isInCollection(col, stickerId: sticker.id, sourceId: sticker.sourceId)
-                        Toggle(col.name, isOn: Binding(
-                            get: { inCol },
-                            set: { _ in model.stickers.toggleInCollection(collectionId: col.id, item: sticker) }
-                        ))
-                    }
-                    HStack {
-                        TextField("New collection name…", text: $newCollectionName)
-                        Button("Add") {
-                            if model.stickers.createCollection(name: newCollectionName, initial: sticker) != nil {
-                                newCollectionName = ""
+                        Button {
+                            model.stickers.toggleInCollection(collectionId: col.id, item: sticker)
+                        } label: {
+                            HStack {
+                                Label(col.name, systemImage: "folder")
+                                    .foregroundStyle(Theme.text)
+                                Spacer()
+                                if inCol {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(Theme.accent)
+                                }
                             }
+                            .contentShape(Rectangle())
                         }
-                        .disabled(newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(.plain)
+                    }
+
+                    if creatingCollection {
+                        HStack(spacing: 8) {
+                            TextField("Collection name", text: $newCollectionName)
+                                .textFieldStyle(.roundedBorder)
+                                .focused($collectionFieldFocused)
+                                .onSubmit { createNewCollection() }
+                            Button("Add") { createNewCollection() }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button("Cancel") {
+                                creatingCollection = false
+                                newCollectionName = ""
+                                collectionFieldFocused = false
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                        }
+                        .task { collectionFieldFocused = true }
+                    } else {
+                        Button {
+                            newCollectionName = ""
+                            creatingCollection = true
+                        } label: {
+                            HStack {
+                                Label("New collection…", systemImage: "plus")
+                                    .foregroundStyle(Theme.accent)
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
-            .formStyle(.grouped)
             .navigationTitle("Organize sticker")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -805,18 +1346,29 @@ struct OrganizeStickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        model.stickers.setLabel(forKey: sticker.labelKey, label: labelText)
+                        if editingLabel { saveLabel() }
                         dismiss()
                     }
                 }
             }
-            .onAppear {
-                labelText = model.stickers.labels[sticker.labelKey] ?? ""
-            }
         }
         #if os(macOS)
-        .frame(minWidth: 380, minHeight: 360)
+        .frame(minWidth: 380, minHeight: 340)
         #endif
+    }
+
+    private func saveLabel() {
+        model.stickers.setLabel(forKey: sticker.labelKey, label: labelDraft)
+        editingLabel = false
+        labelFieldFocused = false
+    }
+
+    private func createNewCollection() {
+        if model.stickers.createCollection(name: newCollectionName, initial: sticker) != nil {
+            newCollectionName = ""
+            creatingCollection = false
+            collectionFieldFocused = false
+        }
     }
 }
 
@@ -824,6 +1376,7 @@ struct OrganizeStickerSheet: View {
 struct SettingsStickersPage: View {
     @Environment(AppModel.self) private var model
     @State private var makingSticker = false
+    @State private var creatingCollection = false
     @State private var newCollectionName = ""
     @State private var renaming: Stickers.StickerCollection?
     @State private var renameText = ""
@@ -836,11 +1389,40 @@ struct SettingsStickersPage: View {
                 } label: {
                     Label("Make a sticker from a photo…", systemImage: "wand.and.stars")
                 }
-                LabeledContent("Favorite stickers") {
-                    Text("\(model.stickers.favorites.count)").foregroundStyle(Theme.muted)
-                }
             } footer: {
                 Text("Favorite stickers, collections, and search labels sync automatically across all your devices.")
+            }
+
+            Section {
+                if model.stickers.favorites.isEmpty {
+                    Text("No favorite stickers yet.")
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    let columns = [GridItem(.adaptive(minimum: 56, maximum: 64), spacing: 8)]
+                    LazyVGrid(columns: columns, spacing: 8) {
+                        ForEach(model.stickers.favorites) { item in
+                            ZStack(alignment: .topTrailing) {
+                                SavedStickerThumb(item: item)
+                                    .frame(width: 54, height: 54)
+                                    .padding(3)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
+                                Button {
+                                    model.stickers.toggleFavorite(item)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(Theme.muted, Theme.raised)
+                                }
+                                .buttonStyle(.plain)
+                                .offset(x: 4, y: -4)
+                                .accessibilityLabel("Remove favorite sticker")
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            } header: {
+                Text("Favorite stickers (\(model.stickers.favorites.count))")
             }
 
             Section {
@@ -906,21 +1488,38 @@ struct SettingsStickersPage: View {
                         }
                     }
                 }
-                HStack {
-                    TextField("New collection name…", text: $newCollectionName)
-                    Button("Create") {
-                        if model.stickers.createCollection(name: newCollectionName) != nil {
-                            newCollectionName = ""
-                        }
-                    }
-                    .disabled(newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button {
+                    newCollectionName = ""
+                    creatingCollection = true
+                } label: {
+                    Label("New collection…", systemImage: "plus")
                 }
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Stickers")
+        .task(id: "\(model.telegram.isConnected)|\(model.stickers.favorites.count)") {
+            guard model.telegram.isConnected else { return }
+            await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram)
+            let byId = Dictionary(uniqueKeysWithValues: model.stickers.telegramPacks.map { ($0.id, $0) })
+            let packIds = Set(model.stickers.favorites.compactMap { $0.tgPackId.flatMap(Int64.init) })
+            for pid in packIds {
+                if Task.isCancelled { return }
+                if model.stickers.telegramPackDocs[pid] == nil, let pack = byId[pid] {
+                    await model.stickers.loadTelegramPack(pack, telegram: model.telegram)
+                }
+            }
+        }
         .sheet(isPresented: $makingSticker) {
             StickerMakerSheet(targetVaultId: nil)
+        }
+        .alert("New sticker collection", isPresented: $creatingCollection) {
+            TextField("Collection name", text: $newCollectionName)
+            Button("Create") {
+                _ = model.stickers.createCollection(name: newCollectionName)
+                newCollectionName = ""
+            }
+            Button("Cancel", role: .cancel) { newCollectionName = "" }
         }
         .alert(
             "Rename collection",

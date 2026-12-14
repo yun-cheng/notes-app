@@ -149,8 +149,8 @@ export class Drafts {
     const k = id(kind, key);
     if (this.memory.has(k)) return this.memory.get(k);
     const entry = this.read().entries[k];
-    // Kept in memory past 30 days, one sent is forgotten as it would be on reading storage again (except read watermarks and sticker metadata).
-    if (!entry || (!entry.dirty && kind !== 'seen' && kind !== 'stickers' && this.now() - entry.at >= KEEP_MS)) return undefined;
+    // Kept in memory past 30 days, one sent is forgotten as it would be on reading storage again (except read watermarks, sticker metadata, and space translation prefs).
+    if (!entry || (!entry.dirty && kind !== 'seen' && kind !== 'stickers' && kind !== 'translate' && this.now() - entry.at >= KEEP_MS)) return undefined;
     return entry.value ?? undefined;
   }
 
@@ -160,7 +160,7 @@ export class Drafts {
     const out: Record<string, unknown> = {};
     for (const [k, e] of Object.entries(this.read().entries)) {
       if (!k.startsWith(prefix) || e.value == null) continue;
-      if (!e.dirty && kind !== 'seen' && kind !== 'stickers' && this.now() - e.at >= KEEP_MS) continue;
+      if (!e.dirty && kind !== 'seen' && kind !== 'stickers' && kind !== 'translate' && this.now() - e.at >= KEEP_MS) continue;
       out[k.slice(prefix.length)] = e.value;
     }
     return out;

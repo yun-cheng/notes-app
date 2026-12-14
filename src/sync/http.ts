@@ -9,7 +9,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -97,6 +97,16 @@ export async function translateOnServer(cardId: string, pieces: string[], to: st
   if (res.status === 429) return { kind: 'limit' };
   if (!res.ok) throw new Error(`Translating failed with status ${res.status}`);
   return (await res.json()) as ServerTranslation;
+}
+
+export async function translateBatchOnServer(
+  items: { cardId: string; pieces: string[] }[],
+  to: string,
+): Promise<ServerBatchTranslation | { kind: 'limit' }> {
+  const res = await rawRequest('/translate/batch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to, items }) });
+  if (res.status === 429) return { kind: 'limit' };
+  if (!res.ok) throw new Error(`Batch translating failed with status ${res.status}`);
+  return (await res.json()) as ServerBatchTranslation;
 }
 
 export const signInWithGoogle = (credential: string) =>

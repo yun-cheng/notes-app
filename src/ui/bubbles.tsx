@@ -44,7 +44,8 @@ import { composing } from './composing';
 import { useCardDrag, type DragParts } from './pages/board';
 import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
-import { googleTranslateUrl, languageName, openOutside, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
+import { googleTranslateUrl, hasTranslatableText, languageName, openOutside, sameLanguageCode, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
+import { useSpaceTranslateContext } from './spaceTranslate';
 import { useStartFromTemplate } from './useTemplates';
 import { eventLine, isEventLine } from '../domain/spaceEvents';
 import { bigEmojiOf } from '../domain/bigEmoji';
@@ -809,7 +810,7 @@ function translatedParts(parts: PreviewPart[], pieces: string[]): PreviewPart[] 
  * shows (`title` and the side it's on), into the bubble, with Show original to go back.
  */
 /** With `titleFromText`, the first line of its text is shown as its name (`title`), so it's left out of the text. */
-function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = false) {
+function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = false, skipAutoTranslate = false) {
   const { keyring, repo, latest } = useServices();
   const may = usePermissions();
   const { said } = useUndo();
@@ -830,20 +831,61 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const named = (parts: PreviewPart[]) => (titleFromText && !pager.at ? withoutLeadLine(parts) : parts);
   const plain = named(masked);
   const pieces = [title, ...plain.flatMap((p) => (p.kind === 'text' ? [p.lines.join('\n')] : []))];
+  const sourceKey = pieces.join('\n');
+  const spaceTranslate = useSpaceTranslateContext();
+  const autoOn = !skipAutoTranslate && !card.service && !!spaceTranslate?.enabled && spaceTranslate.vaultId === card.vaultId;
+  const targetTo = autoOn ? spaceTranslate!.to : undefined;
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
+  const piecesRef = useRef(pieces);
+  piecesRef.current = pieces;
+
+  // Lazy viewport-aware auto-translation when whole-space translation is turned on.
+  useEffect(() => {
+    if (!autoOn || !spaceTranslate || !hasTranslatableText(piecesRef.current)) return;
+    const el = bubbleRef.current;
+    const trigger = () => spaceTranslate.requestAutoTranslate(card.id, piecesRef.current);
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      trigger();
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          trigger();
+          io.disconnect();
+        }
+      },
+      { rootMargin: '300px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [autoOn, spaceTranslate, card.id, sourceKey, targetTo]);
+
   const translation = useTranslation(card.id);
-  // Kept while the app is open, for these words: shown, or put aside with Show original until shown again.
-  const kept = translation && translation !== 'working' && translation.source === pieces.join('\n') ? translation : null;
+  // Kept while the app is open, for these words (and matching the space's active target language when auto-translating).
+  const matched =
+    translation &&
+    translation !== 'working' &&
+    translation.source === sourceKey &&
+    (!targetTo || sameLanguageCode(translation.to, targetTo))
+      ? translation
+      : null;
+  // Auto-translations stay quiet when whole-space translation is turned off, so toggling off restores originals at once.
+  const kept = matched && (autoOn || !matched.auto) ? matched : null;
   const done = kept?.shown ? kept : null;
-  const text = useFold(card.id, done ? translatedParts(plain, done.pieces) : named(marked));
+  const bilingual = autoOn && spaceTranslate!.mode === 'bilingual' && !!done;
+  const replaceDone = done && !bilingual ? done : null;
+  const text = useFold(card.id, replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked));
   const open = useOpen(card);
-  const withGoogle = () => openOutside(googleTranslateUrl(pieces.filter((p) => p.trim()).join('\n\n')));
+  const withGoogle = () => openOutside(googleTranslateUrl(pieces.filter((p) => p.trim()).join('\n\n'), targetTo));
   // The server may translate it, and this device keep the translation, unless it's in an encrypted vault, whose
   // words never go there and are kept here only encrypted.
   const server = !keyring.isEncrypted(card.vaultId);
   const translate = async () => {
-    if (kept) return showTranslation(card.id, !kept.shown);
+    if (kept) return showTranslation(card.id, !kept.shown, !autoOn);
+    if (matched && !autoOn) return showTranslation(card.id, true, true);
     if (!translatesOnDevice() && !server) return withGoogle();
-    const result = await translateEntry(card.id, pieces, { server, keep: server });
+    const result = await translateEntry(card.id, pieces, { server, keep: server, to: targetTo });
     if (result.kind === 'same') toast(`It's in ${languageName(result.language)} already`);
     else if (result.kind === 'limit') toast("That's all the translating for today. More tomorrow.", { action: { label: 'Translate with Google', run: withGoogle } });
     else if (result.kind !== 'done')
@@ -851,9 +893,9 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   };
   // The first page's translation can go on a new page of its own after the others.
   const toPage = !!done && !pager.at && may(card).edit && !pagesHaveTranslation(pager.pages, done.pieces);
-  const saveAsPage = (pieces: string[]) => {
+  const saveAsPage = (translatedPieces: string[]) => {
     const action = repo.action();
-    void repo.update(card.id, withNewPage(card, translationPage(pieces)));
+    void repo.update(card.id, withNewPage(card, translationPage(translatedPieces)));
     said(`Saved as page ${pager.count + 1}`, action);
   };
   const chat = useContext(StreamChatContext);
@@ -868,26 +910,66 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const translated =
     translation === 'working' ? (
       <span className="bubble__translated">Translating…</span>
-    ) : done ? (
+    ) : replaceDone ? (
       <span className="bubble__translated">
         <Icon name="translate" size={12} />
-        From {languageName(done.from)}
+        From {languageName(replaceDone.from)}
         <button type="button" onClick={(e) => (e.stopPropagation(), showTranslation(card.id, false))}>
           Show original
         </button>
+        {!autoOn && spaceTranslate && (
+          <button
+            type="button"
+            title="Automatically translate all entries in this space"
+            onClick={(e) => (e.stopPropagation(), spaceTranslate.enable(replaceDone.to))}
+          >
+            Translate space
+          </button>
+        )}
         {toPage && (
-          <button type="button" title="Put this translation on a new page of its own" onClick={(e) => (e.stopPropagation(), saveAsPage(done.pieces))}>
+          <button type="button" title="Put this translation on a new page of its own" onClick={(e) => (e.stopPropagation(), saveAsPage(replaceDone.pieces))}>
             Save as a page
           </button>
         )}
       </span>
-    ) : kept ? (
+    ) : kept && !done ? (
       <span className="bubble__translated">
         <Icon name="translate" size={12} />
         <button type="button" onClick={(e) => (e.stopPropagation(), showTranslation(card.id, true))}>
           Show in {languageName(kept.to)}
         </button>
       </span>
+    ) : null;
+  const bilingualTitle = bilingual ? (done!.pieces[0]?.trim() ?? '') : '';
+  const bilingualBodyLines = bilingual ? done!.pieces.slice(1).filter((p) => p.trim()) : [];
+  const bilingualView =
+    bilingual && (bilingualTitle || bilingualBodyLines.length > 0) ? (
+      <div className="bubble__bilingual" aria-label={`Translated from ${languageName(done!.from)} to ${languageName(done!.to)}`}>
+        <span className="bubble__bilingual-head">
+          <Icon name="translate" size={11} />
+          <span>
+            {languageName(done!.from)} → {languageName(done!.to)}
+          </span>
+          <button type="button" onClick={(e) => (e.stopPropagation(), showTranslation(card.id, false))}>
+            Hide
+          </button>
+          {toPage && (
+            <button type="button" title="Put this translation on a new page of its own" onClick={(e) => (e.stopPropagation(), saveAsPage(done!.pieces))}>
+              Save as a page
+            </button>
+          )}
+        </span>
+        {bilingualTitle && (
+          <strong className="bubble__bilingual-title">
+            <LinkedText text={bilingualTitle} />
+          </strong>
+        )}
+        {bilingualBodyLines.map((chunk, i) => (
+          <p key={i} className="bubble__bilingual-text">
+            <LinkedText text={chunk} />
+          </p>
+        ))}
+      </div>
     ) : null;
   const selectable = useSelectable(card.id, open, menu.onContextMenu);
   // ← and → on the focused bubble step through its pages.
@@ -900,13 +982,23 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     }
     selectable.handlers.onKeyDown(e);
   };
-  return { text, pager, menu, title: done ? done.pieces[0] : title, translated, selected: selectable.selected, handlers: { ...selectable.handlers, onKeyDown } };
+  return {
+    bubbleRef,
+    text,
+    pager,
+    menu,
+    title: replaceDone ? replaceDone.pieces[0] : title,
+    translated,
+    bilingualView,
+    selected: selectable.selected,
+    handlers: { ...selectable.handlers, onKeyDown },
+  };
 }
 
 function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
-  const { text, pager, menu, title, translated, selected, handlers } = useBubble(note, note.title.trim());
   // One to three emoji alone are drawn large with no bubble, as in Telegram.
   const big = useMemo(() => bigEmojiOf(note), [note]);
+  const { bubbleRef, text, pager, menu, title, translated, bilingualView, selected, handlers } = useBubble(note, note.title.trim(), false, !!big);
   if (big)
     return (
       <div className={`bubble bubble--emoji bubble--emoji-${big.count}${mine ? ' bubble--mine' : ''}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
@@ -918,7 +1010,7 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
       </div>
     );
   return (
-    <div className={`bubble${mine ? ' bubble--mine' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+    <div ref={bubbleRef} className={`bubble${mine ? ' bubble--mine' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
       <BubbleTop card={note} mine={mine} grouped={grouped} />
       <AttachedPhotos card={note} />
       {translated}
@@ -928,6 +1020,7 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
         </strong>
       )}
       {text.view}
+      {bilingualView}
       <AttachedFiles card={note} />
       <BubbleMeta card={note} at={at} fold={text.fold} pager={pager} />
       <PageEdges pager={pager} />
@@ -1480,7 +1573,7 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
   // With no title of its own, it's called by the first line of its text, and "Stack" only when it has none.
   const own = stack.title.trim();
   const lead = own ? '' : leadLine(previewParts(stack.content, (id, label) => linkTitle(index, id, label), { hidden: 'mask' }));
-  const { text, pager, menu, title, translated, selected, handlers } = useBubble(stack, own || lead || 'Stack', !!lead);
+  const { bubbleRef, text, pager, menu, title, translated, bilingualView, selected, handlers } = useBubble(stack, own || lead || 'Stack', !!lead);
   const [expanded, setExpanded] = useState(() => openStacks.has(stack.id));
   const toggle = () => {
     if (expanded) openStacks.delete(stack.id);
@@ -1490,7 +1583,7 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
   const count = `${plural(members.length, 'card')}`;
   return (
     <>
-      <div className={`bubble bubble--stack${mine ? ' bubble--mine' : ''}${colorClass(stack)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+      <div ref={bubbleRef} className={`bubble bubble--stack${mine ? ' bubble--mine' : ''}${colorClass(stack)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
         <BubbleTop card={stack} mine={mine} grouped={grouped} />
         <AttachedPhotos card={stack} />
         {translated}
@@ -1501,6 +1594,7 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
           </strong>
         </span>
         {text.view}
+        {bilingualView}
         {!expanded && members.length > 0 && (
           <ul className="stack__peek">
             {members.slice(0, PEEK).map((m) => (
@@ -1682,11 +1776,12 @@ export function AddToStack({ stack }: { stack: NoteCard }) {
 function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
   const may = usePermissions();
   const tick = useTickTodo();
-  const { text, pager, menu, title, translated, selected, handlers } = useBubble(todo, displayTitle(todo));
+  const { bubbleRef, text, pager, menu, title, translated, bilingualView, selected, handlers } = useBubble(todo, displayTitle(todo));
   const done = todo.status === 'done';
   const waiting = !done && !!todo.waiting;
   return (
     <div
+      ref={bubbleRef}
       className={`bubble bubble--todo${mine ? ' bubble--mine' : ''}${colorClass(todo)}${pagerClass(pager)}${done ? ' is-done' : ''}${selected ? ' is-selected' : ''}`}
       role="article"
       aria-current={selected || undefined}
@@ -1708,6 +1803,7 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
           <LinkedText text={title} />
         </span>
         {text.view}
+        {bilingualView}
         <AttachedPhotos card={todo} />
         <AttachedFiles card={todo} />
         <BubbleMeta card={todo} at={at} fold={text.fold} pager={pager} />

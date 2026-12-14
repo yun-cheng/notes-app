@@ -43,6 +43,8 @@ import {
   type When,
 } from '../domain/stream';
 import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
+import { useSpaceTranslateConfig } from './spaceTranslate';
+import { languageName } from './translate';
 import { useCalls } from '../state/CallContext';
 import { markVaultSeen, markVaultUnread, unreadBySpace, useVaultSeen } from './vaultSeen';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
@@ -865,6 +867,7 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
 export function SpaceMenu({ vault }: { vault: Vault }) {
   const navigate = useNavigate();
   const { locked } = useCards();
+  const { config: translateCfg, update: updateTranslate } = useSpaceTranslateConfig(vault.id);
   const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
   const { pathname, state } = useLocation();
   const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
@@ -933,6 +936,11 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
       {place === here && <Icon name="check" size={14} />}
     </button>
   );
+  const canTranslate = !here && !locked.has(vault.id) && !vault.withheld;
+  const toggleSpaceTranslate = () => {
+    close();
+    updateTranslate({ enabled: !translateCfg.enabled });
+  };
   const body = (
     <>
       {canCall && (
@@ -954,6 +962,17 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
           <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={() => startOrJoin('video')}>
             <Icon name="video" size={14} />
             <span className="pick-menu__name">{inThisCall ? 'Return to call' : activeCall ? 'Join video call' : 'Video call'}</span>
+          </button>
+        </span>
+      )}
+      {canTranslate && (
+        <span className="style-menu__group pick-menu__list">
+          <button type="button" role="menuitemcheckbox" aria-checked={translateCfg.enabled} onClick={toggleSpaceTranslate}>
+            <Icon name="translate" size={14} />
+            <span className="pick-menu__name">
+              {translateCfg.enabled ? `Translate space · ${languageName(translateCfg.to)}` : 'Translate space'}
+            </span>
+            {translateCfg.enabled && <Icon name="check" size={14} />}
           </button>
         </span>
       )}

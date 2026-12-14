@@ -227,6 +227,16 @@ export interface RecentVersionsResponse {
  */
 export type ServerTranslation = { kind: 'done'; from: string; to: string; pieces: string[] } | { kind: 'same'; from: string };
 
+/** One entry's result inside a whole-space batch translation (`POST /api/translate/batch`). */
+export type ServerBatchTranslationItem =
+  | { cardId: string; kind: 'done'; from: string; to: string; pieces: string[] }
+  | { cardId: string; kind: 'same'; from: string }
+  | { cardId: string; kind: 'skipped' };
+
+export interface ServerBatchTranslation {
+  results: ServerBatchTranslationItem[];
+}
+
 /** What the server heard in one piece of a voice message: its words, their language, and when each stretch starts, in seconds. */
 export interface ServerTranscript {
   text: string;
@@ -244,8 +254,8 @@ export interface LinkPreview {
   site?: string;
 }
 
-/** The boxes whose drafts are kept for an account: journal/comment drafts, synced read state (`seen`), and sticker metadata (`stickers`). */
-export const DRAFT_KINDS = ['journal', 'comment', 'seen', 'stickers'] as const;
+/** The boxes whose drafts are kept for an account: journal/comment drafts, synced read state (`seen`), sticker metadata (`stickers`), and per-space translation settings (`translate`). */
+export const DRAFT_KINDS = ['journal', 'comment', 'seen', 'stickers', 'translate'] as const;
 export type DraftKind = (typeof DRAFT_KINDS)[number];
 
 /** A draft as a device sends it (`PUT /api/drafts`): `value` is the draft, or null once it's sent or emptied. */

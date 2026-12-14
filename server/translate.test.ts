@@ -97,4 +97,84 @@ describe('translating on the server', () => {
     await removeExpired(db, 1_000_000 + 3 * DAY);
     expect(await db.prepare('SELECT COUNT(*) AS n FROM translation_counts').first<{ n: number }>()).toEqual({ n: 0 });
   });
+
+  it('batch-translates multiple readable entries in one AI call, skips same-language and encrypted ones, and counts 1 unit', async () => {
+    const calls: { to: string; items: { id: number; pieces: string[] }[] }[] = [];
+    const ai: AiBinding = {
+      run: async (_model, input) => {
+        const { messages } = input as { messages: { content: string }[] };
+        const items = JSON.parse(messages[1].content) as { id: number; pieces: string[] }[];
+        const to = /\(([^)]+)\)/.exec(messages[0].content)![1];
+        calls.push({ to, items });
+        return {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: items.map((it) =>
+                    it.pieces[0] === 'Already English'
+                      ? { id: it.id, from: 'en', same: true, pieces: [] }
+                      : { id: it.id, from: 'ja', same: false, pieces: it.pieces.map((p) => (p ? `${to}: ${p}` : '')) },
+                  ),
+                }),
+              },
+            },
+          ],
+        };
+      },
+    };
+    const t = setup({ ai });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    await t.push(ann.cookie, [
+      rec(ann.vault, 'n1', { payload: notePayload('おはよう') }),
+      rec(ann.vault, 'n2', { payload: notePayload('Already English') }),
+    ]);
+    const encRes = await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Secret', pin, encryption }) }, ann.cookie);
+    const encVault = (await encRes.json()) as Vault;
+    await t.push(ann.cookie, [rec(encVault.id, 'sealed', { payload: 'e1:abc' })]);
+
+    const res = await t.call(
+      '/api/translate/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          to: 'en',
+          items: [
+            { cardId: 'n1', pieces: ['おはよう', ''] },
+            { cardId: 'n2', pieces: ['Already English'] },
+            { cardId: 'sealed', pieces: ['secret'] },
+          ],
+        }),
+      },
+      ann.cookie,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      results: [
+        { cardId: 'n1', kind: 'done', from: 'ja', to: 'en', pieces: ['en: おはよう', ''] },
+        { cardId: 'n2', kind: 'same', from: 'en' },
+        { cardId: 'sealed', kind: 'skipped' },
+      ],
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].items).toHaveLength(2);
+    // Counts only 1 daily unit for the whole batch.
+    expect(await t.db.prepare('SELECT count FROM translation_counts WHERE user_id = ?').bind(ann.user.id).first()).toEqual({ count: 1 });
+    // Another user cannot batch-translate Ann's private cards.
+    const denied = await t.call(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify({ to: 'en', items: [{ cardId: 'n1', pieces: ['おはよう'] }] }) },
+      ben.cookie,
+    );
+    expect(denied.status).toBe(404);
+    // Batch with only encrypted cards returns 403 and never invokes AI.
+    const onlyEnc = await t.call(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify({ to: 'en', items: [{ cardId: 'sealed', pieces: ['secret'] }] }) },
+      ann.cookie,
+    );
+    expect(onlyEnc.status).toBe(403);
+    expect(calls).toHaveLength(1);
+  });
 });

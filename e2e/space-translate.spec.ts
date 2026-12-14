@@ -1,0 +1,114 @@
+import { expect, test } from '@playwright/test';
+import { signInDemo, watchPageErrors } from './helpers';
+
+test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, language switch, persistence, and clean turn-off', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36);
+  const spaceName = `Translate ${stamp}`;
+  let vaultId: string | null = null;
+
+  const batchCalls: { to: string; count: number }[] = [];
+  await page.route('**/api/translate/batch', async (route) => {
+    const body = JSON.parse(route.request().postData() ?? '{}') as {
+      to: string;
+      items: { cardId: string; pieces: string[] }[];
+    };
+    batchCalls.push({ to: body.to, count: body.items.length });
+    const results = body.items.map((item) => {
+      const joined = item.pieces.join(' ');
+      if (joined.includes('Already English') && body.to === 'en') {
+        return { cardId: item.cardId, kind: 'same', from: 'en' };
+      }
+      return {
+        cardId: item.cardId,
+        kind: 'done',
+        from: 'ja',
+        to: body.to,
+        pieces: item.pieces.map((p) => (p.trim() ? `[${body.to}] ${p}` : '')),
+      };
+    });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ results }) });
+  });
+
+  try {
+    await signInDemo(page, 'demo');
+
+    vaultId = await page.evaluate(async (name) => {
+      const res = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
+      return ((await res.json()) as { id: string }).id;
+    }, spaceName);
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await expect(page.locator('.boot')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: spaceName })).toBeVisible({ timeout: 10_000 });
+
+    const post = async (text: string) => {
+      const composer = page.locator('.composer__prose');
+      await composer.click();
+      await composer.fill(text);
+      await composer.press('ControlOrMeta+Enter');
+      await expect(page.locator('.bubble', { hasText: text })).toBeVisible();
+    };
+
+    // Add two Japanese entries and one English entry.
+    await post(`おはよう ${stamp}`);
+    await post(`駅はどこですか ${stamp}`);
+    await post(`Already English ${stamp}`);
+
+    // 1. Open Space ⋯ menu and turn on "Translate space".
+    await page.getByRole('button', { name: `More in ${spaceName}` }).click();
+    await page.getByRole('menuitemcheckbox', { name: /Translate space/ }).click();
+
+    const bar = page.getByRole('region', { name: 'Space translation' });
+    await expect(bar).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Bilingual' })).toHaveAttribute('aria-pressed', 'true');
+
+    // 2. Bilingual mode shows BOTH original text and translated text below inside the foreign bubbles, skipping same-language.
+    const firstBubble = page.locator('.bubble', { hasText: `おはよう ${stamp}` });
+    await expect(firstBubble.locator('.bubble__bilingual')).toContainText(`[en] おはよう ${stamp}`);
+    const secondBubble = page.locator('.bubble', { hasText: `駅はどこですか ${stamp}` });
+    await expect(secondBubble.locator('.bubble__bilingual')).toContainText(`[en] 駅はどこですか ${stamp}`);
+    const englishBubble = page.locator('.bubble', { hasText: `Already English ${stamp}` });
+    await expect(englishBubble.locator('.bubble__bilingual')).toHaveCount(0);
+
+    // 3. Switch to Translated (replace) mode: inline text becomes translated and bilingual block hides.
+    await bar.getByRole('button', { name: 'Translated' }).click();
+    await expect(bar.getByRole('button', { name: 'Translated' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.bubble__bilingual')).toHaveCount(0);
+    await expect(page.locator('.bubble', { hasText: `[en] おはよう ${stamp}` })).toBeVisible();
+
+    // 4. Switch target language to French (fr): automatically re-translates into French.
+    await bar.getByLabel('Translate space to').selectOption('fr');
+    await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` })).toBeVisible();
+    await expect(page.locator('.bubble', { hasText: `[fr] Already English ${stamp}` })).toBeVisible();
+    expect(batchCalls.some((c) => c.to === 'fr')).toBe(true);
+
+    // 5. Reload page: whole-space setting (enabled, fr, replace) persists immediately.
+    await page.reload();
+    await expect(page.locator('.boot')).toHaveCount(0);
+    const reloadedBar = page.getByRole('region', { name: 'Space translation' });
+    await expect(reloadedBar).toBeVisible();
+    await expect(reloadedBar.getByLabel('Translate space to')).toHaveValue('fr');
+    await expect(reloadedBar.getByRole('button', { name: 'Translated' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` })).toBeVisible();
+
+    // 6. Turn off space translation: bar disappears and originals return immediately.
+    await reloadedBar.getByRole('button', { name: 'Turn off space translation' }).click();
+    await expect(reloadedBar).toHaveCount(0);
+    await expect(page.locator('.bubble', { hasText: `おはよう ${stamp}` })).toBeVisible();
+    await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` })).toHaveCount(0);
+
+    guard.assertClean();
+  } finally {
+    if (vaultId) {
+      await page.evaluate(async (id) => {
+        await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
+      }, vaultId).catch(() => undefined);
+    }
+  }
+});

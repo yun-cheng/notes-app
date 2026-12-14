@@ -43,6 +43,7 @@ import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChat
 import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen';
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
 import { SpaceAvatar } from '../Avatar';
+import { SpaceTranslateBar, SpaceTranslateProvider } from '../spaceTranslate';
 import { reportVaultRead } from '../../sync/http';
 import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
 import {
@@ -445,8 +446,11 @@ function JournalStream() {
         ? formatTelegramTyping(tgPresence.typing)
         : '';
 
+  const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template ? openReadableVaultId : null;
+
   return (
     <SelectionProvider value={selection}>
+      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption}>
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}
@@ -513,6 +517,7 @@ function JournalStream() {
               <div className="vault-topic">{vault.chat.description}</div>
             )}
             {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && <SpaceCallBanner vaultId={vault.id} />}
+            <SpaceTranslateBar />
             <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
           </>
         }
@@ -615,6 +620,7 @@ function JournalStream() {
         )}
         <Outlet />
       </Page>
+      </SpaceTranslateProvider>
     </SelectionProvider>
   );
 }

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { TranslationStore } from '../storage/types';
-import { translateOnServer } from '../sync/http';
+import { translateBatchOnServer, translateOnServer } from '../sync/http';
 
 /**
  * Translating an entry's words, shown in its bubble. The server translates it (server/translate.ts), with a model
@@ -33,11 +33,69 @@ const api = () => {
 /** Whether this browser translates on the device. */
 export const translatesOnDevice = () => !!api();
 
+/** Common target languages offered in the whole-space translation picker (device language is always ensured present). */
+export const TRANSLATE_LANGUAGES: readonly { code: string; label: string }[] = [
+  { code: 'en', label: 'English' },
+  { code: 'zh-Hans', label: '简体中文' },
+  { code: 'zh-Hant', label: '繁體中文' },
+  { code: 'ja', label: '日本語' },
+  { code: 'ko', label: '한국어' },
+  { code: 'es', label: 'Español' },
+  { code: 'fr', label: 'Français' },
+  { code: 'de', label: 'Deutsch' },
+  { code: 'pt', label: 'Português' },
+  { code: 'ru', label: 'Русский' },
+  { code: 'it', label: 'Italiano' },
+  { code: 'ar', label: 'العربية' },
+  { code: 'hi', label: 'हिन्दी' },
+  { code: 'vi', label: 'Tiếng Việt' },
+  { code: 'th', label: 'ไทย' },
+  { code: 'id', label: 'Bahasa Indonesia' },
+  { code: 'tr', label: 'Türkçe' },
+  { code: 'nl', label: 'Nederlands' },
+  { code: 'pl', label: 'Polski' },
+  { code: 'uk', label: 'Українська' },
+];
+
 /** The language to translate into: this device's, as the translator names it (Traditional Chinese is zh-Hant). */
 export function deviceLanguage(lang = navigator.language): string {
   const lower = lang.toLowerCase();
   if (/^zh-(tw|hk|mo|hant)/.test(lower)) return 'zh-Hant';
   return lower.split('-')[0] || 'en';
+}
+
+/** Normalized default target code for the language picker (maps bare `zh` to `zh-Hans` so Simplified/Traditional are clear). */
+export function defaultTargetLanguage(lang = navigator.language): string {
+  const code = deviceLanguage(lang);
+  return code === 'zh' ? 'zh-Hans' : code;
+}
+
+/** Whether two BCP 47 language codes represent the same target language (keeps zh-Hans vs zh-Hant distinct). */
+export function sameLanguageCode(a: string, b: string): boolean {
+  const al = a.toLowerCase();
+  const bl = b.toLowerCase();
+  const aBase = al.split('-')[0];
+  const bBase = bl.split('-')[0];
+  if (aBase === 'zh' && bBase === 'zh') {
+    const aHant = /^zh-(tw|hk|mo|hant)/.test(al);
+    const aHans = /^zh-(cn|sg|hans)/.test(al);
+    const bHant = /^zh-(tw|hk|mo|hant)/.test(bl);
+    const bHans = /^zh-(cn|sg|hans)/.test(bl);
+    if ((aHant && bHans) || (aHans && bHant)) return false;
+    return true;
+  }
+  return aBase === bBase;
+}
+
+/** Returns true when `pieces` contain actual letters worth translating (skips blank, emoji-only, pure URLs/numbers). */
+export function hasTranslatableText(pieces: readonly string[]): boolean {
+  const stripped = pieces
+    .join(' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/www\.\S+/gi, ' ')
+    .replace(/•+/g, ' ')
+    .trim();
+  return /\p{L}/u.test(stripped);
 }
 
 export function languageName(code: string, inLang = navigator.language): string {
@@ -67,14 +125,23 @@ export interface Translation {
   shown: boolean;
   /** Kept on this device too, not only while the app is open. */
   saved: boolean;
+  /** True when created by whole-space auto-translation (stays hidden when space translation is off). */
+  auto?: boolean;
 }
 
 type State = Translation | 'working';
 
 const translations = new Map<string, State>();
+/** In-memory memo of entries already detected as matching a target language, so auto-translate never re-asks. */
+const sameLanguageCache = new Map<string, { source: string; to: string; from: string }>();
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => (listeners.add(l), () => listeners.delete(l));
+
+export function isKnownSameLanguage(id: string, source: string, to: string): boolean {
+  const hit = sameLanguageCache.get(id);
+  return !!hit && hit.source === source && sameLanguageCode(hit.to, to);
+}
 
 /** How long a translation is kept on the device. One of an entry edited since is never shown, and goes then too. */
 const KEEP_FOR = 90 * 86_400_000;
@@ -83,7 +150,18 @@ const KEEP_FOR = 90 * 86_400_000;
 let store: TranslationStore | null = null;
 
 const save = (id: string, t: Translation) =>
-  void store?.putTranslation({ cardId: id, source: t.source, pieces: t.pieces, from: t.from, to: t.to, shown: t.shown, savedAt: Date.now() }).catch(() => undefined);
+  void store
+    ?.putTranslation({
+      cardId: id,
+      source: t.source,
+      pieces: t.pieces,
+      from: t.from,
+      to: t.to,
+      shown: t.shown,
+      ...(t.auto ? { auto: true } : {}),
+      savedAt: Date.now(),
+    })
+    .catch(() => undefined);
 
 /**
  * Keeps translations in an account's database from now on, and shows those kept there; null when no account is
@@ -92,13 +170,24 @@ const save = (id: string, t: Translation) =>
 export async function keepTranslationsIn(next: TranslationStore | null): Promise<void> {
   store = next;
   translations.clear();
+  sameLanguageCache.clear();
   changed();
   if (!next) return;
   const kept = await next.listTranslations().catch(() => []);
   if (store !== next) return;
   const old = Date.now() - KEEP_FOR;
   for (const t of kept) {
-    if (t.savedAt >= old && !translations.has(t.cardId)) translations.set(t.cardId, { source: t.source, pieces: t.pieces, from: t.from, to: t.to, shown: t.shown, saved: true });
+    if (t.savedAt >= old && !translations.has(t.cardId)) {
+      translations.set(t.cardId, {
+        source: t.source,
+        pieces: t.pieces,
+        from: t.from,
+        to: t.to,
+        shown: t.shown,
+        saved: true,
+        ...(t.auto ? { auto: true } : {}),
+      });
+    }
   }
   changed();
   const stale = kept.filter((t) => t.savedAt < old).map((t) => t.cardId);
@@ -122,10 +211,10 @@ export function useTranslation(id: string): State | undefined {
 export const translationOf = (id: string): State | undefined => translations.get(id);
 
 /** Shows an entry's translation in its bubble again, or its own words, keeping the translation either way. */
-export function showTranslation(id: string, shown: boolean) {
+export function showTranslation(id: string, shown: boolean, manual = false) {
   const kept = translations.get(id);
   if (!kept || kept === 'working') return;
-  const next = { ...kept, shown };
+  const next: Translation = { ...kept, shown, ...(manual ? { auto: false } : {}) };
   translations.set(id, next);
   changed();
   if (next.saved) save(id, next);
@@ -133,6 +222,7 @@ export function showTranslation(id: string, shown: boolean) {
 
 export function clearTranslation(id: string) {
   translations.delete(id);
+  sameLanguageCache.delete(id);
   changed();
   void store?.deleteTranslations([id]).catch(() => undefined);
 }
@@ -157,26 +247,35 @@ export type TranslateResult =
 
 type Outcome = { kind: 'done'; from: string; to: string; pieces: string[] } | Exclude<TranslateResult, { kind: 'done' }>;
 
-/** The device's translation: from the language it's in into the device's, or into English when it's in that already. */
-async function onDevice({ translator, detector: detectors }: NonNullable<ReturnType<typeof api>>, pieces: string[]): Promise<Outcome> {
+/**
+ * The device's translation: when `explicitTo` is set, translates directly into that language (returning `same` if
+ * already in it); otherwise translates into the device's language, or into English when it's in that already.
+ */
+async function onDevice(
+  { translator, detector: detectors }: NonNullable<ReturnType<typeof api>>,
+  pieces: string[],
+  explicitTo?: string,
+): Promise<Outcome> {
   const detector = await within(detectors.create());
   const [best] = await within(detector.detect(pieces.join('\n')));
   const from = best?.detectedLanguage && best.detectedLanguage !== 'und' ? best.detectedLanguage : 'en';
-  const mine = deviceLanguage();
-  const same = from.split('-')[0] === mine.split('-')[0];
-  const to = same ? (mine === 'en' ? null : 'en') : mine;
+  const mine = explicitTo ?? deviceLanguage();
+  const same = sameLanguageCode(from, mine);
+  const to = explicitTo ? (same ? null : explicitTo) : same ? (mine === 'en' ? null : 'en') : mine;
   if (!to) return { kind: 'same', language: from };
-  if ((await within(translator.availability({ sourceLanguage: from, targetLanguage: to }))) === 'unavailable') return { kind: 'unavailable' };
-  const instance = await within(translator.create({ sourceLanguage: from, targetLanguage: to }));
+  const targetLang = to === 'zh-Hans' ? 'zh' : to;
+  if ((await within(translator.availability({ sourceLanguage: from, targetLanguage: targetLang }))) === 'unavailable') return { kind: 'unavailable' };
+  const instance = await within(translator.create({ sourceLanguage: from, targetLanguage: targetLang }));
   const out = await within(Promise.all(pieces.map((p) => (p.trim() ? instance.translate(p) : Promise.resolve(p)))));
   return { kind: 'done', from, to, pieces: out };
 }
 
-/** The server's translation, into the device's language, or into English when it's in that already. */
-async function onServer(id: string, pieces: string[]): Promise<Outcome> {
-  const mine = deviceLanguage();
+/** The server's translation, into `explicitTo` (when given) or the device's language (or English when already in it). */
+async function onServer(id: string, pieces: string[], explicitTo?: string): Promise<Outcome> {
+  const target = explicitTo ?? deviceLanguage();
+  const otherwise = explicitTo ? undefined : target === 'en' ? undefined : 'en';
   try {
-    const out = await within(translateOnServer(id, pieces, mine, mine === 'en' ? undefined : 'en'), 30_000);
+    const out = await within(translateOnServer(id, pieces, target, otherwise), 30_000);
     return out.kind === 'same' ? { kind: 'same', language: out.from } : out;
   } catch {
     return { kind: 'failed' };
@@ -188,30 +287,156 @@ async function onServer(id: string, pieces: string[]): Promise<Outcome> {
  * can't, on the device where the browser can. Unavailable where neither may. With `keep`, it's kept on this device
  * after the app closes; never for an entry in an encrypted vault, which this device keeps only encrypted.
  */
-export async function translateEntry(id: string, pieces: string[], { server = false, keep = false } = {}): Promise<TranslateResult> {
+export async function translateEntry(
+  id: string,
+  pieces: string[],
+  { server = false, keep = false, to }: { server?: boolean; keep?: boolean; to?: string } = {},
+): Promise<TranslateResult> {
   const found = api();
   if (!found && !server) return { kind: 'unavailable' };
   const activeStore = store;
   const source = pieces.join('\n');
   translations.set(id, 'working');
   changed();
-  let out: Outcome = server ? await onServer(id, pieces) : { kind: 'unavailable' };
+  let out: Outcome = server ? await onServer(id, pieces, to) : { kind: 'unavailable' };
   if (store !== activeStore) return { kind: 'failed' };
   if (found && (out.kind === 'unavailable' || out.kind === 'failed' || out.kind === 'limit')) {
-    const device = await onDevice(found, pieces).catch((): Outcome => ({ kind: 'failed' }));
+    const device = await onDevice(found, pieces, to).catch((): Outcome => ({ kind: 'failed' }));
     if (store !== activeStore) return { kind: 'failed' };
     // Used up on the server and not possible here either: that's the one to say.
     if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') out = device;
   }
   if (out.kind !== 'done') {
-    clearTranslation(id);
+    if (out.kind === 'same' && to) sameLanguageCache.set(id, { source, to, from: out.language });
+    translations.delete(id);
+    changed();
     return out;
   }
+  sameLanguageCache.delete(id);
   const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep };
   translations.set(id, made);
   changed();
   if (keep) save(id, made);
   return { kind: 'done', from: out.from, to: out.to };
+}
+
+export interface BatchEntryInput {
+  cardId: string;
+  pieces: string[];
+}
+
+export interface BatchTranslateOutcome {
+  kind: 'ok' | 'limit' | 'unavailable' | 'failed';
+  translated: number;
+  same: number;
+}
+
+/**
+ * Translates a batch of entries for whole-space auto-translation. Uses one `POST /api/translate/batch` call when
+ * allowed (falling back to Chrome's on-device Translator when offline/capped or for encrypted vaults).
+ */
+export async function translateEntriesBatch(
+  entries: BatchEntryInput[],
+  { to, server = false, keep = false }: { to: string; server?: boolean; keep?: boolean },
+): Promise<BatchTranslateOutcome> {
+  const found = api();
+  const todo = entries.filter((e) => {
+    const source = e.pieces.join('\n');
+    if (!hasTranslatableText(e.pieces)) return false;
+    if (isKnownSameLanguage(e.cardId, source, to)) return false;
+    const cur = translations.get(e.cardId);
+    if (cur === 'working') return false;
+    if (cur && cur.source === source && sameLanguageCode(cur.to, to)) return false;
+    return true;
+  });
+  if (!todo.length) return { kind: 'ok', translated: 0, same: 0 };
+  if (!found && !server) return { kind: 'unavailable', translated: 0, same: 0 };
+
+  const activeStore = store;
+  const previous = new Map<string, State | undefined>();
+  for (const e of todo) {
+    previous.set(e.cardId, translations.get(e.cardId));
+    translations.set(e.cardId, 'working');
+  }
+  changed();
+
+  const restore = (id: string) => {
+    const prev = previous.get(id);
+    if (prev && prev !== 'working') translations.set(id, prev);
+    else translations.delete(id);
+  };
+
+  let translated = 0;
+  let same = 0;
+  let fallback = !server;
+  let hitLimit = false;
+
+  if (server) {
+    try {
+      const res = await within(translateBatchOnServer(todo, to), 45_000);
+      if (store !== activeStore) return { kind: 'failed', translated: 0, same: 0 };
+      if ('kind' in res && res.kind === 'limit') {
+        hitLimit = true;
+        fallback = !!found;
+      } else if ('results' in res) {
+        const byId = new Map(res.results.map((r) => [r.cardId, r]));
+        for (const e of todo) {
+          const source = e.pieces.join('\n');
+          const r = byId.get(e.cardId);
+          if (r?.kind === 'done') {
+            sameLanguageCache.delete(e.cardId);
+            const made: Translation = { source, pieces: r.pieces, from: r.from, to: r.to, shown: true, saved: keep, auto: true };
+            translations.set(e.cardId, made);
+            if (keep) save(e.cardId, made);
+            translated++;
+          } else if (r?.kind === 'same') {
+            sameLanguageCache.set(e.cardId, { source, to, from: r.from });
+            restore(e.cardId);
+            same++;
+          } else {
+            restore(e.cardId);
+          }
+        }
+        changed();
+        return { kind: 'ok', translated, same };
+      }
+    } catch {
+      if (store !== activeStore) return { kind: 'failed', translated: 0, same: 0 };
+      fallback = !!found;
+    }
+  }
+
+  if (fallback && found) {
+    let anyWorked = false;
+    for (const e of todo) {
+      if (store !== activeStore) return { kind: 'failed', translated, same };
+      const source = e.pieces.join('\n');
+      const out = await onDevice(found, e.pieces, to).catch((): Outcome => ({ kind: 'failed' }));
+      if (store !== activeStore) return { kind: 'failed', translated, same };
+      if (out.kind === 'done') {
+        sameLanguageCache.delete(e.cardId);
+        const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep, auto: true };
+        translations.set(e.cardId, made);
+        if (keep) save(e.cardId, made);
+        translated++;
+        anyWorked = true;
+      } else if (out.kind === 'same') {
+        sameLanguageCache.set(e.cardId, { source, to, from: out.language });
+        restore(e.cardId);
+        same++;
+        anyWorked = true;
+      } else {
+        restore(e.cardId);
+      }
+    }
+    changed();
+    if (anyWorked) return { kind: 'ok', translated, same };
+    return { kind: hitLimit ? 'limit' : 'failed', translated, same };
+  }
+
+  for (const e of todo) restore(e.cardId);
+  changed();
+  return { kind: hitLimit ? 'limit' : 'failed', translated: 0, same: 0 };
 }
 
 /** Opens a page in a new tab, with nothing of this app's sent along. */

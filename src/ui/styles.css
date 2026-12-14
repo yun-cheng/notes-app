@@ -2049,8 +2049,24 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .context-menu__head-title { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .context-menu__head > :last-child { flex: none; }
 /* Over a bubble shown in another language: which, and the way back. */
-.bubble__translated { display: flex; align-items: center; gap: 5px; color: var(--accent); font-size: 11px; font-weight: 600; letter-spacing: 0.03em; }
+.bubble__translated { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; color: var(--accent); font-size: 11px; font-weight: 600; letter-spacing: 0.03em; }
 .bubble__translated button { padding: 0 4px; border: 0; border-radius: 4px; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.bubble__bilingual {
+  margin-top: 6px; padding: 6px 0 2px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  display: flex; flex-direction: column; gap: 3px;
+}
+.bubble__bilingual-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  color: var(--accent); font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
+}
+.bubble__bilingual-head button {
+  padding: 0 4px; border: 0; border-radius: 4px; background: none;
+  color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer;
+}
+.bubble__bilingual-title { font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--text); }
+.bubble__bilingual-text { margin: 0; font-size: 14px; line-height: 1.5; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* The chip offering the other styles after a copy or paste (`src/ui/clipboardChoice.ts`): after the text in an editor, or over the page by the copy button or the entry copied. */
 .clip-choice { position: relative; display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; padding: 1px; vertical-align: text-bottom; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); box-shadow: var(--shadow); font: 500 13px/1 var(--sans); white-space: nowrap; user-select: none; -webkit-user-select: none; }
@@ -2201,6 +2217,45 @@ body:has(.viewer) .context-menu { z-index: 70; }
   border-radius: 10px; background: var(--surface); border: 1px solid var(--line);
   border-left: 3px solid var(--accent);
 }
+.translate-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+  margin: 4px 0 2px; padding: 5px 8px 5px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line));
+  font-size: 12px;
+}
+.translate-bar__icon { color: var(--accent); display: inline-flex; flex-shrink: 0; }
+.translate-bar__lang { display: inline-flex; align-items: center; }
+.translate-bar__select {
+  height: 26px; padding: 0 8px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--text);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.translate-bar__mode {
+  display: inline-flex; padding: 2px; border-radius: 7px;
+  background: var(--sunken); border: 1px solid var(--line);
+}
+.translate-bar__mode-btn {
+  padding: 2px 8px; border: 0; border-radius: 5px; background: none;
+  color: var(--muted); font: inherit; font-weight: 500; cursor: pointer;
+}
+.translate-bar__mode-btn.is-active {
+  background: var(--surface); color: var(--text); font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.translate-bar__status { font-size: 11px; color: var(--muted); }
+.translate-bar__status--warn { color: var(--accent); font-weight: 500; }
+.translate-bar__retry {
+  padding: 0 4px; border: 0; background: none; color: var(--accent);
+  font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer;
+}
+.translate-bar__close {
+  margin-left: auto; display: inline-grid; place-items: center;
+  width: 26px; height: 26px; border: 0; border-radius: 7px;
+  background: none; color: var(--muted); cursor: pointer; flex-shrink: 0;
+}
+.translate-bar__close:hover { background: var(--sunken); color: var(--text); }
 .pinned-banner__main {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
   background: none; border: none; padding: 0; text-align: left; cursor: pointer; color: inherit;

@@ -1,6 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SavedTranslation, TranslationStore } from '../storage/types';
-import { deviceLanguage, forgetTranslations, googleSearchUrl, googleTranslateUrl, keepTranslationsIn, showTranslation, translateEntry, translatesOnDevice, translationOf } from './translate';
+import {
+  deviceLanguage,
+  forgetTranslations,
+  googleSearchUrl,
+  googleTranslateUrl,
+  hasTranslatableText,
+  isKnownSameLanguage,
+  keepTranslationsIn,
+  sameLanguageCode,
+  showTranslation,
+  translateEntriesBatch,
+  translateEntry,
+  translatesOnDevice,
+  translationOf,
+} from './translate';
 
 const g = globalThis as Record<string, unknown>;
 const stub = (detected: string, fail = false, ready = 'available') => {
@@ -152,5 +166,58 @@ describe('translating', () => {
     expect(translationOf('card-a')).toBeUndefined();
     expect(rowsB.size).toBe(0);
     await keepTranslationsIn(null);
+  });
+
+  it('detects translatable text and compares Simplified vs Traditional Chinese distinctly', () => {
+    expect(hasTranslatableText(['', '🎉🔥', '12345', 'https://example.com'])).toBe(false);
+    expect(hasTranslatableText(['', 'こんにちは'])).toBe(true);
+    expect(sameLanguageCode('en', 'en-US')).toBe(true);
+    expect(sameLanguageCode('zh-Hans', 'zh-Hant')).toBe(false);
+    expect(sameLanguageCode('zh-TW', 'zh-Hant')).toBe(true);
+    expect(sameLanguageCode('zh-CN', 'zh-Hans')).toBe(true);
+  });
+
+  it('batch-translates entries, skips non-text and known same-language entries, and re-translates on target switch', async () => {
+    const requests: { to: string; cardIds: string[] }[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string) as { to: string; items: { cardId: string; pieces: string[] }[] };
+      requests.push({ to: body.to, cardIds: body.items.map((i) => i.cardId) });
+      return Response.json({
+        results: body.items.map((it) =>
+          it.cardId === 'same-1'
+            ? { cardId: it.cardId, kind: 'same', from: body.to }
+            : { cardId: it.cardId, kind: 'done', from: 'ja', to: body.to, pieces: it.pieces.map((p) => (p ? `${body.to}:${p}` : '')) },
+        ),
+      });
+    });
+
+    const out1 = await translateEntriesBatch(
+      [
+        { cardId: 'b1', pieces: ['おはよう'] },
+        { cardId: 'same-1', pieces: ['Already English'] },
+        { cardId: 'emoji-1', pieces: ['🎉'] },
+      ],
+      { to: 'en', server: true },
+    );
+    expect(out1).toEqual({ kind: 'ok', translated: 1, same: 1 });
+    expect(requests).toEqual([{ to: 'en', cardIds: ['b1', 'same-1'] }]);
+    expect(translationOf('b1')).toMatchObject({ from: 'ja', to: 'en', pieces: ['en:おはよう'], shown: true });
+    expect(isKnownSameLanguage('same-1', 'Already English', 'en')).toBe(true);
+
+    // Repeating the same batch with same target sends zero network requests.
+    const out2 = await translateEntriesBatch(
+      [
+        { cardId: 'b1', pieces: ['おはよう'] },
+        { cardId: 'same-1', pieces: ['Already English'] },
+      ],
+      { to: 'en', server: true },
+    );
+    expect(out2).toEqual({ kind: 'ok', translated: 0, same: 0 });
+    expect(requests).toHaveLength(1);
+
+    // Switching target language to fr re-translates b1 into fr.
+    const out3 = await translateEntriesBatch([{ cardId: 'b1', pieces: ['おはよう'] }], { to: 'fr', server: true });
+    expect(out3).toEqual({ kind: 'ok', translated: 1, same: 0 });
+    expect(translationOf('b1')).toMatchObject({ to: 'fr', pieces: ['fr:おはよう'] });
   });
 });

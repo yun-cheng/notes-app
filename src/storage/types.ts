@@ -84,6 +84,8 @@ export interface SavedTranslation {
   to: string;
   /** Showing in the bubble, or put aside with Show original. */
   shown: boolean;
+  /** Created by whole-space auto-translation (hidden automatically when space translation is turned off). */
+  auto?: boolean;
   savedAt: number;
 }
 

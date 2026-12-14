@@ -357,7 +357,7 @@ class CallEventStream(
         var backoffMs = 500L
         val ctx = currentCoroutineContext()
         while (ctx.isActive) {
-            var sawEvent = false
+            var gotDone = false
             var ended = false
             var conn: HttpURLConnection? = null
             try {
@@ -381,9 +381,11 @@ class CallEventStream(
                                 line.startsWith("event:") -> currentEvent = line.substring(6).trim()
                                 line.startsWith("data:") -> {
                                     val raw = line.substring(5).trim()
-                                    sawEvent = true
-                                    backoffMs = 500L
                                     when (currentEvent) {
+                                        "done" -> {
+                                            gotDone = true
+                                            backoffMs = 500L
+                                        }
                                         "state" -> {
                                             if (runCatching { onStateJson(raw) }.getOrDefault(false)) {
                                                 ended = true
@@ -415,8 +417,8 @@ class CallEventStream(
                 if (open === conn) open = null
             }
             if (ended || !ctx.isActive) break
-            val wait = if (sawEvent) 120L else backoffMs
-            if (!sawEvent) backoffMs = minOf(backoffMs * 2L, 5_000L)
+            val wait = if (gotDone) 120L else backoffMs
+            if (!gotDone) backoffMs = minOf(backoffMs * 2L, 5_000L)
             delay(wait)
         }
     }

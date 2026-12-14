@@ -388,11 +388,9 @@ export class CallEventStream<TState extends { state: string } = CallSession> {
     if (this.stopped || typeof EventSource === 'undefined') return;
     const es = new EventSource(this.buildUrl(this.lastSignalId), { withCredentials: this.withCredentials });
     this.source = es;
-    let sawEvent = false;
+    let gotDone = false;
 
     es.addEventListener('state', (ev) => {
-      sawEvent = true;
-      this.backoffMs = 500;
       try {
         const session = JSON.parse((ev as MessageEvent<string>).data) as TState;
         this.onState(session);
@@ -403,8 +401,6 @@ export class CallEventStream<TState extends { state: string } = CallSession> {
     });
 
     es.addEventListener('signal', (ev) => {
-      sawEvent = true;
-      this.backoffMs = 500;
       try {
         const sig = JSON.parse((ev as MessageEvent<string>).data) as CallSignalEvent;
         if (sig.id > this.lastSignalId) this.lastSignalId = sig.id;
@@ -414,12 +410,17 @@ export class CallEventStream<TState extends { state: string } = CallSession> {
       }
     });
 
+    es.addEventListener('done', () => {
+      gotDone = true;
+      this.backoffMs = 500;
+    });
+
     es.onerror = () => {
       if (this.source === es) this.source = null;
       es.close();
       if (this.stopped) return;
-      const delay = sawEvent ? 120 : this.backoffMs;
-      if (!sawEvent) this.backoffMs = Math.min(this.backoffMs * 2, 5000);
+      const delay = gotDone ? 120 : this.backoffMs;
+      if (!gotDone) this.backoffMs = Math.min(this.backoffMs * 2, 5000);
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
         this.connect();

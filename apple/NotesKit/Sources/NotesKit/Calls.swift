@@ -807,7 +807,7 @@ public actor CallEventStream<State: Decodable & Sendable> {
         var backoffMs = sseInitialBackoffMs
         while !stopped && !Task.isCancelled {
             guard let req = buildRequest(lastSignalId) else { break }
-            var sawEvent = false
+            var gotDone = false
             do {
                 let (bytes, response) = try await session.bytes(for: req)
                 if let http = response as? HTTPURLResponse, http.statusCode != 200 {
@@ -828,9 +828,10 @@ public actor CallEventStream<State: Decodable & Sendable> {
                         let line = String(decoding: lineBuffer, as: UTF8.self)
                         lineBuffer.removeAll(keepingCapacity: true)
                         if let frame = parser.feed(line) {
-                            sawEvent = true
-                            backoffMs = sseInitialBackoffMs
-                            if await dispatch(event: frame.event, data: frame.data) {
+                            if frame.event == "done" {
+                                gotDone = true
+                                backoffMs = sseInitialBackoffMs
+                            } else if await dispatch(event: frame.event, data: frame.data) {
                                 stopped = true
                                 break
                             }
@@ -846,9 +847,10 @@ public actor CallEventStream<State: Decodable & Sendable> {
                         _ = parser.feed(String(decoding: lineBuffer, as: UTF8.self))
                     }
                     if let frame = parser.flush() {
-                        sawEvent = true
-                        backoffMs = sseInitialBackoffMs
-                        if await dispatch(event: frame.event, data: frame.data) {
+                        if frame.event == "done" {
+                            gotDone = true
+                            backoffMs = sseInitialBackoffMs
+                        } else if await dispatch(event: frame.event, data: frame.data) {
                             stopped = true
                         }
                     }
@@ -857,8 +859,8 @@ public actor CallEventStream<State: Decodable & Sendable> {
                 // Reconnect with backoff below.
             }
             if stopped || Task.isCancelled { break }
-            let delay = sawEvent ? sseReconnectAfterEventMs : backoffMs
-            if !sawEvent { backoffMs = min(backoffMs * 2, sseMaxBackoffMs) }
+            let delay = gotDone ? sseReconnectAfterEventMs : backoffMs
+            if !gotDone { backoffMs = min(backoffMs * 2, sseMaxBackoffMs) }
             try? await Task.sleep(for: .milliseconds(delay))
         }
     }

@@ -59,7 +59,7 @@ class LiveSync(
                 if (lastComments > 0L) append("&commentsSince=").append(lastComments)
             }
             val url = URL("${site.trimEnd('/')}/api/sync/events?$query")
-            var gotHello = false
+            var gotDone = false
             var shouldSync = false
             var news = LiveNews(Long.MAX_VALUE, true, changed = true)
             var pendingCommentsAt: Long? = null
@@ -96,9 +96,11 @@ class LiveSync(
                                 }
                                 when (currentEvent) {
                                     "hello" -> {
-                                        gotHello = true
-                                        backoffMs = 1_000L
                                         parsedComments?.let { if (it > lastComments) lastComments = it }
+                                    }
+                                    "done" -> {
+                                        gotDone = true
+                                        backoffMs = 1_000L
                                     }
                                     "sync" -> {
                                         shouldSync = true
@@ -133,7 +135,7 @@ class LiveSync(
                     delay(failedSyncMs)
                     failedSyncMs = minOf(failedSyncMs * 2, 30_000L)
                 }
-            } else if (gotHello) {
+            } else if (gotDone) {
                 delay(250)
             } else {
                 delay(backoffMs)

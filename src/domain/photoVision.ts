@@ -1,5 +1,5 @@
 import { fromBase64, toBase64 } from './base64';
-import { tokenize } from './search';
+import { tokenize } from './tokenize';
 
 /**
  * What Workers AI recognized inside a photo (since 2026-12-07): a concise description of the scene, searchable

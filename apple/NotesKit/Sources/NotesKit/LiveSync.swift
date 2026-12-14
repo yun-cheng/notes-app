@@ -62,7 +62,7 @@ public actor LiveSync {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
 
-            var gotHello = false
+            var gotDone = false
             var shouldSync = false
             var news = LiveNews(seq: .max, comments: true)
             do {
@@ -95,8 +95,8 @@ public actor LiveSync {
                             if newComment { lastComments = comments }
                             news = LiveNews(seq: (json["seq"] as? NSNumber)?.int64Value ?? .max, comments: newComment)
                         }
-                        if currentEvent == "hello" {
-                            gotHello = true
+                        if currentEvent == "done" {
+                            gotDone = true
                             backoffMs = 1_000
                         } else if currentEvent == "sync" {
                             shouldSync = true
@@ -119,7 +119,7 @@ public actor LiveSync {
                     try? await Task.sleep(for: .milliseconds(failedSyncMs))
                     failedSyncMs = min(failedSyncMs * 2, 30_000)
                 }
-            } else if gotHello {
+            } else if gotDone {
                 try? await Task.sleep(for: .milliseconds(250))
             } else {
                 try? await Task.sleep(for: .milliseconds(backoffMs))

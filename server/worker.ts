@@ -7,7 +7,8 @@ import { driveConfigFor, runDriveDeletions } from './driveDeletions';
 import { checkMonitoringAlerts } from './monitoringAlerts';
 import { recordCronRun } from './telemetry';
 
-const app = createApp();
+let cachedApp: ReturnType<typeof createApp> | null = null;
+const getApp = () => (cachedApp ??= createApp());
 
 /**
  * The server, run as a Cloudflare Worker. Cloudflare serves the built app from `dist` on its own; only `/api/*` and
@@ -17,7 +18,7 @@ const app = createApp();
  * photos and files of a deleted space are deleted from Drive, a batch at a time.
  */
 export default {
-  fetch: app.fetch,
+  fetch: (request: Request, env: Bindings, ctx: Parameters<ReturnType<typeof createApp>['fetch']>[2]) => getApp().fetch(request, env, ctx),
   scheduled(event: { cron: string }, env: Bindings, ctx: { waitUntil(work: Promise<unknown>): void }) {
     const at = Date.now();
     if (event.cron === DAILY) {

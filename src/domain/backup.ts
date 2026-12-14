@@ -63,7 +63,8 @@ export function zipMarkdown(files: MarkdownFile[]): Uint8Array {
   return zipSync(Object.fromEntries(files.map((f) => [f.path, strToU8(f.text)])));
 }
 
-export const BACKUP_FORMAT = 'notes-app-backup';
+import { BACKUP_FORMAT } from './backupFormat';
+export { BACKUP_FORMAT };
 
 export interface Backup {
   format: typeof BACKUP_FORMAT;

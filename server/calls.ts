@@ -36,9 +36,9 @@ import type { SendPush } from './webpush';
 export const CALL_RING_TIMEOUT_MS = 45_000;
 export const CALL_INVITE_RING_TIMEOUT_MS = 15 * 60_000;
 export const CALL_STALE_PEER_MS = 35_000;
-const SSE_DEFAULT_TIMEOUT_MS = 25_000;
-const SSE_MAX_TIMEOUT_MS = 25_000;
-const SSE_POLL_INTERVAL_MS = 1_000;
+const SSE_DEFAULT_TIMEOUT_MS = 15_000;
+const SSE_MAX_TIMEOUT_MS = 15_000;
+const SSE_POLL_INTERVAL_MS = 2_000;
 const SSE_PRUNE_INTERVAL_MS = 10_000;
 const MAX_SIGNAL_BYTES = 64 * 1024;
 const MAX_PEER_ID_LEN = 80;
@@ -861,6 +861,7 @@ function buildCallEventStream(
           if (await flush()) return close();
         }
         if (!closed && !signal.aborted) {
+          controller.enqueue(sse('done', {}));
           controller.enqueue(encoder.encode(': keepalive\n\n'));
         }
       } catch (err) {

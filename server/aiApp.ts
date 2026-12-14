@@ -5,10 +5,8 @@ import type { AiAccess } from '../src/domain/types';
 import { loadAiActivity } from './aiActivity';
 import type { AppEnv } from './db';
 import type { GoogleFetch } from './drive';
-import { handleMcp } from './mcp';
 import { driveConfig } from './photos';
 import { isOwner } from './reports';
-import { handleReportsMcp } from './reportsMcp';
 import type { WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import {
@@ -193,8 +191,20 @@ export function aiPublicRoutes(
       throw err;
     }
   };
-  app.all('/mcp', mcp('notes', (c, caller, message) => handleMcp(c.env.DB, caller, message, now, { ai: c.env.AI, drive: driveConfig(c, googleFetch), webFetch })));
-  app.all('/mcp/reports', mcp('reports', (c, caller, message) => handleReportsMcp({ env: c.env, caller, now, send: sendPush }, message)));
+  app.all(
+    '/mcp',
+    mcp('notes', async (c, caller, message) => {
+      const { handleMcp } = await import('./mcp');
+      return handleMcp(c.env.DB, caller, message, now, { ai: c.env.AI, drive: driveConfig(c, googleFetch), webFetch });
+    }),
+  );
+  app.all(
+    '/mcp/reports',
+    mcp('reports', async (c, caller, message) => {
+      const { handleReportsMcp } = await import('./reportsMcp');
+      return handleReportsMcp({ env: c.env, caller, now, send: sendPush }, message);
+    }),
+  );
 }
 
 const CHALLENGE = /^[A-Za-z0-9_-]{43,128}$/;

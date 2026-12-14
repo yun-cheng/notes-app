@@ -13,8 +13,8 @@ import type { AppEnv, Database } from './db';
  * without Durable Objects, emits `event: done` before closing cleanly, and clients reconnect seamlessly.
  */
 
-const DEFAULT_TIMEOUT_MS = 25_000;
-const MAX_TIMEOUT_MS = 25_000;
+const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_TIMEOUT_MS = 15_000;
 const CHECK_INTERVAL_MS = 3_000;
 
 const listeners = new Map<string, Set<() => void>>();

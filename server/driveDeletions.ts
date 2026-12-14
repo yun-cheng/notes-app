@@ -27,6 +27,7 @@ export async function runDriveDeletions(db: Database, config: DriveConfig | null
     .prepare(`SELECT owner_id, drive_file_id FROM drive_deletions ORDER BY tries, queued_at LIMIT ?`)
     .bind(BATCH)
     .all<{ owner_id: string; drive_file_id: string }>();
+  if (!results.length) return 0;
   const done: { owner_id: string; drive_file_id: string }[] = [];
   const failed: typeof done = [];
   const unreachable = new Set<string>();

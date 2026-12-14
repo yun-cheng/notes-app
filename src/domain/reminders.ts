@@ -30,11 +30,71 @@ export function reminderOf(card: CardPayload): Reminder | null {
   return { title: card.title.trim() || 'Todo', due: card.due, due_time: isTimeKey(card.dueTime) ? card.dueTime : null };
 }
 
+const MAX_FORMATTER_CACHE = 128;
+const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+const timeFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getZoneFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = zoneFormatters.get(timeZone);
+  if (!fmt) {
+    if (zoneFormatters.size >= MAX_FORMATTER_CACHE) zoneFormatters.clear();
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    });
+    zoneFormatters.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
+function getTimeFormatter(locale: string): Intl.DateTimeFormat {
+  let fmt = timeFormatters.get(locale);
+  if (!fmt) {
+    if (timeFormatters.size >= MAX_FORMATTER_CACHE) timeFormatters.clear();
+    fmt = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
+    timeFormatters.set(locale, fmt);
+  }
+  return fmt;
+}
+
 /** How far a time zone's clock is ahead of UTC at an instant, in ms. */
 function zoneOffset(at: number, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(new Date(at));
-  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
-  return Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) - Math.floor(at / 1000) * 1000;
+  const parts = getZoneFormatter(timeZone).formatToParts(new Date(at));
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+  for (const p of parts) {
+    switch (p.type) {
+      case 'year':
+        year = Number(p.value);
+        break;
+      case 'month':
+        month = Number(p.value);
+        break;
+      case 'day':
+        day = Number(p.value);
+        break;
+      case 'hour':
+        hour = Number(p.value);
+        break;
+      case 'minute':
+        minute = Number(p.value);
+        break;
+      case 'second':
+        second = Number(p.value);
+        break;
+    }
+  }
+  return Date.UTC(year, month - 1, day, hour, minute, second) - Math.floor(at / 1000) * 1000;
 }
 
 /** The instant a local date and time is in a time zone. */
@@ -62,7 +122,7 @@ export function notification(cardId: string, reminder: Reminder, sub: Pick<Remin
     let time = reminder.due_time;
     try {
       const [h, m] = reminder.due_time.split(':').map(Number);
-      time = new Intl.DateTimeFormat(sub.locale, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(Date.UTC(2000, 0, 1, h, m));
+      time = getTimeFormatter(sub.locale).format(Date.UTC(2000, 0, 1, h, m));
     } catch {
       // The time as written.
     }

@@ -776,20 +776,24 @@ struct CommandPalette: View {
                 window.newNote(in: model)
             },
         ]
-        for t in model.index.live where t.template {
-            list.append(Command(
-                id: "template-\(t.id)", group: "Write", label: "New from template: \(t.displayTitle)",
-                icon: "doc.on.doc", keywords: "template copy start reuse", featured: false
-            ) {
-                model.startFrom(t, window: window)
-            })
+        if model.isFeatureEnabled(FeatureFlags.templates) {
+            for t in model.index.live where t.template {
+                list.append(Command(
+                    id: "template-\(t.id)", group: "Write", label: "New from template: \(t.displayTitle)",
+                    icon: "doc.on.doc", keywords: "template copy start reuse", featured: false
+                ) {
+                    model.startFrom(t, window: window)
+                })
+            }
         }
         return list
     }
 
     private func destinationCommands() -> [Command] {
-        Page.destinations.map { d in
-            Command(id: "go-\(d.key)", group: "Go to", label: d.title, icon: d.icon, keywords: Self.destinationKeywords(d.key)) {
+        Page.destinations.compactMap { d in
+            if (d.key == "calendar" || d.key == "timeline") && !model.isFeatureEnabled(FeatureFlags.planning) { return nil }
+            if d.key == "templates" && !model.isFeatureEnabled(FeatureFlags.templates) { return nil }
+            return Command(id: "go-\(d.key)", group: "Go to", label: d.title, icon: d.icon, keywords: Self.destinationKeywords(d.key)) {
                 window.page = d.page
             }
         }
@@ -832,19 +836,21 @@ struct CommandPalette: View {
                 board(nil)()
             })
         }
-        list.append(Command(
-            id: "view-board-state", group: "View", label: "Show as a board by todo state",
-            icon: "rectangle.split.3x1", keywords: "board kanban columns trello open waiting done", featured: false
-        ) {
-            board(Board.state)()
-        })
-        for g in model.index.tagGroups.groups where !g.members.isEmpty {
+        if model.isFeatureEnabled(FeatureFlags.boards) {
             list.append(Command(
-                id: "view-board-\(g.id)", group: "View", label: "Show as a board by \(g.title.lowercased())",
-                icon: "rectangle.split.3x1", keywords: "board kanban columns trello", featured: false
+                id: "view-board-state", group: "View", label: "Show as a board by todo state",
+                icon: "rectangle.split.3x1", keywords: "board kanban columns trello open waiting done", featured: false
             ) {
-                board(g.id)()
+                board(Board.state)()
             })
+            for g in model.index.tagGroups.groups where !g.members.isEmpty {
+                list.append(Command(
+                    id: "view-board-\(g.id)", group: "View", label: "Show as a board by \(g.title.lowercased())",
+                    icon: "rectangle.split.3x1", keywords: "board kanban columns trello", featured: false
+                ) {
+                    board(g.id)()
+                })
+            }
         }
         return list
     }

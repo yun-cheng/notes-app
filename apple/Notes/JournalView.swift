@@ -1215,15 +1215,17 @@ struct JournalView: View {
                 false
                 #endif
             }()
-            let canCall = openReadableVault != nil && !model.viewOnly && (openReadableVault?.canPost ?? false)
+            let canCall = openReadableVault != nil && !model.viewOnly && (openReadableVault?.canPost ?? false) && model.isFeatureEnabled(FeatureFlags.calls)
             let hasActiveCall = openReadableVault.map { model.calls.activeCall(inVault: $0.id) != nil } ?? false
             if let vault = openReadableVault, canCall, !isCompactPhone || hasActiveCall {
-                Button {
-                    Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
-                } label: {
-                    Label("Voice room", systemImage: "headphones")
+                if model.isFeatureEnabled(FeatureFlags.meetings) {
+                    Button {
+                        Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
+                    } label: {
+                        Label("Voice room", systemImage: "headphones")
+                    }
+                    .help("Drop into voice room (no ringing)")
                 }
-                .help("Drop into voice room (no ringing)")
                 Button {
                     Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
                 } label: {

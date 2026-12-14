@@ -470,7 +470,7 @@ struct SheetBar: View {
                 model.update(card.id) { $0.viewOnly = on }
             }
         }
-        if edit && !isStack && !card.template {
+        if edit && !isStack && !card.template && model.isFeatureEnabled(FeatureFlags.templates) {
             icon("doc.on.doc", "Save a copy as a template, to start new entries from") { model.saveAsTemplate(card) }
         }
         if let stack = model.index.stackOf[card.id], edit {

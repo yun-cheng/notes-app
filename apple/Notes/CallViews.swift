@@ -372,7 +372,7 @@ struct CallStageView: View {
                 .background(Capsule().fill(.white.opacity(0.12)))
                 .help("End-to-end encrypted (DTLS-SRTP). If the other person sees the same 4 emoji, your call is private.")
             }
-            if model.calls.isHost(for: model), !(model.calls.currentCall?.inviteToken ?? "").isEmpty {
+            if model.isFeatureEnabled(FeatureFlags.meetings), model.calls.isHost(for: model), !(model.calls.currentCall?.inviteToken ?? "").isEmpty {
                 Button {
                     Task { await model.calls.revokeInviteLink(model: model) }
                 } label: {
@@ -676,21 +676,23 @@ struct CallStageView: View {
             }
 
             Menu {
-                Button {
-                    model.calls.toggleCaptions(model: model)
-                } label: {
-                    Label(
-                        model.calls.captionsEnabled ? "Captions On" : "Live Captions (CC)",
-                        systemImage: model.calls.captionsEnabled ? "captions.bubble.fill" : "captions.bubble"
-                    )
-                }
-                Button {
-                    model.calls.toggleScreenShare(model: model)
-                } label: {
-                    Label(
-                        model.calls.screenOn ? "Stop Screen Share" : "Share Screen",
-                        systemImage: model.calls.screenOn ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle"
-                    )
+                if model.isFeatureEnabled(FeatureFlags.meetings) {
+                    Button {
+                        model.calls.toggleCaptions(model: model)
+                    } label: {
+                        Label(
+                            model.calls.captionsEnabled ? "Captions On" : "Live Captions (CC)",
+                            systemImage: model.calls.captionsEnabled ? "captions.bubble.fill" : "captions.bubble"
+                        )
+                    }
+                    Button {
+                        model.calls.toggleScreenShare(model: model)
+                    } label: {
+                        Label(
+                            model.calls.screenOn ? "Stop Screen Share" : "Share Screen",
+                            systemImage: model.calls.screenOn ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle"
+                        )
+                    }
                 }
                 Button {
                     model.calls.toggleDeafen(model: model)
@@ -707,7 +709,7 @@ struct CallStageView: View {
                         Label("Flip Camera", systemImage: "arrow.triangle.2.circlepath.camera")
                     }
                 }
-                if model.calls.currentCall != nil {
+                if model.isFeatureEnabled(FeatureFlags.meetings), model.calls.currentCall != nil {
                     Button {
                         Task { await model.calls.createOrCopyInviteLink(model: model) }
                     } label: {
@@ -780,25 +782,27 @@ struct CallStageView: View {
                 }
             }
 
-            callControlButton(
-                icon: model.calls.screenOn ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle",
-                label: model.calls.screenOn ? "Stop share" : "Share",
-                active: model.calls.screenOn
-            ) {
-                model.calls.toggleScreenShare(model: model)
-            }
+            if model.isFeatureEnabled(FeatureFlags.meetings) {
+                callControlButton(
+                    icon: model.calls.screenOn ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle",
+                    label: model.calls.screenOn ? "Stop share" : "Share",
+                    active: model.calls.screenOn
+                ) {
+                    model.calls.toggleScreenShare(model: model)
+                }
 
-            callControlButton(
-                icon: model.calls.captionsEnabled ? "captions.bubble.fill" : "captions.bubble",
-                label: model.calls.captionsEnabled ? "Captions off" : "Live captions",
-                active: model.calls.captionsEnabled
-            ) {
-                model.calls.toggleCaptions(model: model)
-            }
+                callControlButton(
+                    icon: model.calls.captionsEnabled ? "captions.bubble.fill" : "captions.bubble",
+                    label: model.calls.captionsEnabled ? "Captions off" : "Live captions",
+                    active: model.calls.captionsEnabled
+                ) {
+                    model.calls.toggleCaptions(model: model)
+                }
 
-            if model.calls.currentCall != nil {
-                callControlButton(icon: "link.badge.plus", label: "Invite", active: false) {
-                    Task { await model.calls.createOrCopyInviteLink(model: model) }
+                if model.calls.currentCall != nil {
+                    callControlButton(icon: "link.badge.plus", label: "Invite", active: false) {
+                        Task { await model.calls.createOrCopyInviteLink(model: model) }
+                    }
                 }
             }
 

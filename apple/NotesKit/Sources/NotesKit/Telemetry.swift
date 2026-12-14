@@ -70,7 +70,7 @@ public enum TelemetryScrubber {
     ]
 
     private static let settingsGroups: Set<String> = [
-        "account", "notifications", "appearance", "writing", "stickers", "privacy", "data", "delete",
+        "account", "features", "notifications", "appearance", "writing", "stickers", "privacy", "data", "delete",
     ]
 
     /// Maps a pathname to a canonical parameterized route template accepted by `/api/telemetry/*`.

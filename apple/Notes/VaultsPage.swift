@@ -122,7 +122,9 @@ struct SpacesListPage: View {
                     OpenRow(title: vault.name, icon: vault.isPrivate ? "lock" : "doc.text", detail: state(vault)) { route = .space(vault.id) }
                 }
                 if !words.isEmpty && shown.isEmpty { Text("No space is called that.").foregroundStyle(Theme.muted) }
-                if words.isEmpty { OpenRow(title: "Open a hidden space", icon: "lock", quiet: true) { route = .hidden } }
+                if words.isEmpty && model.isFeatureEnabled(FeatureFlags.privateSpaces) {
+                    OpenRow(title: "Open a hidden space", icon: "lock", quiet: true) { route = .hidden }
+                }
             } footer: {
                 Text("A space decides who can see a note. Use tags for topics.")
             }
@@ -207,8 +209,10 @@ struct NewSpacePage: View {
         Form {
             Section {
                 TextField("Space name", text: $name)
-                PinField("PIN (optional, makes it private)", text: $pin)
-                if !pin.isEmpty { Toggle("Encrypt end to end", isOn: $encrypt) }
+                if model.isFeatureEnabled(FeatureFlags.privateSpaces) {
+                    PinField("PIN (optional, makes it private)", text: $pin)
+                    if !pin.isEmpty { Toggle("Encrypt end to end", isOn: $encrypt) }
+                }
             }
             Section {
                 Button("Create space", action: create).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || working)
@@ -440,16 +444,27 @@ struct VaultDetail: View {
                                         .buttonStyle(.borderless)
                                     }
                                 }
-                                Picker("Default layout", selection: Binding(
-                                    get: { vault.chat?.defaultLayout ?? "list" },
-                                    set: { next in
-                                        var updated = vault.chat ?? Vault.ChatSettings()
-                                        updated.defaultLayout = next == "list" ? nil : next
-                                        change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
+                                let currentLayout = vault.chat?.defaultLayout ?? "list"
+                                let allowedLayouts = Vault.ChatSettings.defaultLayoutOptions.filter { opt in
+                                    if opt.id == currentLayout { return true }
+                                    switch opt.id {
+                                    case "board": return model.isFeatureEnabled(FeatureFlags.boards)
+                                    case "calendar", "timeline": return model.isFeatureEnabled(FeatureFlags.planning)
+                                    default: return true
                                     }
-                                )) {
-                                    ForEach(Vault.ChatSettings.defaultLayoutOptions, id: \.id) { opt in
-                                        Text(opt.label).tag(opt.id)
+                                }
+                                if allowedLayouts.count > 1 {
+                                    Picker("Default layout", selection: Binding(
+                                        get: { currentLayout },
+                                        set: { next in
+                                            var updated = vault.chat ?? Vault.ChatSettings()
+                                            updated.defaultLayout = next == "list" ? nil : next
+                                            change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
+                                        }
+                                    )) {
+                                        ForEach(allowedLayouts, id: \.id) { opt in
+                                            Text(opt.label).tag(opt.id)
+                                        }
                                     }
                                 }
                                 spaceIconPicker(vault)
@@ -463,27 +478,33 @@ struct VaultDetail: View {
                         }
                     }
                     VaultPeopleSection(vault: vault)
-                    Section("Privacy") {
-                        lock(vault)
-                        if owner && !vault.isEncrypted {
-                            if vault.isPrivate {
-                                Picker("AI access", selection: Binding(
-                                    get: { vault.ai_access },
-                                    set: { a in change(vault, VaultChanges(ai_access: a == .off ? .default : Vault.AIAccessSetting(rawValue: a.rawValue) ?? .default), done: "AI access changed") }
-                                )) {
-                                    Text("Off (default)").tag(Vault.AIAccess.off)
-                                    Text("Read").tag(Vault.AIAccess.read)
-                                    Text("Read and write").tag(Vault.AIAccess.write)
-                                }
-                                Text("Private spaces default to off and don't follow your account default.")
-                                    .font(.caption).foregroundStyle(Theme.muted)
-                            } else {
-                                let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
-                                Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
-                                    Text(defaultLabel).tag(Vault.AIAccessSetting.default)
-                                    Text("Off").tag(Vault.AIAccessSetting.off)
-                                    Text("Read").tag(Vault.AIAccessSetting.read)
-                                    Text("Read and write").tag(Vault.AIAccessSetting.write)
+                    let showLockControls = vault.isPrivate || vault.isEncrypted || vault.isWithheld || model.isFeatureEnabled(FeatureFlags.privateSpaces)
+                    let showAiAccess = owner && !vault.isEncrypted && model.isFeatureEnabled(FeatureFlags.aiMcp)
+                    if showLockControls || showAiAccess {
+                        Section("Privacy") {
+                            if showLockControls {
+                                lock(vault)
+                            }
+                            if showAiAccess {
+                                if vault.isPrivate {
+                                    Picker("AI access", selection: Binding(
+                                        get: { vault.ai_access },
+                                        set: { a in change(vault, VaultChanges(ai_access: a == .off ? .default : Vault.AIAccessSetting(rawValue: a.rawValue) ?? .default), done: "AI access changed") }
+                                    )) {
+                                        Text("Off (default)").tag(Vault.AIAccess.off)
+                                        Text("Read").tag(Vault.AIAccess.read)
+                                        Text("Read and write").tag(Vault.AIAccess.write)
+                                    }
+                                    Text("Private spaces default to off and don't follow your account default.")
+                                        .font(.caption).foregroundStyle(Theme.muted)
+                                } else {
+                                    let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
+                                    Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
+                                        Text(defaultLabel).tag(Vault.AIAccessSetting.default)
+                                        Text("Off").tag(Vault.AIAccessSetting.off)
+                                        Text("Read").tag(Vault.AIAccessSetting.read)
+                                        Text("Read and write").tag(Vault.AIAccessSetting.write)
+                                    }
                                 }
                             }
                         }

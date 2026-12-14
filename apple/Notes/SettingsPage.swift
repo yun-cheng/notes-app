@@ -16,7 +16,7 @@ struct SettingsPage: View {
     @State private var exporting: ExportFile?
 
     enum Route: Hashable, Identifiable {
-        case account, vaults, tags, stickers, notifications, appearance, writing, privacy, data, feedback
+        case account, features, vaults, tags, stickers, notifications, appearance, writing, privacy, data, feedback
         var id: Self { self }
     }
 
@@ -24,6 +24,7 @@ struct SettingsPage: View {
     private func destination(_ dest: Route) -> some View {
         switch dest {
         case .account: SettingsAccountPage(openData: { route = .data })
+        case .features: SettingsFeaturesPage()
         case .vaults: VaultsPage()
         case .tags: TagsPage()
         case .stickers: SettingsStickersPage()
@@ -76,6 +77,7 @@ struct SettingsPage: View {
             }
             Section {
                 OpenRow(title: "Account and sync", icon: "gearshape", detail: "Sync now, storage, sign out") { route = .account }
+                OpenRow(title: "Features", icon: "slider.horizontal.3", detail: "Choose which specialized tools to show — boards, timeline, meeting tools, templates, locks") { route = .features }
                 OpenRow(title: "Spaces and folders", icon: "square.stack.3d.up", detail: "Who can see a note, locks, people; the folder tabs and their order") { route = .vaults }
                 OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
                 OpenRow(title: "Notifications", icon: "bell", detail: "Reminders on this device, and each shared space") { route = .notifications }
@@ -179,6 +181,101 @@ private struct DriveStorageMeter: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Features
+
+private struct SettingsFeaturesPage: View {
+    @Environment(AppModel.self) private var model
+
+    private var activeGoals: [String] {
+        FeatureFlags.activeGoalsFromResolved(model.features.resolved)
+    }
+
+    private func toggleGoal(_ goalId: String) {
+        let nextGoals: [String]
+        if goalId == "simple" {
+            nextGoals = ["simple"]
+        } else {
+            let current = activeGoals.filter { $0 != "simple" }
+            let toggled = current.contains(goalId) ? current.filter { $0 != goalId } : current + [goalId]
+            nextGoals = toggled.isEmpty ? ["simple"] : toggled
+        }
+        model.updateFeatures(
+            overrides: FeatureFlags.overridesFromGoals(nextGoals),
+            goals: nextGoals
+        )
+    }
+
+    private func toggleFeature(_ key: String, enabled: Bool) {
+        var nextResolved = model.features.resolved
+        nextResolved[key] = enabled
+        model.updateFeatures(
+            overrides: [key: enabled],
+            goals: FeatureFlags.activeGoalsFromResolved(nextResolved)
+        )
+    }
+
+    var body: some View {
+        let state = model.features
+        let goals = activeGoals
+        let userFeatures = FeatureFlags.meta.filter(\.userToggleable)
+
+        Form {
+            Section {
+                FlowLayout(spacing: 8) {
+                    ForEach(FeatureFlags.usageGoals) { goal in
+                        let active = goals.contains(goal.id)
+                        Button {
+                            toggleGoal(goal.id)
+                        } label: {
+                            Text(goal.label)
+                                .font(.subheadline.weight(active ? .semibold : .medium))
+                                .foregroundStyle(active ? Color.white : Theme.text)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(active ? Theme.accent : Theme.sunken))
+                                .overlay(Capsule().stroke(active ? Theme.accent : Theme.line, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help(goal.hint)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("What do you mainly use Notes for?")
+            } footer: {
+                Text("Core basics — Journal, Notes, Todos, Photos, Links, Files, Map, Stickers, and simple Voice/Video Calls — always stay on. Pick your main uses above to turn specialized tools on or off in one click.")
+            }
+
+            Section {
+                ForEach(userFeatures) { meta in
+                    let adminDisabled = !state.isServerAllowed(meta.key)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(meta.title, isOn: Binding(
+                            get: { state.isEnabled(meta.key) },
+                            set: { next in
+                                guard !adminDisabled else { return }
+                                toggleFeature(meta.key, enabled: next)
+                            }
+                        ))
+                        .disabled(adminDisabled)
+                        Text(meta.description + (adminDisabled ? " (Currently turned off by the app administrator.)" : ""))
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("Specialized features")
+            } footer: {
+                Text("Turning a feature off only hides it from menus and sidebars — your existing notes, todos, and spaces stay completely safe and reappear if you turn it back on.")
+            }
+        }
+        .themedForm()
+        .navigationTitle("Features")
     }
 }
 
@@ -449,24 +546,26 @@ private struct SettingsAppearancePage: View {
             }
             Section {
                 Toggle("Stack similar photos", isOn: $prefs.photoStacks)
-                Toggle("Search inside photos", isOn: $prefs.photoSearch)
-                if prefs.photoSearch, !eligible.isEmpty {
-                    HStack {
-                        Text(vp.running ? "Scanning \(vp.done) of \(vp.total) photos…" : "\(indexedCount.formatted()) of \(eligible.count.formatted()) photos indexed")
-                            .font(.subheadline).foregroundStyle(Theme.muted)
-                        Spacer()
-                        if vp.running {
-                            Button("Stop") { model.stopVisionScan() }
-                                .buttonStyle(.bordered).controlSize(.small)
-                        } else if missingCount > 0 {
-                            Button("Scan older photos") { model.backfillPhotoVision() }
-                                .buttonStyle(.bordered).controlSize(.small)
+                if model.isFeatureEnabled(FeatureFlags.photoAi) {
+                    Toggle("Search inside photos", isOn: $prefs.photoSearch)
+                    if prefs.photoSearch, !eligible.isEmpty {
+                        HStack {
+                            Text(vp.running ? "Scanning \(vp.done) of \(vp.total) photos…" : "\(indexedCount.formatted()) of \(eligible.count.formatted()) photos indexed")
+                                .font(.subheadline).foregroundStyle(Theme.muted)
+                            Spacer()
+                            if vp.running {
+                                Button("Stop") { model.stopVisionScan() }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                            } else if missingCount > 0 {
+                                Button("Scan older photos") { model.backfillPhotoVision() }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                            }
                         }
-                    }
-                    if vp.limited {
-                        Text("Daily photo scan limit reached. Try again tomorrow.").font(.caption).foregroundStyle(Theme.muted)
-                    } else if vp.unavailable {
-                        Text("Photo scanning isn't enabled on this server.").font(.caption).foregroundStyle(Theme.muted)
+                        if vp.limited {
+                            Text("Daily photo scan limit reached. Try again tomorrow.").font(.caption).foregroundStyle(Theme.muted)
+                        } else if vp.unavailable {
+                            Text("Photo scanning isn't enabled on this server.").font(.caption).foregroundStyle(Theme.muted)
+                        }
                     }
                 }
                 PeopleSettingsRow()
@@ -666,27 +765,30 @@ private struct SettingsPrivacyPage: View {
             } header: {
                 Text("Anonymous usage and crash reports")
             }
-            Section {
-                Picker("Lock after", selection: Binding(
-                    get: { prefs.lockAfter },
-                    set: { next in prefs.lockAfter = next; model.touchVaults() }
-                )) {
-                    ForEach(DisplayPrefs.lockAfters, id: \.0) { Text($0.1).tag($0.0) }
+            if model.isFeatureEnabled(FeatureFlags.privateSpaces) {
+                Section {
+                    Picker("Lock after", selection: Binding(
+                        get: { prefs.lockAfter },
+                        set: { next in prefs.lockAfter = next; model.touchVaults() }
+                    )) {
+                        ForEach(DisplayPrefs.lockAfters, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                } header: {
+                    Text("Private spaces")
+                } footer: {
+                    Text("How long a private space stays open on this device with nothing done. It always locks when the app goes to the background.")
                 }
-            } header: {
-                Text("Private spaces")
-            } footer: {
-                Text("How long a private space stays open on this device with nothing done. It always locks when the app goes to the background.")
+                Section {
+                    OpenRow(title: "Open a hidden space", icon: "lock") { openHidden = true }
+                } header: {
+                    Text("Hidden spaces")
+                } footer: {
+                    Text("A hidden space stays out of the app until its PIN is entered.")
+                }
             }
-            Section {
-                OpenRow(title: "Open a hidden space", icon: "lock") { openHidden = true }
-            } header: {
-                Text("Hidden spaces")
-            } footer: {
-                Text("A hidden space stays out of the app until its PIN is entered.")
-            }
-            Section {
-                LabeledContent("Connector address") {
+            if model.isFeatureEnabled(FeatureFlags.aiMcp) {
+                Section {
+                    LabeledContent("Connector address") {
                     Text(model.api.mcpURL.absoluteString).textSelection(.enabled)
                 }
                 Button("Copy address") { Clipboard.copy(model.api.mcpURL.absoluteString); model.say("Copied") }
@@ -794,6 +896,7 @@ private struct SettingsPrivacyPage: View {
             } footer: {
                 Text("Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.")
             }
+            }
             Section {
                 OpenRow(title: "See settings history", icon: "clock.arrow.circlepath") { openSettingsHistory = true }
             } header: {
@@ -814,21 +917,23 @@ private struct SettingsPrivacyPage: View {
     }
 
     private func load() async {
-        if let stored = try? await model.repo.meta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) {
-            defaultAiAccess = defaultAiAccess ?? stored
-        }
-        if let info = try? await model.api.aiAppsInfo() {
-            apps = info.apps
-            defaultAiAccess = info.default_access ?? .off
-            settingsAllowed = info.settings == true
-            try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
+        if model.isFeatureEnabled(FeatureFlags.aiMcp) {
+            if let stored = try? await model.repo.meta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) {
+                defaultAiAccess = defaultAiAccess ?? stored
+            }
+            if let info = try? await model.api.aiAppsInfo() {
+                apps = info.apps
+                defaultAiAccess = info.default_access ?? .off
+                settingsAllowed = info.settings == true
+                try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
+            }
+            if let act = try? await model.api.aiActivity(limit: 0) {
+                counts7d = act.counts_7d
+            }
         }
         if let p = await model.presence.loadPrivacy(model: model) {
             shareOnline = p.shareOnline
             shareRead = p.shareRead
-        }
-        if let act = try? await model.api.aiActivity(limit: 0) {
-            counts7d = act.counts_7d
         }
     }
 
@@ -963,50 +1068,58 @@ private struct SettingsDataPage: View {
             } footer: {
                 Text("Use Siri or Apple Shortcuts (“Save to Notes”), the macOS menu bar icon, or notesapp://capture links to save notes, todos, and web links from anywhere.")
             }
-            Section {
-                if model.telegram.isConnected {
-                    let activeCount = model.telegram.linked.filter { !$0.unlinked }.count
-                    LabeledContent("Telegram", value: "Connected as \(model.telegram.connectedName ?? "Telegram")")
-                    if activeCount > 0 {
-                        Text("\(activeCount) linked \(activeCount == 1 ? "chat" : "chats") syncing on this device.")
-                            .font(.caption).foregroundStyle(Theme.muted)
-                    }
-                    HStack(spacing: 10) {
-                        Button("Manage Telegram chats…") { connectingTelegram = true }.buttonStyle(.bordered)
-                        Button("Sign out of Telegram", role: .destructive) { confirmTelegramSignOut = true }
-                    }
-                } else if model.telegram.hasSavedSession {
-                    if case .error(let msg) = model.telegram.state {
-                        LabeledContent("Telegram", value: "Connection paused")
-                        Text(msg)
-                            .font(.caption).foregroundStyle(Theme.alert)
-                        HStack(spacing: 10) {
-                            Button("Retry connection") { model.telegram.retryReconnectNow() }.buttonStyle(.borderedProminent)
-                            Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
-                            Button("Sign out", role: .destructive) { confirmTelegramSignOut = true }.buttonStyle(.bordered)
+            let showTelegram = model.isFeatureEnabled(FeatureFlags.telegramSync)
+            let showIntegrations = model.isFeatureEnabled(FeatureFlags.integrations)
+            if showTelegram || showIntegrations {
+                Section {
+                    if showTelegram {
+                        if model.telegram.isConnected {
+                            let activeCount = model.telegram.linked.filter { !$0.unlinked }.count
+                            LabeledContent("Telegram", value: "Connected as \(model.telegram.connectedName ?? "Telegram")")
+                            if activeCount > 0 {
+                                Text("\(activeCount) linked \(activeCount == 1 ? "chat" : "chats") syncing on this device.")
+                                    .font(.caption).foregroundStyle(Theme.muted)
+                            }
+                            HStack(spacing: 10) {
+                                Button("Manage Telegram chats…") { connectingTelegram = true }.buttonStyle(.bordered)
+                                Button("Sign out of Telegram", role: .destructive) { confirmTelegramSignOut = true }
+                            }
+                        } else if model.telegram.hasSavedSession {
+                            if case .error(let msg) = model.telegram.state {
+                                LabeledContent("Telegram", value: "Connection paused")
+                                Text(msg)
+                                    .font(.caption).foregroundStyle(Theme.alert)
+                                HStack(spacing: 10) {
+                                    Button("Retry connection") { model.telegram.retryReconnectNow() }.buttonStyle(.borderedProminent)
+                                    Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                                    Button("Sign out", role: .destructive) { confirmTelegramSignOut = true }.buttonStyle(.bordered)
+                                }
+                            } else {
+                                LabeledContent("Telegram", value: "Connecting…")
+                                Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                            }
+                        } else {
+                            Button("Connect Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
                         }
-                    } else {
-                        LabeledContent("Telegram", value: "Connecting…")
-                        Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
                     }
-                } else {
-                    Button("Connect Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                    if showIntegrations {
+                        #if os(macOS)
+                        HStack(spacing: 10) {
+                            Button("Connect Notion…") { connectingNotion = true }.buttonStyle(.bordered)
+                            Button("Connect Calendar & .ics…") { connectingCalendar = true }.buttonStyle(.bordered)
+                            Button("Pick from Google Photos…") { pickingGooglePhotos = true }.buttonStyle(.bordered)
+                        }
+                        #else
+                        Button("Connect Notion…") { connectingNotion = true }
+                        Button("Connect Calendar & .ics…") { connectingCalendar = true }
+                        Button("Pick from Google Photos…") { pickingGooglePhotos = true }
+                        #endif
+                    }
+                } header: {
+                    Text("Connect & sync")
+                } footer: {
+                    Text("Keep chats, pages, and photos synced directly from your other accounts. Linked chats and Notion sources stay in sync across all your devices.")
                 }
-                #if os(macOS)
-                HStack(spacing: 10) {
-                    Button("Connect Notion…") { connectingNotion = true }.buttonStyle(.bordered)
-                    Button("Connect Calendar & .ics…") { connectingCalendar = true }.buttonStyle(.bordered)
-                    Button("Pick from Google Photos…") { pickingGooglePhotos = true }.buttonStyle(.bordered)
-                }
-                #else
-                Button("Connect Notion…") { connectingNotion = true }
-                Button("Connect Calendar & .ics…") { connectingCalendar = true }
-                Button("Pick from Google Photos…") { pickingGooglePhotos = true }
-                #endif
-            } header: {
-                Text("Connect & sync")
-            } footer: {
-                Text("Keep chats, pages, and photos synced directly from your other accounts. Linked chats and Notion sources stay in sync across all your devices.")
             }
             Section {
                 #if os(macOS)

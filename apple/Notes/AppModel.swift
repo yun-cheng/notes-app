@@ -18,6 +18,7 @@ final class AppModel {
         didSet {
             cachedAPI = nil
             loadVaultSeen()
+            loadFeaturesCache()
             stickers.load(accountId: account?.id ?? "")
             people.load(accountId: account?.id ?? "")
             telegram.load(accountId: account?.id ?? "", model: self)
@@ -95,6 +96,60 @@ final class AppModel {
     private func forgetVaultSeen(accountId: String) {
         UserDefaults.standard.removeObject(forKey: Self.vaultSeenKey(for: accountId))
         if account?.id == accountId { vaultSeen = [:] }
+    }
+
+    // MARK: - Feature Flags
+
+    /// Resolved developer + user feature flags for the active account, cached per account for offline startup.
+    private(set) var features = FeatureFlags.defaultState()
+
+    private static func featuresKey(for accountId: String) -> String { "features:\(accountId)" }
+
+    private func loadFeaturesCache() {
+        guard let id = account?.id else { features = FeatureFlags.defaultState(); return }
+        if let data = UserDefaults.standard.data(forKey: Self.featuresKey(for: id)),
+           let decoded = try? JSONDecoder().decode(UserFeaturesState.self, from: data) {
+            features = decoded
+        } else {
+            features = FeatureFlags.defaultState()
+        }
+    }
+
+    private func saveFeaturesCache(_ state: UserFeaturesState, for accountId: String) {
+        if let data = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(data, forKey: Self.featuresKey(for: accountId))
+        }
+    }
+
+    private func forgetFeaturesCache(accountId: String) {
+        UserDefaults.standard.removeObject(forKey: Self.featuresKey(for: accountId))
+        if account?.id == accountId { features = FeatureFlags.defaultState() }
+    }
+
+    func isFeatureEnabled(_ key: String) -> Bool { features.isEnabled(key) }
+
+    func updateFeatures(overrides: [String: Bool]? = nil, goals: [String]? = nil) {
+        guard let accId = account?.id else { return }
+        let prev = features
+        let optimistic = FeatureFlags.applyOptimistic(current: prev, overridesPatch: overrides, goalsPatch: goals)
+        features = optimistic
+        saveFeaturesCache(optimistic, for: accId)
+        let sessionApi = api
+        Task {
+            do {
+                let saved = try await sessionApi.updateFeatures(overrides: optimistic.overrides, goals: optimistic.goals)
+                if self.account?.id == accId {
+                    self.features = saved
+                    self.saveFeaturesCache(saved, for: accId)
+                }
+            } catch {
+                if self.account?.id == accId {
+                    self.features = prev
+                    self.saveFeaturesCache(prev, for: accId)
+                    self.say("Couldn’t save feature settings. Check your connection.")
+                }
+            }
+        }
     }
 
     /// What the sidebar's unread counts were worked out from: they're worked out again only when it changes.
@@ -934,6 +989,10 @@ final class AppModel {
         autoArchiveIfDue()
         let syncAccountId = account.id
         Task {
+            if let remoteFeatures = try? await sessionApi.features(), self.account?.id == syncAccountId {
+                self.features = remoteFeatures
+                self.saveFeaturesCache(remoteFeatures, for: syncAccountId)
+            }
             await Drafts.shared.sync()
             if self.account?.id == syncAccountId {
                 self.stickers.seedEmptyDraftsIfNeeded()
@@ -1079,6 +1138,9 @@ final class AppModel {
     func signedIn(_ info: SessionInfo, token: String) async {
         Keychain.save(token, for: info.user.id)
         cachedAPI = nil
+        if let initialFeatures = info.features {
+            saveFeaturesCache(initialFeatures, for: info.user.id)
+        }
         accounts = [info.user] + accounts.filter { $0.id != info.user.id }
         saveAccounts()
         addingAccount = false
@@ -1167,6 +1229,7 @@ final class AppModel {
             } else {
                 Drafts.shared.forget(accountId: leaving.id)
                 forgetVaultSeen(accountId: leaving.id)
+                forgetFeaturesCache(accountId: leaving.id)
                 stickers.forget(accountId: leaving.id)
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)

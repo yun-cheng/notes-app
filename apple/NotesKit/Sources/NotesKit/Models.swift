@@ -273,6 +273,8 @@ public struct SessionInfo: Codable, Sendable {
     public var vaults: [Vault]
     /// Only on a native sign-in: the session, sent back as a bearer token.
     public var token: String?
+    /// Resolved developer + user feature flags for the signed-in account.
+    public var features: UserFeaturesState?
 }
 
 /// A card shared with this account from outside its vaults.

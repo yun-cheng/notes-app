@@ -149,7 +149,7 @@ struct FilterRow<Lead: View, End: View>: View {
                 filter.type = .stack; filter.status = nil; filter.template = false
             },
         ]
-        if mode.offerTemplates {
+        if mode.offerTemplates && model.isFeatureEnabled(FeatureFlags.templates) {
             items.append(FilterPickItem(id: "template", label: "Templates", icon: "doc.on.doc", checked: filter.template) {
                 filter.type = nil; filter.status = nil; filter.template = true
             })
@@ -1182,17 +1182,27 @@ struct LayoutMenu: View {
 
     var body: some View {
         if inSpace || current == .list || current == .board {
-            let shown = (onlyLists || !inSpace) ? [SpaceLayout.list, .board] : SpaceLayout.allCases
-            FilterRowEndButton(title: "Show as", label: current.label, icon: current.icon) {
-                shown.map { layout in
-                    FilterPickItem(
-                        id: layout.rawValue,
-                        label: layout.label,
-                        icon: layout.icon,
-                        headingId: layout.isHeld ? "held" : nil,
-                        headingTitle: layout.isHeld ? "What they hold" : nil,
-                        checked: layout == current
-                    ) { navigate(to: layout) }
+            let base = (onlyLists || !inSpace) ? [SpaceLayout.list, .board] : SpaceLayout.allCases
+            let shown = base.filter { layout in
+                if layout == current { return true }
+                switch layout {
+                case .board: return model.isFeatureEnabled(FeatureFlags.boards)
+                case .calendar, .timeline: return model.isFeatureEnabled(FeatureFlags.planning)
+                default: return true
+                }
+            }
+            if shown.count > 1 {
+                FilterRowEndButton(title: "Show as", label: current.label, icon: current.icon) {
+                    shown.map { layout in
+                        FilterPickItem(
+                            id: layout.rawValue,
+                            label: layout.label,
+                            icon: layout.icon,
+                            headingId: layout.isHeld ? "held" : nil,
+                            headingTitle: layout.isHeld ? "What they hold" : nil,
+                            checked: layout == current
+                        ) { navigate(to: layout) }
+                    }
                 }
             }
         }
@@ -1256,10 +1266,13 @@ struct SpaceMenuButton: View {
 
     private func menuItems(vault: Vault) -> [FilterPickItem] {
         var items: [FilterPickItem] = []
-        if includeCalls {
-            items.append(FilterPickItem(id: "call-room", label: "Voice room", icon: "headphones", headingId: "calls", headingTitle: "Call", checked: false) {
-                Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
-            })
+        let showCalls = includeCalls && model.isFeatureEnabled(FeatureFlags.calls)
+        if showCalls {
+            if model.isFeatureEnabled(FeatureFlags.meetings) {
+                items.append(FilterPickItem(id: "call-room", label: "Voice room", icon: "headphones", headingId: "calls", headingTitle: "Call", checked: false) {
+                    Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
+                })
+            }
             items.append(FilterPickItem(id: "call-voice", label: "Voice call", icon: "phone", headingId: "calls", headingTitle: "Call", checked: false) {
                 Task { await model.calls.startCall(in: vault, kind: .voice, model: model) }
             })
@@ -1267,8 +1280,8 @@ struct SpaceMenuButton: View {
                 Task { await model.calls.startCall(in: vault, kind: .video, model: model) }
             })
         }
-        let spaceHeadingId = includeCalls ? "space" : nil
-        let spaceHeadingTitle = includeCalls ? "Space" : nil
+        let spaceHeadingId = showCalls ? "space" : nil
+        let spaceHeadingTitle = showCalls ? "Space" : nil
         items.append(contentsOf: [
             FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .archive) {
                 if here != .archive { window.page = .journal(StreamFilter(vaultId: vault.id, archived: true, across: false)) }

@@ -191,7 +191,7 @@ struct EntryMenu: View {
                     }
                     if model.canManage(card) { Button { window.panel = .share(card.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") } }
                     Button { model.copyEntryLink(card) } label: { Label("Copy link", systemImage: "link") }
-                    if !card.template && card.isEntry && edit {
+                    if !card.template && card.isEntry && edit && model.isFeatureEnabled(FeatureFlags.templates) {
                         Button { model.saveAsTemplate(card) } label: { Label("Save as template", systemImage: "doc.on.doc") }
                     }
                     if model.canWrite(card) && !model.viewOnly {

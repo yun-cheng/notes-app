@@ -71,7 +71,9 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           VITE_TELEGRAM_API_ID: ${{ secrets.VITE_TELEGRAM_API_ID }}
           VITE_TELEGRAM_API_HASH: ${{ secrets.VITE_TELEGRAM_API_HASH }}
-        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }}
+        run: |
+          ./gradlew :core:test :app:testDebugUnitTest
+          ./gradlew :app:assembleRelease -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }}
 
       - name: Archive R8 mapping for crash symbolication
         uses: actions/upload-artifact@v6

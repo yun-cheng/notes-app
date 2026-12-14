@@ -398,6 +398,11 @@ struct CallStageView: View {
                 .help("Open call in browser")
                 .accessibilityLabel("Open call in browser")
             }
+            #if os(iOS)
+            AudioRoutePickerButton()
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(.white.opacity(0.14)))
+            #endif
             Button {
                 model.calls.minimized = true
             } label: {
@@ -471,15 +476,31 @@ struct CallStageView: View {
             }
 
             if model.calls.videoOn, let localTrack = model.calls.engine.localVideoTrack {
-                WebRtcVideoView(track: localTrack, mirrored: true)
-                    .frame(width: 112, height: 152)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(localSpeaking ? Color.green : .white.opacity(0.35), lineWidth: localSpeaking ? 2.5 : 1)
-                    )
-                    .shadow(radius: 8)
-                    .padding(10)
+                ZStack(alignment: .topTrailing) {
+                    WebRtcVideoView(track: localTrack, mirrored: true)
+                        .frame(width: 112, height: 152)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(localSpeaking ? Color.green : .white.opacity(0.35), lineWidth: localSpeaking ? 2.5 : 1)
+                        )
+                    if !model.calls.screenOn {
+                        Button {
+                            model.calls.switchCamera()
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath.camera")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(.black.opacity(0.55)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Flip camera")
+                        .padding(5)
+                    }
+                }
+                .shadow(radius: 8)
+                .padding(10)
             }
         }
     }
@@ -625,6 +646,108 @@ struct CallStageView: View {
     private var controlBar: some View {
         let localSpeaking = model.calls.engine.speakingPeers.contains(model.calls.localPeerId)
         let micLevel = model.calls.muted ? 0.0 : (localSpeaking ? max(model.calls.engine.localAudioLevel, 0.35) : model.calls.engine.localAudioLevel)
+        let leaveLabel = model.calls.currentCall?.dropIn == true ? "Leave voice room" : "End call"
+        #if os(iOS)
+        let moreHasActive = model.calls.captionsEnabled || model.calls.screenOn || model.calls.deafened
+        return HStack(spacing: 14) {
+            callControlButton(
+                icon: model.calls.muted ? "mic.slash.fill" : "mic.fill",
+                label: model.calls.muted ? "Unmute" : "Mute",
+                active: model.calls.muted,
+                speakingLevel: micLevel
+            ) {
+                model.calls.toggleMute(model: model)
+            }
+
+            callControlButton(
+                icon: model.calls.videoOn ? "video.fill" : "video.slash.fill",
+                label: model.calls.videoOn ? "Camera off" : "Camera on",
+                active: model.calls.videoOn
+            ) {
+                model.calls.toggleVideo(model: model)
+            }
+
+            callControlButton(
+                icon: model.calls.speakerOn ? "speaker.wave.3.fill" : "speaker.fill",
+                label: model.calls.speakerOn ? "Speaker" : "Earpiece",
+                active: model.calls.speakerOn
+            ) {
+                model.calls.toggleSpeaker()
+            }
+
+            Menu {
+                Button {
+                    model.calls.toggleCaptions(model: model)
+                } label: {
+                    Label(
+                        model.calls.captionsEnabled ? "Captions On" : "Live Captions (CC)",
+                        systemImage: model.calls.captionsEnabled ? "captions.bubble.fill" : "captions.bubble"
+                    )
+                }
+                Button {
+                    model.calls.toggleScreenShare(model: model)
+                } label: {
+                    Label(
+                        model.calls.screenOn ? "Stop Screen Share" : "Share Screen",
+                        systemImage: model.calls.screenOn ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle"
+                    )
+                }
+                Button {
+                    model.calls.toggleDeafen(model: model)
+                } label: {
+                    Label(
+                        model.calls.deafened ? "Undeafen" : "Deafen",
+                        systemImage: model.calls.deafened ? "speaker.slash.fill" : "headphones"
+                    )
+                }
+                if model.calls.videoOn && !model.calls.screenOn {
+                    Button {
+                        model.calls.switchCamera()
+                    } label: {
+                        Label("Flip Camera", systemImage: "arrow.triangle.2.circlepath.camera")
+                    }
+                }
+                if model.calls.currentCall != nil {
+                    Button {
+                        Task { await model.calls.createOrCopyInviteLink(model: model) }
+                    } label: {
+                        Label("Copy Invite Link", systemImage: "link.badge.plus")
+                    }
+                }
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(Circle().fill(.white.opacity(0.16)))
+                    if moreHasActive {
+                        Circle()
+                            .fill(.green)
+                            .frame(width: 9, height: 9)
+                            .padding(3)
+                    }
+                }
+            }
+            .accessibilityLabel("More call controls")
+
+            Button {
+                Task { await model.calls.leaveCall(model: model) }
+            } label: {
+                Image(systemName: "phone.down.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 48)
+                    .background(Capsule().fill(Theme.alert))
+            }
+            .buttonStyle(.plain)
+            .help(leaveLabel)
+            .accessibilityLabel(leaveLabel)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Capsule().fill(.white.opacity(0.10)))
+        #else
         return HStack(spacing: 14) {
             callControlButton(
                 icon: model.calls.muted ? "mic.slash.fill" : "mic.fill",
@@ -673,31 +796,12 @@ struct CallStageView: View {
                 model.calls.toggleCaptions(model: model)
             }
 
-            #if os(iOS)
-            callControlButton(
-                icon: model.calls.speakerOn ? "speaker.wave.3.fill" : "speaker.fill",
-                label: model.calls.speakerOn ? "Speaker" : "Earpiece",
-                active: model.calls.speakerOn
-            ) {
-                model.calls.toggleSpeaker()
-            }
-            VStack(spacing: 4) {
-                AudioRoutePickerButton()
-                    .frame(width: 48, height: 48)
-                    .background(Circle().fill(.white.opacity(0.16)))
-                Text("Audio")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.8))
-            }
-            #endif
-
             if model.calls.currentCall != nil {
                 callControlButton(icon: "link.badge.plus", label: "Invite", active: false) {
                     Task { await model.calls.createOrCopyInviteLink(model: model) }
                 }
             }
 
-            let leaveLabel = model.calls.currentCall?.dropIn == true ? "Leave voice room" : "End call"
             Button {
                 Task { await model.calls.leaveCall(model: model) }
             } label: {
@@ -714,6 +818,7 @@ struct CallStageView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Capsule().fill(.white.opacity(0.10)))
+        #endif
     }
 
     private static let captionLanguages: [(code: String, label: String)] = [
@@ -734,17 +839,46 @@ struct CallStageView: View {
     ]
 
     private var captionsPanel: some View {
+        let spokenLabel = Self.captionLanguages.first(where: { $0.code == model.calls.captionSpokenLang })
+            .map { $0.code.isEmpty ? "Auto" : $0.label } ?? "Auto"
         let currentLabel = Self.captionLanguages.first(where: { $0.code == model.calls.captionTranslateTo })?.label ?? "Original"
         let recent = Array(model.calls.captions.suffix(3))
         let finalCount = model.calls.captions.filter(\.final).count
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text("CC")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.green)
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(.green.opacity(0.22)))
+                Menu {
+                    ForEach(Self.captionLanguages, id: \.code) { opt in
+                        let title = opt.code.isEmpty ? "Auto-detect" : opt.label
+                        Button {
+                            model.calls.setCaptionSpokenLang(opt.code, model: model)
+                        } label: {
+                            if opt.code == model.calls.captionSpokenLang {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "mic.fill")
+                        Text(spokenLabel).lineLimit(1)
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(.white.opacity(0.14)))
+                }
+                #if os(macOS)
+                .menuStyle(.borderlessButton)
+                #endif
                 Menu {
                     ForEach(Self.captionLanguages, id: \.code) { opt in
                         Button {
@@ -758,13 +892,13 @@ struct CallStageView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Image(systemName: "globe")
-                        Text(model.calls.captionTranslateTo.isEmpty ? "Original" : "→ \(currentLabel)")
+                        Text(model.calls.captionTranslateTo.isEmpty ? "Original" : "→ \(currentLabel)").lineLimit(1)
                     }
-                    .font(.caption.weight(.medium))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(.white.opacity(0.14)))
                 }
@@ -775,10 +909,10 @@ struct CallStageView: View {
                 Button {
                     showTranscriptSheet = true
                 } label: {
-                    Text(finalCount > 0 ? "Transcript (\(finalCount))" : "Transcript")
-                        .font(.caption.weight(.medium))
+                    Text(finalCount > 0 ? "Log (\(finalCount))" : "Log")
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.white.opacity(0.88))
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(.white.opacity(0.12)))
                 }

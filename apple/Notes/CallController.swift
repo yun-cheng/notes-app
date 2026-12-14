@@ -29,6 +29,7 @@ final class CallController {
     private(set) var deafened = false
     private(set) var peerVolumes: [String: Double] = CallController.loadPeerVolumes()
     private(set) var captionsEnabled = false
+    private(set) var captionSpokenLang: String = CallController.loadCaptionSpokenLang()
     private(set) var captionTranslateTo: String = CallController.loadCaptionTranslateTo()
     private(set) var captions: [CallCaptionEntry] = []
     var captionNotice: String?
@@ -944,6 +945,24 @@ final class CallController {
         }
     }
 
+    func setCaptionSpokenLang(_ lang: String, model: AppModel) {
+        captionSpokenLang = lang
+        Self.saveCaptionSpokenLang(lang)
+        guard !captionTranslateTo.isEmpty, captionsEnabled else { return }
+        let gen = callGen
+        let target = captionTranslateTo
+        captions = captions.map { e in
+            var copy = e
+            copy.translated = nil
+            copy.translatedTo = nil
+            return copy
+        }
+        let recent = captions.filter(\.final).suffix(5)
+        for entry in recent {
+            translateCaptionEntry(gen: gen, id: entry.id, text: entry.text, fromLang: lang.isEmpty ? entry.lang : lang, toLang: target, model: model)
+        }
+    }
+
     func setCaptionTranslateTo(_ lang: String, model: AppModel) {
         captionTranslateTo = lang
         Self.saveCaptionTranslateTo(lang)
@@ -1007,7 +1026,8 @@ final class CallController {
             if captions.count > 200 { captions.removeFirst(captions.count - 200) }
         }
         if captionsEnabled && isFinal && !captionTranslateTo.isEmpty {
-            translateCaptionEntry(gen: callGen, id: id, text: text, fromLang: entry.lang, toLang: captionTranslateTo, model: model)
+            let fromHint = captionSpokenLang.isEmpty ? entry.lang : captionSpokenLang
+            translateCaptionEntry(gen: callGen, id: id, text: text, fromLang: fromHint, toLang: captionTranslateTo, model: model)
         }
     }
 
@@ -1058,6 +1078,7 @@ final class CallController {
 
     private static let peerVolumesDefaultsKey = "notes.call.peerVolumes"
     private static let captionTranslateDefaultsKey = "notes.call.captionTranslateTo"
+    private static let captionSpokenDefaultsKey = "notes.call.captionSpokenLang"
 
     private static func loadCaptionTranslateTo() -> String {
         UserDefaults.standard.string(forKey: captionTranslateDefaultsKey) ?? ""
@@ -1065,6 +1086,14 @@ final class CallController {
 
     private static func saveCaptionTranslateTo(_ lang: String) {
         UserDefaults.standard.set(lang, forKey: captionTranslateDefaultsKey)
+    }
+
+    private static func loadCaptionSpokenLang() -> String {
+        UserDefaults.standard.string(forKey: captionSpokenDefaultsKey) ?? ""
+    }
+
+    private static func saveCaptionSpokenLang(_ lang: String) {
+        UserDefaults.standard.set(lang, forKey: captionSpokenDefaultsKey)
     }
 
     private static func loadPeerVolumes() -> [String: Double] {

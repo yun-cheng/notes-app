@@ -98,4 +98,56 @@ final class StickersIntegrationTests: XCTestCase {
         XCTAssertEqual(model.stickers.favorites.map(\.id), ["remote-1"])
         XCTAssertTrue(model.stickers.telegramStickersEverywhere)
     }
+
+    func testTelegramSpaceGatingAllowsSavedTelegramStickersWithoutLocalLiveLink() async throws {
+        let account = server.snapshot().account
+        let tgVault = FakeNotesHttpServer.makeVault(
+            id: "v-tg-past-\(account.id)",
+            name: "Past Telegram Chat",
+            ownerId: account.id,
+            chat: Vault.ChatSettings(telegram: Vault.TelegramMeta(chat: "777", personal: true))
+        )
+        server.withState { $0.vaults.append(tgVault) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(tgVault.id) != nil }
+
+        let regularVaultId = try XCTUnwrap(model.quickNotesVault?.id)
+        XCTAssertTrue(model.isTelegramSpace(tgVault.id))
+        XCTAssertFalse(model.isTelegramSpace(regularVaultId))
+        XCTAssertFalse(model.isTelegramSpace(""))
+        XCTAssertFalse(model.isTelegramSpace(nil))
+
+        // Save a local photo attachment so sendSticker reaches the scope check and succeeds when allowed.
+        let png = makeSolidPNG()
+        let node = try await Attachments.shared.addPhoto(png, vaultId: tgVault.id, model: model, fileName: "tg.png", keepOriginal: false, skipVision: true)
+        let attId = try XCTUnwrap(node["attrs"]?["id"]?.stringValue)
+        let tgSticker = Stickers.FavoriteSticker(id: attId, sourceId: "tg:999", emoji: "🔥", tgPackId: "pack-1", addedAt: 1)
+
+        // With telegramStickersEverywhere == false and Telegram disconnected, blocked in regular vault but allowed in chat.telegram vault.
+        model.stickers.setTelegramStickersEverywhere(false)
+        let blockedRegular = await model.sendSticker(tgSticker, toVault: regularVaultId)
+        XCTAssertFalse(blockedRegular)
+
+        let allowedTgVault = await model.sendSticker(tgSticker, toVault: tgVault.id)
+        XCTAssertTrue(allowedTgVault)
+
+        // Enabling telegramStickersEverywhere allows sending into regular vaults too.
+        model.stickers.setTelegramStickersEverywhere(true)
+        let allowedRegular = await model.sendSticker(tgSticker, toVault: regularVaultId)
+        XCTAssertTrue(allowedRegular)
+    }
+
+    func testResetTelegramCacheAndDisconnectedLoadGuard() async throws {
+        await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram)
+        XCTAssertFalse(model.stickers.loadedTelegramPacks)
+        XCTAssertNil(model.stickers.telegramPacksError)
+
+        model.stickers.resetTelegramCache(clearDisk: false)
+        XCTAssertFalse(model.stickers.loadedTelegramPacks)
+        XCTAssertTrue(model.stickers.telegramPacks.isEmpty)
+        XCTAssertTrue(model.stickers.telegramFaved.isEmpty)
+        XCTAssertTrue(model.stickers.telegramPackDocs.isEmpty)
+        XCTAssertTrue(model.stickers.telegramPackErrors.isEmpty)
+        XCTAssertNil(model.stickers.telegramPacksError)
+    }
 }

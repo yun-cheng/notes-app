@@ -18,9 +18,11 @@ final class StickerStore {
     private(set) var telegramPacks: [TelegramMtProtoClient.TelegramStickerSetSummary] = []
     private(set) var telegramFaved: [TelegramMtProtoClient.TelegramStickerDoc] = []
     private(set) var telegramPackDocs: [Int64: [TelegramMtProtoClient.TelegramStickerDoc]] = [:]
+    private(set) var loadedTelegramPacks = false
     private(set) var loadingTelegramPacks = false
     private(set) var telegramPacksError: String? = nil
     private(set) var loadingTelegramPackIds: Set<Int64> = []
+    private(set) var telegramPackErrors: Set<Int64> = []
 
     private let tgBlobCache: NSCache<NSString, NSData> = {
         let c = NSCache<NSString, NSData>()
@@ -28,6 +30,8 @@ final class StickerStore {
         return c
     }()
     @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var packsLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var packLoadTasks: [Int64: Task<Void, Never>] = [:]
 
     private struct LocalState: Codable {
         var favorites: [Stickers.FavoriteSticker] = []
@@ -44,7 +48,6 @@ final class StickerStore {
     }
 
     func load(accountId: String) {
-        generation &+= 1
         self.accountId = accountId
         resetTelegramCache()
         guard !accountId.isEmpty,
@@ -63,7 +66,6 @@ final class StickerStore {
             Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: dir) }
         }
         if self.accountId == accountId {
-            generation &+= 1
             self.accountId = ""
             apply(LocalState())
             resetTelegramCache()
@@ -78,14 +80,25 @@ final class StickerStore {
         recentEmoji = state.recentEmoji
     }
 
-    private func resetTelegramCache() {
+    func resetTelegramCache(clearDisk: Bool = false) {
+        generation &+= 1
+        packsLoadTask?.cancel()
+        packsLoadTask = nil
+        for t in packLoadTasks.values { t.cancel() }
+        packLoadTasks.removeAll()
         telegramPacks = []
         telegramFaved = []
         telegramPackDocs = [:]
+        loadedTelegramPacks = false
         loadingTelegramPacks = false
         telegramPacksError = nil
         loadingTelegramPackIds = []
+        telegramPackErrors = []
         tgBlobCache.removeAllObjects()
+        if clearDisk && !accountId.isEmpty {
+            let dir = Self.diskCacheDir(for: accountId)
+            Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: dir) }
+        }
     }
 
     /// Keeps favorites here and sends them to the account's other devices.
@@ -270,46 +283,75 @@ final class StickerStore {
 
     func loadTelegramPacksIfNeeded(telegram: TelegramLiveService, force: Bool = false) async {
         guard telegram.isConnected, !accountId.isEmpty else { return }
-        if loadingTelegramPacks { return }
-        if !force && (!telegramPacks.isEmpty || !telegramFaved.isEmpty) { return }
+        if let existing = packsLoadTask {
+            await existing.value
+            return
+        }
+        if !force && loadedTelegramPacks { return }
         let expectedAccount = accountId
         let gen = generation
         loadingTelegramPacks = true
         telegramPacksError = nil
-        defer {
-            if accountId == expectedAccount && generation == gen { loadingTelegramPacks = false }
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.accountId == expectedAccount && self.generation == gen {
+                    self.loadingTelegramPacks = false
+                    self.packsLoadTask = nil
+                }
+            }
+            do {
+                async let packsTask = telegram.fetchStickerPacks()
+                async let favedTask = telegram.fetchFavedStickers()
+                let packs = try await packsTask
+                let faved = try await favedTask
+                guard !Task.isCancelled, self.accountId == expectedAccount && self.generation == gen, telegram.isConnected else { return }
+                self.telegramPacks = packs
+                self.telegramFaved = faved
+                self.loadedTelegramPacks = true
+            } catch is CancellationError where Task.isCancelled {
+                return
+            } catch {
+                guard !Task.isCancelled, self.accountId == expectedAccount && self.generation == gen, telegram.isConnected else { return }
+                self.telegramPacksError = "Couldn’t load Telegram sticker packs right now."
+            }
         }
-        do {
-            async let packsTask = telegram.fetchStickerPacks()
-            async let favedTask = telegram.fetchFavedStickers()
-            let packs = try await packsTask
-            let faved = await favedTask
-            guard !Task.isCancelled, accountId == expectedAccount && generation == gen else { return }
-            telegramPacks = packs
-            telegramFaved = faved
-        } catch is CancellationError {
-            return
-        } catch {
-            guard !Task.isCancelled, accountId == expectedAccount && generation == gen else { return }
-            telegramPacksError = "Couldn’t load Telegram sticker packs right now."
-        }
+        packsLoadTask = task
+        await task.value
     }
 
     func loadTelegramPack(_ pack: TelegramMtProtoClient.TelegramStickerSetSummary, telegram: TelegramLiveService, force: Bool = false) async {
         guard telegram.isConnected, !accountId.isEmpty else { return }
-        if loadingTelegramPackIds.contains(pack.id) { return }
+        if let existing = packLoadTasks[pack.id] {
+            await existing.value
+            return
+        }
         if !force && telegramPackDocs[pack.id] != nil { return }
         let expectedAccount = accountId
         let gen = generation
         loadingTelegramPackIds.insert(pack.id)
-        defer {
-            if accountId == expectedAccount && generation == gen { loadingTelegramPackIds.remove(pack.id) }
+        telegramPackErrors.remove(pack.id)
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.accountId == expectedAccount && self.generation == gen {
+                    self.loadingTelegramPackIds.remove(pack.id)
+                    self.packLoadTasks.removeValue(forKey: pack.id)
+                }
+            }
+            do {
+                let docs = try await telegram.fetchStickerSet(setId: pack.id, accessHash: pack.accessHash)
+                guard !Task.isCancelled, self.accountId == expectedAccount && self.generation == gen, telegram.isConnected else { return }
+                self.telegramPackDocs[pack.id] = docs
+            } catch is CancellationError where Task.isCancelled {
+                return
+            } catch {
+                guard !Task.isCancelled, self.accountId == expectedAccount && self.generation == gen, telegram.isConnected else { return }
+                self.telegramPackErrors.insert(pack.id)
+            }
         }
-        let docs = await telegram.fetchStickerSet(setId: pack.id, accessHash: pack.accessHash)
-        guard !Task.isCancelled, accountId == expectedAccount && generation == gen else { return }
-        if !docs.isEmpty {
-            telegramPackDocs[pack.id] = docs
-        }
+        packLoadTasks[pack.id] = task
+        await task.value
     }
 
     func telegramStickerThumb(_ doc: TelegramMtProtoClient.TelegramStickerDoc, telegram: TelegramLiveService) async -> Data? {

@@ -940,16 +940,21 @@ class AppModel(private val context: Context, val site: String) {
         onDone: () -> Unit = {},
     ) {
         val targetVaultId = filter.vaultId ?: quickNotesVault?.id ?: return
+        val allowTelegram = vault(targetVaultId)?.chat?.telegram != null || tgStickersEverywhere
         scope.launch {
             try {
                 val raw = Attachments.data(sticker.id, this@AppModel)
                 if (raw == null) {
-                    val tgDoc = TelegramLiveService.findStickerDoc(sticker)
+                    val tgDoc = if (allowTelegram) TelegramLiveService.findStickerDoc(sticker) else null
                     if (tgDoc != null) {
                         sendTelegramSticker(tgDoc, filter, replyTo, onDone)
                         return@launch
                     }
-                    say("That sticker isn’t available offline yet.")
+                    say(
+                        if (!allowTelegram && (!sticker.tgPackId.isNullOrBlank() || sticker.sourceId?.startsWith("tg:") == true))
+                            "Telegram stickers are only allowed in linked Telegram chats (enable in Settings → Stickers)."
+                        else "That sticker isn’t available offline yet."
+                    )
                     return@launch
                 }
                 val isVid = sticker.isVideo == true
@@ -1001,6 +1006,11 @@ class AppModel(private val context: Context, val site: String) {
         onDone: () -> Unit = {},
     ) {
         val targetVaultId = filter.vaultId ?: quickNotesVault?.id ?: return
+        val allowTelegram = vault(targetVaultId)?.chat?.telegram != null || tgStickersEverywhere
+        if (!allowTelegram) {
+            say("Telegram stickers are only allowed in linked Telegram chats (enable in Settings → Stickers).")
+            return
+        }
         scope.launch {
             try {
                 val full = TelegramLiveService.downloadStickerFull(this@AppModel, doc)
@@ -1011,19 +1021,39 @@ class AppModel(private val context: Context, val site: String) {
                 val stickerKey = "tg:${doc.id}"
                 val node: JsonElement = when {
                     doc.isVideo -> {
-                        var extra = jobj("look" to j("sticker"), "stickerKey" to j(stickerKey))
+                        val videoId = java.util.UUID.randomUUID().toString().lowercase()
+                        var extra = jobj(
+                            "look" to j("sticker"),
+                            "stickerKey" to j(stickerKey),
+                            "width" to j(doc.width),
+                            "height" to j(doc.height),
+                        )
                         if (doc.emoji.isNotEmpty()) extra = extra.with("emoji", j(doc.emoji))
                         val thumb = TelegramLiveService.downloadStickerThumb(this@AppModel, doc)
                         if (thumb != null) {
-                            val posterNode = Attachments.addPhoto(thumb, targetVaultId, this@AppModel, keepOriginal = false)
-                            ((posterNode as? JsonObject)?.get("attrs") as? JsonObject)?.get("id")?.str?.let {
-                                extra = extra.with("poster", j(it))
+                            try {
+                                val posterNode = Attachments.addPhoto(
+                                    thumb,
+                                    targetVaultId,
+                                    this@AppModel,
+                                    given = Doc.posterId(videoId),
+                                    keepOriginal = false,
+                                )
+                                ((posterNode as? JsonObject)?.get("attrs") as? JsonObject)?.get("id")?.str?.let {
+                                    extra = extra.with("poster", j(it))
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Best-effort poster: still send the video sticker even if thumbnail encoding fails.
                             }
                         }
-                        Attachments.addFile(full, "sticker.webm", "video/webm", targetVaultId, this@AppModel, extra = extra)
+                        val ext = if (doc.mimeType.contains("mp4")) "mp4" else "webm"
+                        Attachments.addFile(full, "sticker.$ext", doc.mimeType, targetVaultId, this@AppModel, extra = extra, given = videoId)
                     }
                     doc.isAnimated -> {
                         val thumb = TelegramLiveService.downloadStickerThumb(this@AppModel, doc)
+                            ?: StickerFile.readSticker(full)?.let { TelegramStorage.renderLottieStill(it) }
                         if (thumb == null) {
                             say("Couldn’t load preview for that animated sticker.")
                             return@launch
@@ -1334,7 +1364,7 @@ class AppModel(private val context: Context, val site: String) {
                 runCatching { old.clear() }
                 Attachments.forget(leaving.id, held)
                 PhotoPeopleStore.forgetAccount(leaving.id)
-                TelegramLiveService.stop()
+                TelegramLiveService.clearStickerDiskCache(leaving.id)
                 Feedback.forget(context, leaving.id)
             }
             store?.close()

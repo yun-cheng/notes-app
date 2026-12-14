@@ -85,5 +85,25 @@ final class TelegramAndFoldersTests: XCTestCase {
         XCTAssertNil(model.activeTelegramLink(forVault: "non-existent"))
         model.telegram.resetAuthFlow()
         XCTAssertEqual(model.telegram.state, .disconnected)
+
+        // Disconnected sticker fetches throw TelegramLiveError.notConnected instead of returning empty arrays.
+        do {
+            _ = try await model.telegram.fetchStickerPacks()
+            XCTFail("Expected TelegramLiveError.notConnected")
+        } catch TelegramLiveError.notConnected {
+            // expected
+        }
+        do {
+            _ = try await model.telegram.fetchFavedStickers()
+            XCTFail("Expected TelegramLiveError.notConnected")
+        } catch TelegramLiveError.notConnected {
+            // expected
+        }
+        do {
+            _ = try await model.telegram.fetchStickerSet(setId: 1, accessHash: 2)
+            XCTFail("Expected TelegramLiveError.notConnected")
+        } catch TelegramLiveError.notConnected {
+            // expected
+        }
     }
 }

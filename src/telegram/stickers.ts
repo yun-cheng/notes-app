@@ -3,11 +3,10 @@ import { readSticker } from '../domain/stickerFile';
 import { signedInAs, telegramClient } from './telegramLive';
 
 /**
- * Reading the user's installed Telegram sticker packs (since 2026-12-11), strictly for use inside linked Telegram
- * chats (`PLAN.md`): Telegram's packs are artists' work published for Telegram and are never copied into the app's
- * own spaces. Loaded lazily only when the Sticker Picker opens inside a linked Telegram chat, cached in memory per
- * session AND persisted in browser Cache Storage (`telegram-stickers-v1`) so pack icons, thumbnails, and `.tgs`/`.webm`
- * animations load instantaneously across reloads.
+ * Reading the user's installed Telegram sticker packs (since 2026-12-11), scoped to linked Telegram chats by default
+ * (with an opt-in "Use Telegram stickers everywhere" setting): loaded lazily when the Sticker Picker opens where
+ * Telegram stickers are allowed, cached in memory per session AND persisted in browser Cache Storage
+ * (`telegram-stickers-v1`) so pack icons, thumbnails, and `.tgs`/`.webm` animations load instantaneously across reloads.
  */
 
 export interface TelegramStickerPack {
@@ -210,19 +209,19 @@ export function cachedTelegramFavedStickers(accountId: string): TelegramStickerI
 export function clearTelegramStickerCache(accountId: string): void {
   packsCache.delete(accountId);
   favedCache.delete(accountId);
+  signInChecks.delete(accountId);
   for (const key of packItemsCache.keys()) {
     if (key.startsWith(`${accountId}:`)) packItemsCache.delete(key);
   }
   if (typeof caches !== 'undefined') void caches.delete(CACHE_NAME).catch(() => undefined);
 }
 
-/** Deduplicates concurrent `signedInAs` calls when packs and favorites load in parallel. */
+/** Deduplicates concurrent `signedInAs` calls when packs and favorites load in parallel; transient errors propagate. */
 function ensureSignedIn(accountId: string, client: NonNullable<ReturnType<typeof telegramClient>>): Promise<boolean> {
   const existing = signInChecks.get(accountId);
   if (existing) return existing;
   const p = signedInAs(client)
     .then((me) => Boolean(me))
-    .catch(() => false)
     .finally(() => {
       if (signInChecks.get(accountId) === p) signInChecks.delete(accountId);
     });
@@ -253,7 +252,7 @@ export async function listTelegramFavedStickers(accountId: string, refresh = fal
     const s = new Sticker(rawDoc, stickerAttr, sizeAttr);
     items.push(stickerToItem(client, s, stickerAttr.alt || s.emoji || ''));
   }
-  favedCache.set(accountId, items);
+  if (telegramClient(accountId) === client) favedCache.set(accountId, items);
   return items;
 }
 
@@ -314,7 +313,7 @@ export async function listTelegramStickerPacks(accountId: string, refresh = fals
       };
       return pack;
     });
-  packsCache.set(accountId, packs);
+  if (telegramClient(accountId) === client) packsCache.set(accountId, packs);
   return packs;
 }
 
@@ -328,12 +327,12 @@ export function loadTelegramStickerPack(accountId: string, pack: TelegramSticker
     packItemsCache.delete(key);
   }
   const client = telegramClient(accountId);
-  if (!client) return Promise.resolve([]);
+  if (!client) return Promise.reject(new Error('Telegram is not connected.'));
   const p = client
     .getStickerSet(pack.raw)
     .then((full) => full.stickers.map((info) => stickerToItem(client, info.sticker, info.alt || info.emoji, pack.id)))
     .catch((err) => {
-      packItemsCache.delete(key);
+      if (packItemsCache.get(key) === p) packItemsCache.delete(key);
       throw err;
     });
   packItemsCache.set(key, p);

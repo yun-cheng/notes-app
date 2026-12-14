@@ -233,4 +233,83 @@ class TelegramLiveCoreTest {
         assertEquals("Bob", clamped.displayName)
         assertEquals("15550199", clamped.phone)
     }
+
+    @Test fun parsesTelegramStickerDocsAndComparesFileReferenceByContent() {
+        val client = TelegramMtProtoClient(apiId = 1, apiHash = "hash")
+
+        val refBytes1 = byteArrayOf(1, 2, 3, 4)
+        val refBytes2 = byteArrayOf(1, 2, 3, 4)
+        val refBytesDiff = byteArrayOf(1, 2, 3, 9)
+        val d1 = TelegramMtProtoClient.TelegramStickerDoc(
+            id = 100L, accessHash = 200L, fileReference = refBytes1, dcId = 2,
+            mimeType = "image/webp", emoji = "🔥", isAnimated = false, isVideo = false,
+            width = 512, height = 512, packId = "42", thumbSizeType = "s",
+        )
+        val d2 = d1.copy(fileReference = refBytes2)
+        val d3 = d1.copy(fileReference = refBytesDiff)
+        assertEquals(d1, d2)
+        assertEquals(d1.hashCode(), d2.hashCode())
+        assertTrue(d1 != d3)
+        assertEquals("", d1.fileRef().location.str("thumb_size"))
+        assertEquals("s", d1.thumbRef()?.location?.str("thumb_size"))
+        assertNull(d1.copy(thumbSizeType = null).thumbRef())
+        assertNull(d1.copy(thumbSizeType = "").thumbRef())
+
+        // Video sticker prefers documentAttributeVideo dimensions, clamps < 64, and accepts photoSizeProgressive thumbs.
+        val videoTl = TlObject(
+            "document",
+            mapOf(
+                "id" to 9001L,
+                "access_hash" to 777L,
+                "file_reference" to byteArrayOf(9, 8),
+                "dc_id" to 4,
+                "mime_type" to "video/webm",
+                "attributes" to listOf(
+                    TlObject("documentAttributeSticker", mapOf("alt" to "😂", "stickerset" to TlObject("inputStickerSetID", mapOf("id" to 555L)))),
+                    TlObject("documentAttributeImageSize", mapOf("w" to 256, "h" to 256)),
+                    TlObject("documentAttributeVideo", mapOf("w" to 32, "h" to 512)),
+                ),
+                "thumbs" to listOf(
+                    TlObject("photoStrippedSize", mapOf("type" to "i")),
+                    TlObject("photoSizeProgressive", mapOf("type" to "m")),
+                ),
+            ),
+        )
+        val parsedVideo = client.parseStickerDoc(videoTl)
+        assertNotNull(parsedVideo)
+        assertTrue(parsedVideo.isVideo)
+        assertTrue(!parsedVideo.isAnimated)
+        assertEquals("😂", parsedVideo.emoji)
+        assertEquals(64, parsedVideo.width)
+        assertEquals(512, parsedVideo.height)
+        assertEquals("555", parsedVideo.packId)
+        assertEquals("m", parsedVideo.thumbSizeType)
+
+        // Animated .tgs sticker with only vector/stripped thumbs yields null thumbSizeType, defaults size to 512, and honors packIdHint.
+        val tgsTl = TlObject(
+            "document",
+            mapOf(
+                "id" to 9002L,
+                "access_hash" to 888L,
+                "file_reference" to byteArrayOf(5),
+                "dc_id" to 2,
+                "mime_type" to "application/x-tgsticker",
+                "attributes" to listOf(TlObject("documentAttributeSticker", mapOf("alt" to "🎉"))),
+                "thumbs" to listOf(TlObject("photoPathSize", mapOf("type" to "j"))),
+            ),
+        )
+        val parsedTgs = client.parseStickerDoc(tgsTl, packIdHint = "override-pack")
+        assertNotNull(parsedTgs)
+        assertTrue(parsedTgs.isAnimated)
+        assertTrue(!parsedTgs.isVideo)
+        assertEquals(512, parsedTgs.width)
+        assertEquals(512, parsedTgs.height)
+        assertEquals("override-pack", parsedTgs.packId)
+        assertNull(parsedTgs.thumbSizeType)
+        assertNull(parsedTgs.thumbRef())
+
+        // Non-document or missing required fields returns null.
+        assertNull(client.parseStickerDoc(TlObject("documentEmpty", mapOf("id" to 1L))))
+        assertNull(client.parseStickerDoc(TlObject("document", mapOf("id" to 1L))))
+    }
 }

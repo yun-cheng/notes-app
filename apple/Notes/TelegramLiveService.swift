@@ -60,11 +60,13 @@ struct TelegramLinkedChat: Codable, Sendable, Hashable, Identifiable {
 
 enum TelegramLiveError: LocalizedError, Sendable {
     case notConfigured
+    case notConnected
     case missingVerificationHash
 
     var errorDescription: String? {
         switch self {
         case .notConfigured: "Telegram API keys are not set in this build."
+        case .notConnected: "Telegram is not connected on this device."
         case .missingVerificationHash: "Telegram did not return a verification hash."
         }
     }
@@ -465,6 +467,7 @@ final class TelegramLiveService {
         let targetAccount = accountId
         stopBackgroundTasks(preservingInteractiveLogin: true)
         closeLiveClientOnly()
+        boundModel?.stickers.resetTelegramCache(clearDisk: true)
         session.authKeyBase64 = nil
         session.userId = nil
         resetWriteBackQueues()
@@ -666,11 +669,15 @@ final class TelegramLiveService {
         session.authKeyBase64 = authKey
         session.serverSalt = snap.serverSalt
         session.timeOffset = snap.timeOffset
+        let previousUserId = session.userId
         reconnectBackoff = 5
         nullSelfStreak = 0
         session.userId = user.id
         session.displayName = user.displayName
         session.phone = user.phone
+        if source != .reconnect || (previousUserId != nil && previousUserId != user.id) {
+            boundModel?.stickers.resetTelegramCache(clearDisk: previousUserId != nil && previousUserId != user.id)
+        }
         await persistNow()
         guard !Task.isCancelled, self.accountId == targetAccount, self.client === expectedClient else { return }
         state = .connected(userId: user.id, name: user.displayName)
@@ -951,6 +958,7 @@ final class TelegramLiveService {
         resetWriteBackQueues()
         dialogs = []
         state = .disconnected
+        boundModel?.stickers.resetTelegramCache(clearDisk: true)
         await persistNow()
         if let c { Task { await c.logOut() } }
         guard accountId == targetAccount else { return }
@@ -2787,29 +2795,21 @@ final class TelegramLiveService {
     // MARK: - Telegram Sticker Packs
 
     func fetchStickerPacks() async throws -> [TelegramMtProtoClient.TelegramStickerSetSummary] {
-        guard isConnected else { return [] }
+        guard isConnected else { throw TelegramLiveError.notConnected }
         let c = try await ensureClient()
         return try await c.getAllStickers()
     }
 
-    func fetchFavedStickers() async -> [TelegramMtProtoClient.TelegramStickerDoc] {
-        guard isConnected else { return [] }
-        do {
-            let c = try await ensureClient()
-            return try await c.getFavedStickers()
-        } catch {
-            return []
-        }
+    func fetchFavedStickers() async throws -> [TelegramMtProtoClient.TelegramStickerDoc] {
+        guard isConnected else { throw TelegramLiveError.notConnected }
+        let c = try await ensureClient()
+        return try await c.getFavedStickers()
     }
 
-    func fetchStickerSet(setId: Int64, accessHash: Int64) async -> [TelegramMtProtoClient.TelegramStickerDoc] {
-        guard isConnected else { return [] }
-        do {
-            let c = try await ensureClient()
-            return try await c.getStickerSet(setId: setId, accessHash: accessHash)
-        } catch {
-            return []
-        }
+    func fetchStickerSet(setId: Int64, accessHash: Int64) async throws -> [TelegramMtProtoClient.TelegramStickerDoc] {
+        guard isConnected else { throw TelegramLiveError.notConnected }
+        let c = try await ensureClient()
+        return try await c.getStickerSet(setId: setId, accessHash: accessHash)
     }
 
     func downloadStickerBytes(dcId: Int, location: TlObject, maxBytes: Int = 6 * 1024 * 1024) async -> Data? {

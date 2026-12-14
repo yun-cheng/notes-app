@@ -21,6 +21,11 @@ struct EmojiStickersTray: View {
         case collection(String)
         case tgFaved
         case tgPack(Int64)
+
+        var isTgPack: Bool {
+            if case .tgPack = self { return true }
+            return false
+        }
     }
 
     @Environment(AppModel.self) private var model
@@ -43,34 +48,33 @@ struct EmojiStickersTray: View {
     @State private var recentStickers: [Stickers.FavoriteSticker] = []
 
     private var isTelegramSpace: Bool {
-        guard let vaultId else { return false }
-        return model.activeTelegramLink(forVault: vaultId) != nil || model.vault(vaultId)?.chat?.telegram != nil
+        model.isTelegramSpace(vaultId)
     }
 
-    private var allowTelegramStickers: Bool {
-        guard model.telegram.isConnected else { return false }
-        if model.stickers.telegramStickersEverywhere { return true }
-        return isTelegramSpace
+    private var allowTelegramScope: Bool {
+        model.stickers.telegramStickersEverywhere || isTelegramSpace
+    }
+
+    private var canLoadLiveTelegram: Bool {
+        allowTelegramScope && model.telegram.isConnected
     }
 
     private var telegramVaultIds: Set<String> {
-        Set(model.vaults.compactMap { v in
-            (v.chat?.telegram != nil || model.activeTelegramLink(forVault: v.id) != nil) ? v.id : nil
-        })
+        Set(model.vaults.compactMap { v in model.isTelegramSpace(v.id) ? v.id : nil })
     }
 
     private var visibleFavorites: [Stickers.FavoriteSticker] {
-        Stickers.visibleSavedStickers(model.stickers.favorites, allowTelegram: allowTelegramStickers)
+        Stickers.visibleSavedStickers(model.stickers.favorites, allowTelegram: allowTelegramScope)
     }
 
     private var visibleCollections: [Stickers.StickerCollection] {
-        Stickers.visibleCollections(model.stickers.collections, allowTelegram: allowTelegramStickers)
+        Stickers.visibleCollections(model.stickers.collections, allowTelegram: allowTelegramScope)
     }
 
     /// What recent stickers depend on: the tab, the Telegram scope, the cards and which spaces are locked.
     private var recentStickersTaskKey: String {
         let live = model.index.live
-        return "\(mode == .stickers)|\(allowTelegramStickers)|\(live.count)|\(live.first?.updatedAt ?? 0)|\(model.lockedVaults.count)"
+        return "\(mode == .stickers)|\(allowTelegramScope)|\(live.count)|\(live.first?.updatedAt ?? 0)|\(model.lockedVaults.count)"
     }
 
     private func recomputeRecentStickers() {
@@ -78,8 +82,8 @@ struct EmojiStickersTray: View {
             cards: model.index.live,
             accountId: model.accountId,
             lockedVaults: model.lockedVaults,
-            excludedVaults: allowTelegramStickers ? [] : telegramVaultIds,
-            allowTelegram: allowTelegramStickers
+            excludedVaults: allowTelegramScope ? [] : telegramVaultIds,
+            allowTelegram: allowTelegramScope
         )
     }
 
@@ -97,9 +101,15 @@ struct EmojiStickersTray: View {
         .frame(height: 310)
         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.raised).shadow(color: .black.opacity(0.14), radius: 12, y: 4))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
-        .task(id: "\(mode == .stickers)|\(allowTelegramStickers)") {
-            if mode == .stickers && allowTelegramStickers {
+        .task(id: "\(mode == .stickers)|\(canLoadLiveTelegram)|\(model.accountId)|\(model.telegram.connectedUserId ?? 0)") {
+            if mode == .stickers && canLoadLiveTelegram {
                 await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram)
+            }
+        }
+        .task(id: stickerTab) {
+            guard canLoadLiveTelegram, case .tgPack(let packId) = stickerTab else { return }
+            if let pack = model.stickers.telegramPacks.first(where: { $0.id == packId }) {
+                await model.stickers.loadTelegramPack(pack, telegram: model.telegram)
             }
         }
         .task(id: recentStickersTaskKey) {
@@ -107,10 +117,21 @@ struct EmojiStickersTray: View {
                 recomputeRecentStickers()
             }
         }
-        .onChange(of: allowTelegramStickers) { _, allowed in
+        .onChange(of: canLoadLiveTelegram) { _, allowed in
             if !allowed {
                 if case .tgFaved = stickerTab { stickerTab = .favorites }
                 if case .tgPack = stickerTab { stickerTab = .favorites }
+            }
+        }
+        .onChange(of: model.telegram.connectedUserId) { _, _ in
+            if case .tgFaved = stickerTab { stickerTab = .favorites }
+            if case .tgPack = stickerTab { stickerTab = .favorites }
+        }
+        .onChange(of: model.stickers.telegramPacks.map(\.id)) { _, ids in
+            if case .tgPack(let pid) = stickerTab,
+               model.stickers.loadedTelegramPacks,
+               !ids.contains(pid) {
+                stickerTab = .favorites
             }
         }
         .alert("New sticker collection", isPresented: $creatingCollection) {
@@ -331,7 +352,7 @@ struct EmojiStickersTray: View {
                 .help("New sticker collection")
                 .accessibilityLabel("New sticker collection")
 
-                if allowTelegramStickers {
+                if canLoadLiveTelegram {
                     if !model.stickers.telegramFaved.isEmpty {
                         tabPill(title: "TG Faves", icon: "paperplane.fill", active: stickerTab == .tgFaved) {
                             stickerTab = .tgFaved
@@ -406,8 +427,8 @@ struct EmojiStickersTray: View {
                     emptyStickersView("Collection not found.")
                 }
             case .tgFaved:
-                if !allowTelegramStickers {
-                    emptyStickersView("Telegram stickers are only shown in linked Telegram chats.")
+                if !canLoadLiveTelegram {
+                    emptyStickersView(allowTelegramScope ? "Reconnect Telegram to load your sticker packs." : "Telegram stickers are only shown in linked Telegram chats.")
                 } else if model.stickers.telegramFaved.isEmpty {
                     emptyStickersView("No favorited Telegram stickers.")
                 } else {
@@ -418,18 +439,24 @@ struct EmojiStickersTray: View {
                     }
                 }
             case .tgPack(let packId):
-                if !allowTelegramStickers {
-                    emptyStickersView("Telegram stickers are only shown in linked Telegram chats.")
+                if !canLoadLiveTelegram {
+                    emptyStickersView(allowTelegramScope ? "Reconnect Telegram to load your sticker packs." : "Telegram stickers are only shown in linked Telegram chats.")
                 } else {
                     let docs = model.stickers.telegramPackDocs[packId]
-                    if model.stickers.loadingTelegramPackIds.contains(packId) && docs == nil {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 140)
-                    } else if let docs, !docs.isEmpty {
-                        LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(docs) { doc in
-                                telegramStickerTile(doc)
+                    let isLoading = model.stickers.loadingTelegramPackIds.contains(packId)
+                    let hasError = model.stickers.telegramPackErrors.contains(packId)
+                    if let docs {
+                        if docs.isEmpty {
+                            emptyStickersView("This pack has no stickers.")
+                        } else {
+                            LazyVGrid(columns: columns, spacing: 8) {
+                                ForEach(docs) { doc in
+                                    telegramStickerTile(doc)
+                                }
                             }
                         }
+                    } else if isLoading || (!hasError && model.stickers.telegramPacks.contains(where: { $0.id == packId })) {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 140)
                     } else {
                         VStack(spacing: 8) {
                             Text("Couldn’t load this Telegram sticker pack.")
@@ -446,29 +473,45 @@ struct EmojiStickersTray: View {
                     }
                 }
             }
-            if allowTelegramStickers, let err = model.stickers.telegramPacksError {
-                HStack(spacing: 8) {
-                    Text(err).font(.caption).foregroundStyle(Theme.alert)
-                    Button("Retry") {
-                        Task { await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram, force: true) }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+        }
+        telegramStatusFooter
+    }
+
+    @ViewBuilder
+    private var telegramStatusFooter: some View {
+        if canLoadLiveTelegram, let err = model.stickers.telegramPacksError, !stickerTab.isTgPack {
+            HStack(spacing: 8) {
+                Text(err).font(.caption).foregroundStyle(Theme.alert).lineLimit(1)
+                Spacer(minLength: 4)
+                Button("Retry") {
+                    Task { await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram, force: true) }
                 }
-                .padding(.top, 4)
-            } else if isTelegramSpace && !model.telegram.isConnected {
-                Text(model.telegram.hasSavedSession
-                     ? "Reconnecting to Telegram to load your sticker packs…"
-                     : "Connect Telegram in Settings → Your data to load your sticker packs.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.top, 4)
-            } else if !isTelegramSpace && model.telegram.isConnected && !model.stickers.telegramStickersEverywhere {
-                Text("Telegram stickers are set to Linked chats only (Settings → Stickers).")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.top, 4)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
+        } else if allowTelegramScope && !model.telegram.isConnected {
+            HStack(spacing: 8) {
+                if model.telegram.hasSavedSession, case .error(let msg) = model.telegram.state {
+                    Text(msg).font(.caption).foregroundStyle(Theme.alert).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Reconnect") { model.telegram.retryReconnectNow() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                } else {
+                    Text(model.telegram.hasSavedSession
+                         ? "Reconnecting to Telegram to load your sticker packs…"
+                         : "Connect Telegram in Settings → Your data to load your sticker packs.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+            }
+        } else if !isTelegramSpace && model.telegram.isConnected && !model.stickers.telegramStickersEverywhere {
+            Text("Telegram stickers are set to Linked chats only (Settings → Stickers).")
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -498,7 +541,7 @@ struct EmojiStickersTray: View {
         for s in recentStickers { consider(s) }
 
         var tgMatches: [TelegramMtProtoClient.TelegramStickerDoc] = []
-        if allowTelegramStickers {
+        if canLoadLiveTelegram {
             var seenTg = Set<Int64>()
             for doc in model.stickers.telegramFaved where seenTg.insert(doc.id).inserted {
                 if Stickers.matchesQuery(emoji: doc.emoji, label: labels["tg:\(doc.id)"], query: q, matchingEmojis: matchingEmojis) {
@@ -810,8 +853,14 @@ struct SettingsStickersPage: View {
             } footer: {
                 if !model.stickers.telegramStickersEverywhere {
                     Text("Off by default: connected Telegram sticker packs only appear inside linked Telegram chats unless you opt in here.")
-                } else if model.telegram.isConnected || model.telegram.hasSavedSession {
+                } else if model.telegram.isConnected {
                     Text("Your Telegram sticker packs are available in every space on this device. Others see sent stickers normally without needing Telegram.")
+                } else if model.telegram.hasSavedSession {
+                    if case .error(let msg) = model.telegram.state {
+                        Text("Enabled — \(msg) Check Settings → Your data to reconnect.")
+                    } else {
+                        Text("Enabled — reconnecting to Telegram on this device…")
+                    }
                 } else {
                     Text("Enabled — connect your Telegram account in Settings → Your data to load your sticker packs on this device.")
                 }

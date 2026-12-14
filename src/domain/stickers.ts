@@ -227,8 +227,11 @@ export function deleteStickerCollection(list: readonly StickerCollection[], id: 
   return list.filter((c) => c.id !== id);
 }
 
-export const isStickerInCollection = (collection: Pick<StickerCollection, 'stickers'>, stickerId: string): boolean =>
-  collection.stickers.some((s) => s.id === stickerId);
+export const isStickerInCollection = (
+  collection: Pick<StickerCollection, 'stickers'>,
+  stickerId: string,
+  sourceId?: string,
+): boolean => collection.stickers.some((s) => matchesFavoriteId(s, stickerId, sourceId));
 
 /** Adds a sticker to a collection (at front) or removes it if already present. */
 export function toggleStickerInCollection(
@@ -240,9 +243,9 @@ export function toggleStickerInCollection(
   let added = false;
   const next = list.map((c) => {
     if (c.id !== collectionId) return c;
-    if (c.stickers.some((s) => s.id === item.id)) {
+    if (c.stickers.some((s) => matchesFavoriteId(s, item.id, item.sourceId))) {
       added = false;
-      return { ...c, stickers: c.stickers.filter((s) => s.id !== item.id) };
+      return { ...c, stickers: c.stickers.filter((s) => !matchesFavoriteId(s, item.id, item.sourceId)) };
     }
     added = true;
     return { ...c, stickers: [{ ...item, addedAt: now }, ...c.stickers].slice(0, MAX_COLLECTION_STICKERS) };
@@ -330,6 +333,15 @@ export function withStickerLabel(labels: Readonly<Record<string, string>>, key: 
 
 const matchesFavoriteId = (s: FavoriteSticker, id: string, sourceId?: string): boolean =>
   s.id === id || (!!sourceId && (s.id === sourceId || s.sourceId === sourceId)) || (!!s.sourceId && s.sourceId === id);
+
+/** Matches a live Telegram sticker against any cross-platform saved ID (`uniqueId`, `fileId`, raw `docId`, or `"tg:<docId>"`). */
+export function telegramStickerMatchesId(
+  item: { uniqueId: string; fileId: string; docId: string },
+  id: string,
+): boolean {
+  const bare = id.startsWith('tg:') ? id.slice(3) : id;
+  return item.uniqueId === id || item.fileId === id || item.docId === id || item.docId === bare;
+}
 
 export const isFavoriteSticker = (list: readonly FavoriteSticker[], id: string, sourceId?: string): boolean =>
   list.some((s) => matchesFavoriteId(s, id, sourceId));

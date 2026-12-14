@@ -64,4 +64,23 @@ class StickersTest {
         assertTrue(Stickers.matchesQuery(local, "🎉", labels["s1"]))
         assertFalse(Stickers.matchesQuery(local, "sad", labels["s1"]))
     }
+
+    @Test
+    fun `matchesId reconciles cross-platform Telegram favorites and collections via sourceId`() {
+        val webSaved = FavoriteSticker(id = "web-unique-abc", emoji = "🐱", tgPackId = "pack-9", sourceId = "tg:12345")
+        val androidDoc = FavoriteSticker(id = "tg:12345", emoji = "🐱", tgPackId = "pack-9", sourceId = "tg:12345")
+
+        assertTrue(Stickers.matchesId(webSaved, androidDoc.id, androidDoc.sourceId))
+        assertTrue(Stickers.isFavorite(listOf(webSaved), androidDoc.id, androidDoc.sourceId))
+
+        val (afterUnfav, added) = Stickers.toggleFavorite(listOf(webSaved), androidDoc, now = 100L)
+        assertFalse(added)
+        assertTrue(afterUnfav.isEmpty())
+
+        val (cols1, col) = Stickers.createCollection(emptyList(), "Cats", webSaved, now = 110L) { "col-cats" }
+        assertNotNull(col)
+        val (cols2, inColAfterToggle) = Stickers.toggleInCollection(cols1, "col-cats", androidDoc)
+        assertFalse(inColAfterToggle)
+        assertTrue(cols2[0].stickers.isEmpty())
+    }
 }

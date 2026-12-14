@@ -163,7 +163,7 @@ export function StickersSettingsSection() {
             'Your installed Telegram sticker packs and saved Telegram stickers are available in every space on this device. Others see sent stickers normally without needing Telegram.'
           ) : tgStatus.kind === 'problem' ? (
             <>
-              Enabled — Telegram is reconnecting ({tgStatus.message}). Check <Link to="/settings/data">Your data</Link> if it keeps failing.
+              Enabled — {tgStatus.message} Check <Link to="/settings/data">Your data</Link> if it keeps failing.
             </>
           ) : (
             <>

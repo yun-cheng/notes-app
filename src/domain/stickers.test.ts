@@ -19,6 +19,7 @@ import {
   reorderStickerCollections,
   reorderStickerInCollection,
   stickerOfCard,
+  telegramStickerMatchesId,
   toggleFavoriteSticker,
   toggleStickerInCollection,
   visibleSavedStickers,
@@ -216,5 +217,26 @@ describe('stickers domain helpers', () => {
 
     const afterDel = deleteStickerCollection(renamed, 'col-cats');
     expect(afterDel.map((c) => c.id)).toEqual(['col-work']);
+  });
+
+  it('reconciles cross-platform Telegram sticker IDs across collections and tgMatchesId', () => {
+    const androidSaved = { id: 'tg:55501', sourceId: 'tg:55501', tgPackId: 'pack-7', emoji: '🐱' };
+    const webDescriptor = { id: 'AgAD_unique_web', sourceId: 'tg:55501', tgPackId: 'pack-7', emoji: '🐱' };
+
+    const { list: cols } = createStickerCollection([], 'Cats', androidSaved, 100, () => 'col-cats');
+    expect(isStickerInCollection(cols[0], webDescriptor.id, webDescriptor.sourceId)).toBe(true);
+    expect(isStickerInCollection(cols[0], 'other-id', 'tg:99999')).toBe(false);
+
+    // Toggling from Web with a different uniqueId but matching sourceId removes instead of duplicating.
+    const toggled = toggleStickerInCollection(cols, 'col-cats', webDescriptor, 200);
+    expect(toggled.added).toBe(false);
+    expect(toggled.list[0].stickers).toEqual([]);
+
+    const liveItem = { uniqueId: 'AgAD_unique_web', fileId: 'CAAC_file_1', docId: '55501' };
+    expect(telegramStickerMatchesId(liveItem, 'AgAD_unique_web')).toBe(true);
+    expect(telegramStickerMatchesId(liveItem, 'CAAC_file_1')).toBe(true);
+    expect(telegramStickerMatchesId(liveItem, '55501')).toBe(true);
+    expect(telegramStickerMatchesId(liveItem, 'tg:55501')).toBe(true);
+    expect(telegramStickerMatchesId(liveItem, 'tg:99999')).toBe(false);
   });
 });

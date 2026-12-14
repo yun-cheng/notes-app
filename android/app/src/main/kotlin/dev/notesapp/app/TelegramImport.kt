@@ -230,7 +230,7 @@ object TelegramStorage {
     }
 
     /** Renders frame 0 of a Lottie JSON string onto a 256×256 PNG byte array for animated `.tgs` stickers without a thumbnail. */
-    private suspend fun renderLottieStill(lottieJson: String): ByteArray? = withContext(Dispatchers.Default) {
+    internal suspend fun renderLottieStill(lottieJson: String): ByteArray? = withContext(Dispatchers.Default) {
         runCatching {
             val result = LottieCompositionFactory.fromJsonStringSync(lottieJson, null)
             val comp = result.value ?: return@runCatching null

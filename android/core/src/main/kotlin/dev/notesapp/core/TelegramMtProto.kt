@@ -1601,9 +1601,42 @@ class TelegramMtProtoClient(
                 ),
             )
         }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is TelegramStickerDoc) return false
+            return id == other.id &&
+                accessHash == other.accessHash &&
+                fileReference.contentEquals(other.fileReference) &&
+                dcId == other.dcId &&
+                mimeType == other.mimeType &&
+                emoji == other.emoji &&
+                isAnimated == other.isAnimated &&
+                isVideo == other.isVideo &&
+                width == other.width &&
+                height == other.height &&
+                packId == other.packId &&
+                thumbSizeType == other.thumbSizeType
+        }
+
+        override fun hashCode(): Int {
+            var res = id.hashCode()
+            res = 31 * res + accessHash.hashCode()
+            res = 31 * res + fileReference.contentHashCode()
+            res = 31 * res + dcId
+            res = 31 * res + mimeType.hashCode()
+            res = 31 * res + emoji.hashCode()
+            res = 31 * res + isAnimated.hashCode()
+            res = 31 * res + isVideo.hashCode()
+            res = 31 * res + width
+            res = 31 * res + height
+            res = 31 * res + (packId?.hashCode() ?: 0)
+            res = 31 * res + (thumbSizeType?.hashCode() ?: 0)
+            return res
+        }
     }
 
-    private fun parseStickerDoc(doc: TlObject, packIdHint: String? = null): TelegramStickerDoc? {
+    internal fun parseStickerDoc(doc: TlObject, packIdHint: String? = null): TelegramStickerDoc? {
         if (doc.name != "document") return null
         val did = doc.long("id") ?: return null
         val hash = doc.long("access_hash") ?: return null
@@ -1627,7 +1660,7 @@ class TelegramMtProtoClient(
         val rasterThumb = thumbs.firstOrNull { t ->
             (t.name == "photoSize" || t.name == "photoSizeProgressive") &&
                 (t.str("type") == "s" || t.str("type") == "m")
-        } ?: thumbs.firstOrNull { it.name == "photoSize" }
+        } ?: thumbs.firstOrNull { it.name == "photoSize" || it.name == "photoSizeProgressive" }
         return TelegramStickerDoc(
             id = did,
             accessHash = hash,

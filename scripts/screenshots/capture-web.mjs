@@ -36,16 +36,7 @@ const VIEWPORTS = [
 
 const THEMES = ['light', 'dark'];
 
-async function capturePage(
-  page,
-  vp,
-  variantDir,
-  screenId,
-  path,
-  extraMs = 450,
-  waitForSelector = null,
-  fullPage = false,
-) {
+async function capturePage(page, vp, variantDir, screenId, path, { extraMs = 450, waitForSelector = null, fullPage = false } = {}) {
   await page.goto(`${baseURL}${path}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
   if (waitForSelector) {
     await page.waitForSelector(waitForSelector, { state: 'visible', timeout: 15_000 });
@@ -289,7 +280,7 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
 
   if (want('feature-shared-space')) {
     if (!sharedVaultId) throw new Error('Could not find shared demo space (Family) for feature-shared-space');
-    await capturePage(page, vp, variantDir, 'feature-shared-space', `/journal?vault=${encodeURIComponent(sharedVaultId)}`, 650, null, false);
+    await capturePage(page, vp, variantDir, 'feature-shared-space', `/journal?vault=${encodeURIComponent(sharedVaultId)}`, { extraMs: 650 });
   }
 
   if (want('feature-editor-formatting')) {
@@ -304,7 +295,7 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
   }
 
   if (want('feature-entry-history')) {
-    await capturePage(page, vp, variantDir, 'feature-entry-history', `/card/${encodeURIComponent(sampleCardId)}/history`, 550, null, false);
+    await capturePage(page, vp, variantDir, 'feature-entry-history', `/card/${encodeURIComponent(sampleCardId)}/history`, { extraMs: 550 });
   }
 
   if (want('feature-sticker-maker')) {
@@ -322,7 +313,7 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
   }
 
   if (want('feature-settings-history')) {
-    await capturePage(page, vp, variantDir, 'feature-settings-history', '/history?settings=1&across=1', 650, null, false);
+    await capturePage(page, vp, variantDir, 'feature-settings-history', '/history?settings=1&across=1', { extraMs: 650 });
   }
 
   if (want('feature-search-results')) {
@@ -354,16 +345,14 @@ async function main() {
             colorScheme: theme,
           });
           const page = await ctx.newPage();
-          await capturePage(page, vp, variantDir, 'sign-in', '/journal', 500);
+          await capturePage(page, vp, variantDir, 'sign-in', '/journal', { extraMs: 500 });
           await ctx.close();
         }
       }
     }
 
     const needSignedIn = !wanted || [...wanted].some((id) => id !== 'sign-in');
-    if (!needSignedIn) return;
-
-    for (const vp of VIEWPORTS) {
+    for (const vp of needSignedIn ? VIEWPORTS : []) {
       for (const theme of THEMES) {
         const variant = `web-${vp.name}-${theme}`;
         const variantDir = join(outDir, variant);
@@ -384,46 +373,49 @@ async function main() {
 
         const vaultParam = encodeURIComponent(personalVaultId);
         const routes = [
-          ['journal', `/journal?vault=${vaultParam}`, 700, null, false],
-          ['board', `/journal?vault=${vaultParam}&board=state`, 600, null, false],
-          ['today', '/today', 500, null, false],
-          ['upcoming', '/upcoming', 500, null, false],
-          ['calendar', '/calendar', 500, null, false],
-          ['timeline', '/timeline', 500, null, false],
-          ['photos', '/photos', 900, null, false],
-          ['links', '/links', 500, null, false],
-          ['files', '/files', 500, null, false],
-          ['map', '/map', 1600, null, false],
-          ['spaces', '/vaults', 500, null, true],
-          ['space-settings', `/vault/${vaultParam}`, 600, null, true],
-          ['tags', '/tags', 500, null, true],
-          ['search', '/search', 500, null, false],
-          ['archive', '/archive', 500, null, false],
-          ['templates', '/templates', 500, null, false],
-          ['trash', '/trash', 500, null, false],
-          ['history', '/history', 500, null, false],
-          ['settings', '/settings', 500, null, true],
-          ['settings-account', '/settings/account', 600, null, true],
-          ['settings-notifications', '/settings/notifications', 600, null, true],
-          ['settings-appearance', '/settings/appearance', 600, null, true],
-          ['settings-writing', '/settings/writing', 600, null, true],
-          ['settings-stickers', '/settings/stickers', 600, null, true],
-          ['settings-privacy', '/settings/privacy', 800, null, true],
-          ['settings-data', '/settings/data', 800, null, true],
-          ['settings-feedback', '/feedback', 600, null, true],
+          { id: 'journal', path: `/journal?vault=${vaultParam}`, extraMs: 700 },
+          { id: 'board', path: `/journal?vault=${vaultParam}&board=state`, extraMs: 600 },
+          { id: 'today', path: '/today', extraMs: 500 },
+          { id: 'upcoming', path: '/upcoming', extraMs: 500 },
+          { id: 'calendar', path: '/calendar', extraMs: 500 },
+          { id: 'timeline', path: '/timeline', extraMs: 500 },
+          { id: 'photos', path: '/photos', extraMs: 900 },
+          { id: 'links', path: '/links', extraMs: 500 },
+          { id: 'files', path: '/files', extraMs: 500 },
+          { id: 'map', path: '/map', extraMs: 1600 },
+          { id: 'spaces', path: '/vaults', extraMs: 500, fullPage: true },
+          { id: 'space-settings', path: `/vault/${vaultParam}`, extraMs: 600, fullPage: true },
+          { id: 'tags', path: '/tags', extraMs: 500, fullPage: true },
+          { id: 'search', path: '/search', extraMs: 500 },
+          { id: 'archive', path: '/archive', extraMs: 500 },
+          { id: 'templates', path: '/templates', extraMs: 500 },
+          { id: 'trash', path: '/trash', extraMs: 500 },
+          { id: 'history', path: '/history', extraMs: 500 },
+          { id: 'settings', path: '/settings', extraMs: 500, fullPage: true },
+          { id: 'settings-account', path: '/settings/account', extraMs: 600, fullPage: true },
+          { id: 'settings-notifications', path: '/settings/notifications', extraMs: 600, fullPage: true },
+          { id: 'settings-appearance', path: '/settings/appearance', extraMs: 600, fullPage: true },
+          { id: 'settings-writing', path: '/settings/writing', extraMs: 600, fullPage: true },
+          { id: 'settings-stickers', path: '/settings/stickers', extraMs: 600, fullPage: true },
+          { id: 'settings-privacy', path: '/settings/privacy', extraMs: 800, fullPage: true },
+          { id: 'settings-data', path: '/settings/data', extraMs: 800, fullPage: true },
+          { id: 'settings-feedback', path: '/feedback', extraMs: 600, fullPage: true },
         ];
 
-        for (const [id, route, delayMs, selector, fullPage] of routes) {
+        for (const { id, path, extraMs, fullPage } of routes) {
           if (!want(id)) continue;
-          await capturePage(page, vp, variantDir, id, route, delayMs, selector, fullPage);
+          await capturePage(page, vp, variantDir, id, path, { extraMs, fullPage });
         }
 
         if (want('entry-sheet')) {
-          await capturePage(page, vp, variantDir, 'entry-sheet', `/journal/${encodeURIComponent(sampleCardId)}`, 700, '.note-sheet', false);
+          await capturePage(page, vp, variantDir, 'entry-sheet', `/journal/${encodeURIComponent(sampleCardId)}`, {
+            extraMs: 700,
+            waitForSelector: '.note-sheet',
+          });
         }
 
         if (want('locked-space')) {
-          await capturePage(page, vp, variantDir, 'locked-space', `/journal?vault=${encodeURIComponent(lockedVaultId)}`, 600, null, false);
+          await capturePage(page, vp, variantDir, 'locked-space', `/journal?vault=${encodeURIComponent(lockedVaultId)}`, { extraMs: 600 });
         }
 
         await captureJournalFeatures(page, variantDir, vaultParam);

@@ -242,11 +242,17 @@ class EmulatorScreenshotTest {
             CaptureStep("settings-data", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Data) },
             CaptureStep("settings-feedback", 600L, fullPage = true) { go(Page.Settings, SettingsRoute.Feedback) },
             CaptureStep("locked-space", 600L) { go(Page.Journal(StreamFilter(vaultId = lockedVaultId))) },
-            CaptureStep("entry-sheet", if (liveDemo) 1_400L else 700L) { m.addingAccount = false; m.settingsRoute = null; m.page = Page.Journal(StreamFilter(vaultId = mainVault)); m.openEntry = sampleNoteId },
-            CaptureStep("sign-in", 600L) { m.openEntry = null; m.settingsRoute = null; m.addingAccount = true },
+            CaptureStep("entry-sheet", if (liveDemo) 1_400L else 700L) {
+                go(Page.Journal(StreamFilter(vaultId = mainVault)))
+                m.openEntry = sampleNoteId
+            },
+            CaptureStep("sign-in", 600L) {
+                go(Page.Journal(StreamFilter(vaultId = mainVault)))
+                m.addingAccount = true
+            },
         )
 
-        val rawFilter = (InstrumentationRegistry.getArguments().getString("captureScreens") ?: "").trim()
+        val rawFilter = (args.getString("captureScreens") ?: "").trim()
         val wantedScreens: Set<String>? = rawFilter
             .split(',', ' ', '\n', '\t')
             .map { it.trim().lowercase() }
@@ -305,7 +311,7 @@ class EmulatorScreenshotTest {
                     takeScreen(uiAutomation, "$variantPrefix-$theme/${step.id}")
                 }
                 FileOutputStream(File(variantDir, "${step.id}.png")).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    check(bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG encode failed for ${step.id}" }
                 }
                 bmp.recycle()
                 saved++
@@ -330,13 +336,14 @@ class EmulatorScreenshotTest {
         execShell(uiAutomation, "mkdir -p $exportDir")
         execShell(uiAutomation, "cp -r ${outRoot.absolutePath}/. $exportDir/")
 
-        val rawVideos = (InstrumentationRegistry.getArguments().getString("captureVideos") ?: "").trim()
+        val rawVideos = (args.getString("captureVideos") ?: "").trim()
         val wantedVideos = rawVideos
             .split(',', ' ', '\n', '\t')
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
         if (wantedVideos.isNotEmpty()) {
-            captureEmulatorVideos(uiAutomation, m, mainVault, lockedVaultId, sampleNoteId, "$exportDir/$variantPrefix-light", wantedVideos)
+            val framesRoot = File(outRoot.parentFile ?: outRoot, "video-frames").apply { mkdirs() }
+            captureEmulatorVideos(uiAutomation, m, mainVault, lockedVaultId, sampleNoteId, "$exportDir/$variantPrefix-light", framesRoot, wantedVideos)
         }
 
         val exported = execShell(uiAutomation, "ls -R $exportDir")
@@ -356,10 +363,14 @@ class EmulatorScreenshotTest {
      * Records short emulator video clips either via native `screenrecord` or, when software
      * rendering (`-gpu swiftshader_indirect`) blocks AVC encoding, via ~6 fps scaled JPEG frames
      * stitched by `capture-android-emu.sh`.
+     *
+     * Fallback frames are written under [framesRoot] (the same shell-readable external dir as the
+     * screenshots) because the `shell` uid running `cp` cannot read the app's private cache dir.
      */
     private inner class EmulatorVideoRecorder(
         private val uiAutomation: UiAutomation,
         private val destDir: String,
+        private val framesRoot: File,
     ) {
         private val useScreenrecord: Boolean
 
@@ -391,7 +402,7 @@ class EmulatorScreenshotTest {
         private fun recordWithScreenrecord(outPath: String, body: () -> Unit) {
             Log.i("EmuShots", "Recording video via screenrecord: $outPath")
             // Invoke screenrecord directly (no `sh -c '...'` quoting, which UiAutomation.executeShellCommand splits on spaces).
-            val recPfd = uiAutomation.executeShellCommand("screenrecord --bit-rate 2000000 --time-limit 14 $outPath")
+            val recPfd = uiAutomation.executeShellCommand("screenrecord --bit-rate 2000000 --time-limit $SCREENRECORD_LIMIT_SEC $outPath")
             // Drain stdout/stderr on a daemon thread so the pipe buffer never stalls screenrecord.
             val drainThread = thread(isDaemon = true, name = "emu-screenrecord-drain") {
                 runCatching {
@@ -415,15 +426,14 @@ class EmulatorScreenshotTest {
         }
 
         private fun recordWithFrames(flowId: String, framesDir: String, body: () -> Unit) {
-            // Capture ~6 fps scaled JPEG frames (160 ms interval matches `-framerate 6` in capture-android-emu.sh).
             Log.i("EmuShots", "Recording video via screenshot frames: $framesDir")
-            val localFrames = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "frames-$flowId")
+            val localFrames = File(framesRoot, "frames-$flowId")
             localFrames.deleteRecursively()
             localFrames.mkdirs()
             val recording = AtomicBoolean(true)
             val frameCount = AtomicInteger(0)
             val captureThread = thread(isDaemon = true, name = "emu-frame-capture-$flowId") {
-                while (recording.get() && frameCount.get() < 90) {
+                while (recording.get() && frameCount.get() < MAX_FALLBACK_FRAMES) {
                     val t0 = System.currentTimeMillis()
                     var raw: Bitmap? = null
                     var soft: Bitmap? = null
@@ -433,9 +443,9 @@ class EmulatorScreenshotTest {
                         if (raw != null) {
                             soft = if (raw.config == Bitmap.Config.HARDWARE) raw.copy(Bitmap.Config.ARGB_8888, false) else raw
                             if (soft != null) {
-                                scaled = if (soft.width > 720) {
-                                    val targetH = ((soft.height.toLong() * 720L) / soft.width).toInt().coerceAtLeast(2)
-                                    Bitmap.createScaledBitmap(soft, 720, targetH, true)
+                                scaled = if (soft.width > FRAME_MAX_WIDTH_PX) {
+                                    val targetH = ((soft.height.toLong() * FRAME_MAX_WIDTH_PX) / soft.width).toInt().coerceAtLeast(2)
+                                    Bitmap.createScaledBitmap(soft, FRAME_MAX_WIDTH_PX, targetH, true)
                                 } else {
                                     soft
                                 }
@@ -455,9 +465,9 @@ class EmulatorScreenshotTest {
                         raw?.recycle()
                     }
                     val elapsed = System.currentTimeMillis() - t0
-                    if (elapsed < 160L) {
+                    if (elapsed < FRAME_INTERVAL_MS) {
                         try {
-                            Thread.sleep(160L - elapsed)
+                            Thread.sleep(FRAME_INTERVAL_MS - elapsed)
                         } catch (_: InterruptedException) {
                             break
                         }
@@ -478,7 +488,11 @@ class EmulatorScreenshotTest {
                 }
                 val written = frameCount.get()
                 assertTrue("Expected at least 1 captured frame for $flowId", written > 0)
-                execShell(uiAutomation, "mv ${localFrames.absolutePath} $framesDir")
+                val copied = execShell(
+                    uiAutomation,
+                    "mkdir -p $framesDir && cp -r ${localFrames.absolutePath}/. $framesDir/ && echo COPY_OK",
+                )
+                assertTrue("Failed to export fallback frames for $flowId to $framesDir: $copied", copied.contains("COPY_OK"))
                 Log.i("EmuShots", "Exported $written JPEG frames to $framesDir")
             } finally {
                 localFrames.deleteRecursively()
@@ -523,9 +537,10 @@ class EmulatorScreenshotTest {
         lockedVaultId: String,
         sampleNoteId: String,
         destDir: String,
+        framesRoot: File,
         flows: List<String>,
     ) {
-        val recorder = EmulatorVideoRecorder(uiAutomation, destDir)
+        val recorder = EmulatorVideoRecorder(uiAutomation, destDir, framesRoot)
         composeRule.runOnUiThread { Settings.themeAs("light") }
         pumpFrames(400L)
         val personalDraftKey = StreamFilter(vaultId = personalVaultId, sort = StreamFilter.Sort.Written).journalPath
@@ -552,7 +567,7 @@ class EmulatorScreenshotTest {
                         runCatching {
                             composeRule.onNodeWithText("← More", useUnmergedTree = true).performClick()
                             pumpFrames(800L)
-                        }
+                        }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId back", it) }
                     }
                 }
                 "flow-compose-send" -> {
@@ -576,7 +591,7 @@ class EmulatorScreenshotTest {
                             runCatching {
                                 composeRule.onAllNodesWithText(chip, substring = true, useUnmergedTree = true)[0].performClick()
                                 pumpFrames(750L)
-                            }
+                            }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId chip $chip", it) }
                         }
                     }
                 }
@@ -597,7 +612,7 @@ class EmulatorScreenshotTest {
                             pumpFrames(800L)
                             composeRule.onNodeWithText("Undo", useUnmergedTree = true).performClick()
                             pumpFrames(700L)
-                        }
+                        }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId archive/undo", it) }
                     }
                 }
                 "flow-board-drag" -> {
@@ -612,7 +627,7 @@ class EmulatorScreenshotTest {
                             runCatching {
                                 composeRule.onNodeWithText("Move to Waiting", useUnmergedTree = true).performClick()
                                 pumpFrames(900L)
-                            }
+                            }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId move", it) }
                         }
                     }
                 }
@@ -708,7 +723,7 @@ class EmulatorScreenshotTest {
             pumpFrames(200L)
             val bmp = takeScreen(uiAutomation, "$prefix/$id")
             FileOutputStream(File(variantDir, "$id.png")).use { out ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                check(bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG encode failed for $id" }
             }
             bmp.recycle()
         }
@@ -924,6 +939,16 @@ class EmulatorScreenshotTest {
     }
 
     private data class PanelStep(val id: String, val panel: EntryPanel, val settleMs: Long)
+
+    private companion object {
+        /** screenrecord clip cap; ~[MAX_FALLBACK_FRAMES] x [FRAME_INTERVAL_MS] covers the same span. */
+        const val SCREENRECORD_LIMIT_SEC = 14
+        /** Fallback frame cadence; must match `-framerate 6` in capture-android-emu.sh. */
+        const val FRAME_INTERVAL_MS = 160L
+        const val MAX_FALLBACK_FRAMES = 90
+        /** Must match `scale='min(720,iw)'` in capture-android-emu.sh. */
+        const val FRAME_MAX_WIDTH_PX = 720
+    }
 
     private data class CaptureStep(
         val id: String,

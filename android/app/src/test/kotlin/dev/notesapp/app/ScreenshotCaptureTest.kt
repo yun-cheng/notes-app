@@ -392,7 +392,7 @@ private object AndroidScreenshotFixtures {
             }
 
             // Feature / interaction captures (menus, pickers, active search results).
-            captureFeatures(composeRule, model, mainVault, sampleNoteId, variantDir, if (target.liveDemo) 4 else 2, ::want)
+            captureFeatures(composeRule, model, mainVault, sampleNoteId, variantDir, if (target.liveDemo) 4 else 2, target.liveDemo, ::want)
         }
     }
 
@@ -404,6 +404,7 @@ private object AndroidScreenshotFixtures {
         sampleNoteId: String,
         variantDir: File,
         settleTicks: Int,
+        liveDemo: Boolean,
         want: (String) -> Boolean,
     ) {
         fun navigateClean(page: Page, settingsRoute: SettingsRoute? = null, bounce: Boolean = false) {
@@ -501,17 +502,17 @@ private object AndroidScreenshotFixtures {
         val todoId = model.cards.firstOrNull { it.vaultId == personalVaultId && it.type == CardType.todo && !it.deleted && !it.archived }?.id
             ?: sampleNoteId
         val panelSteps = listOf(
-            "feature-due-date-picker" to EntryPanel.Due(todoId),
-            "feature-tag-picker" to EntryPanel.Tags(sampleNoteId),
-            "feature-share-dialog" to EntryPanel.Share(sampleNoteId),
-            "feature-entry-history" to EntryPanel.History(sampleNoteId),
-        ).filter { want(it.first) }
+            PanelStep("feature-due-date-picker", EntryPanel.Due(todoId)),
+            PanelStep("feature-tag-picker", EntryPanel.Tags(sampleNoteId)),
+            PanelStep("feature-share-dialog", EntryPanel.Share(sampleNoteId)),
+            PanelStep("feature-entry-history", EntryPanel.History(sampleNoteId)),
+        ).filter { want(it.id) }
         if (panelSteps.isNotEmpty()) {
             resetToJournal()
-            for ((id, panel) in panelSteps) {
-                composeRule.runOnIdle { model.panel = panel }
+            for (step in panelSteps) {
+                composeRule.runOnIdle { model.panel = step.panel }
                 pumpAndSettle(composeRule, 2)
-                savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "$id.png"))
+                savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "${step.id}.png"))
                 composeRule.runOnIdle { model.panel = null }
                 pumpAndSettle(composeRule, 1)
             }
@@ -544,7 +545,8 @@ private object AndroidScreenshotFixtures {
         if (want("feature-shared-space")) {
             val sharedVault = model.vaults.firstOrNull { it.name == "Family" && it.lock != "pin" }
                 ?: model.vaults.firstOrNull { (it.members ?: 1) > 1 && it.lock != "pin" }
-                ?: model.vault(personalVaultId)
+            // The offline fixture has no shared space; the live demo must, so a missing one is a failure there.
+            check(sharedVault != null || !liveDemo) { "Expected shared demo space (Family) for feature-shared-space" }
             navigateClean(Page.Journal(StreamFilter(vaultId = sharedVault?.id ?: personalVaultId)), bounce = true)
             pumpAndSettle(composeRule, settleTicks)
             savePng(renderActivity(composeRule, includeDialog = false), File(variantDir, "feature-shared-space.png"))
@@ -801,10 +803,12 @@ private object AndroidScreenshotFixtures {
 
     private fun savePng(bitmap: Bitmap, file: File) {
         FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG encode failed for ${file.name}" }
         }
         bitmap.recycle()
     }
+
+    private data class PanelStep(val id: String, val panel: EntryPanel)
 }
 
 @RunWith(RobolectricTestRunner::class)

@@ -367,7 +367,16 @@ const html = `<!doctype html>
     // Representative devices shown in Feature Demo mode (android-jvm-phone is used only as a fallback when no emulator phone exists).
     const DEMO_PREFERRED_BASES = new Set(['web-desktop', 'macos-desktop', 'ios-iphone', 'android-emu-phone', 'android-jvm-phone']);
     const DEMO_TABLET_BASES = new Set(['web-tablet', 'ipados-ipad', 'android-emu-tablet', 'android-jvm-tablet']);
-    let manifest = window.__MANIFEST__;
+    const manifest = window.__MANIFEST__;
+
+    /** Applies the lightbox's fit/scroll mode to its stage and toggle button. */
+    function syncLbMode() {
+      const lbStage = document.getElementById('lbStage');
+      const lbToggle = document.getElementById('lbToggleMode');
+      lbStage.classList.toggle('scroll-mode', state.lbScrollMode);
+      lbToggle.classList.toggle('active', state.lbScrollMode);
+      lbToggle.textContent = state.lbScrollMode ? 'Fit to screen' : 'Full width (scroll)';
+    }
 
     function esc(value) {
       return String(value ?? '')
@@ -501,17 +510,10 @@ const html = `<!doctype html>
 
       const lb = document.getElementById('lightbox');
       const lbStage = document.getElementById('lbStage');
-      const lbToggle = document.getElementById('lbToggleMode');
-      const syncLbMode = () => {
-        lbStage.classList.toggle('scroll-mode', state.lbScrollMode);
-        lbToggle.classList.toggle('active', state.lbScrollMode);
-        lbToggle.textContent = state.lbScrollMode ? 'Fit to screen' : 'Full width (scroll)';
-      };
-      lbToggle.onclick = () => { state.lbScrollMode = !state.lbScrollMode; syncLbMode(); };
+      document.getElementById('lbToggleMode').onclick = () => { state.lbScrollMode = !state.lbScrollMode; syncLbMode(); };
       document.getElementById('lbClose').onclick = () => lb.classList.remove('open');
       lb.onclick = (e) => { if (e.target === lb || e.target === lbStage) lb.classList.remove('open'); };
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
-      window.__syncLbMode = syncLbMode;
 
       const applyMode = (mode) => {
         if (state.mode === mode) return;
@@ -602,7 +604,7 @@ const html = `<!doctype html>
       document.getElementById('lbImg').src = src;
       document.getElementById('lbCaption').textContent = caption;
       state.lbScrollMode = Boolean(preferScroll);
-      window.__syncLbMode();
+      syncLbMode();
       document.getElementById('lbStage').scrollTop = 0;
       document.getElementById('lightbox').classList.add('open');
     }

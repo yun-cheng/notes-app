@@ -129,7 +129,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             return items
         }
 
-        private let contextMenuMoreItems: [FilterPickItem] = [
+        private static let contextMenuMoreItems: [FilterPickItem] = [
             FilterPickItem(id: "retype", label: "Make it a todo", icon: "checkmark.square", headingId: "org", headingTitle: "Organize", checked: false) {},
             FilterPickItem(id: "spaces", label: "Spaces…", icon: "tray.2", headingId: "org", headingTitle: "Organize", checked: false) {},
             FilterPickItem(id: "location", label: "Add location…", icon: "mappin.and.ellipse", headingId: "org", headingTitle: "Organize", checked: false) {},
@@ -140,7 +140,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             FilterPickItem(id: "view-only", label: "View only", icon: "eye", headingId: "tools", headingTitle: "Share & tools", checked: false) {},
         ]
 
-        private let composerAddItems: [FilterPickItem] = [
+        private static let composerAddItems: [FilterPickItem] = [
             FilterPickItem(id: "todo", label: "Todo", icon: "checkmark.circle", checked: false) {},
             FilterPickItem(id: "photo", label: "Photo or video", icon: "photo", checked: false) {},
             FilterPickItem(id: "file", label: "Attach a file", icon: "paperclip", checked: false) {},
@@ -158,21 +158,10 @@ final class ScreenshotCaptureTests: XCTestCase {
                 case .main:
                     mainContent
                 case .macSearchOverlay:
-                    mainContent
-                        .overlay {
-                            ZStack {
-                                Color.black.opacity(0.32)
-                                    .ignoresSafeArea()
-                                CommandPalette()
-                                    .frame(width: 580, height: 520)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.25), radius: 28, y: 12)
-                            }
-                        }
+                    modalCardOverlay(scrim: 0.32, cornerRadius: 14) {
+                        CommandPalette()
+                            .frame(width: 580, height: 520)
+                    }
                 case .searchResultsOverlay(let query):
                     #if os(macOS)
                     modalCardOverlay(scrim: 0.32, cornerRadius: 14) {
@@ -203,7 +192,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                     }
                 case .contextMenuMoreOverlay:
                     modalCardOverlay(cornerRadius: 14) {
-                        PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: contextMenuMoreItems, close: {})
+                        PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: Self.contextMenuMoreItems, close: {})
                             .frame(width: 280, height: 460)
                     }
                 case .spaceMenuOverlay(let vaultId, let includeCalls):
@@ -296,23 +285,15 @@ final class ScreenshotCaptureTests: XCTestCase {
                             }
                         }
                 case .composerAddOverlay:
-                    mainContent
-                        .overlay(alignment: .bottomLeading) {
-                            ZStack(alignment: .bottomLeading) {
-                                Color.black.opacity(0.18)
-                                    .ignoresSafeArea()
-                                PickMenuContent(title: "Add to entry", searchNoun: nil, emptyText: nil, items: composerAddItems, close: {})
-                                    .frame(width: 240, height: 270)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .stroke(Theme.line, lineWidth: 1)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.22), radius: 22, y: 10)
-                                    .padding(.leading, 16)
-                                    .padding(.bottom, 66)
-                            }
-                        }
+                    modalCardOverlay(
+                        scrim: 0.18,
+                        cornerRadius: 14,
+                        alignment: .bottomLeading,
+                        cardPadding: EdgeInsets(top: 16, leading: 16, bottom: 66, trailing: 16)
+                    ) {
+                        PickMenuContent(title: "Add to entry", searchNoun: nil, emptyText: nil, items: Self.composerAddItems, close: {})
+                            .frame(width: 240, height: 270)
+                    }
                 }
             }
             .environment(model)
@@ -393,20 +374,17 @@ final class ScreenshotCaptureTests: XCTestCase {
             let id: String
             let settleMs: UInt64
             let fullPage: Bool
-            let settingsRoute: SettingsPage.Route?
             let navigate: @MainActor () -> Void
 
             init(
                 _ id: String,
                 settleMs: UInt64,
                 fullPage: Bool = false,
-                settingsRoute: SettingsPage.Route? = nil,
                 navigate: @escaping @MainActor () -> Void
             ) {
                 self.id = id
                 self.settleMs = settleMs
                 self.fullPage = fullPage
-                self.settingsRoute = settingsRoute
                 self.navigate = navigate
             }
         }
@@ -483,31 +461,31 @@ final class ScreenshotCaptureTests: XCTestCase {
             CaptureStep("history", settleMs: 700) {
                 go(.history(), nil)
             },
-            CaptureStep("settings", settleMs: 700, fullPage: true, settingsRoute: nil) {
+            CaptureStep("settings", settleMs: 700, fullPage: true) {
                 go(.settings, nil)
             },
-            CaptureStep("settings-account", settleMs: 700, fullPage: true, settingsRoute: .account) {
+            CaptureStep("settings-account", settleMs: 700, fullPage: true) {
                 go(.settings, .account)
             },
-            CaptureStep("settings-notifications", settleMs: 700, fullPage: true, settingsRoute: .notifications) {
+            CaptureStep("settings-notifications", settleMs: 700, fullPage: true) {
                 go(.settings, .notifications)
             },
-            CaptureStep("settings-appearance", settleMs: 700, fullPage: true, settingsRoute: .appearance) {
+            CaptureStep("settings-appearance", settleMs: 700, fullPage: true) {
                 go(.settings, .appearance)
             },
-            CaptureStep("settings-writing", settleMs: 700, fullPage: true, settingsRoute: .writing) {
+            CaptureStep("settings-writing", settleMs: 700, fullPage: true) {
                 go(.settings, .writing)
             },
-            CaptureStep("settings-stickers", settleMs: 700, fullPage: true, settingsRoute: .stickers) {
+            CaptureStep("settings-stickers", settleMs: 700, fullPage: true) {
                 go(.settings, .stickers)
             },
-            CaptureStep("settings-privacy", settleMs: 800, fullPage: true, settingsRoute: .privacy) {
+            CaptureStep("settings-privacy", settleMs: 800, fullPage: true) {
                 go(.settings, .privacy)
             },
-            CaptureStep("settings-data", settleMs: 800, fullPage: true, settingsRoute: .data) {
+            CaptureStep("settings-data", settleMs: 800, fullPage: true) {
                 go(.settings, .data)
             },
-            CaptureStep("settings-feedback", settleMs: 700, fullPage: true, settingsRoute: .feedback) {
+            CaptureStep("settings-feedback", settleMs: 700, fullPage: true) {
                 go(.settings, .feedback)
             },
             CaptureStep("feature-context-menu", settleMs: 700) {
@@ -524,7 +502,12 @@ final class ScreenshotCaptureTests: XCTestCase {
                 hostState.mode = .spaceMenuOverlay(vaultId: prepared.personalVaultId, includeCalls: isPhoneVariant)
             },
             CaptureStep("feature-shared-space", settleMs: 700) {
-                go(.journal(StreamFilter(vaultId: prepared.sharedVaultId ?? prepared.personalVaultId)), nil)
+                if let sharedId = prepared.sharedVaultId {
+                    go(.journal(StreamFilter(vaultId: sharedId)), nil)
+                } else {
+                    if liveDemo { XCTFail("Expected shared demo space (Family) for feature-shared-space") }
+                    go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                }
             },
             CaptureStep("feature-editor-formatting", settleMs: 750) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
@@ -576,7 +559,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             CaptureStep("feature-media-viewer", settleMs: 900) {
                 go(.photos(), nil)
                 if let photo = prepared.firstPhoto {
-                    windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, initialInfoOpen: false)
+                    windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, infoOpenOverride: false)
                 } else if liveDemo {
                     XCTFail("Expected an unlocked demo photo for feature-media-viewer")
                 }
@@ -584,7 +567,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             CaptureStep("feature-photo-info", settleMs: 900) {
                 go(.photos(), nil)
                 if let photo = prepared.firstPhoto {
-                    windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, initialInfoOpen: true)
+                    windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, infoOpenOverride: true)
                 } else if liveDemo {
                     XCTFail("Expected an unlocked demo photo for feature-photo-info")
                 }
@@ -630,7 +613,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
         ]
 
-        let rawFilter = (ProcessInfo.processInfo.environment["NOTES_SCREENSHOT_SCREENS"] ?? "")
+        let rawFilter = (env["NOTES_SCREENSHOT_SCREENS"] ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let wantedScreens: Set<String>? = {
             let parts = rawFilter
@@ -639,7 +622,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                 .filter { !$0.isEmpty }
             return parts.isEmpty ? nil : Set(parts)
         }()
-        let activeSteps = steps.filter { wantedScreens == nil || wantedScreens!.contains($0.id.lowercased()) }
+        let activeSteps = steps.filter { step in wantedScreens.map { $0.contains(step.id.lowercased()) } ?? true }
 
         var totalWritten = 0
         for theme in ["light", "dark"] {
@@ -821,11 +804,11 @@ final class ScreenshotCaptureTests: XCTestCase {
             windowState.page = .photos()
             await pumpRunLoop(milliseconds: 1_000)
             if let photo = prepared.firstPhoto {
-                windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, initialInfoOpen: false)
+                windowState.viewer = ViewerRequest(media: [photo.media], start: photo.media.id, vaultId: photo.vaultId, infoOpenOverride: false)
                 await pumpRunLoop(milliseconds: 1_000)
-                windowState.viewer?.initialInfoOpen = true
+                windowState.viewer?.infoOpenOverride = true
                 await pumpRunLoop(milliseconds: 1_200)
-                windowState.viewer?.initialInfoOpen = false
+                windowState.viewer?.infoOpenOverride = false
                 await pumpRunLoop(milliseconds: 400)
                 windowState.viewer = nil
             } else {

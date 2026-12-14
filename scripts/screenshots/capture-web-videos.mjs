@@ -245,11 +245,11 @@ const FLOW_HANDLERS = {
   },
 
   async 'flow-space-switcher'(page, { vaultParam, sharedVaultId, lockedVaultId }, flowStartMs) {
+    if (!sharedVaultId) throw new Error('Could not find shared demo space (Family) for flow-space-switcher');
     await page.goto(`${baseURL}/journal?vault=${vaultParam}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
     await waitForSyncedFeed(page);
     const trimSec = trimSecondsSince(flowStartMs);
     await page.waitForTimeout(500);
-    if (!sharedVaultId) throw new Error('Could not find shared demo space (Family) for flow-space-switcher');
     await page.goto(`${baseURL}/journal?vault=${encodeURIComponent(sharedVaultId)}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
     await settle(page, 900);
     if (lockedVaultId) {
@@ -352,6 +352,7 @@ async function main() {
             'ffmpeg',
             [
               '-y',
+              '-loglevel', 'error',
               '-ss', trimSec.toFixed(2),
               '-i', rawPath,
               '-vf', 'fps=20,scale=trunc(iw/2)*2:trunc(ih/2)*2',
@@ -363,7 +364,8 @@ async function main() {
               '-an',
               mp4Out,
             ],
-            { stdio: 'ignore' },
+            // Pipe stderr so a failed encode's thrown error carries ffmpeg's message.
+            { stdio: ['ignore', 'ignore', 'pipe'] },
           );
           if (!existsSync(mp4Out) || statSync(mp4Out).size < 1024) {
             throw new Error(`Transcoded video is missing or empty for web-${vp.name}-light/${flowId}`);
@@ -376,8 +378,9 @@ async function main() {
       await ctx.close();
     }
   } finally {
-    rmSync(workTmp, { recursive: true, force: true });
+    // Close the browser first so in-flight recordings finalize before their temp dir is removed.
     await browser.close();
+    rmSync(workTmp, { recursive: true, force: true });
   }
   console.log(`Web flow videos written to ${outDir}`);
 }

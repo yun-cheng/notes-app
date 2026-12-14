@@ -100,6 +100,8 @@ export async function pickPlainBubble(page, offsetFromEnd = 1, { excludeTodo = f
   const plainBubbles = page.locator(selector).filter({ hasNotText: 'Quick weekend packing checklist' });
   const plainCount = await plainBubbles.count();
   const list = plainCount >= offsetFromEnd ? plainBubbles : page.locator('.bubble');
+  // Index from the end with negative nth(): the feed is virtualized, so an absolute index computed from
+  // count() goes stale as bubbles mount/unmount between counting and clicking.
   const target = offsetFromEnd === 1 ? list.last() : list.nth(-offsetFromEnd);
   await target.scrollIntoViewIfNeeded().catch(() => {});
   await page.waitForTimeout(200);

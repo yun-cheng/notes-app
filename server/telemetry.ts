@@ -16,12 +16,13 @@ import type {
   AdminPageCount,
   AdminServerErrorRow,
   AdminSlowRouteRow,
+  AdminTranslateDailyPoint,
 } from '../src/sync/protocol';
 import type { AppEnv, Bindings, Database } from './db';
 import { ALERT_COOLDOWN_MS, DEFAULT_ALERT_THRESHOLDS } from './monitoringAlerts';
 import { isOwner } from './reports';
 import { postOwnerSystemCard } from './reportsSpace';
-import { utcDay } from './translate';
+import { DAILY_TRANSLATIONS, TRANSLATE_MODEL, utcDay } from './translate';
 
 /**
  * Metadata-only observability for the Cloudflare Worker, MCP server, and Owner `/admin` health page.
@@ -433,6 +434,11 @@ export async function loadAdminHealth(
     cronRows,
     queueCountsRow,
     alertSentRows,
+    translateDailyRows,
+    translateWindowUsersRow,
+    translateTodayCappedRow,
+    translateStoredRow,
+    translateByLangRows,
   ] = await Promise.all([
     db
       .prepare(
@@ -649,6 +655,34 @@ export async function loadAdminHealth(
     db
       .prepare(`SELECT alert_key, last_sent_at, last_count FROM monitoring_alerts_sent ORDER BY last_sent_at DESC`)
       .all<{ alert_key: string; last_sent_at: number; last_count: number }>(),
+    db
+      .prepare(
+        `SELECT day, COALESCE(SUM(count), 0) AS calls, COUNT(DISTINCT user_id) AS users
+         FROM translation_counts
+         WHERE day >= ?
+         GROUP BY day
+         ORDER BY day ASC`,
+      )
+      .bind(sinceDay)
+      .all<{ day: string; calls: number; users: number }>(),
+    db
+      .prepare(`SELECT COUNT(DISTINCT user_id) AS n FROM translation_counts WHERE day >= ?`)
+      .bind(sinceDay)
+      .first<{ n: number }>(),
+    db
+      .prepare(`SELECT COUNT(*) AS n FROM translation_counts WHERE day = ? AND count >= ?`)
+      .bind(utcDay(now), DAILY_TRANSLATIONS)
+      .first<{ n: number }>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM card_translations`).first<{ n: number }>(),
+    db
+      .prepare(
+        `SELECT target_lang AS lang, COUNT(*) AS count
+         FROM card_translations
+         GROUP BY target_lang
+         ORDER BY count DESC, target_lang ASC
+         LIMIT 10`,
+      )
+      .all<{ lang: string; count: number }>(),
   ]);
 
   const byProvider = new Map(integrationRows.results.map((r) => [r.provider, r.n]));
@@ -759,6 +793,19 @@ export async function loadAdminHealth(
     lastCount: r.last_count,
   }));
 
+  const todayKey = utcDay(now);
+  const trDailyMap = new Map(translateDailyRows.results.map((r) => [r.day, r]));
+  let translateWindowCalls = 0;
+  const translateDaily: AdminTranslateDailyPoint[] = [];
+  for (let i = windowDays - 1; i >= 0; i--) {
+    const day = utcDay(now - i * DAY);
+    const row = trDailyMap.get(day);
+    const calls = row?.calls ?? 0;
+    translateWindowCalls += calls;
+    translateDaily.push({ day, calls, users: row?.users ?? 0 });
+  }
+  const todayTranslateRow = trDailyMap.get(todayKey);
+
   return {
     generatedAt: now,
     days: windowDays,
@@ -799,6 +846,18 @@ export async function loadAdminHealth(
       byTool,
       byClient,
       daily,
+    },
+    translations: {
+      model: TRANSLATE_MODEL,
+      dailyLimit: DAILY_TRANSLATIONS,
+      todayCalls: todayTranslateRow?.calls ?? 0,
+      todayUsers: todayTranslateRow?.users ?? 0,
+      cappedUsersToday: translateTodayCappedRow?.n ?? 0,
+      windowCalls: translateWindowCalls,
+      windowUsers: translateWindowUsersRow?.n ?? 0,
+      storedEntries: translateStoredRow?.n ?? 0,
+      daily: translateDaily,
+      byTargetLang: translateByLangRows.results,
     },
     analytics: {
       pageViews,

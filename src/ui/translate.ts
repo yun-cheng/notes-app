@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { matchesSkipLang } from '../domain/translatePieces';
 import type { TranslationStore } from '../storage/types';
-import { fetchTranslations, translateBatchOnServer, translateOnServer, translateTextOnServer } from '../sync/http';
-import type { SyncedTranslation } from '../sync/protocol';
+import { fetchTranslateUsage, fetchTranslations, translateBatchOnServer, translateOnServer, translateTextOnServer } from '../sync/http';
+import type { SyncedTranslation, TranslateUsage } from '../sync/protocol';
 
 /**
  * Translating an entry's words, shown in its bubble. The server translates it (server/translate.ts), with a model
@@ -148,6 +148,41 @@ type State = Translation | 'working';
 const translations = new Map<string, State>();
 /** In-memory memo of entries already detected as matching a target/skipped language, so auto-translate never re-asks. */
 const sameLanguageCache = new Map<string, { source: string; to: string; from: string; skipKey: string }>();
+let translateUsage: TranslateUsage | null = null;
+const usageListeners = new Set<() => void>();
+const notifyUsage = () => usageListeners.forEach((l) => l());
+const subscribeUsage = (l: () => void) => (usageListeners.add(l), () => usageListeners.delete(l));
+let usageFetchInFlight: Promise<TranslateUsage | null> | null = null;
+
+function recordTranslateUsage(next: TranslateUsage | undefined): void {
+  if (!next || typeof next.used !== 'number' || typeof next.limit !== 'number') return;
+  if (translateUsage && translateUsage.day === next.day && translateUsage.used === next.used && translateUsage.limit === next.limit) {
+    return;
+  }
+  translateUsage = next;
+  notifyUsage();
+}
+
+/** Reactive hook returning the current account's daily server translation usage & limit (`used / limit`). */
+export function useTranslateUsage(): TranslateUsage | null {
+  return useSyncExternalStore(subscribeUsage, () => translateUsage);
+}
+
+/** Loads the current account's daily server translation usage from `/api/translate/usage`. */
+export async function refreshTranslateUsage(): Promise<TranslateUsage | null> {
+  if (usageFetchInFlight) return usageFetchInFlight;
+  const activeStore = store;
+  usageFetchInFlight = within(fetchTranslateUsage(), 10_000)
+    .then((u) => {
+      if (store === activeStore) recordTranslateUsage(u);
+      return u;
+    })
+    .catch(() => null)
+    .finally(() => {
+      usageFetchInFlight = null;
+    });
+  return usageFetchInFlight;
+}
 const listeners = new Set<() => void>();
 let revision = 0;
 const changed = () => {
@@ -333,6 +368,8 @@ export function keepTranslationsIn(next: TranslationStore | null): Promise<void>
   translationsHydrated = false;
   translations.clear();
   sameLanguageCache.clear();
+  translateUsage = null;
+  notifyUsage();
   sidebarQueue.clear();
   sidebarFailed.clear();
   if (sidebarTimer) {
@@ -544,6 +581,7 @@ async function onServer(id: string, pieces: string[], explicitTo?: string, vault
   const otherwise = explicitTo ? undefined : target === 'en' ? undefined : 'en';
   try {
     const out = await within(translateOnServer(id, pieces, target, otherwise, vaultId), 30_000);
+    recordTranslateUsage(out.usage);
     return out.kind === 'same' ? { kind: 'same', language: out.from } : out;
   } catch {
     return { kind: 'failed' };
@@ -649,6 +687,7 @@ export async function translateEntriesBatch(
     try {
       const res = await within(translateBatchOnServer(todo, to, vaultId, skipLangs), 45_000);
       if (store !== activeStore) return { kind: 'failed', translated: 0, same: 0 };
+      recordTranslateUsage(res.usage);
       if ('kind' in res && res.kind === 'limit') {
         hitLimit = true;
         fallback = !!found;
@@ -719,6 +758,8 @@ export interface DraftTranslateResult {
   to?: string;
   pieces?: string[];
   language?: string;
+  /** Whether the translation came from server Gemma 4 (`server`) or local browser fallback (`device`). */
+  via?: 'server' | 'device';
 }
 
 /**
@@ -734,9 +775,11 @@ export async function translateDraftText(
   if (!found && !server) return { kind: 'unavailable' };
 
   let out: Outcome = { kind: 'unavailable' };
+  let via: 'server' | 'device' = 'server';
   if (server) {
     try {
       const res = await within(translateTextOnServer(pieces, to), 30_000);
+      recordTranslateUsage(res.usage);
       out = res.kind === 'same' ? { kind: 'same', language: res.from } : res;
     } catch {
       out = { kind: 'failed' };
@@ -744,10 +787,13 @@ export async function translateDraftText(
   }
   if (found && (out.kind === 'unavailable' || out.kind === 'failed' || out.kind === 'limit')) {
     const device = await onDevice(found, pieces, to).catch((): Outcome => ({ kind: 'failed' }));
-    if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') out = device;
+    if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') {
+      out = device;
+      via = 'device';
+    }
   }
-  if (out.kind === 'done') return { kind: 'done', from: out.from, to: out.to, pieces: out.pieces };
-  if (out.kind === 'same') return { kind: 'same', language: out.language };
+  if (out.kind === 'done') return { kind: 'done', from: out.from, to: out.to, pieces: out.pieces, via };
+  if (out.kind === 'same') return { kind: 'same', language: out.language, via };
   return { kind: out.kind };
 }
 

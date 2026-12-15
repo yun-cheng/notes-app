@@ -80,7 +80,8 @@ export function validSentTranslation(
   if (s.source !== source) return null;
   if (s.pieces.join('').length > maxChars) return null;
   if (!s.pieces.some((p, i) => p.trim() !== pieces[i].trim())) return null;
-  return { from: s.from, to: s.to, pieces: s.pieces, source: s.source };
+  const via = s.via === 'server' || s.via === 'device' ? s.via : undefined;
+  return { from: s.from, to: s.to, pieces: s.pieces, source: s.source, ...(via ? { via } : {}) };
 }
 
 /** Draft key under `kind: 'translate'` for account-wide translation preferences (e.g. Do-Not-Translate languages). */

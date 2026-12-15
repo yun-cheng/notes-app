@@ -142,6 +142,8 @@ export interface SentTranslation {
   pieces: string[];
   /** Snapshot of the original source text (`origPieces.join('\n')`) so edits automatically invalidate stale translations. */
   source: string;
+  /** Where this translation was produced (`server` = Gemma 4 Workers AI, `device` = browser on-device fallback). */
+  via?: 'server' | 'device';
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */

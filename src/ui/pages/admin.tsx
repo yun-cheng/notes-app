@@ -339,6 +339,79 @@ export function AdminHealthPage() {
             )}
           </Section>
 
+          <Section title={`Translation & AI usage (last ${data.days} days)`}>
+            <div className="admin-kpis">
+              <div className="admin-kpi">
+                <div className="admin-kpi__label">Today’s AI calls</div>
+                <div className="admin-kpi__value">{data.translations.todayCalls.toLocaleString()}</div>
+                <div className="admin-kpi__sub">
+                  {data.translations.todayUsers} user{data.translations.todayUsers === 1 ? '' : 's'}
+                  {data.translations.cappedUsersToday > 0 ? ` · ${data.translations.cappedUsersToday} hit limit` : ''}
+                </div>
+              </div>
+              <div className="admin-kpi">
+                <div className="admin-kpi__label">{data.days}d AI calls</div>
+                <div className="admin-kpi__value">{data.translations.windowCalls.toLocaleString()}</div>
+                <div className="admin-kpi__sub">
+                  {data.translations.windowUsers} user{data.translations.windowUsers === 1 ? '' : 's'} · cap {data.translations.dailyLimit}/day
+                </div>
+              </div>
+              <div className="admin-kpi">
+                <div className="admin-kpi__label">Cached in D1</div>
+                <div className="admin-kpi__value">{data.translations.storedEntries.toLocaleString()}</div>
+                <div className="admin-kpi__sub">
+                  <code>{data.translations.model}</code>
+                </div>
+              </div>
+            </div>
+            {data.translations.windowCalls === 0 && data.translations.storedEntries === 0 ? (
+              <p className="muted">No server translations recorded in the last {data.days} days.</p>
+            ) : (
+              <>
+                {data.translations.windowCalls > 0 && (
+                  <div className="admin-bars" role="img" aria-label={`Daily AI translation calls over the last ${data.days} days`}>
+                    {(() => {
+                      const max = Math.max(1, ...data.translations.daily.map((d) => d.calls));
+                      return data.translations.daily.map((d) => {
+                        const pct = Math.max(d.calls > 0 ? 6 : 0, Math.round((d.calls / max) * 100));
+                        return (
+                          <div key={d.day} className="admin-bars__col" title={`${d.day}: ${d.calls} calls (${d.users} users)`}>
+                            <div className="admin-bars__track">
+                              <div className="admin-bars__fill" style={{ height: `${pct}%` }} />
+                            </div>
+                            {data.days <= 14 && <span className="admin-bars__day">{d.day.slice(5)}</span>}
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                )}
+                {data.translations.byTargetLang.length > 0 && (
+                  <div className="admin-table-wrap">
+                    <table className="admin-table">
+                      <thead>
+                        <tr>
+                          <th>Target language</th>
+                          <th>Cached translations</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.translations.byTargetLang.map((row) => (
+                          <tr key={row.lang}>
+                            <td>
+                              <code>{row.lang}</code>
+                            </td>
+                            <td>{row.count.toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </Section>
+
           <Section title={`MCP activity (last ${data.days} days)`}>
             {data.mcp.totalCalls === 0 ? (
               <p className="muted">No MCP calls recorded in the last {data.days} days.</p>

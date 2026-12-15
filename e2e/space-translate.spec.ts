@@ -30,7 +30,11 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
         pieces: item.pieces.map((p) => (p.trim() ? `[${body.to}] ${p}` : '')),
       };
     });
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ results }) });
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ results, usage: { used: batchCalls.length, limit: 200, day: '2026-12-15' } }),
+    });
   });
 
   try {
@@ -99,11 +103,13 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     const replyBubble = page.locator('.bubble', { hasText: `Already English reply ${stamp}` });
     await expect(replyBubble.locator('.bubble__reply-text')).toContainText(`[en] おはよう ${stamp}`);
 
-    // 2b. Secondary options (Translate all, Translate on send, Do not auto-translate) live inside the compact More (⋯) menu.
+    // 2b. Secondary options (Translate all, Translate on send, Do not auto-translate, and daily usage meter) live inside the compact More (⋯) menu.
     await bar.getByRole('button', { name: 'More translation options' }).click();
     const moreDialog = page.getByRole('dialog', { name: 'More translation options' });
     await expect(moreDialog).toBeVisible();
     await expect(moreDialog.getByRole('button', { name: 'Translate all messages' })).toBeVisible();
+    await expect(moreDialog).toContainText('Daily server limit');
+    await expect(moreDialog).toContainText('/ 200');
     await moreDialog.getByRole('button', { name: /Do not auto-translate/ }).click();
     await moreDialog.getByLabel(/Japanese/).check();
     await page.keyboard.press('Escape');

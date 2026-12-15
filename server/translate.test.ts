@@ -39,21 +39,21 @@ describe('translating on the server', () => {
     const { ai, calls } = fakeAi('ja');
     const { ann, translate } = await withNote(ai);
     const res = await translate(ann.cookie, { cardId: 'n1', pieces: ['駅はどこ', '', 'ありがとう'], to: 'en' });
-    expect(await res.json()).toEqual<ServerTranslation>({ kind: 'done', from: 'ja', to: 'en', pieces: ['en: 駅はどこ', '', 'en: ありがとう'] });
+    expect(await res.json()).toMatchObject<ServerTranslation>({ kind: 'done', from: 'ja', to: 'en', pieces: ['en: 駅はどこ', '', 'en: ありがとう'] });
     expect(calls).toEqual([{ model: TRANSLATE_MODEL, to: 'en', pieces: ['駅はどこ', '', 'ありがとう'] }]);
   });
 
   it('turns words already in that language into the other one asked for, or says they’re the same', async () => {
     const { ai, calls } = fakeAi('zh-Hant');
     const { ann, translate } = await withNote(ai);
-    expect(await (await translate(ann.cookie, { cardId: 'n1', pieces: ['你好'], to: 'zh-Hant', otherwise: 'en' })).json()).toEqual({
+    expect(await (await translate(ann.cookie, { cardId: 'n1', pieces: ['你好'], to: 'zh-Hant', otherwise: 'en' })).json()).toMatchObject({
       kind: 'done',
       from: 'zh-Hant',
       to: 'en',
       pieces: ['en: 你好'],
     });
     expect(calls.map((c) => c.to)).toEqual(['zh-Hant', 'en']);
-    expect(await (await translate(ann.cookie, { cardId: 'n1', pieces: ['你好'], to: 'zh' })).json()).toEqual({ kind: 'same', from: 'zh-Hant' });
+    expect(await (await translate(ann.cookie, { cardId: 'n1', pieces: ['你好'], to: 'zh' })).json()).toMatchObject({ kind: 'same', from: 'zh-Hant' });
   });
 
   it('only for entries this account can read, and never from an encrypted vault', async () => {
@@ -105,7 +105,7 @@ describe('translating on the server', () => {
     // 1. First translation calls AI once and persists in card_translations.
     const r1 = await translate(ann.cookie, { cardId: 'n1', pieces: ['駅はどこ'], to: 'en' });
     expect(r1.status).toBe(200);
-    expect(await r1.json()).toEqual({ kind: 'done', from: 'ja', to: 'en', pieces: ['en: 駅はどこ'] });
+    expect(await r1.json()).toMatchObject({ kind: 'done', from: 'ja', to: 'en', pieces: ['en: 駅はどこ'] });
     expect(calls).toHaveLength(1);
 
     // 2. Repeating for the exact same text hits D1 directly: 0 new AI calls, 0 extra quota charged!
@@ -223,7 +223,7 @@ describe('translating on the server', () => {
       ann.cookie,
     );
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
+    expect(await res.json()).toMatchObject({
       results: [
         { cardId: 'n1', kind: 'done', from: 'ja', to: 'en', pieces: ['en: おはよう', ''] },
         { cardId: 'n2', kind: 'same', from: 'en' },
@@ -288,7 +288,7 @@ describe('translating on the server', () => {
       ann.cookie,
     );
     expect(unsyncedRes.status).toBe(200);
-    expect(await unsyncedRes.json()).toEqual({
+    expect(await unsyncedRes.json()).toMatchObject({
       results: [{ cardId: 'tg-unsynced-1', kind: 'done', from: 'ja', to: 'en', pieces: ['', 'en: こんばんは'] }],
     });
     // Encrypted vaultId never allows translating unsynced local cards on the server.
@@ -313,14 +313,14 @@ describe('translating on the server', () => {
 
     const res = await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['See you at 5'], to: 'ja' }) }, ann.cookie);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ kind: 'done', from: 'en', to: 'ja', pieces: ['ja: See you at 5'] });
+    expect(await res.json()).toMatchObject({ kind: 'done', from: 'en', to: 'ja', pieces: ['ja: See you at 5'] });
     expect(calls).toHaveLength(1);
     expect(await db.prepare('SELECT COUNT(*) AS n FROM card_translations').first()).toEqual({ n: 0 });
 
     // Already in target language returns kind: 'same'.
     const sameRes = await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['Hello'], to: 'en' }) }, ann.cookie);
     expect(sameRes.status).toBe(200);
-    expect(await sameRes.json()).toEqual({ kind: 'same', from: 'en' });
+    expect(await sameRes.json()).toMatchObject({ kind: 'same', from: 'en' });
 
     // Rejects invalid language or empty pieces.
     expect((await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: [], to: 'ja' }) }, ann.cookie)).status).toBe(400);
@@ -373,7 +373,7 @@ describe('translating on the server', () => {
       ann.cookie,
     );
     expect(batchRes.status).toBe(200);
-    expect(await batchRes.json()).toEqual({
+    expect(await batchRes.json()).toMatchObject({
       results: [
         { cardId: 'zh-1', kind: 'same', from: 'zh-Hans' },
         { cardId: 'ja-1', kind: 'done', from: 'ja', to: 'en', pieces: ['en: こんにちは'] },
@@ -387,7 +387,7 @@ describe('translating on the server', () => {
       ann.cookie,
     );
     expect(manualRes.status).toBe(200);
-    expect(await manualRes.json()).toEqual({ kind: 'done', from: 'zh-Hans', to: 'en', pieces: ['en: 你好世界'] });
+    expect(await manualRes.json()).toMatchObject({ kind: 'done', from: 'zh-Hans', to: 'en', pieces: ['en: 你好世界'] });
 
     // Subsequent batch with skipLangs: ['zh-Hans'] still returns kind: 'same' even though zh-1 is now cached in D1.
     const batchCachedSkip = await t.call(
@@ -557,6 +557,7 @@ describe('translating on the server', () => {
         to: 'en',
         source: '\n了解しました',
         pieces: ['', 'Understood'],
+        via: 'server',
       },
     });
     await t.push(sender.cookie, [rec(sharedVault.id, 'msg-sent-tr-1', { payload: sentCardPayload })]);
@@ -576,5 +577,64 @@ describe('translating on the server', () => {
     expect(sentByEndpoint.get(`https://push.test/${alice.user.id}`)?.body).toBe('Understood');
     expect(sentByEndpoint.get(`https://push.test/${carol.user.id}`)?.body).toBe('Understood');
     expect(sentByEndpoint.get(`https://push.test/${dave.user.id}`)?.body).toBe('了解しました');
+
+    // A client-only on-device fallback (`via: 'device'`) is NOT saved directly to D1; Gemma 4 translates and stores it.
+    const deviceFallbackPayload = JSON.stringify({
+      type: 'note',
+      createdAt: 2100,
+      title: '',
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'また明日' }] }] },
+      tags: [],
+      author: { id: sender.user.id, name: 'Sender' },
+      sentTranslation: {
+        from: 'ja',
+        to: 'en',
+        source: '\nまた明日',
+        pieces: ['', 'device rough translation'],
+        via: 'device',
+      },
+    });
+    await t.push(sender.cookie, [rec(sharedVault.id, 'msg-sent-device-1', { payload: deviceFallbackPayload })]);
+    expect(aiCalls).toBe(2); // Server ran Gemma 4 instead of saving the on-device fallback into D1.
+    const storedUpgraded = await t.db
+      .prepare('SELECT target_lang, from_lang, pieces FROM card_translations WHERE card_id = ?')
+      .bind('msg-sent-device-1')
+      .first<{ target_lang: string; from_lang: string; pieces: string }>();
+    expect(storedUpgraded).toEqual({
+      target_lang: 'en',
+      from_lang: 'ja',
+      pieces: JSON.stringify(['', '[en] また明日']),
+    });
+  });
+
+  it('reports per-user daily usage via GET /api/translate/usage and piggybacks usage on translate responses', async () => {
+    const startAt = Date.UTC(2026, 11, 15, 10, 0, 0);
+    const t = setup({
+      startAt,
+      ai: {
+        run: async () => ({ choices: [{ message: { content: JSON.stringify({ from: 'ja', pieces: ['Hello'] }) } }] }),
+      },
+    });
+    const ann = await t.signIn('ann');
+
+    const before = await (await t.call('/api/translate/usage', { method: 'GET' }, ann.cookie)).json();
+    expect(before).toEqual({ used: 0, limit: DAILY_TRANSLATIONS, day: '2026-12-15' });
+
+    const trRes = await t.call(
+      '/api/translate/text',
+      { method: 'POST', body: JSON.stringify({ pieces: ['こんにちは'], to: 'en' }) },
+      ann.cookie,
+    );
+    expect(trRes.status).toBe(200);
+    expect(await trRes.json()).toEqual({
+      kind: 'done',
+      from: 'ja',
+      to: 'en',
+      pieces: ['Hello'],
+      usage: { used: 1, limit: DAILY_TRANSLATIONS, day: '2026-12-15' },
+    });
+
+    const after = await (await t.call('/api/translate/usage', { method: 'GET' }, ann.cookie)).json();
+    expect(after).toEqual({ used: 1, limit: DAILY_TRANSLATIONS, day: '2026-12-15' });
   });
 });

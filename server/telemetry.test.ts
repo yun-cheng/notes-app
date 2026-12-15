@@ -229,6 +229,47 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
         ]),
       );
 
+      expect(health.translations).toMatchObject({
+        dailyLimit: 200,
+        todayCalls: 0,
+        todayUsers: 0,
+        cappedUsersToday: 0,
+        windowCalls: 0,
+        windowUsers: 0,
+        storedEntries: 0,
+      });
+      expect(health.translations.daily).toHaveLength(7);
+
+      // Seed translation usage + D1 cached translation rows and verify /api/admin/health reports them accurately.
+      await t.push(ann.cookie, [
+        {
+          id: 'card-tr-stat',
+          vault_id: ann.vault,
+          payload: JSON.stringify({ type: 'note', createdAt: startAt, title: '', content: { type: 'doc', content: [] }, tags: [] }),
+          updated_at: startAt,
+          deleted: false,
+          seq: 0,
+        },
+      ]);
+      await t.db
+        .prepare('INSERT INTO translation_counts (user_id, day, count) VALUES (?, ?, ?)')
+        .bind(ann.user.id, new Date(startAt).toISOString().slice(0, 10), 200)
+        .run();
+      await t.db
+        .prepare('INSERT INTO card_translations (card_id, target_lang, source_text, from_lang, pieces, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind('card-tr-stat', 'en', 'こんにちは', 'ja', '["Hello"]', startAt)
+        .run();
+      const withTr = await loadAdminHealth(t.db, 7, startAt);
+      expect(withTr.translations).toMatchObject({
+        todayCalls: 200,
+        todayUsers: 1,
+        cappedUsersToday: 1,
+        windowCalls: 200,
+        windowUsers: 1,
+        storedEntries: 1,
+        byTargetLang: [{ lang: 'en', count: 1 }],
+      });
+
       const serialized = JSON.stringify(health) + errSpy.mock.calls.flat().join('\n');
       expect(serialized).not.toContain('My Private Diary');
       expect(serialized).not.toContain('alice@secret.com');

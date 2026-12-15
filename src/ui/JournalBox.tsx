@@ -56,7 +56,7 @@ import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
 import { sendTelegramTyping } from '../telegram/presence';
 import { SEND_LANG_AUTO, useSpaceSendTarget, useSpaceTranslateContext, useTranslatedSnippet } from './spaceTranslate';
-import { hasTranslatableText, languageName, languageOptionLabel, TRANSLATE_LANGUAGES, translateDraftText } from './translate';
+import { hasTranslatableText, languageName, languageOptionLabel, refreshTranslateUsage, TRANSLATE_LANGUAGES, translateDraftText, useTranslateUsage } from './translate';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -179,10 +179,15 @@ export function JournalBox({
     from: string;
     text: string;
     pieces: string[];
+    via?: 'server' | 'device';
   } | null>(null);
   const spaceTranslate = useSpaceTranslateContext();
+  const translateUsage = useTranslateUsage();
   const activeSendTarget = useSpaceSendTarget(replyTo?.card.id);
   const effectiveSendTo = activeSendTarget.code;
+  useEffect(() => {
+    if (spaceTranslate?.sendEnabled) void refreshTranslateUsage();
+  }, [spaceTranslate?.sendEnabled]);
   const replyPreviewText = useTranslatedSnippet({
     card: replyTo && !replyTo.quote ? replyTo.card : undefined,
     customId: replyTo?.quote ? `${replyTo.card.id}:composer-quote` : undefined,
@@ -391,6 +396,7 @@ export function JournalBox({
           from: res.from ?? 'und',
           text: previewText,
           pieces: res.pieces,
+          via: res.via,
         });
       } else if (res.kind === 'same') {
         setDraftPreview(null);
@@ -454,6 +460,7 @@ export function JournalBox({
         if (hasTranslatableText(pieces)) {
           let translatedPieces: string[] | null = previewHit ? previewHit.pieces : null;
           let detectedFrom: string = previewHit ? previewHit.from : 'und';
+          let translatedVia: 'server' | 'device' | undefined = previewHit?.via;
           if (!translatedPieces) {
             setSaving(true);
             let res;
@@ -466,6 +473,7 @@ export function JournalBox({
             if (res.kind === 'done' && res.pieces) {
               translatedPieces = res.pieces;
               detectedFrom = res.from ?? 'und';
+              translatedVia = res.via;
             } else if (res.kind !== 'same') {
               const msg =
                 res.kind === 'limit'
@@ -496,6 +504,7 @@ export function JournalBox({
                   to: targetTo,
                   pieces: trBubble,
                   source: origBubble.join('\n'),
+                  ...(translatedVia ? { via: translatedVia } : {}),
                 },
               };
             });
@@ -970,6 +979,14 @@ export function JournalBox({
             >
               {translatingDraft ? 'Translating…' : 'Preview'}
             </button>
+            {translateUsage && (
+              <span
+                className={`composer__translate-quota${translateUsage.used >= translateUsage.limit ? ' is-limit' : translateUsage.used / translateUsage.limit >= 0.8 ? ' is-warn' : ''}`}
+                title={`${translateUsage.used} of ${translateUsage.limit} daily server translations used today · resets daily (UTC)`}
+              >
+                {translateUsage.used}/{translateUsage.limit}
+              </span>
+            )}
             <button
               type="button"
               className="composer__translate-close"

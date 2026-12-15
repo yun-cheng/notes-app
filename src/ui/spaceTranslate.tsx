@@ -13,11 +13,13 @@ import {
   languageName,
   languageOptionLabel,
   loadSpaceTranslations,
+  refreshTranslateUsage,
   sameLanguageCode,
   TRANSLATE_LANGUAGES,
   translateEntriesBatch,
   translatesOnDevice,
   translationOf,
+  useTranslateUsage,
   useTranslation,
   useTranslationsRevision,
   waitForLocalTranslations,
@@ -832,10 +834,15 @@ export function SpaceTranslateProvider({
 export function SpaceTranslateBar() {
   const ctx = useSpaceTranslateContext();
   const sendTarget = useSpaceSendTarget();
+  const usage = useTranslateUsage();
   const { status, workingCount, translatingAll, retry } = useContext(SpaceTranslateStatusContext);
   const [moreOpen, setMoreOpen] = useState(false);
   const [skipExpanded, setSkipExpanded] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (moreOpen) void refreshTranslateUsage();
+  }, [moreOpen]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -865,7 +872,9 @@ export function SpaceTranslateBar() {
     status === 'working' ? (
       <span className="translate-bar__status">Translating{workingCount > 1 ? ` ${workingCount}` : ''}…</span>
     ) : status === 'limit' ? (
-      <span className="translate-bar__status translate-bar__status--warn">Daily limit reached</span>
+      <span className="translate-bar__status translate-bar__status--warn">
+        Daily limit reached{usage ? ` (${usage.used}/${usage.limit})` : ''}
+      </span>
     ) : status === 'unavailable' ? (
       <span className="translate-bar__status translate-bar__status--warn">Encrypted space · needs Chrome on-device translator</span>
     ) : status === 'failed' ? (
@@ -988,6 +997,29 @@ export function SpaceTranslateBar() {
                 </div>
               )}
               <div className="translate-bar__skip-foot">Right-click any message to translate it manually.</div>
+              {usage && (
+                <>
+                  <div className="translate-bar__menu-sep" />
+                  <div
+                    className={`translate-bar__usage${usage.used >= usage.limit ? ' is-limit' : usage.used / usage.limit >= 0.8 ? ' is-warn' : ''}`}
+                    aria-label={`Daily server translation usage: ${usage.used} of ${usage.limit}`}
+                  >
+                    <div className="translate-bar__usage-head">
+                      <span>Daily server limit</span>
+                      <strong>
+                        {usage.used} / {usage.limit}
+                      </strong>
+                    </div>
+                    <div className="translate-bar__usage-bar" role="progressbar" aria-valuenow={usage.used} aria-valuemin={0} aria-valuemax={usage.limit}>
+                      <div
+                        className="translate-bar__usage-fill"
+                        style={{ width: `${Math.min(100, Math.round((usage.used / Math.max(1, usage.limit)) * 100))}%` }}
+                      />
+                    </div>
+                    <div className="translate-bar__usage-sub">Resets daily (UTC) · saved translations don’t count</div>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>

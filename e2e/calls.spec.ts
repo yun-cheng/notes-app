@@ -4,14 +4,29 @@ import { latestSeq, signInDemo, watchPageErrors } from './helpers';
 async function endActiveCallsInVault(page: Page, vaultId: string) {
   await page
     .evaluate(async (vid) => {
-      const res = await fetch('/api/calls/active');
-      if (!res.ok) return;
-      const { calls } = (await res.json()) as { calls: { id: string; vaultId: string }[] };
-      await Promise.all(
-        calls
-          .filter((c) => c.vaultId === vid)
-          .map((c) => fetch(`/api/calls/${encodeURIComponent(c.id)}/end`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => undefined)),
-      );
+      const [meRes, callsRes] = await Promise.all([fetch('/api/me'), fetch('/api/calls/active')]);
+      if (!meRes.ok || !callsRes.ok) return;
+      const me = (await meRes.json()) as { user?: { id?: string } };
+      const myId = me.user?.id;
+      const { calls } = (await callsRes.json()) as {
+        calls: { id: string; vaultId: string; participants?: { peerId: string; userId?: string; state: string }[] }[];
+      };
+      const leaves: Promise<unknown>[] = [];
+      for (const c of calls) {
+        if (c.vaultId !== vid) continue;
+        for (const p of c.participants ?? []) {
+          if (p.state === 'joined' && (!myId || p.userId === myId)) {
+            leaves.push(
+              fetch(`/api/calls/${encodeURIComponent(c.id)}/leave`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ peer_id: p.peerId }),
+              }).catch(() => undefined),
+            );
+          }
+        }
+      }
+      await Promise.all(leaves);
     }, vaultId)
     .catch(() => undefined);
 }
@@ -102,7 +117,7 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
         { timeout: 25_000 },
       );
     const url = `/journal?vault=${encodeURIComponent(sharedVaultId)}`;
-    await endActiveCallsInVault(demoPage, sharedVaultId);
+    await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
     const demoPulled = waitFinalPull(demoPage);
     const samPulled = waitFinalPull(samPage);
     await Promise.all([demoPage.goto(url), samPage.goto(url)]);
@@ -182,7 +197,7 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
     samGuard.assertClean();
   } finally {
     if (sharedVaultId) {
-      await endActiveCallsInVault(demoPage, sharedVaultId);
+      await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
       await cleanupCallCards(demoPage, since);
     }
     await demoCtx.close();
@@ -299,7 +314,7 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     expect(shared).toBeTruthy();
     sharedVaultId = shared!.id;
 
-    await endActiveCallsInVault(demoPage, sharedVaultId);
+    await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
     const url = `/journal?vault=${encodeURIComponent(sharedVaultId)}`;
     await Promise.all([demoPage.goto(url), samPage.goto(url)]);
     await expect(demoPage.locator('[aria-label="Start voice room"]')).toBeVisible({ timeout: 15_000 });
@@ -344,7 +359,9 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     demoGuard.assertClean();
     samGuard.assertClean();
   } finally {
-    if (sharedVaultId) await endActiveCallsInVault(demoPage, sharedVaultId);
+    if (sharedVaultId) {
+      await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
+    }
     await demoCtx.close();
     await samCtx.close();
   }

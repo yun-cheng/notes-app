@@ -146,9 +146,12 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
     const userId = c.get('user').id;
     const since = Number(c.req.query('since') ?? 0);
     const commentsSince = Number(c.req.query('commentsSince') ?? 0);
+    const rawMarkSince = c.req.query('markSince');
+    const markSince = rawMarkSince === undefined ? -1 : Number(rawMarkSince);
     const rawTimeout = Number(c.req.query('timeout') ?? DEFAULT_TIMEOUT_MS);
     if (!Number.isSafeInteger(since) || since < 0) return c.json({ error: 'Invalid cursor' }, 400);
     if (!Number.isSafeInteger(commentsSince) || commentsSince < 0) return c.json({ error: 'Invalid comments cursor' }, 400);
+    if (rawMarkSince !== undefined && (!Number.isSafeInteger(markSince) || markSince < 0)) return c.json({ error: 'Invalid mark cursor' }, 400);
     const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, MAX_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS;
     const db = c.env.DB;
     const signal = c.req.raw.signal;
@@ -211,9 +214,13 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
           const mark = await liveMark(db, userId);
           const first = await latestWatermark(db, userId, commentsSince, now());
           if (closed) return;
-          controller.enqueue(sse('hello', first));
-          if (first.seq > since || (commentsSince > 0 && first.comments > commentsSince)) {
-            controller.enqueue(sse('sync', first));
+          controller.enqueue(sse('hello', { ...first, mark }));
+          const seqAhead = first.seq > since;
+          const commentsAhead = commentsSince > 0 && first.comments > commentsSince;
+          const markAhead = markSince >= 0 && mark > markSince;
+          if (seqAhead || commentsAhead || markAhead) {
+            const changed = !seqAhead && !commentsAhead;
+            controller.enqueue(sse('sync', changed ? { ...first, mark, changed: true } : { ...first, mark }));
             return close();
           }
           const deadline = Date.now() + timeoutMs;
@@ -222,11 +229,12 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
             if (left <= 0) break;
             const woke = await waitStep(Math.min(CHECK_INTERVAL_MS, left));
             if (closed || signal.aborted) break;
-            if (woke || (await liveMark(db, userId)) !== mark) {
+            const nextMark = await liveMark(db, userId);
+            if (woke || nextMark !== mark) {
               if (closed || signal.aborted) break;
               const next = await latestWatermark(db, userId, first.comments, now());
               const changed = next.seq <= first.seq && next.comments <= first.comments;
-              controller.enqueue(sse('sync', changed ? { ...next, changed: true } : next));
+              controller.enqueue(sse('sync', changed ? { ...next, mark: nextMark, changed: true } : { ...next, mark: nextMark }));
               return close();
             }
           }

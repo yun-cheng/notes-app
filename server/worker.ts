@@ -10,15 +10,58 @@ import { recordCronRun } from './telemetry';
 let cachedApp: ReturnType<typeof createApp> | null = null;
 const getApp = () => (cachedApp ??= createApp());
 
+const STATIC_ASSET_EXT =
+  /\.(?:js|mjs|cjs|css|map|wasm|png|jpe?g|webp|gif|avif|svg|ico|json|webmanifest|bin|txt|xml|woff2?|ttf|otf)$/i;
+
 /**
- * The server, run as a Cloudflare Worker. Cloudflare serves the built app from `dist` on its own; only `/api/*` and
- * `/.well-known/*` (where OAuth and MCP clients look for discovery documents) reach this code, as
- * `assets.run_worker_first` in wrangler.jsonc says. On the schedules in wrangler.jsonc: once a day expired rows go,
- * and every five minutes due-date reminders are sent, reports that couldn't be put in the owner's space are, and
- * photos and files of a deleted space are deleted from Drive, a batch at a time.
+ * Paths that represent static build/media files rather than client-side SPA routes.
+ * When one of these is missing (e.g. a hashed chunk from an older deploy), the server must return 404 — never
+ * index.html with HTTP 200, which would cause Workbox precaching to cache HTML under a .js URL and brick the app.
+ */
+export function isStaticAssetPath(pathname: string): boolean {
+  return (
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/models/') ||
+    pathname.startsWith('/places/') ||
+    STATIC_ASSET_EXT.test(pathname)
+  );
+}
+
+const notFound = () =>
+  new Response('Not found', {
+    status: 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+
+type WorkerCtx = Parameters<ReturnType<typeof createApp>['fetch']>[2];
+
+export async function handleWorkerRequest(request: Request, env: Bindings, ctx?: WorkerCtx): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.pathname.startsWith('/api/') || url.pathname === '/api' || url.pathname.startsWith('/.well-known/')) {
+    return getApp().fetch(request, env, ctx);
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return notFound();
+  }
+  if (isStaticAssetPath(url.pathname)) {
+    return notFound();
+  }
+  if (env.ASSETS) {
+    return env.ASSETS.fetch(new Request(new URL('/', url), { method: request.method, headers: request.headers }));
+  }
+  return notFound();
+}
+
+/**
+ * The server, run as a Cloudflare Worker. Existing static files in `dist` bypass the Worker directly at the edge;
+ * `/api/*` and `/.well-known/*` run first here (`assets.run_worker_first` in wrangler.jsonc), and any missing path
+ * falls through so stale `/assets/*` files return 404 while client-side SPA routes receive `/`. On the schedules in
+ * wrangler.jsonc: once a day expired rows go, and every five minutes due-date reminders are sent, reports that
+ * couldn't be put in the owner's space are, and photos and files of a deleted space are deleted from Drive, a batch
+ * at a time.
  */
 export default {
-  fetch: (request: Request, env: Bindings, ctx: Parameters<ReturnType<typeof createApp>['fetch']>[2]) => getApp().fetch(request, env, ctx),
+  fetch: (request: Request, env: Bindings, ctx: WorkerCtx) => handleWorkerRequest(request, env, ctx),
   scheduled(event: { cron: string }, env: Bindings, ctx: { waitUntil(work: Promise<unknown>): void }) {
     const at = Date.now();
     if (event.cron === DAILY) {

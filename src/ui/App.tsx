@@ -196,15 +196,30 @@ function Layout() {
       await Promise.race([flushActiveTelegramStorage(), new Promise<void>((done) => window.setTimeout(done, 1_500))]);
       const installing = registered?.installing;
       if (installing)
-        await new Promise<void>((done) => {
-          const settled = () => installing.state !== 'installing' && done();
-          installing.addEventListener('statechange', settled);
-          settled();
-        });
-      if (registered?.waiting) await update(true);
-      else location.reload();
+        await Promise.race([
+          new Promise<void>((done) => {
+            const settled = () => installing.state !== 'installing' && done();
+            installing.addEventListener('statechange', settled);
+            settled();
+          }),
+          new Promise<void>((done) => window.setTimeout(done, 15_000)),
+        ]);
+      const waiting = registered?.waiting;
+      if (waiting) {
+        let reloaded = false;
+        const doReload = () => {
+          if (reloaded) return;
+          reloaded = true;
+          location.reload();
+        };
+        navigator.serviceWorker?.addEventListener('controllerchange', doReload, { once: true });
+        waiting.postMessage({ type: 'SKIP_WAITING' });
+        window.setTimeout(doReload, 3_000);
+      } else {
+        location.reload();
+      }
     };
-    const update = registerSW({
+    registerSW({
       onNeedRefresh: () => toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void reload() } }),
       // The browser looks for a new version only when the app is opened, so an open tab or the installed app ran an
       // old one for days, fixes and all, never offering Reload. It looks every half hour, and on coming back to it.

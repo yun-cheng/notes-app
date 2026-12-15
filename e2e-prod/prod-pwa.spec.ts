@@ -107,3 +107,25 @@ test('production bundle: first sign-in redirect, SW precache, lazy chunks, and c
 
   expect(pageErrors, 'uncaught page errors during production PWA offline flow').toEqual([]);
 });
+
+test('production bundle: stale/poisoned entry chunk triggers automatic recovery instead of a blank page', async ({ page }) => {
+  let blockedOnce = false;
+  await page.route(/\/assets\/index-[^/]+\.js$/, async (route) => {
+    if (!blockedOnce) {
+      blockedOnce = true;
+      // Simulate the pre-fix Cloudflare SPA fallback returning 200 text/html for an old hashed chunk.
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: '<!doctype html><html><body>stale html</body></html>',
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto('/');
+  // Watchdog detects the failed boot, clears caches/SW, reloads once, and the real app mounts cleanly.
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 15_000 });
+  expect(blockedOnce).toBe(true);
+});

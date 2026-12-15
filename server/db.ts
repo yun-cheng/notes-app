@@ -14,8 +14,14 @@ export interface Database {
   batch<T>(statements: Statement[]): Promise<{ results: T[] }[]>;
 }
 
+export interface AssetsBinding {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
 export interface Bindings {
   DB: Database;
+  /** Cloudflare Workers Static Assets binding, used for SPA route fallback while keeping missing /assets/* as 404. */
+  ASSETS?: AssetsBinding;
   GOOGLE_CLIENT_ID: string;
   /** The OAuth client the Mac and iPhone apps sign in to Google with, in Apple's sign-in sheet; public, as the web's. */
   GOOGLE_APPLE_CLIENT_ID?: string;

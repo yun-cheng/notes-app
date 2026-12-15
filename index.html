@@ -13,6 +13,123 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (function () {
+        var KEY = 'notes-app:boot-recover';
+        var COOLDOWN_MS = 60000;
+        var recovering = false;
+        window.__NOTES_BOOTED__ = false;
+
+        function clearCachesAndReload() {
+          var jobs = [];
+          try {
+            if ('serviceWorker' in navigator) {
+              jobs.push(
+                navigator.serviceWorker
+                  .getRegistrations()
+                  .then(function (regs) {
+                    return Promise.all(
+                      regs.map(function (r) {
+                        return r.unregister().catch(function () {});
+                      }),
+                    );
+                  })
+                  .catch(function () {}),
+              );
+            }
+            if ('caches' in window) {
+              jobs.push(
+                caches
+                  .keys()
+                  .then(function (keys) {
+                    return Promise.all(
+                      keys.map(function (k) {
+                        return caches.delete(k).catch(function () {});
+                      }),
+                    );
+                  })
+                  .catch(function () {}),
+              );
+            }
+          } catch (e) {}
+          Promise.all(jobs).finally(function () {
+            location.reload();
+          });
+        }
+
+        function showFallback() {
+          var root = document.getElementById('root');
+          if (!root || window.__NOTES_BOOTED__ || root.childNodes.length > 0) return;
+          var dark = false;
+          try {
+            dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          } catch (e) {}
+          var bg = dark ? '#151817' : '#f5f2ea';
+          var card = dark ? '#1e2220' : '#ffffff';
+          var fg = dark ? '#ecefed' : '#1d211f';
+          var muted = dark ? '#a5aca8' : '#555a57';
+          var border = dark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)';
+          root.innerHTML =
+            '<main style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:' +
+            bg +
+            ';color:' +
+            fg +
+            '">' +
+            '<div style="max-width:420px;width:100%;padding:24px;border-radius:16px;background:' +
+            card +
+            ';border:1px solid ' +
+            border +
+            ';box-shadow:0 4px 20px rgba(0,0,0,0.08)">' +
+            '<h1 style="margin:0 0 8px;font-size:20px">Notes couldn\u2019t finish loading</h1>' +
+            '<p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:' +
+            muted +
+            '">An update or cached copy didn\u2019t load cleanly. Your notes are safe on this device and in your account.</p>' +
+            '<button id="notes-boot-reload" type="button" style="padding:10px 16px;border-radius:10px;border:0;background:#2f6f4e;color:#fff;font:inherit;font-weight:600;cursor:pointer">Reload app</button>' +
+            '</div></main>';
+          var btn = document.getElementById('notes-boot-reload');
+          if (btn) btn.addEventListener('click', clearCachesAndReload);
+        }
+
+        function recover() {
+          if (window.__NOTES_BOOTED__ || recovering) return;
+          var root = document.getElementById('root');
+          if (root && root.childNodes.length > 0) return;
+          recovering = true;
+          var last = 0;
+          try {
+            last = Number(sessionStorage.getItem(KEY) || 0);
+          } catch (e) {}
+          if (last && Date.now() - last < COOLDOWN_MS) {
+            showFallback();
+            return;
+          }
+          try {
+            sessionStorage.setItem(KEY, String(Date.now()));
+          } catch (e) {}
+          clearCachesAndReload();
+        }
+
+        // Catch missing/MIME-mismatched entry scripts (e.g. stale SW cache after back-to-back deploys).
+        window.addEventListener(
+          'error',
+          function (event) {
+            if (window.__NOTES_BOOTED__) return;
+            var target = event && event.target;
+            if (target && target.tagName === 'SCRIPT') {
+              recover();
+            }
+          },
+          true,
+        );
+
+        // Module scripts execute before window.load; if load finishes and React still hasn't mounted, self-heal.
+        window.addEventListener('load', function () {
+          if (!window.__NOTES_BOOTED__) {
+            setTimeout(recover, 1500);
+          }
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

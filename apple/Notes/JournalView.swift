@@ -109,6 +109,9 @@ struct JournalView: View {
     }
 
     private var title: String {
+        if let locked = lockedVault {
+            return locked.resolveLockedDisplay(locked: true).name
+        }
         if filter.archived {
             if let vault = filter.vaultId, !filter.across { return "\(model.vault(vault)?.name ?? "Space") · Archive" }
             return "Archive"
@@ -1200,6 +1203,11 @@ struct JournalView: View {
                 Button("Select all") { picked = Set(all) }.help("Select all (⌘A)")
                 Button("Done") { picked = [] }.buttonStyle(.bordered)
             }
+        } else if lockedVault != nil {
+            // When locked, hide all non-working buttons (Search, View only, Calls, Notify, ⋯).
+            ToolbarItemGroup(placement: .primaryAction) {
+                SyncBadge()
+            }
         } else {
         #if os(macOS)
         if filter.archived, let vaultId = filter.vaultId, !filter.across {
@@ -1208,6 +1216,15 @@ struct JournalView: View {
         #endif
         ToolbarItemGroup(placement: .primaryAction) {
             PageStatus()
+            if let vault = openReadableVault, vault.isPrivate {
+                Button {
+                    model.lock(vault.id)
+                    model.say("Space locked")
+                } label: {
+                    Label("Lock space", systemImage: "lock")
+                }
+                .help("Lock this space")
+            }
             let isCompactPhone: Bool = {
                 #if os(iOS)
                 sizeClass == .compact

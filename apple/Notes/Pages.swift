@@ -978,8 +978,9 @@ struct CommandPalette: View {
     private func helpAndLockCommands() -> [Command] {
         var list: [Command] = []
         if model.vaults.contains(where: { $0.isPrivate && !model.lockedVaults.contains($0.id) }) {
-            list.append(Command(id: "lock-all", group: "Spaces", label: "Lock private spaces", icon: "lock", keywords: "close hide pin") {
+            list.append(Command(id: "lock-all", group: "Spaces", label: "Lock private spaces", icon: "lock", hint: "⇧⌘L", keywords: "close hide pin") {
                 model.lockAll()
+                model.say("Private spaces locked")
             })
         }
         #if os(macOS)

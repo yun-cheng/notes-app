@@ -640,7 +640,7 @@ private struct SettingsWritingPage: View {
 
     var body: some View {
         let prefs = DisplayPrefs.shared
-        let own = model.vaults.filter { prefs.placeChoices[$0.id] != nil }
+        let own = model.shownVaults.filter { prefs.placeChoices[$0.id] != nil }
         Form {
             Section {
                 Picker("Copy as", selection: $copyStyle) {
@@ -752,7 +752,7 @@ private struct SettingsPrivacyPage: View {
             } header: {
                 Text("Anonymous usage and crash reports")
             }
-            if model.isFeatureEnabled(FeatureFlags.privateSpaces) {
+            if model.isFeatureEnabled(FeatureFlags.privateSpaces) || model.vaults.contains(where: { $0.isPrivate || $0.isEncrypted || $0.hidden }) {
                 Section {
                     Picker("Lock after", selection: Binding(
                         get: { prefs.lockAfter },
@@ -1250,7 +1250,7 @@ private struct SettingsDataPage: View {
         do {
             let cards = try Backup.parse(try Data(contentsOf: url))
             Task {
-                let r = try await model.repo.importBackup(cards)
+                let r = try await model.repo.importBackup(cards, locked: model.lockedVaults)
                 model.say("Restored: \(r.added) added, \(r.updated) updated, \(r.skipped) already newer")
             }
         } catch {

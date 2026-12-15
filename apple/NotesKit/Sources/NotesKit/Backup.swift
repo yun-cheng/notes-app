@@ -156,13 +156,17 @@ extension Repository {
     public struct ImportResult: Sendable { public var added = 0, updated = 0, skipped = 0 }
 
     /// Merges a backup, keeping whichever version of each card is newest. Cards from other vaults move into this
-    /// account's own vault.
-    public func importBackup(_ cards: [Card]) throws -> ImportResult {
+    /// account's own vault. Cards targeting locked or keyless encrypted vaults are skipped.
+    public func importBackup(_ cards: [Card], locked: Set<String> = []) throws -> ImportResult {
         let known = Set(try vaults().map(\.id))
         let target = try? defaultVaultId()
         var result = ImportResult()
         for var card in cards {
             if !known.contains(card.vaultId), let target { card.vaultId = target }
+            if locked.contains(card.vaultId) || (keyring.isEncrypted(card.vaultId) && !keyring.hasKey(card.vaultId)) {
+                result.skipped += 1
+                continue
+            }
             if let current = try self.card(card.id) {
                 if current.updatedAt >= card.updatedAt {
                     result.skipped += 1

@@ -101,14 +101,17 @@ final class Attachments {
     }
 
     private let thumbs = NSCache<NSString, PlatformImage>()
+    private var thumbGen: UInt64 = 0
 
     /// A photo no bigger than `pixels` on its longest side, for a thumbnail: read, opened and shrunk off the main
     /// thread rather than decoded whole, and kept in memory for when it scrolls by again.
     func thumbnail(_ id: String, pixels: Int, model: AppModel) async -> PlatformImage? {
         let key = "\(id)@\(pixels)" as NSString
         if let hit = thumbs.object(forKey: key) { return hit }
+        let gen = thumbGen
         guard let data = await data(id, model: model) else { return nil }
         guard let cg = await Task.detached(operation: { Self.shrink(data, pixels: pixels) }).value else { return nil }
+        guard gen == thumbGen else { return nil }
         #if os(macOS)
         let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         #else
@@ -120,6 +123,7 @@ final class Attachments {
 
     /// Drops the thumbnails kept in memory, when a vault locks or the account signs out.
     func forgetThumbnails() {
+        thumbGen &+= 1
         thumbs.removeAllObjects()
     }
 
@@ -2409,7 +2413,8 @@ struct TrashedAttachments: View {
 
     var body: some View {
         let all = AttachmentKeeper.shared.trash
-        let items = all.filter { (vaultId == nil || $0.vault_id == vaultId) && !$0.id.hasSuffix("-poster") }
+        let locked = model.lockedVaults
+        let items = all.filter { !locked.contains($0.vault_id) && (vaultId == nil || $0.vault_id == vaultId) && !$0.id.hasSuffix("-poster") }
         let shown = items.filter { !$0.isFile || $0.mime.hasPrefix("video/") } + items.filter { $0.isFile && !$0.mime.hasPrefix("video/") }
         if !shown.isEmpty {
             VStack(alignment: .leading, spacing: 6) {

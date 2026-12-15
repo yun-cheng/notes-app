@@ -84,6 +84,8 @@ private struct WindowHost: View {
     @State private var window: WindowState
     #if os(macOS)
     @Environment(\.controlActiveState) private var activeState
+    #else
+    @Environment(\.scenePhase) private var scenePhase
     #endif
 
     init(model: AppModel, request: WindowRequest) {
@@ -97,6 +99,16 @@ private struct WindowHost: View {
             .environment(window)
             .focusedSceneValue(\.windowState, window)
             .preferredColorScheme(DisplayPrefs.shared.colorScheme)
+            #if os(iOS)
+            .overlay {
+                if scenePhase != .active && !model.openVaults.isEmpty {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+            }
+            #endif
             .onAppear {
                 window.attach(to: model)
                 model.markWindowActive(window)
@@ -264,6 +276,13 @@ private struct NotesCommands: Commands {
             Button("Search…") { target?.showPalette = true }
                 .keyboardShortcut("k")
                 .disabled(model.phase != .signedIn)
+
+            Button("Lock Private Spaces") {
+                model.lockAll()
+                model.say("Private spaces locked")
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .disabled(model.phase != .signedIn || model.openVaults.isEmpty)
         }
         CommandGroup(after: .sidebar) {
             Button((target?.sidebarHidden ?? DisplayPrefs.shared.sidebarHidden) ? "Show Sidebar" : "Hide Sidebar") {

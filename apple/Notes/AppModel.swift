@@ -1607,7 +1607,12 @@ final class AppModel {
     func startAiSession(vaultId: String, access: Vault.AIAccess, minutes: Int) async throws -> Vault {
         let updated = try await api.startAiSession(vaultId, access: access, minutes: minutes)
         try await repo.replaceVaultLocal(updated)
-        await refresh()
+        refreshes += 1
+        if let idx = vaults.firstIndex(where: { $0.id == updated.id }) {
+            vaults[idx] = updated
+        } else {
+            await refresh()
+        }
         return updated
     }
 
@@ -1616,7 +1621,12 @@ final class AppModel {
     func revokeAiSession(vaultId: String) async throws -> Vault {
         let updated = try await api.revokeAiSession(vaultId)
         try await repo.replaceVaultLocal(updated)
-        await refresh()
+        refreshes += 1
+        if let idx = vaults.firstIndex(where: { $0.id == updated.id }) {
+            vaults[idx] = updated
+        } else {
+            await refresh()
+        }
         return updated
     }
 

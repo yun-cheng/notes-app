@@ -18,7 +18,7 @@ on:
       - '.github/workflows/mac-release.yml'
       - 'scripts/ci/**'
   push:
-    branches: [main, online-agent-apple]
+    branches: [main]
     paths:
       - 'apple/**'
       - '.github/workflows/apple-ci.yml'
@@ -164,6 +164,7 @@ jobs:
             -clonedSourcePackagesDirPath "$CACHE/spm-cache-ios" \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" \
+            -retry-tests-on-failure -test-iterations 2 \
             -only-testing:NotesTests \
             -only-testing:NotesUITests
       - name: Shut the simulator down

@@ -80,9 +80,35 @@ async function prepareAccounts(people: Person[]) {
   runSql(statements);
 }
 
+function sleepSync(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Runs `wrangler d1 execute --local` with retries so transient SQLite locks against live `wrangler dev` don't abort seeding. */
+function execWranglerD1(args: string[]): string {
+  const maxAttempts = 5;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return execFileSync('npx', ['wrangler', 'd1', 'execute', 'notes-app', '--local', ...args], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      if (attempt >= maxAttempts) {
+        const stderr = (err as { stderr?: Buffer | string })?.stderr;
+        if (stderr) console.error(String(stderr));
+        throw err;
+      }
+      sleepSync(500 * attempt);
+    }
+  }
+  return '';
+}
+
 /** Reads rows from the local database. */
 function querySql<T>(statement: string): T[] {
-  const out = execFileSync('npx', ['wrangler', 'd1', 'execute', 'notes-app', '--local', '--json', '--command', statement], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const out = execWranglerD1(['--json', '--command', statement]);
   return (JSON.parse(out) as { results: T[] }[])[0]?.results ?? [];
 }
 
@@ -111,7 +137,7 @@ async function letGo(before: { id: string; vault_id: string }[], keys: Map<strin
 function runSql(statements: string[]) {
   mkdirSync('.wrangler', { recursive: true });
   writeFileSync('.wrangler/demo.sql', statements.join(';\n') + ';\n');
-  execFileSync('npx', ['wrangler', 'd1', 'execute', 'notes-app', '--local', '--file', '.wrangler/demo.sql'], { stdio: 'ignore' });
+  execWranglerD1(['--file', '.wrangler/demo.sql']);
 }
 
 /**

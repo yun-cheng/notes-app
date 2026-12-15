@@ -26,6 +26,7 @@ final class Drafts {
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var sending = false
     @ObservationIgnored private var sendAgain = false
+    @ObservationIgnored private var sendWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored var accountId = ""
     @ObservationIgnored var api: ServerAPI?
     /// Invoked whenever a draft changes from another device during `sync()`.
@@ -155,10 +156,18 @@ final class Drafts {
         let expectedAccount = accountId
         if sending {
             sendAgain = true
+            await withCheckedContinuation { continuation in
+                sendWaiters.append(continuation)
+            }
             return
         }
         sending = true
-        defer { sending = false }
+        defer {
+            sending = false
+            let waiters = sendWaiters
+            sendWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
         repeat {
             sendAgain = false
             guard accountId == expectedAccount else { return }

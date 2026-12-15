@@ -71,6 +71,10 @@ final class StickersIntegrationTests: XCTestCase {
         XCTAssertEqual(Stickers.stickerOfCard(card)?.emoji, "🐾")
 
         await Drafts.shared.send()
+        try await NotesTestEnv.waitUntil {
+            let d = self.server.snapshot().drafts
+            return d["stickers:favorites"] != nil && d["stickers:collections"] != nil && d["stickers:labels"] != nil
+        }
         let drafts = server.snapshot().drafts
         XCTAssertNotNil(drafts["stickers:favorites"])
         XCTAssertNotNil(drafts["stickers:collections"])

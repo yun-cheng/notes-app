@@ -65,7 +65,7 @@ sh scripts/mac-runner.sh status    # Checks local process and GitHub runner regi
 sh scripts/mac-runner.sh remove    # Stops/unregisters runner and optionally removes user
 ```
 
-Requires at least 12 GB free on the Mac's internal disk (runs stop below 5 GB) and `notes-runner` logged in via Fast User Switching so the iOS Simulator can run UI tests.
+Requires at least 12 GB free on the Mac's internal disk (runs stop below 5 GB) and `notes-runner` logged in via Fast User Switching so the iOS Simulator can run UI tests. After every job the runner's simulators are wiped back to empty (`scripts/ci/clean-simulators.sh`): kept, each run's app data, screenshots and videos filled them with 31 GB in three days. A job that finds under 10 GB free wipes them before building.
 
 ---
 

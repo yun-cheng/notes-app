@@ -167,7 +167,7 @@ jobs:
             -retry-tests-on-failure -test-iterations 2 \
             -only-testing:NotesTests \
             -only-testing:NotesUITests
-      - name: Shut the simulator down
-        # On the owner's Mac a booted simulator would otherwise keep its memory until the next run.
+      - name: Shut the simulator down and wipe it
+        # On the owner's Mac a simulator kept its memory and grew with every run's app data, screenshots and videos.
         if: always() && runner.environment == 'self-hosted'
-        run: xcrun simctl shutdown all || true
+        run: scripts/ci/clean-simulators.sh

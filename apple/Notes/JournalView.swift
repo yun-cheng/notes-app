@@ -1224,6 +1224,9 @@ struct JournalView: View {
         #endif
         ToolbarItemGroup(placement: .primaryAction) {
             PageStatus()
+            if let vault = openReadableVault {
+                AiSessionBadge(vault: vault)
+            }
             if let vault = openReadableVault, vault.isPrivate {
                 Button {
                     model.lock(vault.id)

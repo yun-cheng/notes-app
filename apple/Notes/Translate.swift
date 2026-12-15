@@ -38,7 +38,7 @@ final class Translations {
         let pieces = Self.pieces(card, index: model.index)
         states[card.id] = .working
         let vault = model.vault(card.vaultId)
-        let stayOnDevice = vault?.isEncrypted == true || vault?.isPrivate == true
+        let stayOnDevice = vault?.allowsCloudTranslate == false
         let mine = Self.deviceLanguage
         Task {
             if !stayOnDevice {

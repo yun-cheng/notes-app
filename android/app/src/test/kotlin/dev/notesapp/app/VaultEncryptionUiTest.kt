@@ -76,16 +76,17 @@ class VaultEncryptionUiTest {
             }
         }
 
-        // Note: `encryptNew` in VaultDetail defaults to `true`, so leave the "Encrypt end to end" switch on.
+        // Select End-to-End Encrypted tier in PrivacyTierPicker, enter PIN, and confirm.
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Make private").performScrollTo().performClick()
+        composeRule.onNodeWithText("End-to-End Encrypted").performScrollTo().performClick()
         composeRule.onNodeWithText("PIN").performScrollTo()
         val pinNode = composeRule.onNode(
             hasSetTextAction() and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("PIN")),
             useUnmergedTree = true,
         )
         pinNode.performScrollTo().performTextInput("2468")
-        composeRule.onNodeWithText("Make private").performScrollTo().performClick()
+        composeRule.onNodeWithText("Encrypt space").performScrollTo().performClick()
 
         // Argon2id key derivation (19 MiB pure Kotlin in Robolectric) + PBKDF2 runs on Default dispatcher -> allow generous timeout.
         NotesUiTestEnv.waitUntilUi(composeRule, timeoutMs = 45_000L) {

@@ -229,6 +229,8 @@ public struct VaultChanges: Codable, Sendable, Equatable {
     public var pin: JSONValue??
     public var hidden: Bool?
     public var ai_access: Vault.AIAccessSetting?
+    public var cloud_translate: Bool?
+    public var photo_ocr: Bool?
     public var encryption: JSONValue??
     public var members_need_pin: Bool?
     public var notify: VaultNotify??
@@ -236,12 +238,14 @@ public struct VaultChanges: Codable, Sendable, Equatable {
     public var pinned_at: Int64??
     public var locked_display: Vault.LockedDisplay??
 
-    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil, notify: VaultNotify?? = nil, chat: Vault.ChatSettings?? = nil, pinned_at: Int64?? = nil, locked_display: Vault.LockedDisplay?? = nil) {
+    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, cloud_translate: Bool? = nil, photo_ocr: Bool? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil, notify: VaultNotify?? = nil, chat: Vault.ChatSettings?? = nil, pinned_at: Int64?? = nil, locked_display: Vault.LockedDisplay?? = nil) {
         self.id = id
         self.name = name
         self.pin = pin
         self.hidden = hidden
         self.ai_access = ai_access
+        self.cloud_translate = cloud_translate
+        self.photo_ocr = photo_ocr
         self.encryption = encryption
         self.members_need_pin = members_need_pin
         self.notify = notify
@@ -250,7 +254,7 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         self.locked_display = locked_display
     }
 
-    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, encryption, members_need_pin, notify, chat, pinned_at, locked_display }
+    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, cloud_translate, photo_ocr, encryption, members_need_pin, notify, chat, pinned_at, locked_display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -262,6 +266,8 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         } else { pin = nil }
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
         ai_access = try c.decodeIfPresent(Vault.AIAccessSetting.self, forKey: .ai_access)
+        cloud_translate = try c.decodeIfPresent(Bool.self, forKey: .cloud_translate)
+        photo_ocr = try c.decodeIfPresent(Bool.self, forKey: .photo_ocr)
         if c.contains(.encryption) {
             let v = try c.decode(JSONValue.self, forKey: .encryption)
             encryption = .some(v == .null ? nil : v)
@@ -289,6 +295,8 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         if let pin { try c.encode(pin ?? .null, forKey: .pin) }
         try c.encodeIfPresent(hidden, forKey: .hidden)
         try c.encodeIfPresent(ai_access, forKey: .ai_access)
+        try c.encodeIfPresent(cloud_translate, forKey: .cloud_translate)
+        try c.encodeIfPresent(photo_ocr, forKey: .photo_ocr)
         if let encryption { try c.encode(encryption ?? .null, forKey: .encryption) }
         try c.encodeIfPresent(members_need_pin, forKey: .members_need_pin)
         if let notify {
@@ -313,6 +321,8 @@ public struct VaultChanges: Codable, Sendable, Equatable {
             pin: other.pin != nil ? other.pin : pin,
             hidden: other.hidden ?? hidden,
             ai_access: other.ai_access ?? ai_access,
+            cloud_translate: other.cloud_translate ?? cloud_translate,
+            photo_ocr: other.photo_ocr ?? photo_ocr,
             encryption: other.encryption != nil ? other.encryption : encryption,
             members_need_pin: other.members_need_pin ?? members_need_pin,
             notify: other.notify != nil ? other.notify : notify,
@@ -332,6 +342,23 @@ extension ServerAPI {
 
     public func createVault(_ changes: VaultChanges) async throws -> Vault { try await json(Vault.self, "/vaults", method: "POST", body: changes) }
     public func updateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault { try await json(Vault.self, Self.vault(id), method: "PATCH", body: changes) }
+
+    public struct StartAiSessionBody: Encodable, Sendable {
+        public var access: Vault.AIAccess
+        public var minutes: Int
+        public init(access: Vault.AIAccess, minutes: Int) {
+            self.access = access
+            self.minutes = minutes
+        }
+    }
+
+    public func startAiSession(_ id: String, access: Vault.AIAccess, minutes: Int) async throws -> Vault {
+        try await json(Vault.self, "\(Self.vault(id))/ai-session", method: "POST", body: StartAiSessionBody(access: access, minutes: minutes))
+    }
+
+    public func revokeAiSession(_ id: String) async throws -> Vault {
+        try await json(Vault.self, "\(Self.vault(id))/ai-session", method: "DELETE")
+    }
 
     public struct DecryptedCardPayload: Encodable, Sendable {
         public var id: String

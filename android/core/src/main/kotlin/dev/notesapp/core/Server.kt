@@ -260,6 +260,8 @@ data class VaultChanges(
     val id: String? = null, val name: String? = null, val pin: JsonElement? = null, val clearPin: Boolean = false, val hidden: Boolean? = null,
     val locked_display: LockedDisplay? = null, val clearLockedDisplay: Boolean = false,
     val ai_access: String? = null,
+    val cloud_translate: Boolean? = null,
+    val photo_ocr: Boolean? = null,
     val encryption: JsonElement? = null, val clearEncryption: Boolean = false, val members_need_pin: Boolean? = null,
     val notify: VaultNotify? = null, val clearNotify: Boolean = false,
     val chat: VaultChatSettings? = null, val clearChat: Boolean = false,
@@ -269,6 +271,8 @@ data class VaultChanges(
         "id" to id?.let(::j), "name" to name?.let(::j), "pin" to (if (clearPin) JsonNull else pin), "hidden" to hidden?.let(::j),
         "locked_display" to (if (clearLockedDisplay) JsonNull else locked_display?.let { dev.notesapp.core.json.encodeToJsonElement(LockedDisplay.serializer(), it) }),
         "ai_access" to ai_access?.let(::j),
+        "cloud_translate" to cloud_translate?.let(::j),
+        "photo_ocr" to photo_ocr?.let(::j),
         "encryption" to (if (clearEncryption) JsonNull else encryption), "members_need_pin" to members_need_pin?.let(::j),
         "notify" to (if (clearNotify) JsonNull else notify?.let { dev.notesapp.core.json.encodeToJsonElement(VaultNotify.serializer(), it) }),
         "chat" to (if (clearChat) JsonNull else chat?.let { dev.notesapp.core.json.encodeToJsonElement(VaultChatSettings.serializer(), it) }),
@@ -299,6 +303,8 @@ data class VaultChanges(
             hidden = other.hidden ?: hidden,
             locked_display = nextLockedDisplay, clearLockedDisplay = nextClearLockedDisplay,
             ai_access = other.ai_access ?: ai_access,
+            cloud_translate = other.cloud_translate ?: cloud_translate,
+            photo_ocr = other.photo_ocr ?: photo_ocr,
             encryption = nextEnc, clearEncryption = nextClearEnc,
             members_need_pin = other.members_need_pin ?: members_need_pin,
             notify = nextNotify, clearNotify = nextClearNotify,
@@ -519,6 +525,12 @@ class ServerApi(
     /** Deletes a space for everyone in it, by its owner, and its photos and files from Drive too if asked. */
     suspend fun deleteVault(id: String, fromDrive: Boolean = false) =
         json(DeleteVaultResult.serializer(), vault(id) + if (fromDrive) "?files=1" else "", "DELETE")
+    /** Opens a timed temporary MCP/AI session on an owner's non-encrypted space (5, 15, or 30 minutes). */
+    suspend fun startAiSession(id: String, access: String, minutes: Int): Vault =
+        json(Vault.serializer(), vault(id) + "/ai-session", "POST", jobj("access" to j(access), "minutes" to j(minutes)))
+    /** Immediately revokes any active timed temporary MCP/AI session on an owner's space. */
+    suspend fun revokeAiSession(id: String): Vault =
+        json(Vault.serializer(), vault(id) + "/ai-session", "DELETE")
     /** What happened in a shared space, as lines for its chat (`SpaceEvents`). */
     suspend fun spaceEvents(id: String): List<SpaceEvent> =
         json(SpaceEventsResponse.serializer(), vault(id) + "/events").events

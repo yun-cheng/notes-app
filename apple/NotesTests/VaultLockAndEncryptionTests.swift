@@ -215,4 +215,30 @@ final class VaultLockAndEncryptionTests: XCTestCase {
         model.onLockAfterChanged()
         XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
     }
+
+    func testTimedAiSessionStartsAndRevokes() async throws {
+        let account = server.snapshot().account
+        let lockedVault = FakeNotesHttpServer.makeVault(
+            id: "v-timed-ai-\(account.id)",
+            name: "Personal",
+            ownerId: account.id,
+            lock: .pin,
+            pin: VaultPin.hash("2468")
+        )
+        server.withState { s in
+            s.vaults.append(lockedVault)
+        }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(lockedVault.id) != nil }
+
+        let started = try await model.startAiSession(vaultId: lockedVault.id, access: .read, minutes: 5)
+        XCTAssertEqual(started.ai_temp_access, .read)
+        XCTAssertNotNil(started.activeAiSession())
+        XCTAssertNotNil(model.vault(lockedVault.id)?.activeAiSession())
+
+        let revoked = try await model.revokeAiSession(vaultId: lockedVault.id)
+        XCTAssertNil(revoked.ai_temp_access)
+        XCTAssertNil(revoked.ai_access_until)
+        XCTAssertNil(model.vault(lockedVault.id)?.activeAiSession())
+    }
 }

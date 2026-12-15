@@ -1767,15 +1767,16 @@ struct PhotoInfoPanel: View {
                 }
 
                 // Recognized contents & OCR (photo_vision)
-                let encryptedSpace = model.vault(liveCard.vaultId).map { $0.isEncrypted || $0.isPrivate } == true
-                let recognized = encryptedSpace ? nil : model.photoVision[media.id]
+                let photoVault = model.vault(liveCard.vaultId)
+                let ocrBlocked = photoVault?.allowsPhotoOcr == false
+                let recognized = ocrBlocked ? nil : model.photoVision[media.id]
                 let scanTargetId: String = {
                     switch media {
                     case .photo(let pid): return Doc.displayPhotoId(pid, facts: liveFacts)
                     case .video(let f): return f.poster ?? ""
                     }
                 }()
-                let canScan = canEdit && !encryptedSpace && !scanTargetId.isEmpty
+                let canScan = canEdit && !ocrBlocked && !scanTargetId.isEmpty
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(isVideo ? "In this video" : "In this photo").font(.caption.weight(.semibold)).foregroundStyle(sub)
@@ -1805,8 +1806,9 @@ struct PhotoInfoPanel: View {
                             .disabled(scanningVision)
                         }
                     }
-                    if encryptedSpace {
-                        Text("Photos in encrypted spaces, or ones locked by a PIN, aren’t scanned.").font(.caption).foregroundStyle(sub)
+                    if ocrBlocked {
+                        Text(photoVault?.isEncrypted == true ? "Photos in encrypted spaces aren’t scanned." : "Photo search & OCR is turned off for this space.")
+                            .font(.caption).foregroundStyle(sub)
                     } else if let rec = recognized {
                         if !rec.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text(rec.summary).font(.subheadline).foregroundStyle(fg)

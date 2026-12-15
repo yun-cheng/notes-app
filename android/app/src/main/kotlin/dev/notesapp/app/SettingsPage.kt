@@ -886,7 +886,32 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                         }
                     }
                 }
-                FormText("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.")
+                FormText("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Screen-locked spaces default to off and support timed AI sessions; end-to-end encrypted spaces are always off.")
+                val anyTempSession = model.vaults.any { it.isOwner && !it.isEncrypted && it.ai_access_until != null }
+                val liveNow = rememberLiveNowMs(anyTempSession)
+                val activeSessions = model.vaults.mapNotNull { v ->
+                    if (!v.isOwner || v.isEncrypted || (v.hidden && v.id in model.lockedVaults)) null
+                    else v.activeAiSession(liveNow)?.let { v to it }
+                }
+                if (activeSessions.isNotEmpty()) {
+                    FormDivider()
+                    FormText("Active temporary AI sessions")
+                    for ((v, session) in activeSessions) {
+                        val shownName = v.resolveLockedDisplay(v.id in model.lockedVaults).name
+                        val accessWord = if (session.access == "write") "Read and write" else "Read"
+                        FormRow(shownName, "$accessWord · ${dev.notesapp.core.formatAiCountdown(session.remainingMs)} left") {
+                            TextButton(onClick = {
+                                model.scope.launch {
+                                    runCatching { model.revokeAiSession(v.id) }
+                                        .onSuccess { model.say("Temporary AI access revoked") }
+                                        .onFailure { model.say("Couldn't revoke temporary AI session.") }
+                                }
+                            }) {
+                                Text("Revoke", color = Theme.alert)
+                            }
+                        }
+                    }
+                }
                 FormDivider()
                 SwitchRow("Let AI apps change settings", settingsAllowed == true) { on ->
                     if (settingsAllowed == null) return@SwitchRow

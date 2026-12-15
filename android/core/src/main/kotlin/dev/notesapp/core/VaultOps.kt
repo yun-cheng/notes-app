@@ -66,6 +66,8 @@ object VaultOps {
             role = "owner",
             members = 1,
             encryption = encryption,
+            cloud_translate = encryption == null && changes.cloud_translate != false,
+            photo_ocr = encryption == null && changes.photo_ocr != false,
             members_need_pin = pin != null && encryption == null && (changes.members_need_pin == true),
             ai_access_override = override,
         )
@@ -125,10 +127,12 @@ object VaultOps {
             pin == null || hasActiveEncryption -> false
             else -> vault.members_need_pin
         }
+        val stoppedEncrypting = !hasActiveEncryption && vault.isEncrypted
+        val becamePrivate = hasLock && !vault.isPrivate
         val override: String? = when {
             hasActiveEncryption -> null
             changes.ai_access != null -> if (changes.ai_access == "default") null else changes.ai_access
-            hasLock && !vault.isPrivate -> null
+            becamePrivate -> null
             else -> vault.ai_access_override
         }
         val aiAccess = when {
@@ -137,6 +141,19 @@ object VaultOps {
             hasLock -> "off"
             else -> defaultAi
         }
+        val cloudTranslate = when {
+            hasActiveEncryption -> false
+            changes.cloud_translate != null -> changes.cloud_translate
+            stoppedEncrypting -> true
+            else -> vault.cloud_translate ?: true
+        }
+        val photoOcr = when {
+            hasActiveEncryption -> false
+            changes.photo_ocr != null -> changes.photo_ocr
+            stoppedEncrypting -> true
+            else -> vault.photo_ocr ?: true
+        }
+        val clearTempAi = hasActiveEncryption || becamePrivate
         return vault.copy(
             name = name,
             lock = if (hasLock) "pin" else "none",
@@ -144,6 +161,10 @@ object VaultOps {
             hidden = hidden,
             locked_display = lockedDisplay,
             encryption = encryption,
+            cloud_translate = cloudTranslate,
+            photo_ocr = photoOcr,
+            ai_temp_access = if (clearTempAi) null else vault.ai_temp_access,
+            ai_access_until = if (clearTempAi) null else vault.ai_access_until,
             members_need_pin = membersNeedPin,
             ai_access = aiAccess,
             ai_access_override = override,

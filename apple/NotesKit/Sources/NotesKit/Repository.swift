@@ -515,6 +515,13 @@ public actor Repository {
         return updated
     }
 
+    /// Replaces a vault's stored snapshot locally with an authoritative server response (e.g. timed AI session).
+    public func replaceVaultLocal(_ vault: Vault) throws {
+        try store.putVaults([vault])
+        keyring.setVaults(try store.listVaults())
+        changeHandler?()
+    }
+
     /// Updates default AI access locally and queues it for sync.
     @discardableResult
     public func setAiDefaultLocal(ownerId: String, access: Vault.AIAccess) throws -> [Vault] {
@@ -585,6 +592,8 @@ public actor Repository {
                     if c.pin != s.pin { rem.pin = c.pin }
                     if c.hidden != s.hidden { rem.hidden = c.hidden }
                     if c.ai_access != s.ai_access { rem.ai_access = c.ai_access }
+                    if c.cloud_translate != s.cloud_translate { rem.cloud_translate = c.cloud_translate }
+                    if c.photo_ocr != s.photo_ocr { rem.photo_ocr = c.photo_ocr }
                     if c.encryption != s.encryption { rem.encryption = c.encryption }
                     if c.members_need_pin != s.members_need_pin { rem.members_need_pin = c.members_need_pin }
                     if c.notify != s.notify { rem.notify = c.notify }

@@ -481,6 +481,28 @@ final class FakeNotesHttpServer: Sendable {
                 if rest.hasSuffix("/purge-plaintext") {
                     return (200, "application/json", Data(#"{"ok":true}"#.utf8))
                 }
+                if rest.hasSuffix("/ai-session") {
+                    let vid = String(rest.dropLast("/ai-session".count))
+                    guard let idx = s.vaults.firstIndex(where: { $0.id == vid }) else {
+                        return (404, "application/json", Data(#"{"error":"not found"}"#.utf8))
+                    }
+                    var cur = s.vaults[idx]
+                    if method == "POST" {
+                        let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                        let accessRaw = obj["access"]?.stringValue ?? "read"
+                        let mins = Int(obj["minutes"]?.intValue ?? 5)
+                        cur.ai_temp_access = Vault.AIAccess(rawValue: accessRaw) ?? .read
+                        cur.ai_access_until = Int64(Date().timeIntervalSince1970 * 1000) + Int64(mins) * 60_000
+                        s.vaults[idx] = cur
+                        return encodeJSON(cur)
+                    }
+                    if method == "DELETE" {
+                        cur.ai_temp_access = nil
+                        cur.ai_access_until = nil
+                        s.vaults[idx] = cur
+                        return encodeJSON(cur)
+                    }
+                }
                 let vid = rest
                 if method == "DELETE" {
                     let removed = s.vaults.contains { $0.id == vid }
@@ -502,8 +524,10 @@ final class FakeNotesHttpServer: Sendable {
                     }
                     if let encVal = obj["encryption"] {
                         if encVal.isNull { cur.encryption = nil }
-                        else { cur.lock = .pin; cur.encryption = encVal }
+                        else { cur.lock = .pin; cur.encryption = encVal; cur.cloud_translate = false; cur.photo_ocr = false }
                     }
+                    if let ct = obj["cloud_translate"]?.boolValue { cur.cloud_translate = ct }
+                    if let po = obj["photo_ocr"]?.boolValue { cur.photo_ocr = po }
                     s.vaults[idx] = cur
                     return encodeJSON(cur)
                 }

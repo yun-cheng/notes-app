@@ -1307,6 +1307,31 @@ struct SpaceMenuButton: View {
                 model.say("Space locked")
             })
         }
+        if vault.isOwner && !vault.isEncrypted && model.isFeatureEnabled(FeatureFlags.aiMcp) {
+            let active = vault.activeAiSession() != nil
+            items.append(FilterPickItem(
+                id: "ai-temp-session",
+                label: active ? "Revoke temporary AI" : "Allow AI for 5 min",
+                icon: "clock",
+                headingId: "settings",
+                headingTitle: "Settings",
+                checked: active
+            ) {
+                Task {
+                    do {
+                        if active {
+                            try await model.revokeAiSession(vaultId: vault.id)
+                            model.say("Temporary AI access revoked")
+                        } else {
+                            try await model.startAiSession(vaultId: vault.id, access: .read, minutes: 5)
+                            model.say("AI allowed for 5 min")
+                        }
+                    } catch {
+                        model.say(active ? "Couldn't revoke temporary AI session." : "Couldn't start temporary AI session.")
+                    }
+                }
+            })
+        }
         return items
     }
 }

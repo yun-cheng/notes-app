@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -55,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,8 +76,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.notesapp.core.AI_SESSION_DURATIONS
 import dev.notesapp.core.ApiError
 import dev.notesapp.core.Doc
+import dev.notesapp.core.HIDDEN_SPACE_LOSES
+import dev.notesapp.core.PrivacyTier
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultChanges
@@ -84,9 +89,11 @@ import dev.notesapp.core.VaultKeys
 import dev.notesapp.core.VaultMember
 import dev.notesapp.core.VaultPeople
 import dev.notesapp.core.VaultPin
+import dev.notesapp.core.formatAiCountdown
 import dev.notesapp.core.get
 import dev.notesapp.core.isNull
 import dev.notesapp.core.str
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class UnlockStep { Pin, Key, NewPin }
@@ -538,26 +545,271 @@ fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Bo
     }
 }
 
-/** A new space: its name, and a PIN to make it private, encrypted end to end unless that's turned off. */
+/** Ticks once a second while `active` is true so temporary AI session countdowns stay live. */
+@Composable
+fun rememberLiveNowMs(active: Boolean): Long {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        now = System.currentTimeMillis()
+        while (true) {
+            delay(1000L)
+            now = System.currentTimeMillis()
+        }
+    }
+    return now
+}
+
+/** Visual 3-tier (or 2-tier) privacy picker showing what each tier keeps and what you'll lose. */
+@Composable
+fun PrivacyTierPicker(
+    selected: PrivacyTier,
+    onSelect: (PrivacyTier) -> Unit,
+    tiers: List<PrivacyTier> = PrivacyTier.entries,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (tier in tiers) {
+            val picked = tier == selected
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (picked) Theme.sunken else Theme.surface)
+                    .border(
+                        width = if (picked) 1.5.dp else 1.dp,
+                        color = if (picked) Theme.accent else Theme.line,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .selectable(selected = picked, role = Role.RadioButton, onClick = { onSelect(tier) })
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .border(if (picked) 5.dp else 1.5.dp, if (picked) Theme.accent else Theme.muted, CircleShape),
+                    )
+                    Text(tier.label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                }
+                Text(tier.tagline, fontSize = 13.sp, color = Theme.muted)
+                if (picked) {
+                    if (tier.keeps.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 2.dp)) {
+                            Text("What you keep", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                            for (line in tier.keeps) {
+                                Text("✓ $line", fontSize = 12.sp, color = Theme.muted)
+                            }
+                        }
+                    }
+                    if (tier.loses.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 2.dp)) {
+                            Text("What you'll lose", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.alert)
+                            for (line in tier.loses) {
+                                Text("✕ $line", fontSize = 12.sp, color = Theme.muted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Live countdown pill shown in a space's top bar while a temporary AI / MCP session is active. */
+@Composable
+fun AiSessionBadge(vault: Vault) {
+    val model = LocalModel.current
+    if (!vault.isOwner || vault.isEncrypted) return
+    val hasUntil = vault.ai_access_until != null
+    val now = rememberLiveNowMs(hasUntil)
+    val session = vault.activeAiSession(now) ?: return
+    var menuOpen by remember(vault.id) { mutableStateOf(false) }
+    var busy by remember(vault.id) { mutableStateOf(false) }
+    val remaining = formatAiCountdown(session.remainingMs)
+    val accessLabel = if (session.access == "write") "Read & write" else "Read"
+    Box {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(Theme.accent.copy(alpha = 0.14f))
+                .border(1.dp, Theme.accent.copy(alpha = 0.35f), RoundedCornerShape(50))
+                .clickable(enabled = !busy) { menuOpen = true }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Icons.Outlined.Schedule, "Temporary AI session", Modifier.size(14.dp), tint = Theme.accent)
+            Text("AI $remaining", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("Temporary AI: $accessLabel ($remaining left)", color = Theme.muted, fontSize = 12.sp) },
+                enabled = false,
+                onClick = {},
+            )
+            DropdownMenuItem(
+                text = { Text("Reset to 5 min") },
+                onClick = {
+                    menuOpen = false
+                    busy = true
+                    model.scope.launch {
+                        runCatching { model.startAiSession(vault.id, session.access, 5) }
+                            .onSuccess { model.say("Temporary AI reset to 5 min") }
+                            .onFailure { model.say("Couldn't update temporary AI session.") }
+                        busy = false
+                    }
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Extend to 15 min") },
+                onClick = {
+                    menuOpen = false
+                    busy = true
+                    model.scope.launch {
+                        runCatching { model.startAiSession(vault.id, session.access, 15) }
+                            .onSuccess { model.say("Temporary AI extended to 15 min") }
+                            .onFailure { model.say("Couldn't update temporary AI session.") }
+                        busy = false
+                    }
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Revoke now", color = Theme.alert) },
+                onClick = {
+                    menuOpen = false
+                    busy = true
+                    model.scope.launch {
+                        runCatching { model.revokeAiSession(vault.id) }
+                            .onSuccess { model.say("Temporary AI access revoked") }
+                            .onFailure { model.say("Couldn't revoke temporary AI session.") }
+                        busy = false
+                    }
+                },
+            )
+        }
+    }
+}
+
+/** Inline controls in space settings to open or revoke a timed AI / MCP session. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiTemporarySessionControls(vault: Vault) {
+    val model = LocalModel.current
+    val hasUntil = vault.ai_access_until != null
+    val now = rememberLiveNowMs(hasUntil)
+    val session = vault.activeAiSession(now)
+    var access by remember(vault.id) { mutableStateOf("read") }
+    var busy by remember(vault.id) { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Temporary AI access", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+        if (session != null) {
+            val remaining = formatAiCountdown(session.remainingMs)
+            val accessLabel = if (session.access == "write") "Read and write" else "Read"
+            Text(
+                "Active: $accessLabel · $remaining remaining. Automatically turns off when time is up.",
+                fontSize = 13.sp,
+                color = Theme.accent,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        model.scope.launch {
+                            runCatching { model.startAiSession(vault.id, session.access, 5) }
+                                .onSuccess { model.say("Temporary AI reset to 5 min") }
+                                .onFailure { model.say("Couldn't update temporary AI session.") }
+                            busy = false
+                        }
+                    },
+                ) { Text("Reset 5 min") }
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        model.scope.launch {
+                            runCatching { model.revokeAiSession(vault.id) }
+                                .onSuccess { model.say("Temporary AI access revoked") }
+                                .onFailure { model.say("Couldn't revoke temporary AI session.") }
+                            busy = false
+                        }
+                    },
+                ) { Text("Revoke now", color = Theme.alert) }
+            }
+        } else {
+            Text(
+                "Open this space to AI apps for a few minutes without leaving permanent access on.",
+                fontSize = 13.sp,
+                color = Theme.muted,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((k, label) in listOf("read" to "Read only", "write" to "Read & write")) {
+                    val picked = access == k
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (picked) Theme.accent.copy(alpha = 0.14f) else Theme.sunken)
+                            .border(1.dp, if (picked) Theme.accent else Theme.line, RoundedCornerShape(8.dp))
+                            .clickable(enabled = !busy) { access = k }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(label, fontSize = 13.sp, fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal, color = if (picked) Theme.accent else Theme.text)
+                    }
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (mins in AI_SESSION_DURATIONS) {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            model.scope.launch {
+                                runCatching { model.startAiSession(vault.id, access, mins) }
+                                    .onSuccess { model.say("AI allowed for $mins min") }
+                                    .onFailure { model.say("Couldn't start temporary AI session.") }
+                                busy = false
+                            }
+                        },
+                    ) { Text("Allow $mins min") }
+                }
+            }
+        }
+    }
+}
+
+/** A new space: its name and privacy tier (Standard, Screen-Locked, or End-to-End Encrypted). */
 @Composable
 private fun NewSpacePage(back: () -> Unit) {
     val model = LocalModel.current
     var name by remember { mutableStateOf("") }
+    var tier by remember { mutableStateOf(PrivacyTier.Standard) }
     var pin by remember { mutableStateOf("") }
-    var encrypt by remember { mutableStateOf(true) }
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val needsPin = tier != PrivacyTier.Standard
+    val encrypt = tier == PrivacyTier.Encrypted
     fun create() {
         val trimmedName = name.trim()
-        val newPin = pin
+        val newPin = if (needsPin) pin else ""
         if (trimmedName.isEmpty()) return
-        if (newPin.isNotEmpty() && newPin.length < VaultPin.MIN_LENGTH) { message = "A PIN needs at least ${VaultPin.MIN_LENGTH} characters."; return }
+        if (needsPin && newPin.length < VaultPin.MIN_LENGTH) { message = "A PIN needs at least ${VaultPin.MIN_LENGTH} characters."; return }
         working = true
         model.scope.launch {
             try {
-                val made = if (newPin.isNotEmpty() && encrypt) withContext(Dispatchers.Default) { VaultKeys.create(newPin) } else null
-                val hashed = if (newPin.isEmpty() || made != null) null else hashPin(newPin)
+                val made = if (needsPin && encrypt) withContext(Dispatchers.Default) { VaultKeys.create(newPin) } else null
+                val hashed = if (!needsPin || made != null) null else hashPin(newPin)
                 val changes = VaultChanges(name = trimmedName, pin = hashed, encryption = made?.encryption)
                 val vault = model.repo.createVaultLocal(model.accountId, changes)
                 model.trackEvent("space_created")
@@ -566,7 +818,7 @@ private fun NewSpacePage(back: () -> Unit) {
                     model.repo.keyring.set(vault.id, made.key)
                 }
                 model.refresh()
-                if (newPin.isNotEmpty()) model.openVault(vault.id)
+                if (needsPin) model.openVault(vault.id)
                 model.sync?.schedule(model.scope, 0)
                 model.say("Made $trimmedName")
                 // Back to the list, once an encrypted one's recovery key has been seen.
@@ -583,10 +835,16 @@ private fun NewSpacePage(back: () -> Unit) {
             FormSection {
                 FormField(name, { name = it }, "Space name")
                 if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)) {
-                    PinField(pin, { pin = it }, "PIN (optional, makes it private)")
-                    if (pin.isNotEmpty()) SwitchRow("Encrypt end to end", encrypt) { encrypt = it }
+                    PrivacyTierPicker(selected = tier, onSelect = { tier = it; message = null })
+                    if (needsPin) {
+                        PinField(pin, { pin = it }, if (encrypt) "PIN (encrypts this space)" else "PIN (locks this space)")
+                    }
                 }
-                FormButton(if (working) "Making…" else "Create space", enabled = name.isNotBlank() && !working, onClick = ::create)
+                FormButton(
+                    if (working) "Making…" else "Create space",
+                    enabled = name.isNotBlank() && (!needsPin || pin.length >= VaultPin.MIN_LENGTH) && !working,
+                    onClick = ::create,
+                )
             }
             message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = Theme.alert) }
         }
@@ -752,7 +1010,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
     var roomDesc by remember(id, vault?.chat?.description) { mutableStateOf(vault?.chat?.description ?: "") }
     var pin by remember(id) { mutableStateOf("") }
     var currentPin by remember(id) { mutableStateOf("") }
-    var encryptNew by remember(id) { mutableStateOf(true) }
+    var newLockTier by remember(id) { mutableStateOf(PrivacyTier.Locked) }
     var editingName by remember(id) { mutableStateOf(false) }
     var editingDesc by remember(id) { mutableStateOf(false) }
     var editingPin by remember(id) { mutableStateOf(false) }
@@ -811,7 +1069,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
             val crypt = VaultEncryption(model)
             when {
                 vault.isEncrypted -> step("Changing the PIN…", onSuccess = onSuccess) { crypt.rewrap(vault, next); model.say("PIN changed") }
-                !vault.isPrivate && owner && encryptNew -> step("Encrypting…", onSuccess = onSuccess) { recoveryKey = crypt.encrypt(vault, next) }
+                !vault.isPrivate && owner && newLockTier == PrivacyTier.Encrypted -> step("Encrypting…", onSuccess = onSuccess) { recoveryKey = crypt.encrypt(vault, next) }
                 else -> step("Saving…", onSuccess = onSuccess) {
                     crypt.save(vault, VaultChanges(pin = hashPin(next)))
                     model.openVault(vault.id)
@@ -951,8 +1209,9 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
             }
             VaultPeopleSection(vault)
             val showLockControls = vault.isPrivate || vault.isEncrypted || vault.isWithheld || model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)
+            val showCloudToggles = owner && !vault.isEncrypted
             val showAiAccess = owner && !vault.isEncrypted && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.AI_MCP)
-            if (showLockControls || showAiAccess) FormSection("Privacy") {
+            if (showLockControls || showCloudToggles || showAiAccess) FormSection("Privacy") {
                 if (showLockControls) {
                 if (vault.isEncrypted) FormText(
                     if (vault.isMemberCopy) "End-to-end encrypted. Your PIN holds your copy of its key."
@@ -972,12 +1231,19 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         fun submitPinForm() {
                             if (pin.length >= VaultPin.MIN_LENGTH && busy == null) setPin { editingPin = false }
                         }
+                        if (!vault.isPrivate && owner) {
+                            PrivacyTierPicker(
+                                selected = newLockTier,
+                                onSelect = { newLockTier = it },
+                                tiers = listOf(PrivacyTier.Locked, PrivacyTier.Encrypted),
+                            )
+                        }
                         PinField(pin, { pin = it }, if (vault.isPrivate) "New PIN" else "PIN", onDone = ::submitPinForm)
-                        if (!vault.isPrivate && owner) SwitchRow("Encrypt end to end", encryptNew) { encryptNew = it }
                         FormActions(
                             confirm = when {
                                 vault.isPrivate -> "Save PIN"
-                                owner -> "Make private"
+                                owner && newLockTier == PrivacyTier.Encrypted -> "Encrypt space"
+                                owner -> "Lock space"
                                 else -> "Lock with my PIN"
                             },
                             enabled = pin.length >= VaultPin.MIN_LENGTH && busy == null,
@@ -986,11 +1252,11 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         )
                     } else {
                         val lockStatus = when {
-                            !vault.isPrivate -> "Unlocked"
-                            vault.isEncrypted -> "Encrypted"
-                            else -> "Locked"
+                            !vault.isPrivate -> PrivacyTier.Standard.label
+                            vault.isEncrypted -> PrivacyTier.Encrypted.label
+                            else -> PrivacyTier.Locked.label
                         }
-                        FormRow(if (vault.isPrivate) "PIN lock" else "Space lock", lockStatus) {
+                        FormRow(if (vault.isPrivate) "Privacy level" else "Space lock", lockStatus) {
                             TextButton(enabled = busy == null, onClick = { editingPin = true }) {
                                 Text(
                                     when {
@@ -1018,10 +1284,16 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                                 }
                             }
                         }
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("What you'll lose by encrypting", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.alert)
+                            for (line in PrivacyTier.Encrypted.loses) {
+                                Text("✕ $line", fontSize = 12.sp, color = Theme.muted)
+                            }
+                        }
                         PinField(currentPin, { currentPin = it }, "Current PIN, to encrypt with", onDone = ::submitEncrypt)
                         FormActions("Encrypt", enabled = currentPin.isNotEmpty() && busy == null, onCancel = { currentPin = ""; encryptingNow = false }, onConfirm = ::submitEncrypt)
                     } else {
-                        FormButton("Encrypt end to end…", enabled = busy == null) { encryptingNow = true }
+                        FormButton("Upgrade to End-to-End Encrypted…", enabled = busy == null) { encryptingNow = true }
                     }
                 }
                 if (owner && vault.isEncrypted) FormButton("Stop encrypting…", enabled = busy == null) { confirmStop = true }
@@ -1030,6 +1302,12 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
                 if (vault.isPrivate) {
                     SwitchRow("Hide this space until it is unlocked", vault.hidden) { on -> change(VaultChanges(hidden = on), if (on) "Hidden" else "No longer hidden") }
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("What you'll lose by hiding", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                        for (line in HIDDEN_SPACE_LOSES) {
+                            Text("• $line", fontSize = 12.sp, color = Theme.muted)
+                        }
+                    }
                     if (!vault.hidden) {
                         val style = vault.locked_display?.style ?: "discreet"
                         val styleOptions = listOf(
@@ -1082,8 +1360,25 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                     }
                 }
                 }
-                if (showAiAccess) {
+                if (showCloudToggles) {
                     if (showLockControls) FormDivider()
+                    SwitchRow("Cloud translation (Gemma 4)", vault.allowsCloudTranslate) { on ->
+                        change(
+                            VaultChanges(cloud_translate = on),
+                            if (on) "Cloud translation turned on" else "Cloud translation turned off",
+                        )
+                    }
+                    FormText("Uses the server's translator for higher quality; when off, only on-device translation is used and cached server translations for this space are deleted.")
+                    SwitchRow("Photo search & OCR", vault.allowsPhotoOcr) { on ->
+                        change(
+                            VaultChanges(photo_ocr = on),
+                            if (on) "Photo search & OCR turned on" else "Photo search & OCR turned off",
+                        )
+                    }
+                    FormText("Recognizes text and scenes in photos for search; turning off deletes existing scan results for this space.")
+                }
+                if (showAiAccess) {
+                    if (showLockControls || showCloudToggles) FormDivider()
                     val aiAccessLabels = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
                     if (vault.isPrivate) {
                         val shown = if (vault.ai_access == "off") "Off (default)" else (aiAccessLabels[vault.ai_access] ?: "Off (default)")
@@ -1091,7 +1386,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                             MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
                             for ((access, accessLabel) in aiAccessLabels) if (access != "off") MenuCheck(accessLabel, vault.ai_access == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
                         }
-                        FormText("Private spaces default to off and don't follow your account default.")
+                        FormText("Screen-locked spaces default to off. Use a temporary session below if you only want AI to read this space for a few minutes.")
                     } else {
                         val current = vault.aiAccessSetting
                         val defaultLabel = if (vault.ai_access_override == null) "Default (${aiAccessLabels[vault.ai_access] ?: "Off"})" else "Default"
@@ -1101,6 +1396,8 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                             for ((access, accessLabel) in aiAccessLabels) MenuCheck(accessLabel, current == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
                         }
                     }
+                    FormDivider()
+                    AiTemporarySessionControls(vault)
                 }
             }
             if (!vault.isWithheld) FormSection("Just for you") {

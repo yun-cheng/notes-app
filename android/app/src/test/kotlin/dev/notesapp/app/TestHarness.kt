@@ -18,6 +18,7 @@ import dev.notesapp.core.bool
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
 import dev.notesapp.core.json
+import dev.notesapp.core.long
 import dev.notesapp.core.obj
 import dev.notesapp.core.parseJson
 import dev.notesapp.core.str
@@ -372,6 +373,33 @@ class FakeNotesHttpServer : AutoCloseable {
                     for (el in fArr) runCatching { json.decodeFromJsonElement(ChatFolder.serializer(), el) }.getOrNull()?.let { chatFolders.add(it) }
                     Triple(200, "application/json", jobj("folders" to JsonArray(chatFolders.map { json.encodeToJsonElement(ChatFolder.serializer(), it) })).toString())
                 }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/ai-session") && method == "POST" -> {
+                    val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/ai-session")
+                    val o = parseJson(body).obj
+                    val idx = vaults.indexOfFirst { it.id == vid }
+                    if (idx < 0) {
+                        Triple(404, "application/json", """{"error":"not found"}""")
+                    } else {
+                        val cur = vaults[idx]
+                        val access = o?.get("access").str ?: "read"
+                        val minutes = (o?.get("minutes").long ?: 5L).toInt()
+                        val until = System.currentTimeMillis() + minutes * 60_000L
+                        val updated = cur.copy(ai_temp_access = access, ai_access_until = until)
+                        vaults[idx] = updated
+                        Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))
+                    }
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/ai-session") && method == "DELETE" -> {
+                    val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/ai-session")
+                    val idx = vaults.indexOfFirst { it.id == vid }
+                    if (idx < 0) {
+                        Triple(404, "application/json", """{"error":"not found"}""")
+                    } else {
+                        val updated = vaults[idx].copy(ai_temp_access = null, ai_access_until = null)
+                        vaults[idx] = updated
+                        Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))
+                    }
+                }
                 purePath.startsWith("/api/vaults/") && method == "PATCH" -> {
                     val vid = purePath.removePrefix("/api/vaults/")
                     val o = parseJson(body).obj
@@ -400,6 +428,8 @@ class FakeNotesHttpServer : AutoCloseable {
                                 "default" -> null
                                 else -> aiAccessReq
                             },
+                            cloud_translate = if (nextEncryption != null) false else (o?.get("cloud_translate").bool ?: cur.cloud_translate),
+                            photo_ocr = if (nextEncryption != null) false else (o?.get("photo_ocr").bool ?: cur.photo_ocr),
                         )
                         vaults[idx] = updated
                         Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))

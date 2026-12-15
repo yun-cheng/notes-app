@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -99,10 +100,12 @@ import dev.notesapp.core.DateKey
 import dev.notesapp.core.DateSpanSide
 import dev.notesapp.core.DateSpanUnit
 import dev.notesapp.core.Doc
+import dev.notesapp.core.FeatureFlags
 import dev.notesapp.core.FolderTab
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.StreamLabels
+import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle as DayStyle
@@ -1008,6 +1011,31 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
                 },
             )
         } else emptyList()
+        val aiSessionItems = if (vault.isOwner && !vault.isEncrypted && model.isFeatureEnabled(FeatureFlags.AI_MCP)) {
+            val active = vault.activeAiSession() != null
+            listOf(
+                FilterPickItem(
+                    id = "ai-temp-session",
+                    label = if (active) "Revoke temporary AI" else "Allow AI for 5 min",
+                    icon = Icons.Outlined.Schedule,
+                    headingId = "settings",
+                    headingTitle = "Settings",
+                    checked = active,
+                ) {
+                    model.scope.launch {
+                        if (active) {
+                            runCatching { model.revokeAiSession(vault.id) }
+                                .onSuccess { model.say("Temporary AI access revoked") }
+                                .onFailure { model.say("Couldn't revoke temporary AI session.") }
+                        } else {
+                            runCatching { model.startAiSession(vault.id, "read", 5) }
+                                .onSuccess { model.say("AI allowed for 5 min") }
+                                .onFailure { model.say("Couldn't start temporary AI session.") }
+                        }
+                    }
+                },
+            )
+        } else emptyList()
         val items = callItems + listOf(
             FilterPickItem("view-only", "View only", Icons.Outlined.Visibility, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = model.viewOnly) {
                 model.viewOnly = !model.viewOnly
@@ -1021,7 +1049,7 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
             FilterPickItem("history", "History", Icons.Outlined.History, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.History) {
                 if (here != SpacePlace.History) model.page = Page.History(StreamFilter(vaultId = vault.id, across = false))
             },
-        ) + lockItems + listOf(
+        ) + lockItems + aiSessionItems + listOf(
             FilterPickItem("settings", "Space settings", Icons.Outlined.Settings, headingId = "settings", headingTitle = "Settings", checked = here == SpacePlace.Settings) {
                 if (here != SpacePlace.Settings) model.page = Page.SpaceSettings(vault.id)
             },

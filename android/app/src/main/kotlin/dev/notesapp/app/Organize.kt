@@ -851,6 +851,14 @@ internal suspend fun revertSettingsChange(model: AppModel, c: dev.notesapp.core.
                     val access = c.before.str ?: error("bad")
                     model.repo.updateVaultLocal(vid, VaultChanges(ai_access = access))
                 }
+                "cloud_translate" -> {
+                    val on = c.before.bool ?: ((c.before.long ?: 1L) != 0L)
+                    model.repo.updateVaultLocal(vid, VaultChanges(cloud_translate = on))
+                }
+                "photo_ocr" -> {
+                    val on = c.before.bool ?: ((c.before.long ?: 1L) != 0L)
+                    model.repo.updateVaultLocal(vid, VaultChanges(photo_ocr = on))
+                }
                 "notify" -> {
                     val notify = c.before?.takeIf { !it.isNull }?.let {
                         dev.notesapp.core.json.decodeFromJsonElement(dev.notesapp.core.VaultNotify.serializer(), it).normalized()

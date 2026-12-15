@@ -439,6 +439,12 @@ class Repository(
         updated
     }
 
+    /** Stores a fresh server-authoritative vault record immediately (e.g. after starting/revoking a timed AI session). */
+    suspend fun replaceVaultLocal(vault: Vault) = locked {
+        store.putVaults(listOf(vault))
+        keyring.setVaults(store.listVaults())
+    }
+
     /** Updates default AI access locally and queues it for sync. */
     suspend fun setAiDefaultLocal(ownerId: String, access: String): List<Vault> = locked {
         val changed = store.listVaults()
@@ -494,6 +500,8 @@ class Repository(
                             locked_display = if (c.locked_display != s.locked_display) c.locked_display else null,
                             clearLockedDisplay = c.clearLockedDisplay && !s.clearLockedDisplay,
                             ai_access = if (c.ai_access != s.ai_access) c.ai_access else null,
+                            cloud_translate = if (c.cloud_translate != s.cloud_translate) c.cloud_translate else null,
+                            photo_ocr = if (c.photo_ocr != s.photo_ocr) c.photo_ocr else null,
                             encryption = if (c.encryption != s.encryption) c.encryption else null,
                             clearEncryption = c.clearEncryption && !s.clearEncryption,
                             members_need_pin = if (c.members_need_pin != s.members_need_pin) c.members_need_pin else null,

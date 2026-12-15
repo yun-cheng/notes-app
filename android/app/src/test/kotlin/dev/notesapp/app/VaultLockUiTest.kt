@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -220,6 +221,54 @@ class VaultLockUiTest {
             assertTrue(lockedVault.id in model.lockedVaults)
         } finally {
             Settings.lockAfterAs(prevLockAfter)
+        }
+    }
+
+    @Test
+    fun timedAiSessionStartsShowsCountdownAndRevokes() {
+        val vault = Vault(
+            id = "v-screen-locked",
+            name = "Personal",
+            role = "owner",
+            owner_id = server.account.id,
+            lock = "pin",
+            pin = runBlocking { hashPin("2468") },
+            ai_access = "off",
+        )
+        server.vaults.add(vault)
+        model = NotesUiTestEnv.createModel(context, server)
+        NotesUiTestEnv.awaitMainIdle {
+            model.unlock(vault, "2468", false)
+            model.page = Page.Journal(StreamFilter(vaultId = vault.id))
+        }
+
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Start a 5-min read temporary AI session via AppModel and verify header countdown badge appears.
+        kotlinx.coroutines.runBlocking {
+            val updated = model.startAiSession(vault.id, "read", 5)
+            assertEquals("read", updated.ai_temp_access)
+            assertTrue((updated.ai_access_until ?: 0L) > System.currentTimeMillis())
+        }
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("AI ", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Revoke the temporary session and verify badge disappears and state clears.
+        kotlinx.coroutines.runBlocking {
+            val revoked = model.revokeAiSession(vault.id)
+            assertEquals(null, revoked.ai_temp_access)
+            assertEquals(null, revoked.ai_access_until)
+        }
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("AI ", substring = true).fetchSemanticsNodes().isEmpty()
         }
     }
 }

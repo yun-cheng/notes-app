@@ -45,7 +45,7 @@ import { composing } from './composing';
 import { useCardDrag, type DragParts } from './pages/board';
 import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
-import { deviceLanguage, googleTranslateUrl, hasTranslatableText, languageName, openOutside, sameLanguageCode, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
+import { deviceLanguage, googleTranslateUrl, hasTranslatableText, languageName, openOutside, sameLanguageCode, seedLocalTranslation, showTranslation, translateEntry, translatesOnDevice, useTranslation, type Translation } from './translate';
 import { useSpaceTranslateContext } from './spaceTranslate';
 import { useStartFromTemplate } from './useTemplates';
 import { eventLine, isEventLine } from '../domain/spaceEvents';
@@ -930,7 +930,7 @@ function translatedParts(parts: PreviewPart[], pieces: string[]): PreviewPart[] 
  * shows (`title` and the side it's on), into the bubble, with Show original to go back.
  */
 /** With `titleFromText`, the first line of its text is shown as its name (`title`), so it's left out of the text. */
-function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = false, skipAutoTranslate = false) {
+function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = false, skipAutoTranslate = false, mine = false) {
   const { keyring, repo, latest } = useServices();
   const may = usePermissions();
   const { said } = useUndo();
@@ -964,21 +964,49 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   piecesRef.current = pieces;
 
   const translation = useTranslation(card.id);
+  const sentTr =
+    !pager.at &&
+    card.sentTranslation &&
+    card.sentTranslation.source === sourceKey &&
+    card.sentTranslation.pieces.length === pieces.length &&
+    card.sentTranslation.pieces.some((p, i) => p.trim() !== pieces[i].trim())
+      ? card.sentTranslation
+      : null;
+  const sentMatchesTo = !!(autoOn && sentTr && targetTo && sameLanguageCode(sentTr.to, targetTo));
+  const sentMatchesFrom = !!(autoOn && sentTr && targetTo && sentTr.from !== 'und' && sameLanguageCode(sentTr.from, targetTo));
+  const sentStored =
+    sentTr && translation && translation !== 'working' && translation.source === sourceKey && sameLanguageCode(translation.to, sentTr.to)
+      ? translation
+      : null;
   // Kept while the app is open, for these words (and matching the space's active target language when auto-translating).
-  const matched =
+  const storeMatched =
     translation &&
     translation !== 'working' &&
     translation.source === sourceKey &&
     (!targetTo || sameLanguageCode(translation.to, targetTo))
       ? translation
       : null;
+  // Fall back to `card.sentTranslation` natively inside our app: instant zero-AI display for recipients matching `sentTr.to`,
+  // bilingual display for app users without whole-space translation enabled, and sender confirmation in bilingual mode.
+  const sentFallback: Translation | null =
+    sentTr && !storeMatched
+      ? sentMatchesTo
+        ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentStored ? sentStored.shown : true, saved: false, auto: true }
+        : sentMatchesFrom && mine
+          ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentStored ? sentStored.shown : spaceTranslate!.mode === 'bilingual', saved: false, auto: false }
+          : !autoOn
+            ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentStored ? sentStored.shown : true, saved: false, auto: false }
+            : null
+      : null;
+  const matched = storeMatched ?? sentFallback;
+  const usingSentTr = !!sentTr && (!!sentFallback || (!!storeMatched && sameLanguageCode(storeMatched.to, sentTr.to)));
 
   // Priority-ordered viewport & unread auto-translation when whole-space translation is turned on.
   // Keeps observing until translated so items evicted during fast scroll re-enqueue if scrolled back into view.
   const isUnread = !!spaceTranslate?.isUnread(card.id);
   const openedAt = spaceTranslate?.openedAt ?? 0;
   useEffect(() => {
-    if (!autoOn || !requestAutoTranslate || matched || !hasTranslatableText(piecesRef.current)) return;
+    if (!autoOn || !requestAutoTranslate || matched || sentMatchesTo || sentMatchesFrom || !hasTranslatableText(piecesRef.current)) return;
     const el = bubbleRef.current;
     const trigger = () => requestAutoTranslate(card.id, piecesRef.current, { createdAt: card.createdAt, el });
     if (isUnread || (openedAt > 0 && card.createdAt >= openedAt - 5_000)) trigger();
@@ -994,21 +1022,39 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [autoOn, requestAutoTranslate, matched, card.id, card.createdAt, isUnread, openedAt, sourceKey, targetTo]);
+  }, [autoOn, requestAutoTranslate, matched, sentMatchesTo, sentMatchesFrom, card.id, card.createdAt, isUnread, openedAt, sourceKey, targetTo]);
   // Auto-translations stay quiet when whole-space translation is turned off or the source language is in "Do not translate".
-  // Manually translated entries (`auto: false`) always remain visible and bypass "Do not translate".
-  const skippedByPref = autoOn && !!matched?.auto && matchesSkipLang(matched.from, spaceTranslate!.skipLangs);
-  const kept = matched && !skippedByPref && (autoOn || !matched.auto) ? matched : null;
+  // Manually translated entries (`auto: false`) and explicit `sentTranslation` views bypass "Do not translate".
+  const skippedByPref = autoOn && !!matched?.auto && !sentMatchesTo && matchesSkipLang(matched.from, spaceTranslate!.skipLangs);
+  const kept = matched && !skippedByPref && (autoOn || !matched.auto || usingSentTr) ? matched : null;
   const done = kept?.shown ? kept : null;
-  const bilingual = autoOn && spaceTranslate!.mode === 'bilingual' && !!done;
+  const bilingual =
+    !!done &&
+    ((autoOn && (spaceTranslate!.mode === 'bilingual' || (sentMatchesFrom && mine))) ||
+      (!autoOn && usingSentTr));
   const replaceDone = done && !bilingual ? done : null;
   const text = useFold(card.id, replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked));
   const open = useOpen(card);
   const withGoogle = () => openOutside(googleTranslateUrl(pieces.filter((p) => p.trim()).join('\n\n'), targetTo));
+  const toggleShown = (nextShown: boolean, manual = false) => {
+    if (translation && translation !== 'working' && translation.source === sourceKey && (!kept || sameLanguageCode(translation.to, kept.to))) {
+      showTranslation(card.id, nextShown, manual);
+    } else if (sentTr) {
+      seedLocalTranslation(card.id, {
+        source: sentTr.source,
+        pieces: sentTr.pieces,
+        from: sentTr.from,
+        to: sentTr.to,
+        keep: false,
+        auto: false,
+        shown: nextShown,
+      });
+    }
+  };
   const translate = async () => {
-    if (kept) return showTranslation(card.id, !kept.shown, !autoOn);
+    if (kept) return toggleShown(!kept.shown, !autoOn);
     if (matched && (skippedByPref || (!autoOn && sameLanguageCode(matched.to, deviceLanguage())))) {
-      return showTranslation(card.id, true, true);
+      return toggleShown(true, true);
     }
     if (!translatesOnDevice() && !server) return withGoogle();
     const result = await translateEntry(card.id, pieces, { server, keep: server, to: targetTo, vaultId: card.vaultId });
@@ -1047,7 +1093,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
         shown={!!done}
         from={translatedFrom}
         to={languageName((done ?? kept)!.to)}
-        onToggle={() => showTranslation(card.id, !done, !autoOn)}
+        onToggle={() => toggleShown(!done, !autoOn)}
         onSavePage={toPage && done ? () => saveAsPage(done.pieces) : undefined}
         onTranslateSpace={!autoOn && done && spaceTranslate ? () => spaceTranslate.enable(done.to) : undefined}
       />
@@ -1096,7 +1142,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
 function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
   // One to three emoji alone are drawn large with no bubble, as in Telegram.
   const big = useMemo(() => bigEmojiOf(note), [note]);
-  const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(note, note.title.trim(), false, !!big);
+  const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(note, note.title.trim(), false, !!big, !!mine);
   if (big)
     return (
       <div className={`bubble bubble--emoji bubble--emoji-${big.count}${mine ? ' bubble--mine' : ''}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
@@ -1779,7 +1825,7 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
   // With no title of its own, it's called by the first line of its text, and "Stack" only when it has none.
   const own = stack.title.trim();
   const lead = own ? '' : leadLine(previewParts(stack.content, (id, label) => linkTitle(index, id, label), { hidden: 'mask' }));
-  const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(stack, own || lead || 'Stack', !!lead);
+  const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(stack, own || lead || 'Stack', !!lead, false, !!mine);
   const [expanded, setExpanded] = useState(() => openStacks.has(stack.id));
   const toggle = () => {
     if (expanded) openStacks.delete(stack.id);
@@ -1982,7 +2028,7 @@ export function AddToStack({ stack }: { stack: NoteCard }) {
 function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
   const may = usePermissions();
   const tick = useTickTodo();
-  const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(todo, displayTitle(todo));
+  const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(todo, displayTitle(todo), false, false, !!mine);
   const done = todo.status === 'done';
   const waiting = !done && !!todo.waiting;
   return (

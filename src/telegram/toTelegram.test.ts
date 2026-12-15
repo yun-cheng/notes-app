@@ -46,6 +46,52 @@ describe('telegramText', () => {
   it('writes a todo as its box and title', () => {
     expect(telegramText({ type: 'todo', title: 'Buy bread', status: 'done', content: { type: 'doc', content: [] } }).text).toBe('☑ Buy bread');
   });
+
+  it('sends translated text on top with original quoted underneath when sentTranslation matches', () => {
+    const out = telegramText({
+      ...doc(p(t('明天'), t('三点', { type: 'bold' }), t('见'))),
+      sentTranslation: {
+        from: 'zh-Hans',
+        to: 'en',
+        source: '\n明天三点见',
+        pieces: ['', 'See you tomorrow at 3'],
+      },
+    });
+    expect(out.text).toBe('See you tomorrow at 3\n明天三点见');
+    const shift = 'See you tomorrow at 3\n'.length;
+    expect(out.entities).toEqual([
+      { _: 'messageEntityBlockquote', offset: shift, length: '明天三点见'.length },
+      { _: 'messageEntityBold', offset: shift + 2, length: 2 },
+    ]);
+  });
+
+  it('ignores stale sentTranslation after the card text has been edited', () => {
+    const out = telegramText({
+      ...doc(p(t('改为四点见'))),
+      sentTranslation: {
+        from: 'zh-Hans',
+        to: 'en',
+        source: '\n明天三点见',
+        pieces: ['', 'See you tomorrow at 3'],
+      },
+    });
+    expect(out).toEqual({ text: '改为四点见', entities: [] });
+  });
+
+  it('falls back to translated text alone when combined bilingual output exceeds Telegram limit', () => {
+    const longOrig = '你'.repeat(2500);
+    const longTr = 'A'.repeat(2500);
+    const out = telegramText({
+      ...doc(p(t(longOrig))),
+      sentTranslation: {
+        from: 'zh-Hans',
+        to: 'en',
+        source: `\n${longOrig}`,
+        pieces: ['', longTr],
+      },
+    });
+    expect(out).toEqual({ text: longTr, entities: [] });
+  });
 });
 
 describe('the rest', () => {

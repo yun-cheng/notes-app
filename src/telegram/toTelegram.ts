@@ -1,4 +1,5 @@
-import type { Card, JSONNode } from '../domain/types';
+import { previewParts } from '../domain/content';
+import type { Card, JSONNode, SentTranslation } from '../domain/types';
 
 /**
  * An entry's words as Telegram takes a message's (since 2026-12-10, writing back to a linked chat): the text, and its
@@ -34,7 +35,11 @@ export const STAND_IN = /^📎 .+ \((in Telegram|over 100 MB, in Telegram|not in
 
 const textIn = (node: JSONNode): string => (node.type === 'text' ? (node.text ?? '') : (node.content ?? []).map(textIn).join(''));
 
-export function telegramText(card: Pick<Card, 'type' | 'title' | 'content'> & { status?: 'open' | 'done' }): TelegramText {
+const TELEGRAM_TEXT_LIMIT = 4096;
+
+export function telegramText(
+  card: Pick<Card, 'type' | 'title' | 'content'> & { status?: 'open' | 'done'; sentTranslation?: SentTranslation | null },
+): TelegramText {
   let text = '';
   const entities: TelegramEntity[] = [];
 
@@ -135,7 +140,40 @@ export function telegramText(card: Pick<Card, 'type' | 'title' | 'content'> & { 
   for (const node of card.content.content ?? []) block(node);
   // Lines left empty at the end aren't sent; Telegram trims them anyway.
   const trimmed = text.replace(/\s+$/u, '');
-  return { text: trimmed, entities: mergeEntities(entities.filter((e) => e.offset < trimmed.length).map((e) => ({ ...e, length: Math.min(e.length, trimmed.length - e.offset) }))) };
+  const origEntities = mergeEntities(
+    entities
+      .filter((e) => e.offset < trimmed.length)
+      .map((e) => ({ ...e, length: Math.min(e.length, trimmed.length - e.offset) })),
+  );
+
+  // When sent with "Translate on send", external Telegram recipients don't have our app's native bilingual UI,
+  // so send the translated text on top with the original quoted neatly underneath (when it still matches & fits).
+  const sentTr = card.sentTranslation;
+  if (sentTr && trimmed) {
+    const masked = previewParts(card.content, (_id, label) => label, { hidden: 'mask' });
+    const origPieces = [card.title.trim(), ...masked.flatMap((p) => (p.kind === 'text' ? [p.lines.join('\n')] : []))];
+    if (sentTr.source === origPieces.join('\n') && sentTr.pieces.length === origPieces.length) {
+      const trTitle = sentTr.pieces[0]?.trim() ?? '';
+      const trBody = sentTr.pieces.slice(1).filter((p) => p.trim());
+      const trLines =
+        card.type === 'todo'
+          ? [`${card.status === 'done' ? '☑' : '☐'} ${trTitle || card.title.trim()}`, ...trBody]
+          : [...(trTitle ? [trTitle] : []), ...trBody];
+      const trText = trLines.join('\n').replace(/\s+$/u, '');
+      if (trText && trText !== trimmed) {
+        const combined = `${trText}\n${trimmed}`;
+        if (combined.length <= TELEGRAM_TEXT_LIMIT) {
+          const shift = trText.length + 1;
+          const shifted = origEntities.map((e) => ({ ...e, offset: e.offset + shift }));
+          const quote: TelegramEntity = { _: 'messageEntityBlockquote', offset: shift, length: trimmed.length };
+          return { text: combined, entities: mergeEntities([...shifted, quote]) };
+        }
+        return { text: trText, entities: [] };
+      }
+    }
+  }
+
+  return { text: trimmed, entities: origEntities };
 }
 
 /** Runs of the same formatting side by side, as words bold then bold and italic, made one, as Telegram keeps them. */

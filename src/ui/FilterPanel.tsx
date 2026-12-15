@@ -1161,6 +1161,11 @@ const SidebarPreview = memo(function SidebarPreview({
 
   useEffect(() => {
     if (!hydrated || !config.enabled || !card || !pieces) return;
+    const source = pieces.join('\n');
+    const sent = card.sentTranslation;
+    if (sent && sent.source === source && (sameLanguageCode(sent.to, config.to) || (sent.from !== 'und' && sameLanguageCode(sent.from, config.to)))) {
+      return;
+    }
     requestSidebarTranslate({
       cardId: card.id,
       vaultId: vault.id,
@@ -1170,13 +1175,29 @@ const SidebarPreview = memo(function SidebarPreview({
       keep: !encrypted,
       skipLangs,
     });
-  }, [hydrated, config.enabled, config.to, card?.id, card?.updatedAt, vault.id, pieces, encrypted, skipLangs]);
+  }, [hydrated, config.enabled, config.to, card?.id, card?.updatedAt, card?.sentTranslation, vault.id, pieces, encrypted, skipLangs]);
+
+  const effectiveTranslation = useMemo(() => {
+    if (translation) return translation;
+    const sent = card?.sentTranslation;
+    if (!sent || !pieces || sent.source !== pieces.join('\n')) return undefined;
+    if (!config.enabled || !sameLanguageCode(sent.to, config.to)) return undefined;
+    return {
+      source: sent.source,
+      pieces: sent.pieces,
+      from: sent.from,
+      to: sent.to,
+      shown: true,
+      saved: false,
+      auto: true,
+    };
+  }, [translation, card?.sentTranslation, pieces, config.enabled, config.to]);
 
   const text = resolveSidebarPreview({
     fallback: activity?.preview || '',
     senderPrefix: activity?.senderPrefix,
     pieces,
-    translation,
+    translation: effectiveTranslation,
     enabled: config.enabled,
     to: config.to,
     skipLangs,

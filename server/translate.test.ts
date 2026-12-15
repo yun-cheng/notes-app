@@ -538,5 +538,43 @@ describe('translating on the server', () => {
     );
     await t.push(alice.cookie, [rec(alice.vault, 'solo-ja-1', { payload: notePayload('個人メモ') })]);
     expect(aiCalls).toBe(1);
+
+    // When Sender sends a card with `sentTranslation` (original preserved + English translation attached),
+    // the server persists it into D1 card_translations with 0 AI calls, reuses it for Alice (en),
+    // and delivers the sent translation in push notifications to Carol (space translate off) while
+    // keeping original text for Dave (who skips Japanese and has space translate on).
+    pushed.length = 0;
+    await t.db.prepare('UPDATE vault_members SET last_notified_at = NULL WHERE vault_id = ?').bind(sharedVault.id).run();
+    const sentCardPayload = JSON.stringify({
+      type: 'note',
+      createdAt: 2000,
+      title: '',
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '了解しました' }] }] },
+      tags: [],
+      author: { id: sender.user.id, name: 'Sender' },
+      sentTranslation: {
+        from: 'ja',
+        to: 'en',
+        source: '\n了解しました',
+        pieces: ['', 'Understood'],
+      },
+    });
+    await t.push(sender.cookie, [rec(sharedVault.id, 'msg-sent-tr-1', { payload: sentCardPayload })]);
+    expect(aiCalls).toBe(1); // Zero extra AI calls!
+
+    const storedSent = await t.db
+      .prepare('SELECT target_lang, from_lang, pieces FROM card_translations WHERE card_id = ?')
+      .bind('msg-sent-tr-1')
+      .first<{ target_lang: string; from_lang: string; pieces: string }>();
+    expect(storedSent).toEqual({
+      target_lang: 'en',
+      from_lang: 'ja',
+      pieces: JSON.stringify(['', 'Understood']),
+    });
+
+    const sentByEndpoint = new Map(pushed.map((p) => [p.endpoint, p]));
+    expect(sentByEndpoint.get(`https://push.test/${alice.user.id}`)?.body).toBe('Understood');
+    expect(sentByEndpoint.get(`https://push.test/${carol.user.id}`)?.body).toBe('Understood');
+    expect(sentByEndpoint.get(`https://push.test/${dave.user.id}`)?.body).toBe('了解しました');
   });
 });

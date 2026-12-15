@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { matchesSkipLang, parseSkipLangsDraft, sameLanguageTag } from '../domain/translatePieces';
 import { resolveSidebarPreview } from './FilterPanel';
-import { pickNextTranslateBatch, type PendingTranslateItem } from './spaceTranslate';
+import { parseSpaceTranslate, pickNextTranslateBatch, SEND_LANG_AUTO, type PendingTranslateItem } from './spaceTranslate';
+import { languageOptionLabel } from './translate';
 
 function fakeEl(connected = true): HTMLElement {
   return { isConnected: connected } as unknown as HTMLElement;
@@ -173,5 +174,16 @@ describe('Do-Not-Translate language helpers', () => {
     expect(matchesSkipLang('ja', ['zh-Hans', 'en'])).toBe(false);
     expect(matchesSkipLang('zh-TW', ['zh-Hans'])).toBe(false);
     expect(matchesSkipLang('zh-TW', ['zh-Hant'])).toBe(true);
+  });
+
+  it('defaults sendTo to auto and renders language options in the user UI language', () => {
+    expect(parseSpaceTranslate(undefined).sendTo).toBe(SEND_LANG_AUTO);
+    expect(parseSpaceTranslate({ enabled: true, to: 'en', sendTo: 'ja' }).sendTo).toBe('ja');
+    expect(parseSpaceTranslate({ enabled: true, to: 'en', sendTo: 'auto' }).sendTo).toBe(SEND_LANG_AUTO);
+
+    expect(languageOptionLabel('en', 'en-US')).toBe('English');
+    expect(languageOptionLabel('ja', 'en-US')).toBe('Japanese · 日本語');
+    expect(languageOptionLabel('th', 'en-US')).toBe('Thai · ไทย');
+    expect(languageOptionLabel('zh-Hans', 'zh-CN')).toBe('简体中文');
   });
 });

@@ -2,7 +2,7 @@ import { extractMentionHandles, mentionHandle } from '../src/domain/aliases';
 import { displayTitle, plainText } from '../src/domain/content';
 import { effectiveNotify, parseNotifyMode, parseVaultNotify, shouldNotifyVault } from '../src/domain/notifications';
 import { parsePayload } from '../src/domain/payload';
-import { matchesSkipLang, parseSkipLangsDraft, parseTranslateDraft, TRANSLATE_PREFS_KEY } from '../src/domain/translatePieces';
+import { matchesSkipLang, parseSkipLangsDraft, parseTranslateDraft, TRANSLATE_PREFS_KEY, translatedSnippet } from '../src/domain/translatePieces';
 import type { Account } from '../src/sync/protocol';
 import { jsonColumn, type Bindings, type Database } from './db';
 import { pushSubject, vapidKeys } from './reminders';
@@ -75,6 +75,8 @@ interface DispatchMessage {
   senderId: string;
   senderName: string;
   snippet: string;
+  /** Translated snippet attached by "Translate on send", used when a recipient has space translation OFF. */
+  sentSnippet?: string;
   isComment: boolean;
   repliedToUserIds: Set<string>;
   /** Present for single-card message notifications so each recipient's space translation can replace `snippet`. */
@@ -179,7 +181,7 @@ async function dispatchVaultPush(
   const url = `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
   const tag = `chat:${msg.vault.id}`;
   for (const { userId, eligibleSubs, title, hidden, baseBody, trPref, skipLangs } of prepared) {
-    let body = baseBody;
+    let body = !hidden && !trPref?.enabled && msg.sentSnippet ? msg.sentSnippet : baseBody;
     if (!hidden && trPref?.enabled) {
       const storedTo = dbLang(trPref.to);
       if (!msg.isComment && msg.cardId && msg.translations) {
@@ -307,7 +309,7 @@ export async function notifyNewMessages(
   // Coalesce entries per vault into one clean notification when a batch pushes several cards at once.
   const byVault = new Map<
     string,
-    { vault: SharedVaultInfo; count: number; cardId?: string; senderName: string; snippet: string; repliedToUserIds: Set<string> }
+    { vault: SharedVaultInfo; count: number; cardId?: string; senderName: string; snippet: string; sentSnippet?: string; repliedToUserIds: Set<string> }
   >();
   for (const w of fresh) {
     const vault = sharedVaults.get(w.record.vault_id);
@@ -317,6 +319,7 @@ export async function notifyNewMessages(
     const senderRow = members.find((m) => m.user_id === sender.id);
     let senderName = senderRow?.alias || sender.name;
     let snippet = 'New message';
+    let sentSnippet: string | undefined;
     let replyToId: string | null = null;
     let fullText = '';
 
@@ -330,6 +333,8 @@ export async function notifyNewMessages(
         else if (card.author?.name) senderName = card.author.name;
         const preview = displayTitle({ ...card, id: w.record.id, vaultId: w.record.vault_id, updatedAt: w.record.updated_at, deleted: false, seq: w.record.seq });
         snippet = preview && preview !== 'Untitled' ? preview.slice(0, 140) : card.location ? `Shared a location` : 'New message';
+        const trSnip = card.sentTranslation?.pieces?.length ? translatedSnippet(card.sentTranslation.pieces) : '';
+        if (trSnip) sentSnippet = trSnip;
         replyToId = card.replyTo?.id ?? null;
         fullText = `${card.title} ${plainText(card.content)}`;
       } catch {
@@ -337,11 +342,12 @@ export async function notifyNewMessages(
       }
     }
 
-    const entry = byVault.get(vault.id) ?? { vault, count: 0, cardId: w.record.id, senderName, snippet, repliedToUserIds: new Set<string>() };
+    const entry = byVault.get(vault.id) ?? { vault, count: 0, cardId: w.record.id, senderName, snippet, sentSnippet, repliedToUserIds: new Set<string>() };
     entry.count++;
     entry.cardId = entry.count === 1 ? w.record.id : undefined;
     entry.senderName = senderName;
     entry.snippet = entry.count > 1 ? `${entry.count} new messages` : snippet;
+    entry.sentSnippet = entry.count === 1 ? sentSnippet : undefined;
     if (replyToId) {
       const targetUser = await authorOfCard(db, replyToId);
       if (targetUser && targetUser !== sender.id) entry.repliedToUserIds.add(targetUser);
@@ -361,6 +367,7 @@ export async function notifyNewMessages(
         senderId: sender.id,
         senderName: item.senderName,
         snippet: item.snippet,
+        sentSnippet: item.sentSnippet,
         isComment: false,
         repliedToUserIds: item.repliedToUserIds,
         cardId: item.cardId,

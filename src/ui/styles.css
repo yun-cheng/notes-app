@@ -2309,13 +2309,24 @@ body:has(.viewer) .context-menu { z-index: 70; }
   font-size: 11px; color: var(--muted); padding: 5px 8px 2px;
   border-top: 1px solid var(--line); line-height: 1.35;
 }
+.composer__translate-wrap { margin-bottom: 6px; display: flex; flex-direction: column; gap: 4px; }
 .composer__translate {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
-  padding: 4px 8px 4px 10px; margin-bottom: 6px; border-radius: 9px;
+  padding: 4px 8px 4px 10px; border-radius: 9px;
   background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line));
   color: var(--accent); font-size: 12px;
 }
+.composer__translate-preview-box {
+  display: flex; align-items: flex-start; gap: 6px;
+  padding: 6px 8px 6px 10px; border-radius: 9px;
+  background: var(--sunken); border: 1px solid var(--line);
+  font-size: 12.5px; line-height: 1.4; color: var(--text);
+}
+.composer__translate-preview-lang {
+  font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; padding-top: 1px;
+}
+.composer__translate-preview-text { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
 .composer__translate-label { font-weight: 600; }
 .composer__translate-select {
   height: 24px; padding: 0 6px; border-radius: 6px;

@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { inferSendLanguage, type InferredSendLanguage } from '../domain/detectLanguage';
 import { extractCardTranslationPieces, matchesSkipLang, parseSkipLangsDraft, TRANSLATE_PREFS_KEY } from '../domain/translatePieces';
 import type { Card } from '../domain/types';
 import { useCards } from '../state/CardsContext';
@@ -6,15 +7,18 @@ import type { Drafts } from '../state/drafts';
 import { Icon } from './Icon';
 import {
   defaultTargetLanguage,
+  detectedFromOf,
   hasTranslatableText,
   isKnownSameLanguage,
   languageName,
+  languageOptionLabel,
   loadSpaceTranslations,
   sameLanguageCode,
   TRANSLATE_LANGUAGES,
   translateEntriesBatch,
   translatesOnDevice,
   translationOf,
+  useTranslationsRevision,
   waitForLocalTranslations,
   type BatchEntryInput,
 } from './translate';
@@ -27,11 +31,14 @@ import {
 
 export type TranslateDisplayMode = 'bilingual' | 'replace';
 
+/** Special `sendTo` value that automatically detects the space's conversation language. */
+export const SEND_LANG_AUTO = 'auto';
+
 export interface SpaceTranslateConfig {
   enabled: boolean;
   to: string;
   mode: TranslateDisplayMode;
-  /** Turrit-style "translate as you send": translates outgoing composer text into `sendTo` before sending. */
+  /** Turrit-style "translate as you send": translates outgoing composer text into `sendTo` (`'auto'` or BCP 47 code). */
   sendEnabled: boolean;
   sendTo: string;
 }
@@ -51,7 +58,7 @@ export function parseSpaceTranslate(raw: unknown): SpaceTranslateConfig {
     to: defTo,
     mode: 'bilingual',
     sendEnabled: false,
-    sendTo: defaultSendLanguage(defTo),
+    sendTo: SEND_LANG_AUTO,
   };
   if (!raw || typeof raw !== 'object') return def;
   const o = raw as Partial<SpaceTranslateConfig>;
@@ -59,7 +66,10 @@ export function parseSpaceTranslate(raw: unknown): SpaceTranslateConfig {
   const to = typeof o.to === 'string' && VALID_LANG.test(o.to) ? o.to : def.to;
   const mode: TranslateDisplayMode = o.mode === 'replace' ? 'replace' : 'bilingual';
   const sendEnabled = o.sendEnabled === true;
-  const sendTo = typeof o.sendTo === 'string' && VALID_LANG.test(o.sendTo) ? o.sendTo : defaultSendLanguage(to);
+  const sendTo =
+    o.sendTo === SEND_LANG_AUTO || (typeof o.sendTo === 'string' && VALID_LANG.test(o.sendTo))
+      ? o.sendTo
+      : SEND_LANG_AUTO;
   return { enabled, to, mode, sendEnabled, sendTo };
 }
 
@@ -177,7 +187,14 @@ export interface SpaceTranslateContextValue {
   to: string;
   mode: TranslateDisplayMode;
   sendEnabled: boolean;
+  /** Raw configured send target (`'auto'` or explicit BCP 47 code). */
   sendTo: string;
+  /** Effective target language resolved for outgoing messages (when `sendTo === 'auto'`, inferred from chat). */
+  resolvedSendTo: string;
+  /** Smart inference details for `sendTo === 'auto'`. */
+  inferredSend: InferredSendLanguage;
+  /** Resolves the effective send target for a specific reply target (prioritizes the replied message's language when `sendTo === 'auto'`). */
+  resolveSendTo: (replyToId?: string | null) => InferredSendLanguage;
   skipLangs: string[];
   openedAt: number;
   isUnread: (cardId: string) => boolean;
@@ -350,9 +367,43 @@ export function SpaceTranslateProvider({
   allCards?: readonly Card[];
   children: ReactNode;
 }) {
+  const { accountId, vaults } = useCards();
   const { config, update } = useSpaceTranslateConfig(vaultId);
   const { skipLangs, toggleSkipLang } = useSkipLangs();
   const skipLangsKey = skipLangs.join(',');
+  const translationsRev = useTranslationsRevision();
+  const myAliasId = useMemo(() => vaults.find((v) => v.id === vaultId)?.my_alias_id ?? null, [vaults, vaultId]);
+  const fallbackSendTo = useMemo(() => defaultSendLanguage(config.to), [config.to]);
+  const inferredSend = useMemo<InferredSendLanguage>(() => {
+    void translationsRev;
+    return inferSendLanguage({
+      cards: allCards,
+      accountId,
+      myAliasId,
+      readingTo: config.to,
+      detectedFrom: detectedFromOf,
+      fallback: fallbackSendTo,
+    });
+  }, [allCards, accountId, myAliasId, config.to, fallbackSendTo, translationsRev]);
+  const resolvedSendTo = config.sendTo === SEND_LANG_AUTO ? inferredSend.code : config.sendTo;
+  const resolveSendTo = useCallback(
+    (replyToId?: string | null): InferredSendLanguage => {
+      if (config.sendTo !== SEND_LANG_AUTO) {
+        return { code: config.sendTo, inferred: false, source: 'fallback' };
+      }
+      if (!replyToId) return inferredSend;
+      return inferSendLanguage({
+        cards: allCardsRef.current,
+        replyToId,
+        accountId,
+        myAliasId,
+        readingTo: config.to,
+        detectedFrom: detectedFromOf,
+        fallback: fallbackSendTo,
+      });
+    },
+    [config.sendTo, config.to, inferredSend, accountId, myAliasId, fallbackSendTo],
+  );
   const skipLangsRef = useRef<string[]>(skipLangs);
   skipLangsRef.current = skipLangs;
   const [status, setStatus] = useState<AutoTranslateStatus>('idle');
@@ -611,6 +662,9 @@ export function SpaceTranslateProvider({
             mode: config.mode,
             sendEnabled: config.sendEnabled,
             sendTo: config.sendTo,
+            resolvedSendTo,
+            inferredSend,
+            resolveSendTo,
             skipLangs,
             openedAt,
             isUnread,
@@ -626,7 +680,7 @@ export function SpaceTranslateProvider({
             requestAutoTranslate,
           }
         : null,
-    [vaultId, config.enabled, config.to, config.mode, config.sendEnabled, config.sendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, translateAll, stopTranslateAll, requestAutoTranslate],
+    [vaultId, config.enabled, config.to, config.mode, config.sendEnabled, config.sendTo, resolvedSendTo, inferredSend, resolveSendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, translateAll, stopTranslateAll, requestAutoTranslate],
   );
 
   const statusValue = useMemo<SpaceTranslateStatusValue>(
@@ -708,7 +762,7 @@ export function SpaceTranslateBar() {
         >
           {options.map((opt) => (
             <option key={opt.code} value={opt.code}>
-              {opt.label}
+              {languageOptionLabel(opt.code)}
             </option>
           ))}
         </select>
@@ -768,7 +822,11 @@ export function SpaceTranslateBar() {
                   onChange={(e) => ctx.setSendEnabled(e.target.checked)}
                 />
                 <span>Translate on send</span>
-                {ctx.sendEnabled && <span className="translate-bar__menu-meta">→ {languageName(ctx.sendTo)}</span>}
+                {ctx.sendEnabled && (
+                  <span className="translate-bar__menu-meta">
+                    → {ctx.sendTo === SEND_LANG_AUTO ? `Auto (${languageName(ctx.resolvedSendTo)})` : languageName(ctx.resolvedSendTo)}
+                  </span>
+                )}
               </label>
               <div className="translate-bar__menu-sep" />
               <button
@@ -793,7 +851,7 @@ export function SpaceTranslateBar() {
                           checked={checked}
                           onChange={() => ctx.toggleSkipLang(opt.code)}
                         />
-                        <span>{opt.label}</span>
+                        <span>{languageOptionLabel(opt.code)}</span>
                       </label>
                     );
                   })}

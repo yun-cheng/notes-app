@@ -155,6 +155,7 @@ export function useSaveEntries() {
         location: placeOf(entry),
         author: authorForVault(author, targetVault),
         replyTo: i === 0 ? opts.replyTo : undefined,
+        sentTranslation: entry.sentTranslation ?? undefined,
       };
       if (entry.kind === 'note') return repo.createNote({ ...common, media: entry.media, batch: entry.batch });
       const due = entry.due ?? opts.due ?? null;

@@ -701,13 +701,66 @@ export async function autoTranslateIncomingCards(
   now: number,
 ): Promise<Map<string, IncomingTranslation>> {
   const out = new Map<string, IncomingTranslation>();
-  if (!ai) return out;
   const fresh = written
     .filter((w) => !w.previous && !w.record.deleted && !w.record.payload.startsWith('e1:') && now - w.record.updated_at <= MAX_INCOMING_AGE_MS)
     .slice(0, MAX_BATCH_ITEMS);
   if (!fresh.length) return out;
 
-  const vaultIds = [...new Set(fresh.map((w) => w.record.vault_id))];
+  // Persist any valid client-supplied `sentTranslation` straight into D1 `card_translations` (0 AI calls, 0 quota)
+  // so every other device and shared-space member reading in that language reuses it immediately.
+  const cardsByVault = new Map<string, BatchTranslateInput[]>();
+  const sentToPersist: { cardId: string; to: string; source: string; from: string; pieces: string[] }[] = [];
+  for (const w of fresh) {
+    let pieces: string[] | null = null;
+    let card: ReturnType<typeof parsePayload>;
+    try {
+      card = parsePayload(w.record.payload);
+      pieces = extractCardTranslationPieces({
+        ...card,
+        id: w.record.id,
+        vaultId: w.record.vault_id,
+        updatedAt: w.record.updated_at,
+        deleted: false,
+        seq: w.record.seq,
+      });
+    } catch {
+      continue;
+    }
+    if (!pieces || pieces.length > MAX_PIECES || pieces.join('').length > MAX_CHARS) continue;
+    const list = cardsByVault.get(w.record.vault_id) ?? [];
+    list.push({ cardId: w.record.id, pieces });
+    cardsByVault.set(w.record.vault_id, list);
+
+    const sentTr = card.sentTranslation;
+    const source = pieces.join('\n');
+    if (
+      sentTr &&
+      typeof sentTr.to === 'string' &&
+      LANGUAGE.test(sentTr.to) &&
+      typeof sentTr.from === 'string' &&
+      (sentTr.from === 'und' || LANGUAGE.test(sentTr.from)) &&
+      Array.isArray(sentTr.pieces) &&
+      sentTr.pieces.length === pieces.length &&
+      sentTr.pieces.every((p) => typeof p === 'string') &&
+      sentTr.source === source &&
+      sentTr.pieces.join('').length <= MAX_CHARS
+    ) {
+      const storedTo = dbLang(sentTr.to);
+      sentToPersist.push({ cardId: w.record.id, to: storedTo, source, from: sentTr.from, pieces: sentTr.pieces });
+      out.set(`${w.record.id}:${storedTo}`, {
+        from: sentTr.from,
+        to: sentTr.to,
+        pieces: sentTr.pieces,
+        snippet: translatedSnippet(sentTr.pieces),
+      });
+    }
+  }
+  if (sentToPersist.length) {
+    await saveCardTranslations(db, sentToPersist, now);
+  }
+  if (!ai || !cardsByVault.size) return out;
+
+  const vaultIds = [...cardsByVault.keys()];
   const { results: prefRows } = await db
     .prepare(
       `SELECT d.user_id, d.key AS vault_id, d.body, p.body AS prefs_body
@@ -734,30 +787,6 @@ export async function autoTranslateIncomingCards(
     subsByVaultLang.set(key, bucket);
   }
   if (!subsByVaultLang.size) return out;
-
-  // Extract translation pieces once per fresh card in subscribed vaults.
-  const cardsByVault = new Map<string, BatchTranslateInput[]>();
-  for (const w of fresh) {
-    let pieces: string[] | null = null;
-    try {
-      const card = parsePayload(w.record.payload);
-      pieces = extractCardTranslationPieces({
-        ...card,
-        id: w.record.id,
-        vaultId: w.record.vault_id,
-        updatedAt: w.record.updated_at,
-        deleted: false,
-        seq: w.record.seq,
-      });
-    } catch {
-      continue;
-    }
-    if (!pieces || pieces.length > MAX_PIECES || pieces.join('').length > MAX_CHARS) continue;
-    const list = cardsByVault.get(w.record.vault_id) ?? [];
-    list.push({ cardId: w.record.id, pieces });
-    cardsByVault.set(w.record.vault_id, list);
-  }
-  if (!cardsByVault.size) return out;
 
   const day = utcDay(now);
   for (const { vaultId, to, storedTo, users } of subsByVaultLang.values()) {

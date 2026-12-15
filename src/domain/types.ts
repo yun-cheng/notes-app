@@ -115,6 +115,12 @@ interface CardCommon extends CardEnvelope {
   /** When its words were last changed after it was sent, shown as "edited". Only imported messages have it so far. */
   editedAt?: number | null;
   /**
+   * Translation created at send time ("Translate on send") while preserving the sender's exact original text on the
+   * card. Inside our app this renders with native translation UI; on external Telegram bridges it is sent alongside the
+   * original so recipients who don't use our app see both.
+   */
+  sentTranslation?: SentTranslation | null;
+  /**
    * A line about the chat rather than a message in it ("Ann added Sam"), shown small in the middle as Telegram does.
    * `pinned` is one written when its author pinned the entry it replies to (since 2026-12-10, `spaceEvents.ts`), its
    * words made as it's shown, so each member reads You for themself. The other kinds are only on the lines made, never
@@ -125,6 +131,18 @@ interface CardCommon extends CardEnvelope {
 
 /** What a line about a chat says happened: its icon. */
 export type ServiceKind = 'pinned' | 'created' | 'added' | 'joined' | 'left' | 'removed' | 'renamed';
+
+/** Translation generated when sending an entry with "Translate on send" enabled, while keeping the original text intact. */
+export interface SentTranslation {
+  /** Detected BCP 47 source language of the original text. */
+  from: string;
+  /** Target BCP 47 language code the sender translated into. */
+  to: string;
+  /** Translated pieces matching `extractCardTranslationPieces(card)` (title + body text chunks). */
+  pieces: string[];
+  /** Snapshot of the original source text (`origPieces.join('\n')`) so edits automatically invalidate stale translations. */
+  source: string;
+}
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */
 export interface TelegramSource {

@@ -97,7 +97,7 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     await expect(moreDialog).toBeVisible();
     await expect(moreDialog.getByRole('button', { name: 'Translate all messages' })).toBeVisible();
     await moreDialog.getByRole('button', { name: /Do not auto-translate/ }).click();
-    await moreDialog.getByLabel('日本語').check();
+    await moreDialog.getByLabel(/Japanese/).check();
     await page.keyboard.press('Escape');
     await expect(page.locator('.bubble__bilingual')).toHaveCount(0);
 
@@ -108,7 +108,7 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
 
     // Uncheck Japanese so auto-translation resumes for the rest of the test.
     await bar.getByRole('button', { name: 'More translation options' }).click();
-    await page.getByRole('dialog', { name: 'More translation options' }).getByLabel('日本語').uncheck();
+    await page.getByRole('dialog', { name: 'More translation options' }).getByLabel(/Japanese/).uncheck();
     await page.keyboard.press('Escape');
     await expect(page.locator('.bubble__bilingual')).toHaveCount(2);
 
@@ -178,20 +178,26 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
 
     const sendBar = page.getByRole('region', { name: 'Translate on send' });
     await expect(sendBar).toBeVisible();
-    await sendBar.getByLabel('Translate outgoing message to').selectOption('ja');
+    // Smart default: Auto detects Japanese from the space's Japanese messages without needing manual selection.
+    const sendSelect = sendBar.getByLabel('Translate outgoing message to');
+    await expect(sendSelect).toHaveValue('auto');
+    await expect(sendSelect.locator('option[value="auto"]')).toContainText(/Auto \(Japanese\)/);
 
-    // Type English and hit send → automatically translated to Japanese before saving.
+    // Type English and hit send → keeps original text on the card and shows translated text natively in-app.
     const composer = page.locator('.composer__prose');
     await composer.click();
     await composer.fill(`See you at 5 ${stamp}`);
     await composer.press('ControlOrMeta+Enter');
-    await expect(page.locator('.bubble', { hasText: `[sent:ja] See you at 5 ${stamp}` })).toBeVisible();
+    const sentBubble = page.locator('.bubble', { hasText: `See you at 5 ${stamp}` });
+    await expect(sentBubble).toBeVisible();
+    await expect(sentBubble.locator('.bubble__bilingual')).toContainText(`[sent:ja] See you at 5 ${stamp}`);
 
-    // Preview button translates directly inside the composer before sending.
+    // Preview button previews translation without overwriting the original draft in the composer.
     await composer.click();
     await composer.fill(`Preview me ${stamp}`);
     await sendBar.getByRole('button', { name: 'Preview' }).click();
-    await expect(composer).toContainText(`[sent:ja] Preview me ${stamp}`);
+    await expect(page.getByRole('status', { name: 'Translation preview' })).toContainText(`[sent:ja] Preview me ${stamp}`);
+    await expect(composer).toContainText(`Preview me ${stamp}`);
     await composer.fill('');
 
     // Failure keeps draft intact and lets user click "Send as written".

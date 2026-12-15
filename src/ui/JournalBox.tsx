@@ -23,7 +23,7 @@ import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/
 import { isGroupName } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
 import { displayTitle, formatLocation, previewParts } from '../domain/content';
-import { applyDocPieces, applyEntriesPieces, extractDocPieces, extractEntriesPieces } from '../domain/translateDoc';
+import { applyEntriesPieces, extractEntriesPieces } from '../domain/translateDoc';
 import { trackEvent } from '../state/telemetry';
 import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { getCurrentLocation, warmPlace } from './location';
@@ -55,8 +55,8 @@ import { tagsFor } from '../domain/tagScope';
 import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
 import { sendTelegramTyping } from '../telegram/presence';
-import { useSpaceTranslateContext } from './spaceTranslate';
-import { hasTranslatableText, languageName, sameLanguageCode, seedLocalTranslation, TRANSLATE_LANGUAGES, translateDraftText } from './translate';
+import { SEND_LANG_AUTO, useSpaceTranslateContext } from './spaceTranslate';
+import { hasTranslatableText, languageName, languageOptionLabel, seedLocalTranslation, TRANSLATE_LANGUAGES, translateDraftText } from './translate';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -173,8 +173,16 @@ export function JournalBox({
   const [unlock, setUnlock] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [translatingDraft, setTranslatingDraft] = useState(false);
-  const lastPreviewedRef = useRef<{ docJson: string; to: string; from: string | null; originalEntries: Entry[] } | null>(null);
+  const [draftPreview, setDraftPreview] = useState<{
+    docJson: string;
+    to: string;
+    from: string;
+    text: string;
+    pieces: string[];
+  } | null>(null);
   const spaceTranslate = useSpaceTranslateContext();
+  const activeSendTarget = spaceTranslate ? spaceTranslate.resolveSendTo(replyTo?.card.id) : null;
+  const effectiveSendTo = activeSendTarget?.code ?? spaceTranslate?.resolvedSendTo ?? 'en';
   const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; waiting?: boolean } | null>(null);
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -229,8 +237,8 @@ export function JournalBox({
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate });
-  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate };
+  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview });
+  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview };
 
   // Throttled typing indicator in shared spaces and linked Telegram chats: fires at most once per 3.5s while typing, and clears on send/blur/idle.
   const typingRef = useRef<{ vaultId: string | null; mode: 'shared' | 'telegram' | null; active: boolean; lastSent: number; timer: number | undefined }>({
@@ -322,6 +330,7 @@ export function JournalBox({
   const sent = (f: StreamFilter, clearReply?: () => void) => {
     stopTyping();
     editorRef.current?.commands.setContent(start, { emitUpdate: false });
+    setDraftPreview(null);
     setLocation(null);
     clearReply?.();
     latest.current.onSent?.();
@@ -354,27 +363,30 @@ export function JournalBox({
     if (!editor || !st || !st.sendEnabled || latest.current.saving || latest.current.translatingDraft) return;
     const doc = editor.getJSON() as JSONNode;
     const beforeJson = JSON.stringify(doc);
-    const pieces = extractDocPieces(doc);
-    if (!hasTranslatableText(pieces)) return;
     const f = latest.current.filter;
     const read = entriesFromDoc(doc, latest.current.today);
     const origEntries = f.template ? read : splitPureMediaEntries(read, () => crypto.randomUUID());
+    const pieces = extractEntriesPieces(origEntries);
+    if (!hasTranslatableText(pieces)) return;
     const encrypted = isEncryptedTarget(origEntries, f, latest.current.vaults);
+    const targetTo = latest.current.effectiveSendTo;
     setTranslatingDraft(true);
     try {
-      const res = await translateDraftText(pieces, { to: st.sendTo, server: !encrypted });
+      const res = await translateDraftText(pieces, { to: targetTo, server: !encrypted });
       if (editor.isDestroyed) return;
       if (res.kind === 'done' && res.pieces) {
-        // Don't overwrite the composer if the user edited the draft while Preview was in-flight.
         if (JSON.stringify(editor.getJSON()) !== beforeJson) return;
-        const nextDoc = applyDocPieces(doc, res.pieces);
-        editor.commands.setContent(nextDoc, { emitUpdate: false });
-        const normalizedDoc = editor.getJSON() as JSONNode;
-        lastPreviewedRef.current = { docJson: JSON.stringify(normalizedDoc), to: st.sendTo, from: res.from ?? null, originalEntries: origEntries };
-        keepDraft(normalizedDoc);
-        redraw((n) => n + 1);
+        const previewText = res.pieces.filter((p) => p.trim()).join('\n');
+        setDraftPreview({
+          docJson: beforeJson,
+          to: targetTo,
+          from: res.from ?? 'und',
+          text: previewText,
+          pieces: res.pieces,
+        });
       } else if (res.kind === 'same') {
-        toast(`Already in ${languageName(st.sendTo)}`);
+        setDraftPreview(null);
+        toast(`Already in ${languageName(targetTo)}`);
       } else if (res.kind === 'limit') {
         toast("That's all the translating for today. More tomorrow.");
       } else if (res.kind === 'unavailable') {
@@ -419,43 +431,66 @@ export function JournalBox({
     submittingRef.current = true;
     try {
       const encrypted = isEncryptedTarget(entries, f, vs);
-      let originalEntries = entries;
-      let translatedFrom: string | null = null;
+      const targetTo = latest.current.effectiveSendTo;
+      const docJsonStr = JSON.stringify(docJsonObj);
       const previewHit =
-        lastPreviewedRef.current &&
+        latest.current.draftPreview &&
         st?.sendEnabled &&
-        lastPreviewedRef.current.to === st.sendTo &&
-        lastPreviewedRef.current.docJson === JSON.stringify(docJsonObj)
-          ? lastPreviewedRef.current
+        latest.current.draftPreview.to === targetTo &&
+        latest.current.draftPreview.docJson === docJsonStr
+          ? latest.current.draftPreview
           : null;
-      lastPreviewedRef.current = null;
 
-      if (previewHit) {
-        originalEntries = previewHit.originalEntries;
-        translatedFrom = previewHit.from;
-      } else if (!skipOutgoingTranslate && st?.sendEnabled && !f.template) {
+      if (!skipOutgoingTranslate && st?.sendEnabled && !f.template) {
         const pieces = extractEntriesPieces(entries);
         if (hasTranslatableText(pieces)) {
-          setSaving(true);
-          let res;
-          try {
-            res = await translateDraftText(pieces, { to: st.sendTo, server: !encrypted });
-          } catch {
-            res = { kind: 'failed' as const };
+          let translatedPieces: string[] | null = previewHit ? previewHit.pieces : null;
+          let detectedFrom: string = previewHit ? previewHit.from : 'und';
+          if (!translatedPieces) {
+            setSaving(true);
+            let res;
+            try {
+              res = await translateDraftText(pieces, { to: targetTo, server: !encrypted });
+            } catch {
+              res = { kind: 'failed' as const };
+            }
+            if (editor.isDestroyed) return;
+            if (res.kind === 'done' && res.pieces) {
+              translatedPieces = res.pieces;
+              detectedFrom = res.from ?? 'und';
+            } else if (res.kind !== 'same') {
+              const msg =
+                res.kind === 'limit'
+                  ? "That's all the translating for today."
+                  : res.kind === 'unavailable'
+                    ? 'Encrypted spaces translate on-device only (supported in Chrome).'
+                    : "Couldn't translate before sending.";
+              toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true) } });
+              return;
+            }
           }
-          if (editor.isDestroyed) return;
-          if (res.kind === 'done' && res.pieces) {
-            entries = applyEntriesPieces(entries, res.pieces);
-            translatedFrom = res.from ?? null;
-          } else if (res.kind !== 'same') {
-            const msg =
-              res.kind === 'limit'
-                ? "That's all the translating for today."
-                : res.kind === 'unavailable'
-                  ? 'Encrypted spaces translate on-device only (supported in Chrome).'
-                  : "Couldn't translate before sending.";
-            toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true) } });
-            return;
+          if (translatedPieces) {
+            // Preserve the sender's exact original text on the card and attach `sentTranslation` so in-app views
+            // render natively while external Telegram chats receive both translated and original text.
+            const translatedEntries = applyEntriesPieces(entries, translatedPieces);
+            entries = entries.map((orig, i) => {
+              const trEntry = translatedEntries[i];
+              if (!trEntry) return orig;
+              const origBubble = bubblePiecesOf(orig);
+              const trBubble = bubblePiecesOf(trEntry);
+              if (origBubble.length !== trBubble.length || !trBubble.some((p, k) => p.trim() !== origBubble[k].trim())) {
+                return orig;
+              }
+              return {
+                ...orig,
+                sentTranslation: {
+                  from: detectedFrom,
+                  to: targetTo,
+                  pieces: trBubble,
+                  source: origBubble.join('\n'),
+                },
+              };
+            });
           }
         }
       }
@@ -464,26 +499,19 @@ export function JournalBox({
       const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
-        // When space translation is active in the language we typed from, seed our original text for instant bilingual display.
-        if (st?.enabled && st.sendEnabled && translatedFrom && sameLanguageCode(st.to, translatedFrom) && originalEntries.length === entries.length) {
-          result.ids.forEach((id, i) => {
-            const orig = originalEntries[i];
-            const sentEntry = entries[i];
-            if (!orig || !sentEntry) return;
-            const sentPieces = bubblePiecesOf(sentEntry);
-            const origPieces = bubblePiecesOf(orig);
-            if (sentPieces.length === origPieces.length) {
-              seedLocalTranslation(id, {
-                source: sentPieces.join('\n'),
-                pieces: origPieces,
-                from: st.sendTo,
-                to: st.to,
-                keep: !encrypted,
-                auto: true,
-              });
-            }
+        // Seed local translation cache for the sent target language so sidebar previews and target switches are instant.
+        result.ids.forEach((id, i) => {
+          const sentTr = entries[i]?.sentTranslation;
+          if (!sentTr) return;
+          seedLocalTranslation(id, {
+            source: sentTr.source,
+            pieces: sentTr.pieces,
+            from: sentTr.from,
+            to: sentTr.to,
+            keep: !encrypted,
+            auto: true,
           });
-        }
+        });
         sent(f, clearReply);
       }
     } catch (err) {
@@ -775,6 +803,7 @@ export function JournalBox({
     ],
     content: draft ?? start,
     onUpdate: ({ editor: e }) => {
+      if (latest.current.draftPreview) setDraftPreview(null);
       keepDraft(e.getJSON() as JSONNode);
       noteTyping(e.getText().trim().length > 0);
     },
@@ -910,43 +939,69 @@ export function JournalBox({
         </div>
       )}
       {spaceTranslate?.sendEnabled && !filter.template && (
-        <div className="composer__translate" role="region" aria-label="Translate on send">
-          <Icon name="translate" size={13} />
-          <span className="composer__translate-label">Send in</span>
-          <select
-            className="composer__translate-select"
-            aria-label="Translate outgoing message to"
-            value={spaceTranslate.sendTo}
-            onChange={(e) => spaceTranslate.setSendTo(e.target.value)}
-          >
-            {(TRANSLATE_LANGUAGES.some((l) => l.code === spaceTranslate.sendTo)
-              ? TRANSLATE_LANGUAGES
-              : [{ code: spaceTranslate.sendTo, label: languageName(spaceTranslate.sendTo) }, ...TRANSLATE_LANGUAGES]
-            ).map((opt) => (
-              <option key={opt.code} value={opt.code}>
-                {opt.label}
+        <div className="composer__translate-wrap">
+          <div className="composer__translate" role="region" aria-label="Translate on send">
+            <Icon name="translate" size={13} />
+            <span className="composer__translate-label">Send in</span>
+            <select
+              className="composer__translate-select"
+              aria-label="Translate outgoing message to"
+              value={spaceTranslate.sendTo}
+              onChange={(e) => {
+                setDraftPreview(null);
+                spaceTranslate.setSendTo(e.target.value);
+              }}
+            >
+              <option value={SEND_LANG_AUTO}>
+                Auto ({languageName(effectiveSendTo)}
+                {activeSendTarget?.source === 'reply' ? ' · reply' : ''})
               </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="composer__translate-preview"
-            disabled={empty || saving || translatingDraft}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void previewTranslate()}
-            title="Translate what you typed right now to review before sending"
-          >
-            {translatingDraft ? 'Translating…' : 'Preview'}
-          </button>
-          <button
-            type="button"
-            className="composer__translate-close"
-            aria-label="Turn off translate on send"
-            title="Turn off translate on send"
-            onClick={() => spaceTranslate.setSendEnabled(false)}
-          >
-            <Icon name="close" size={13} />
-          </button>
+              {(spaceTranslate.sendTo === SEND_LANG_AUTO || TRANSLATE_LANGUAGES.some((l) => l.code === spaceTranslate.sendTo)
+                ? TRANSLATE_LANGUAGES
+                : [{ code: spaceTranslate.sendTo, label: languageName(spaceTranslate.sendTo) }, ...TRANSLATE_LANGUAGES]
+              ).map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {languageOptionLabel(opt.code)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="composer__translate-preview"
+              disabled={empty || saving || translatingDraft}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void previewTranslate()}
+              title="Preview the translated text without replacing your original draft"
+            >
+              {translatingDraft ? 'Translating…' : 'Preview'}
+            </button>
+            <button
+              type="button"
+              className="composer__translate-close"
+              aria-label="Turn off translate on send"
+              title="Turn off translate on send"
+              onClick={() => {
+                setDraftPreview(null);
+                spaceTranslate.setSendEnabled(false);
+              }}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          </div>
+          {draftPreview && draftPreview.to === effectiveSendTo && (
+            <div className="composer__translate-preview-box" role="status" aria-label="Translation preview">
+              <span className="composer__translate-preview-lang">→ {languageName(draftPreview.to)}</span>
+              <span className="composer__translate-preview-text">{draftPreview.text}</span>
+              <button
+                type="button"
+                className="composer__translate-close"
+                aria-label="Dismiss translation preview"
+                onClick={() => setDraftPreview(null)}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </div>
+          )}
         </div>
       )}
       {stickersOpen && (

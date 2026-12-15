@@ -108,6 +108,18 @@ export function languageName(code: string, inLang = navigator.language): string 
   }
 }
 
+/**
+ * Human-readable language option label shown in language pickers: always starts with the language's name in the
+ * user's own UI language so users can pick languages they can't read, appending the native name when different
+ * (e.g. `Japanese · 日本語`, `Thai · ไทย`, `English`).
+ */
+export function languageOptionLabel(code: string, inLang = navigator.language): string {
+  const localized = languageName(code, inLang);
+  const native = TRANSLATE_LANGUAGES.find((l) => sameLanguageCode(l.code, code))?.label ?? languageName(code, code);
+  if (!native || native.toLowerCase() === localized.toLowerCase()) return localized;
+  return `${localized} · ${native}`;
+}
+
 /** Google Translate with the text, into the device's language. Long text is cut to what an address can carry. */
 export function googleTranslateUrl(text: string, to = deviceLanguage()): string {
   const target = to === 'zh-Hant' ? 'zh-TW' : to;
@@ -137,9 +149,27 @@ const translations = new Map<string, State>();
 /** In-memory memo of entries already detected as matching a target/skipped language, so auto-translate never re-asks. */
 const sameLanguageCache = new Map<string, { source: string; to: string; from: string; skipKey: string }>();
 const listeners = new Set<() => void>();
-const changed = () => listeners.forEach((l) => l());
+let revision = 0;
+const changed = () => {
+  revision++;
+  listeners.forEach((l) => l());
+};
 const subscribe = (l: () => void) => (listeners.add(l), () => listeners.delete(l));
 const skipKeyOf = (skipLangs: readonly string[]) => [...skipLangs].sort().join(',');
+
+/** Monotonic revision counter bumped whenever any translation or detected-language entry updates. */
+export function useTranslationsRevision(): number {
+  return useSyncExternalStore(subscribe, () => revision);
+}
+
+/** Returns the detected source language for `id` from cached translations or same-language detections, if known. */
+export function detectedFromOf(id: string): string | undefined {
+  const tr = translations.get(id);
+  if (tr && tr !== 'working' && tr.from && tr.from !== 'und') return tr.from;
+  const same = sameLanguageCache.get(id);
+  if (same && same.from && same.from !== 'und') return same.from;
+  return undefined;
+}
 
 export function isKnownSameLanguage(id: string, source: string, to: string, skipLangs: readonly string[] = []): boolean {
   const hit = sameLanguageCache.get(id);
@@ -724,9 +754,9 @@ export async function translateDraftText(
 /** Seeds a known translation for a newly sent card (e.g. keeping the sender's original text in bilingual view). */
 export function seedLocalTranslation(
   cardId: string,
-  { source, pieces, from, to, keep = false, auto = true }: { source: string; pieces: string[]; from: string; to: string; keep?: boolean; auto?: boolean },
+  { source, pieces, from, to, keep = false, auto = true, shown = true }: { source: string; pieces: string[]; from: string; to: string; keep?: boolean; auto?: boolean; shown?: boolean },
 ) {
-  const made: Translation = { source, pieces, from, to, shown: true, saved: keep, auto };
+  const made: Translation = { source, pieces, from, to, shown, saved: keep, auto };
   translations.set(cardId, made);
   changed();
   if (keep) save(cardId, made);

@@ -1,7 +1,7 @@
 import { addDays, isDateKey, parseDateKey, parseTime } from './dates';
 import { fileAttachments, inlineText, photoIds, textToDoc } from './content';
 import { firstDue, parseRepeat } from './repeat';
-import type { JSONNode, MediaKind, Repeat } from './types';
+import type { JSONNode, MediaKind, Repeat, SentTranslation } from './types';
 
 /**
  * What the composer turns typed text into. Everything is written in one stream, and markers in the text decide
@@ -40,6 +40,8 @@ export interface Entry {
   media?: MediaKind;
   /** Shared batch ID across pure photo/video entries sent together so the stream groups them into a collage. */
   batch?: string;
+  /** Optional translation produced by "Translate on send", kept alongside the original text. */
+  sentTranslation?: SentTranslation | null;
 }
 
 /** `[] `, `[ ] `, `[x] ` or `TODO ` at the start of a line. A space after the brackets is optional. */

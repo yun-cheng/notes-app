@@ -26,9 +26,15 @@ mkdir -p "$DEST_DIR"
 transcode() {
   local raw_mp4="$1"
   local out_mp4="$2"
-  shift 2
+  local trim_ss="${3:-}"
+  local trim_t="${4:-}"
+  local in_args=()
+  local out_args=()
+  [ -n "$trim_ss" ] && in_args+=(-ss "$trim_ss")
+  [ -n "$trim_t" ] && out_args+=(-t "$trim_t")
+  # Pass -ss before -i (fast seek) and -t after -i (reliable output duration on VFR simctl MP4s).
   # ffmpeg with `-ss` near/past EOF can exit 0 while producing a ~260B header-only MP4, so require >= 1 KB.
-  ffmpeg -y -nostdin -loglevel error ${1+"$@"} -i "$raw_mp4" \
+  ffmpeg -y -nostdin -loglevel error ${in_args[@]+"${in_args[@]}"} -i "$raw_mp4" ${out_args[@]+"${out_args[@]}"} \
     -vf "fps=20,scale='min(720,iw)':-2" -c:v libx264 -preset veryfast -crf 28 -pix_fmt yuv420p -movflags +faststart -an "$out_mp4" \
     && [ -s "$out_mp4" ] && [ "$(wc -c < "$out_mp4")" -ge 1024 ]
 }
@@ -42,8 +48,9 @@ from pathlib import Path
 
 MIN_RAW_TRIM_SEC = 2.0
 MIN_CLIP_SEC = 1.5
-LEAD_PAD_SEC = 0.35
-TRAIL_PAD_SEC = 0.70
+LEAD_PAD_SEC = 0.25
+# Zero trail pad because each flow already pumps 500-800ms before END_FILE; extra pad captures SpringBoard on exit.
+TRAIL_PAD_SEC = 0.0
 
 try:
     raw_dur = float(sys.argv[1])
@@ -96,24 +103,17 @@ for FLOW_ID in "${FLOWS[@]}"; do
 
   if [ -s "$RAW_MP4" ]; then
     if command -v ffmpeg >/dev/null 2>&1; then
-      TRIM_ARGS=()
+      TRIM_SS=""
+      TRIM_T=""
       if [ -s "$START_FILE" ] && command -v ffprobe >/dev/null 2>&1; then
         RAW_DUR="$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$RAW_MP4" 2>/dev/null || echo 0)"
-        TRIM_SS=""
-        TRIM_T=""
         if TRIM_OUT="$(compute_trim "$RAW_DUR" "$REC_END" "$START_FILE" "$END_FILE" 2>/dev/null)"; then
           read -r TRIM_SS TRIM_T <<< "$TRIM_OUT"
         fi
-        if [ -n "${TRIM_SS:-}" ]; then
-          TRIM_ARGS+=(-ss "$TRIM_SS")
-        fi
-        if [ -n "${TRIM_T:-}" ]; then
-          TRIM_ARGS+=(-t "$TRIM_T")
-        fi
       fi
-      if transcode "$RAW_MP4" "$OUT_MP4" ${TRIM_ARGS[@]+"${TRIM_ARGS[@]}"}; then
+      if transcode "$RAW_MP4" "$OUT_MP4" "$TRIM_SS" "$TRIM_T"; then
         rm -f "$RAW_MP4"
-      elif [ ${#TRIM_ARGS[@]} -gt 0 ] && transcode "$RAW_MP4" "$OUT_MP4"; then
+      elif { [ -n "$TRIM_SS" ] || [ -n "$TRIM_T" ]; } && transcode "$RAW_MP4" "$OUT_MP4"; then
         rm -f "$RAW_MP4"
       else
         mv "$RAW_MP4" "$OUT_MP4"

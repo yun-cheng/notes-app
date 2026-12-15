@@ -825,6 +825,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                 windowState.viewer?.infoOpenOverride = false
                 await pumpRunLoop(milliseconds: 400)
                 windowState.viewer = nil
+                await pumpRunLoop(milliseconds: 350)
             } else {
                 XCTFail("Expected an unlocked demo photo for flow-photo-viewer")
             }

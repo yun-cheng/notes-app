@@ -28,11 +28,25 @@ const screenList = resolveScreens(arg('--screens', process.env.CAPTURE_SCREENS ?
 const wanted = screenList.length > 0 ? new Set(screenList) : null;
 const want = (id) => !wanted || wanted.has(id);
 
+const viewportArg = arg('--viewports', process.env.CAPTURE_VIEWPORTS ?? '');
+const requestedViewports = viewportArg
+  ? new Set(
+      viewportArg
+        .split(/[,\s]+/)
+        .map((v) => v.trim().toLowerCase())
+        .filter(Boolean),
+    )
+  : null;
+
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900, deviceScaleFactor: 2 },
   { name: 'tablet', width: 840, height: 1180, deviceScaleFactor: 2 },
   { name: 'mobile', width: 390, height: 844, deviceScaleFactor: 2 },
-];
+].filter((vp) => !requestedViewports || requestedViewports.has(vp.name));
+
+if (VIEWPORTS.length === 0) {
+  throw new Error(`No matching viewports for --viewports="${viewportArg}" (valid: desktop, tablet, mobile)`);
+}
 
 const THEMES = ['light', 'dark'];
 

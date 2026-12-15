@@ -301,6 +301,7 @@ class EmulatorScreenshotTest {
         for (theme in listOf("light", "dark")) {
             Log.i("EmuShots", "Switching theme=$theme")
             composeRule.runOnUiThread { Settings.themeAs(theme) }
+            dismissKeyboard()
             pumpFrames(400L)
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }
             for (step in pages) {
@@ -310,6 +311,7 @@ class EmulatorScreenshotTest {
                     m.toast = null
                     step.navigate()
                 }
+                dismissKeyboard()
                 pumpFrames(step.settleMs)
                 composeRule.runOnUiThread { m.toast = null }
                 pumpFrames(200L)

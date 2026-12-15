@@ -73,6 +73,9 @@ struct NotesApp: App {
             model.lockAll()
         }
         #if os(iOS)
+        if phase == .inactive && DisplayPrefs.shared.lockOnSpaceLeave && VaultResignGuard.suppressionCount == 0 {
+            model.lockAll()
+        }
         if phase == .background { BackgroundSync.plan() }
         #endif
     }

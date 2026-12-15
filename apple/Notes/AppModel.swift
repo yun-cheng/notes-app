@@ -767,7 +767,12 @@ final class AppModel {
     }
 
     func markWindowActive(_ window: WindowState) {
+        let oldWindow = lastActiveWindow
+        let oldPage = oldWindow?.page
         lastActiveWindow = window
+        if let oldWindow, oldWindow !== window {
+            handleFocusTransition(from: oldPage, to: window.page)
+        }
     }
 
     func syncAllWindows() {
@@ -1530,6 +1535,38 @@ final class AppModel {
         repo.keyring.forget(vaultId)
         clearPrivateUiState(lockedIds: [vaultId], singleVaultId: vaultId)
         Task { await refresh() }
+    }
+
+    /// Locks every open private vault other than `keepVaultId` (or all when `keepVaultId` is nil).
+    func lockExcept(_ keepVaultId: String?) {
+        guard let keepVaultId else {
+            lockAll()
+            return
+        }
+        let toLock = openVaults.filter { $0 != keepVaultId }
+        guard !toLock.isEmpty else { return }
+        openVaults.subtract(toLock)
+        for id in toLock { repo.keyring.forget(id) }
+        clearPrivateUiState(lockedIds: toLock, singleVaultId: toLock.count == 1 ? toLock.first : nil)
+        Task { await refresh() }
+    }
+
+    /// Enforces "Lock after: Leaving the space" when switching pages, tabs, or windows.
+    func handleFocusTransition(from oldPage: Page?, to newPage: Page?) {
+        guard !openVaults.isEmpty else { return }
+        switch spaceFocusLockDecision(oldPage: oldPage, nextPage: newPage, lockOnSpaceLeave: DisplayPrefs.shared.lockOnSpaceLeave) {
+        case .none: break
+        case .lockAll: lockAll()
+        case .lockExcept(let keep): lockExcept(keep)
+        }
+    }
+
+    /// Applies a change to `DisplayPrefs.shared.lockAfter`, immediately locking unfocused spaces when set to "Leaving the space".
+    func onLockAfterChanged() {
+        touchVaults()
+        if DisplayPrefs.shared.lockOnSpaceLeave {
+            lockExcept(activeWindow?.page.spaceVaultId)
+        }
     }
 
     /// Locks every private vault again and forgets their keys and transient decrypted state.

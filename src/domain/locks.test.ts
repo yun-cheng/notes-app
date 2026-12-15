@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isDefaultVault, lockedVaultIds, sortVaults, unreadVaultIds, VaultLocks } from './locks';
+import { isDefaultVault, lockedVaultIds, sortVaults, suppressWindowBlur, unreadVaultIds, VaultLocks } from './locks';
 import { hashPin } from './pin';
 import type { Vault } from './types';
 
@@ -71,6 +71,107 @@ describe('VaultLocks', () => {
     l.lockAll();
     expect(l.getOpen().size).toBe(0);
     expect(seen).toHaveBeenCalledTimes(4);
+  });
+
+  it('lockExcept keeps only the named vault open and forgets the rest', () => {
+    const forgotten: string[] = [];
+    const l = new VaultLocks(() => now, 60_000, {
+      unlock: async () => true,
+      unlockStored: async () => true,
+      forget: (id) => forgotten.push(id),
+      forgetAll: () => forgotten.push('*'),
+    });
+    l.unlockVerified('a');
+    l.unlockVerified('b');
+    l.unlockVerified('c');
+    l.lockExcept('b');
+    expect([...l.getOpen()]).toEqual(['b']);
+    expect(forgotten.sort()).toEqual(['a', 'c']);
+    l.lockExcept(null);
+    expect(l.getOpen().size).toBe(0);
+    expect(forgotten.at(-1)).toBe('*');
+  });
+
+  it('locks on window blur only when lockOnBlur is enabled and not suppressed', async () => {
+    const winListeners = new Map<string, Set<EventListener>>();
+    const docListeners = new Map<string, Set<EventListener>>();
+    let hasFocus = false;
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const origInput = globalThis.HTMLInputElement;
+
+    class FakeInput {
+      type = 'file';
+    }
+    const stubWin = {
+      addEventListener: (type: string, fn: EventListener) => {
+        const s = winListeners.get(type) ?? new Set();
+        s.add(fn);
+        winListeners.set(type, s);
+      },
+      removeEventListener: (type: string, fn: EventListener) => winListeners.get(type)?.delete(fn),
+    };
+    const stubDoc = {
+      visibilityState: 'visible',
+      hasFocus: () => hasFocus,
+      addEventListener: (type: string, fn: EventListener) => {
+        const s = docListeners.get(type) ?? new Set();
+        s.add(fn);
+        docListeners.set(type, s);
+      },
+      removeEventListener: (type: string, fn: EventListener) => docListeners.get(type)?.delete(fn),
+    };
+    vi.stubGlobal('window', stubWin);
+    vi.stubGlobal('document', stubDoc);
+    vi.stubGlobal('HTMLInputElement', FakeInput);
+
+    const fireWin = (type: string) => winListeners.get(type)?.forEach((fn) => fn({} as Event));
+    const fireDoc = (type: string, event: unknown = {}) => docListeners.get(type)?.forEach((fn) => fn(event as Event));
+
+    try {
+      const l = new VaultLocks(() => now, null);
+      const stop = l.start();
+      l.unlockVerified('a');
+
+      // Disabled by default: blur does not lock.
+      fireWin('blur');
+      expect(l.getOpen().has('a')).toBe(true);
+
+      // Enabled: blur when document still has focus (e.g. iframe) does not lock.
+      l.setLockOnBlur(true);
+      hasFocus = true;
+      fireWin('blur');
+      expect(l.getOpen().has('a')).toBe(true);
+
+      // Enabled + window actually lost focus: locks immediately.
+      hasFocus = false;
+      fireWin('blur');
+      expect(l.getOpen().has('a')).toBe(false);
+
+      // Suppressed during WebAuthn prompt: blur does not lock until prompt ends.
+      l.unlockVerified('a');
+      await suppressWindowBlur(async () => {
+        fireWin('blur');
+        expect(l.getOpen().has('a')).toBe(true);
+      });
+      fireWin('blur');
+      expect(l.getOpen().has('a')).toBe(false);
+
+      // File picker click suppresses blur until focus returns.
+      l.unlockVerified('a');
+      fireDoc('click', { target: new FakeInput() });
+      fireWin('blur');
+      expect(l.getOpen().has('a')).toBe(true);
+      fireWin('focus');
+      fireWin('blur');
+      expect(l.getOpen().has('a')).toBe(false);
+
+      stop();
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+      vi.stubGlobal('HTMLInputElement', origInput);
+    }
   });
 });
 

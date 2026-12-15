@@ -243,16 +243,19 @@ final class DisplayPrefs {
         }
     }
 
-    /// Seconds before open private vaults auto-lock while idle, or nil for "Leaving the app".
+    /// Seconds before open private vaults auto-lock while idle, or nil for "Leaving the space" / "Leaving the app".
     var lockIdleSeconds: Double? {
         switch lockAfter {
         case "1": 60
         case "5": 5 * 60
         case "15": 15 * 60
-        case "leave": nil
+        case "space", "leave": nil
         default: 5 * 60
         }
     }
+
+    /// Whether private spaces lock immediately when leaving the space or unfocusing the app window.
+    var lockOnSpaceLeave: Bool { lockAfter == "space" }
 
     func applyMacAppearance() {
         #if os(macOS)
@@ -268,7 +271,7 @@ final class DisplayPrefs {
     static let themes: [(String, String)] = [("system", "As the device"), ("light", "Light"), ("dark", "Dark")]
     static let textSizes: [(String, String)] = [("small", "Smaller"), ("default", "Default"), ("large", "Larger")]
     static let weekStarts: [(String, String)] = [("auto", "As the language"), ("sunday", "Sunday"), ("monday", "Monday")]
-    static let lockAfters: [(String, String)] = [("1", "1 minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("leave", "Leaving the app")]
+    static let lockAfters: [(String, String)] = [("space", "Leaving the space"), ("1", "1 minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("leave", "Leaving the app")]
 }
 
 extension View {

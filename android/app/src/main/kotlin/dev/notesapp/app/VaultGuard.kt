@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
  * five wrong PINs, the next try waits 30 seconds.
  */
 object VaultGuard {
-    /** Configured idle timeout (1, 5 or 15 min), or null when set to "Leaving the app"; `-PvaultIdleSeconds=20` overrides. */
+    /** Configured idle timeout (1, 5 or 15 min), or null when set to "Leaving the space" / "Leaving the app"; `-PvaultIdleSeconds=20` overrides. */
     val idleMs: Long?
         get() {
             if (BuildConfig.VAULT_IDLE_SECONDS != 300L) return BuildConfig.VAULT_IDLE_SECONDS * 1000L
@@ -18,12 +18,40 @@ object VaultGuard {
                 "1" -> 60_000L
                 "5" -> 5 * 60_000L
                 "15" -> 15 * 60_000L
-                "leave" -> null
+                "space", "leave" -> null
                 else -> 5 * 60_000L
             }
         }
+    /** Whether private spaces lock immediately when leaving the space or unfocusing the app window. */
+    val lockOnSpaceLeave: Boolean get() = Settings.lockAfter == "space"
+
+    /** True while the system BiometricPrompt sheet is showing, so window unfocus does not lock mid-enrollment. */
+    @Volatile
+    var biometricPromptActive: Boolean = false
+
     const val FREE_TRIES = 5
     const val WAIT_MS = 30_000L
+}
+
+/** Whether a non-space page is a staging screen where a hidden or new private space may be unlocked before opening it. */
+internal val Page.isStagingForHiddenUnlock: Boolean
+    get() = this is Page.Vaults || this is Page.Settings || this.isList
+
+internal sealed interface FocusLockDecision {
+    data object None : FocusLockDecision
+    data object LockAll : FocusLockDecision
+    data class LockExcept(val keepVaultId: String?) : FocusLockDecision
+}
+
+/** Decides what to lock across a page transition when "Lock after: Leaving the space" is active. */
+internal fun spaceFocusLockDecision(oldPage: Page, nextPage: Page, lockOnSpaceLeave: Boolean): FocusLockDecision {
+    if (!lockOnSpaceLeave) return FocusLockDecision.None
+    val oldVault = oldPage.scopedVaultId
+    val nextVault = nextPage.scopedVaultId
+    if (oldVault != null && nextVault != oldVault) return FocusLockDecision.LockExcept(nextVault)
+    if (nextVault != null) return FocusLockDecision.LockExcept(nextVault)
+    if (!nextPage.isStagingForHiddenUnlock) return FocusLockDecision.LockAll
+    return FocusLockDecision.None
 }
 
 /** What trying a PIN came to, with the web's words for it. */

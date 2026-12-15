@@ -34,6 +34,7 @@ import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
 import { useDriveAutoBackup } from './useDriveAutoBackup';
 import { CallProvider, useCalls } from '../state/CallContext';
+import { useSpaceFocusLock } from './spaceFocusLock';
 
 const CallOverlay = lazy(() => import('./CallOverlay'));
 const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
@@ -287,6 +288,7 @@ function Layout() {
  * journal box, which would write into that vault, isn't there.
  */
 function PageOrNotHere() {
+  useSpaceFocusLock();
   const filter = useJournalFilter();
   const filterPath = useFilterPath();
   const location = useLocation();

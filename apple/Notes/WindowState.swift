@@ -51,17 +51,27 @@ final class WindowState: Identifiable {
             tabStrip.navigate(to: newValue, place: \.place, isRoot: \.isList)
             recordLastSpace(for: newValue)
             persistTabsIfNeeded()
+            notifyFocusChange(from: old)
         }
     }
 
     var trail: [Page] { tabStrip.activeTrail }
 
     func back() {
+        let old = tabStrip.activeValue
         if !tabStrip.goBack() {
             tabStrip.replaceActive(with: .journal(StreamFilter(sort: page.filter?.sort ?? .written)), clearingTrail: true)
         }
         recordLastSpace(for: tabStrip.activeValue)
         persistTabsIfNeeded()
+        notifyFocusChange(from: old)
+    }
+
+    private func notifyFocusChange(from oldPage: Page) {
+        guard let model = boundModel else { return }
+        if model.activeWindow == nil || model.activeWindow === self {
+            model.handleFocusTransition(from: oldPage, to: tabStrip.activeValue)
+        }
     }
 
     // MARK: - Per-window sidebar & folder scope
@@ -241,12 +251,14 @@ final class WindowState: Identifiable {
 
     @discardableResult
     func openTab(_ target: Page, activate: Bool = true) -> UUID {
+        let oldPage = tabStrip.activeValue
         let id = tabStrip.openTab(target, activate: activate, afterActive: true)
         if activate {
             clearTabTransientOverlays()
             recordLastSpace(for: target)
         }
         persistTabsIfNeeded()
+        if activate { notifyFocusChange(from: oldPage) }
         return id
     }
 
@@ -271,62 +283,76 @@ final class WindowState: Identifiable {
 
     func selectTab(_ id: UUID) {
         let prev = tabStrip.activeId
+        let oldPage = tabStrip.activeValue
         tabStrip.select(id)
         if tabStrip.activeId != prev { clearTabTransientOverlays() }
         recordLastSpace(for: tabStrip.activeValue)
         persistTabsIfNeeded()
+        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
     }
 
     func selectTabShortcut(_ number: Int) {
         let prev = tabStrip.activeId
+        let oldPage = tabStrip.activeValue
         tabStrip.selectShortcut(number)
         if tabStrip.activeId != prev { clearTabTransientOverlays() }
         recordLastSpace(for: tabStrip.activeValue)
         persistTabsIfNeeded()
+        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
     }
 
     func selectRelativeTab(_ delta: Int) {
         let prev = tabStrip.activeId
+        let oldPage = tabStrip.activeValue
         tabStrip.selectRelative(delta)
         if tabStrip.activeId != prev { clearTabTransientOverlays() }
         recordLastSpace(for: tabStrip.activeValue)
         persistTabsIfNeeded()
+        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
     }
 
     /// Closes `id`. Returns `false` if it was the only remaining tab in this window.
     @discardableResult
     func closeTab(_ id: UUID) -> Bool {
         let prev = tabStrip.activeId
+        let oldPage = tabStrip.activeValue
         guard tabStrip.close(id) else { return false }
         if tabStrip.activeId != prev { clearTabTransientOverlays() }
         recordLastSpace(for: tabStrip.activeValue)
         persistTabsIfNeeded()
+        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
         return true
     }
 
     func closeOtherTabs(keeping id: UUID) {
         let prev = tabStrip.activeId
+        let oldPage = tabStrip.activeValue
         tabStrip.closeOthers(keeping: id)
         if tabStrip.activeId != prev { clearTabTransientOverlays() }
         recordLastSpace(for: tabStrip.activeValue)
         persistTabsIfNeeded()
+        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
     }
 
     func closeTabsToRight(of id: UUID) {
         let prev = tabStrip.activeId
+        let oldPage = tabStrip.activeValue
         tabStrip.closeRight(of: id)
         if tabStrip.activeId != prev { clearTabTransientOverlays() }
         recordLastSpace(for: tabStrip.activeValue)
         persistTabsIfNeeded()
+        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
     }
 
     @discardableResult
     func reopenClosedTab() -> UUID? {
+        let oldPage = tabStrip.activeValue
         let id = tabStrip.reopenClosed()
         if id != nil {
             clearTabTransientOverlays()
             recordLastSpace(for: tabStrip.activeValue)
             persistTabsIfNeeded()
+            notifyFocusChange(from: oldPage)
         }
         return id
     }
@@ -484,6 +510,15 @@ extension Page {
             return id
         case .tags, .vaults, .settings:
             return nil
+        }
+    }
+
+    /// Staging screens where a hidden or newly created private space may be unlocked before opening it.
+    var isStagingForHiddenUnlock: Bool {
+        switch self {
+        case .vaults, .settings: return true
+        case .journal(let f): return f.mixesSpaces
+        default: return false
         }
     }
 

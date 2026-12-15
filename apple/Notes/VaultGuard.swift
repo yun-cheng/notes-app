@@ -6,6 +6,40 @@ import AppKit
 import UIKit
 #endif
 
+/// Suppresses window-resign auto-lock while an in-app OS biometric prompt (Touch ID / Face ID) is active.
+enum VaultResignGuard {
+    @MainActor static var suppressionCount = 0
+
+    static func suppressing<T>(_ body: () async throws -> T) async rethrows -> T {
+        await MainActor.run { suppressionCount += 1 }
+        do {
+            let result = try await body()
+            await MainActor.run { suppressionCount = max(0, suppressionCount - 1) }
+            return result
+        } catch {
+            await MainActor.run { suppressionCount = max(0, suppressionCount - 1) }
+            throw error
+        }
+    }
+}
+
+enum FocusLockDecision: Equatable {
+    case none
+    case lockAll
+    case lockExcept(String?)
+}
+
+/// Decides what to lock across a page/tab/window focus transition when "Lock after: Leaving the space" is active.
+func spaceFocusLockDecision(oldPage: Page?, nextPage: Page?, lockOnSpaceLeave: Bool) -> FocusLockDecision {
+    guard lockOnSpaceLeave else { return .none }
+    let oldVault = oldPage?.spaceVaultId
+    let nextVault = nextPage?.spaceVaultId
+    if let oldVault, nextVault != oldVault { return .lockExcept(nextVault) }
+    if let nextVault { return .lockExcept(nextVault) }
+    if nextPage?.isStagingForHiddenUnlock != true { return .lockAll }
+    return .none
+}
+
 /// Keeping private vaults shut, as the web's `VaultLocks`: every open vault locks after five minutes with no click,
 /// tap or key, and when the app goes to the background (`NotesApp`); after five wrong PINs, the next try waits 30
 /// seconds. Before 2026-11-25 the apps locked only when asked to.
@@ -106,6 +140,15 @@ enum VaultActivity {
             center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: nil, queue: .main, using: lockIfAllMinimized),
             center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main, using: lockIfAllMinimized),
             center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main, using: lock),
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak model] _ in
+                Task { @MainActor in
+                    guard DisplayPrefs.shared.lockOnSpaceLeave,
+                          VaultResignGuard.suppressionCount == 0,
+                          NSApp.modalWindow == nil,
+                          !NSApp.windows.contains(where: { $0 is NSSavePanel }) else { return }
+                    model?.lockAll()
+                }
+            },
             workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: lock),
             workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: lock),
             workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main, using: lock),

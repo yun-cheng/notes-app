@@ -814,6 +814,13 @@ class AppModel(private val context: Context, val site: String) {
                 if (vault(id)?.hidden != true) account?.let { Settings.lastSpaceAs(it.id, id) }
             }
             if (!goingBack) trail = trailAfter(trail, old, next)
+            if (openVaults.isNotEmpty()) {
+                when (val decision = spaceFocusLockDecision(old, next, VaultGuard.lockOnSpaceLeave)) {
+                    FocusLockDecision.None -> {}
+                    FocusLockDecision.LockAll -> lockAll()
+                    is FocusLockDecision.LockExcept -> lockExcept(decision.keepVaultId)
+                }
+            }
         }
     /** The pages a phone's page was opened from, under it, as back goes to each in turn before the list of spaces. */
     var trail by mutableStateOf<List<Page>>(emptyList()); private set
@@ -1805,6 +1812,29 @@ class AppModel(private val context: Context, val site: String) {
         clearPrivateUiState(setOf(vaultId))
         decodePhotoPlaces()
         scope.launch { refresh() }
+    }
+
+    /** Locks every open private vault other than `keepVaultId` (or all when `keepVaultId` is null). */
+    fun lockExcept(keepVaultId: String?) {
+        if (keepVaultId == null) {
+            lockAll()
+            return
+        }
+        val toLock = openVaults.filterTo(mutableSetOf()) { it != keepVaultId }
+        if (toLock.isEmpty()) return
+        openVaults = openVaults - toLock
+        for (id in toLock) repo.keyring.forget(id)
+        clearPrivateUiState(toLock)
+        decodePhotoPlaces()
+        scope.launch { refresh() }
+    }
+
+    /** Applies a change to `Settings.lockAfter`, immediately locking unfocused spaces when set to "Leaving the space". */
+    fun onLockAfterChanged() {
+        touchVaults()
+        if (VaultGuard.lockOnSpaceLeave) {
+            lockExcept(shownPage.scopedVaultId)
+        }
     }
 
     fun lockAll() {

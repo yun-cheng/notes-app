@@ -120,4 +120,76 @@ final class VaultLockAndEncryptionTests: XCTestCase {
 
         XCTAssertFalse(model.readableVaultIds.contains(withheldVault.id))
     }
+
+    func testLockAfterLeavingSpaceLocksOnUnfocusAndPreservesSubViews() async throws {
+        let prevLockAfter = DisplayPrefs.shared.lockAfter
+        defer { DisplayPrefs.shared.lockAfter = prevLockAfter }
+
+        DisplayPrefs.shared.lockAfter = "space"
+        XCTAssertNil(DisplayPrefs.shared.lockIdleSeconds)
+        XCTAssertTrue(DisplayPrefs.shared.lockOnSpaceLeave)
+
+        let account = server.snapshot().account
+        let defaultVaultId = "vault-\(account.id)"
+        let pin = VaultPin.hash("2468")
+        let lockedVault = FakeNotesHttpServer.makeVault(
+            id: "v-unfocus-\(account.id)",
+            name: "Private Unfocus",
+            ownerId: account.id,
+            lock: .pin,
+            pin: pin
+        )
+        server.withState { $0.vaults.append(lockedVault) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(lockedVault.id) != nil }
+
+        let window = WindowState(initialPage: .journal(StreamFilter(vaultId: lockedVault.id)), persistsTabs: false)
+        window.attach(to: model)
+        model.markWindowActive(window)
+        defer { window.detach() }
+
+        let unlocked = await model.unlock(lockedVault, pin: "2468")
+        XCTAssertEqual(unlocked, .ok)
+        XCTAssertFalse(model.lockedVaults.contains(lockedVault.id))
+
+        // Navigating to the space's own sub-views keeps it unlocked.
+        window.page = .spaceSettings(lockedVault.id)
+        window.page = .journal(StreamFilter(vaultId: lockedVault.id, archived: true))
+        window.page = .photos(StreamFilter(vaultId: lockedVault.id, across: false))
+        XCTAssertFalse(model.lockedVaults.contains(lockedVault.id))
+
+        // Switching tabs to another space locks the previous space immediately.
+        let otherTab = window.openTab(.journal(StreamFilter(vaultId: defaultVaultId)), activate: true)
+        XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
+
+        // Switching back to the private space tab, unlocking, then switching active windows locks it too.
+        window.selectTab(window.tabs.first!.id)
+        _ = await model.unlock(lockedVault, pin: "2468")
+        XCTAssertFalse(model.lockedVaults.contains(lockedVault.id))
+        let secondWindow = WindowState(initialPage: .journal(StreamFilter(vaultId: defaultVaultId)), persistsTabs: false)
+        secondWindow.attach(to: model)
+        defer { secondWindow.detach() }
+        model.markWindowActive(secondWindow)
+        XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
+
+        // Staging screen (Settings -> Vaults) preserves unlock until entering a cross-space content view.
+        model.markWindowActive(window)
+        window.selectTab(otherTab)
+        window.page = .settings
+        _ = await model.unlock(lockedVault, pin: "2468")
+        window.page = .vaults
+        XCTAssertFalse(model.lockedVaults.contains(lockedVault.id))
+        window.page = .calendar(StreamFilter(type: .todo, across: true))
+        XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
+
+        // Turning "Leaving the space" on while unfocused locks open spaces immediately.
+        DisplayPrefs.shared.lockAfter = "5"
+        window.page = .journal(StreamFilter(vaultId: lockedVault.id))
+        _ = await model.unlock(lockedVault, pin: "2468")
+        window.page = .settings
+        XCTAssertFalse(model.lockedVaults.contains(lockedVault.id))
+        DisplayPrefs.shared.lockAfter = "space"
+        model.onLockAfterChanged()
+        XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
+    }
 }

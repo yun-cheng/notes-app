@@ -759,14 +759,14 @@ private struct SettingsPrivacyPage: View {
                 Section {
                     Picker("Lock after", selection: Binding(
                         get: { prefs.lockAfter },
-                        set: { next in prefs.lockAfter = next; model.touchVaults() }
+                        set: { next in prefs.lockAfter = next; model.onLockAfterChanged() }
                     )) {
                         ForEach(DisplayPrefs.lockAfters, id: \.0) { Text($0.1).tag($0.0) }
                     }
                 } header: {
                     Text("Private spaces")
                 } footer: {
-                    Text("How long a private space stays open on this device with nothing done. It always locks when the app goes to the background.")
+                    Text("How long a private space stays open on this device with nothing done. Leaving the space locks it as soon as you switch away or leave the window; it always locks when the app goes to the background.")
                 }
                 Section {
                     OpenRow(title: "Open a hidden space", icon: "lock") { openHidden = true }

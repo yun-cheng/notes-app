@@ -824,12 +824,12 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
             val hasPrivate = model.vaults.any { it.isPrivate || it.isEncrypted }
             val hasHidden = model.vaults.any { it.hidden }
             if (privateSpacesOn || hasPrivate) {
-                FormSection("Private spaces", "How long a private space stays open on this device with nothing done. It always locks when you leave the app or the screen turns off.") {
-                    val options = listOf("1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
+                FormSection("Private spaces", "How long a private space stays open on this device with nothing done. Leaving the space locks it as soon as you switch away or leave the window; it always locks when you leave the app or the screen turns off.") {
+                    val options = listOf("space" to "Leaving the space", "1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
                     ChoiceRow("Lock after", options.firstOrNull { it.first == Settings.lockAfter }?.second ?: "5 minutes") { close ->
                         for ((k, l) in options) MenuCheck(l, Settings.lockAfter == k) {
                             Settings.lockAfterAs(k)
-                            model.touchVaults()
+                            model.onLockAfterChanged()
                             close()
                         }
                     }

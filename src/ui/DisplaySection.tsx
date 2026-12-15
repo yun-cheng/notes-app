@@ -224,8 +224,8 @@ export function PrivacyDeviceSection() {
     <Section title="Private spaces">
       <Choice label="Lock after" options={LOCK_AFTERS} value={prefs.lockAfter} onPick={(lockAfter: LockAfter) => setDisplayPrefs({ lockAfter })} />
       <p className="prose-note">
-        How long a private space stays open on this device with nothing done. It always locks when the app goes to the background or the
-        page is reloaded.
+        How long a private space stays open on this device with nothing done. Leaving the space locks it as soon as you switch away or leave
+        the window; it always locks when the app goes to the background or the page is reloaded.
       </p>
     </Section>
   );

@@ -103,10 +103,14 @@ jobs:
           fi
 
   web:
-    name: Web screenshots (Desktop, Tablet, Mobile)
+    name: Web screenshots (${{ matrix.viewport }})
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        viewport: [desktop, tablet, mobile]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@v6
@@ -115,25 +119,26 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - name: Install ffmpeg for Web video transcoding
-        if: needs.prepare.outputs.videos != ''
+        if: needs.prepare.outputs.videos != '' && matrix.viewport != 'tablet'
         run: command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: npm run db:migrate:local
-      - name: Seed demo DB and capture Web screenshots
+      - name: Seed demo DB and capture Web screenshots (${{ matrix.viewport }})
         env:
           CAPTURE_SCREENS: ${{ needs.prepare.outputs.screens }}
           CAPTURE_VIDEOS: ${{ needs.prepare.outputs.videos }}
+          CAPTURE_VIEWPORT: ${{ matrix.viewport }}
         run: |
           bash scripts/screenshots/with-demo-server.sh bash -c '
-            node scripts/screenshots/capture-web.mjs --out screenshots-web --base-url http://localhost:5191
-            if [ -n "${CAPTURE_VIDEOS:-}" ]; then
-              node scripts/screenshots/capture-web-videos.mjs --out screenshots-web --base-url http://localhost:5191 --videos "$CAPTURE_VIDEOS"
+            node scripts/screenshots/capture-web.mjs --out screenshots-web --base-url http://localhost:5191 --viewports "$CAPTURE_VIEWPORT"
+            if [ -n "${CAPTURE_VIDEOS:-}" ] && [ "$CAPTURE_VIEWPORT" != "tablet" ]; then
+              node scripts/screenshots/capture-web-videos.mjs --out screenshots-web --base-url http://localhost:5191 --videos "$CAPTURE_VIDEOS" --viewports "$CAPTURE_VIEWPORT"
             fi
           '
       - uses: actions/upload-artifact@v6
         with:
-          name: screenshots-web
+          name: screenshots-web-${{ matrix.viewport }}
           path: screenshots-web/
           retention-days: 7
           if-no-files-found: ignore

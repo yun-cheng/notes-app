@@ -4,6 +4,8 @@ import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
+import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
+import { AiSessionBadge } from '../AiAccessField';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
@@ -429,6 +431,7 @@ function JournalStream() {
       )}
       {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
         <>
+          <AiSessionBadge vault={vault} />
           <SpaceCallButtons vaultId={vault.id} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
           {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} />}
         </>
@@ -493,7 +496,7 @@ function JournalStream() {
 
   return (
     <SelectionProvider value={selection}>
-      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption || vault?.lock === 'pin'} unreadIds={unreadTranslateIds} allCards={translatableCards}>
+      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!vaultAllowsCloudTranslate(vault)} unreadIds={unreadTranslateIds} allCards={translatableCards}>
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}

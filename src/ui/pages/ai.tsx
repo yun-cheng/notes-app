@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { askedScope } from '../../domain/aiScope';
 import { formatMoment } from '../../domain/dates';
 import { count as plural } from '../../domain/plural';
+import { activeAiSession, formatRemainingCountdown } from '../../domain/privacyTiers';
 import type { AiAccess, Vault } from '../../domain/types';
 import { Link, useLocation } from 'react-router';
 import { useAccount } from '../../auth/AuthContext';
@@ -14,7 +15,7 @@ import type { ConnectedApp } from '../../sync/protocol';
 import { AiActivityFeed } from '../AiActivityFeed';
 import { Empty, Section } from '../components';
 import { useToast } from '../Toast';
-import { AI_ACCESS_LABEL, AiAccessField } from '../AiAccessField';
+import { AI_ACCESS_LABEL, AiAccessField, useAiSession, useLiveNow } from '../AiAccessField';
 
 export const mcpUrl = () => `${location.origin}/api/mcp`;
 
@@ -258,6 +259,20 @@ export function AiAppsSection() {
   const shownVaults = query ? ownedConfigurable.filter((v) => v.name.toLowerCase().includes(query)) : ownedConfigurable;
 
   const vaultsById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
+  const hasTempCandidates = useMemo(
+    () => vaults.some((v) => (v.role ?? 'owner') === 'owner' && !v.encryption && !!v.ai_temp_access && !!v.ai_access_until),
+    [vaults],
+  );
+  const liveNow = useLiveNow(hasTempCandidates);
+  const activeTempSessions = useMemo(
+    () =>
+      vaults
+        .filter((v) => (v.role ?? 'owner') === 'owner' && !v.encryption && !locked.has(v.id))
+        .map((v) => ({ vault: v, session: activeAiSession(v, liveNow) }))
+        .filter((x): x is { vault: (typeof vaults)[number]; session: NonNullable<ReturnType<typeof activeAiSession>> } => !!x.session),
+    [vaults, locked, liveNow],
+  );
+  const { revoke: revokeTempSession, busy: revokingTemp } = useAiSession();
 
   return (
     <Section title="AI apps">
@@ -305,6 +320,27 @@ export function AiAppsSection() {
           your <Link to="/history?settings=1">settings history</Link>, marked with the app, and can be changed back there.
         </p>
       </div>
+
+      {activeTempSessions.length > 0 && (
+        <div className="ai-vaults vault-gap">
+          <p className="prose-note">Active temporary AI sessions</p>
+          <div className="list">
+            {activeTempSessions.map(({ vault: v, session }) => (
+              <div key={v.id} className="row ai-vault-row">
+                <span className="row__body">
+                  <span className="row__title">{v.name}</span>
+                  <span className="row__preview">
+                    {AI_ACCESS_LABEL[session.access]} · {formatRemainingCountdown(session.remainingMs)} left
+                  </span>
+                </span>
+                <button type="button" className="btn btn--danger" disabled={revokingTemp} onClick={() => void revokeTempSession(v.id)}>
+                  Revoke
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {ownedConfigurable.length > 0 && (
         <div className="ai-vaults vault-gap">

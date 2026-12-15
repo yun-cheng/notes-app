@@ -30,8 +30,8 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
     // 1. Demo creates a new end-to-end encrypted space and accepts its recovery key.
     await demoPage.goto('/vaults/new');
     await demoPage.getByLabel('Space name').fill(vaultName);
+    await demoPage.getByRole('radio', { name: /End-to-End Encrypted/ }).check();
     await demoPage.getByLabel('PIN', { exact: true }).fill(demoPin);
-    await expect(demoPage.getByLabel('Encrypt end to end')).toBeChecked();
     await demoPage.getByRole('button', { name: 'Create space' }).click();
 
     const recoveryDialog = demoPage.getByRole('alertdialog', { name: 'Your recovery key' });

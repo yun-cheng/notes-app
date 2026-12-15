@@ -1416,4 +1416,69 @@ describe('MCP server', () => {
     expect((await tool('list_todos', { include_undated: 'false' })).error).toBe(true);
     expect((await tool('complete_todo', { id: 'todo-1', done: 'false' })).error).toBe(true);
   });
+
+  it('grants timed temporary MCP access on Screen-Locked spaces, enforces expiry & revoke, and rejects E2EE/non-owners', async () => {
+    const start = Date.parse('2026-12-15T12:00:00Z');
+    const { tool, rpc, push, call, ann, signIn, advance } = await world('off', start);
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const locked = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'FamilyPC', pin }) }, ann.cookie)).json()) as { id: string };
+    const encrypted = (await (
+      await call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: 'ZeroKnowledge',
+            pin,
+            encryption: { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 65_536, iterations: 3, parallelism: 1 }, wrapped: 'w', recovery: 'r' },
+          }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+    await push(ann.cookie, [rec(locked.id, 'fam-1', { payload: payload({ type: 'note', title: 'Private plan' }) })]);
+
+    // Closed by default: invisible in list_vaults and get_card.
+    expect((await tool('list_vaults', {})).text).not.toContain('FamilyPC');
+    expect((await tool('get_card', { id: 'fam-1' })).error).toBe(true);
+
+    // E2EE spaces and invalid durations are rejected.
+    expect((await call(`/api/vaults/${encrypted.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 5 }) }, ann.cookie)).status).toBe(400);
+    expect((await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 7 }) }, ann.cookie)).status).toBe(400);
+
+    // Non-owner cannot start a timed session.
+    const bob = await signIn('bob');
+    expect((await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 5 }) }, bob.cookie)).status).toBe(404);
+
+    // Start a 5-minute Read session -> immediately visible to MCP tools & resources, write still rejected.
+    const startedRes = await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 5 }) }, ann.cookie);
+    expect(startedRes.status).toBe(200);
+    const started = (await startedRes.json()) as { ai_temp_access: string; ai_access_until: number };
+    expect(started.ai_temp_access).toBe('read');
+    expect(started.ai_access_until).toBe(start + 5 * 60_000);
+
+    expect((await tool('list_vaults', {})).text).toContain('FamilyPC');
+    expect((await tool('get_card', { id: 'fam-1' })).text).toContain('Private plan');
+    expect((await tool('create_note', { vault: locked.id, title: 'Denied write' })).error).toBe(true);
+    const resList = (await rpc('resources/list', {})).result as { resources: { uri: string }[] };
+    expect(resList.resources.some((r) => r.uri === `notes://vault/${encodeURIComponent(locked.id)}`)).toBe(true);
+
+    // Upgrade to a 15-minute Write session -> write succeeds.
+    const writeRes = await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'write', minutes: 15 }) }, ann.cookie);
+    expect(writeRes.status).toBe(200);
+    expect((await tool('create_note', { vault: locked.id, title: 'Allowed temp write' })).error).toBe(false);
+
+    // Revoke immediately -> vanishes right away.
+    const revoked = await call(`/api/vaults/${locked.id}/ai-session`, { method: 'DELETE' }, ann.cookie);
+    expect(revoked.status).toBe(200);
+    expect((await tool('list_vaults', {})).text).not.toContain('FamilyPC');
+    expect((await tool('get_card', { id: 'fam-1' })).error).toBe(true);
+
+    // Start another 5-minute session and advance clock past expiry -> automatically closed without DELETE.
+    expect((await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 5 }) }, ann.cookie)).status).toBe(200);
+    expect((await tool('get_card', { id: 'fam-1' })).text).toContain('Private plan');
+    advance(5 * 60_000 + 1);
+    expect((await tool('list_vaults', {})).text).not.toContain('FamilyPC');
+    expect((await tool('get_card', { id: 'fam-1' })).error).toBe(true);
+  });
 });

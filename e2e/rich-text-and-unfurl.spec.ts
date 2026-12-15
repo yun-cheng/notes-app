@@ -130,8 +130,8 @@ test('compound: multi-page note + inline checklist + ||spoiler|| + link preview 
     // 3. E2EE privacy guard: URLs inside an encrypted space must NEVER call /api/unfurl.
     await page.goto('/vaults/new');
     await page.getByLabel('Space name').fill(encVaultName);
+    await page.getByRole('radio', { name: /End-to-End Encrypted/ }).check();
     await page.getByLabel('PIN', { exact: true }).fill('2468');
-    await expect(page.getByLabel('Encrypt end to end')).toBeChecked();
     await page.getByRole('button', { name: 'Create space' }).click();
 
     const recoveryDialog = page.getByRole('alertdialog', { name: 'Your recovery key' });

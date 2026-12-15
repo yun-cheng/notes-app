@@ -103,14 +103,15 @@ export async function pushRecords(
   const targets = [...new Set(records.map((r) => r.vault_id))];
   const { results: vaultRows } = await db
     .prepare(
-      `SELECT v.id, v.encryption, v.lock, v.chat_settings, ${ROLE_SQL('m')} AS role, m.last_posted_at
+      `SELECT v.id, v.encryption, v.lock, v.cloud_translate, v.photo_ocr, v.chat_settings, ${ROLE_SQL('m')} AS role, m.last_posted_at
        FROM vaults v LEFT JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?
        WHERE v.id IN (${targets.map(() => '?').join(',')})`,
     )
     .bind(userId, ...targets)
-    .all<{ id: string; encryption: string | null; lock: string; chat_settings: string | null; role: VaultRole | null; last_posted_at: number | null }>();
+    .all<{ id: string; encryption: string | null; lock: string; cloud_translate: number; photo_ocr: number; chat_settings: string | null; role: VaultRole | null; last_posted_at: number | null }>();
   const encrypted = new Set(vaultRows.filter((v) => !!v.encryption).map((v) => v.id));
-  const unread = new Set(vaultRows.filter((v) => !!v.encryption || v.lock === 'pin').map((v) => v.id));
+  const noTranslate = new Set(vaultRows.filter((v) => !!v.encryption || v.cloud_translate === 0).map((v) => v.id));
+  const noPhotoOcr = new Set(vaultRows.filter((v) => !!v.encryption || v.photo_ocr === 0).map((v) => v.id));
   const vaultMeta = new Map<string, { isAdmin: boolean; chat: VaultChatSettings | null; lastPostedAt: number | null }>();
   for (const v of vaultRows) {
     // Not a member (a card shared in) is no admin of it.
@@ -252,12 +253,14 @@ export async function pushRecords(
       // Moved into an encrypted vault, a card stops being shared, drops server translations, and purges plaintext version history.
       if (encrypted.has(r.vault_id)) {
         statements.push(...unshare(db, `SELECT id FROM cards WHERE id = ? AND seq = ${seq}`, r.id));
-        statements.push(db.prepare(`DELETE FROM card_translations WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id));
         statements.push(
           db
             .prepare(`DELETE FROM card_versions WHERE card_id = ? AND payload NOT LIKE 'e1:%' AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
             .bind(r.id, r.id),
         );
+      }
+      if (noTranslate.has(r.vault_id)) {
+        statements.push(db.prepare(`DELETE FROM card_translations WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id));
       }
       // What AI read in its photos goes with it, so the vault it left no longer sees it; into a private one, it's deleted.
       // Also re-home unshared attachments and photo_places so old members don't retain access or delete moved media.
@@ -276,7 +279,7 @@ export async function pushRecords(
         encrypted.has(r.vault_id)
           ? db.prepare(`DELETE FROM photo_places WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)
           : db.prepare(`UPDATE photo_places SET vault_id = ? WHERE ${these}`).bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id),
-        unread.has(r.vault_id)
+        noPhotoOcr.has(r.vault_id)
           ? db.prepare(`DELETE FROM photo_vision WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)
           : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, from, r.id, r.id),
       );

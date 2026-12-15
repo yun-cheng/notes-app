@@ -44,12 +44,12 @@ export const handleMcp = (db: Database, caller: AiCaller, message: unknown, now:
       tools: TOOLS,
       hints: (t) => (t.write ? { readOnlyHint: false, destructiveHint: !!t.destructive, openWorldHint: t.name === 'clip_url' } : { readOnlyHint: true, openWorldHint: false }),
       call: async (tool, args) => {
-        const scope = await loadScopeForTool(db, caller.user.id, tool, args);
+        const scope = await loadScopeForTool(db, caller.user.id, tool, args, now);
         return [{ type: 'text', text: await tool.run(args, { scope, db, caller, now, ai: runtime.ai, drive: runtime.drive, webFetch: runtime.webFetch }) }];
       },
       prompts: PROMPTS,
       getPrompt,
-      listResources: () => listResources(db, caller),
+      listResources: () => listResources(db, caller, now),
       resourceTemplates: RESOURCE_TEMPLATES,
       readResource: (uri) => readResource(db, caller, uri, now),
     },

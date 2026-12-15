@@ -51,6 +51,8 @@ export function vaultChanges(userId: string, before: Vault, after: Vault): Entry
   for (const f of CHAT_FIELDS) out.push(space(f, before.chat?.[f] ?? null, after.chat?.[f] ?? null));
   if (owner) {
     out.push(space('ai_access', before.ai_access_override ?? 'default', after.ai_access_override ?? 'default'));
+    out.push(space('cloud_translate', before.cloud_translate !== false, after.cloud_translate !== false));
+    out.push(space('photo_ocr', before.photo_ocr !== false, after.photo_ocr !== false));
     out.push(space('private', before.lock === 'pin', after.lock === 'pin'));
     out.push(space('encrypted', !!before.encryption, !!after.encryption));
     out.push(space('members_need_pin', !!before.members_need_pin, !!after.members_need_pin));

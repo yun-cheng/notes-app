@@ -265,10 +265,18 @@ export interface Vault {
   name: string;
   owner_id: string;
   lock: 'none' | 'pin';
-  /** Effective AI access for this vault. Private vaults are always 'off'. */
+  /** Effective permanent AI access for this vault. Encrypted vaults are always 'off'. */
   ai_access: AiAccess;
   /** Explicit per-vault override, or null when following the owner's default AI access. */
   ai_access_override?: AiAccess | null;
+  /** Active temporary MCP/AI access grant ('read' | 'write') while `ai_access_until > now`. Owner-only, non-E2EE. */
+  ai_temp_access?: Exclude<AiAccess, 'off'> | null;
+  /** Epoch ms when `ai_temp_access` expires, or null/undefined when inactive. */
+  ai_access_until?: number | null;
+  /** Owner-controlled toggle for server-side Gemma 4 translation (always false for E2EE). Missing defaults to true. */
+  cloud_translate?: boolean;
+  /** Owner-controlled toggle for server-side photo OCR & object search (always false for E2EE). Missing defaults to true. */
+  photo_ocr?: boolean;
   created_at: number;
   /** Set when `lock` is 'pin'. */
   pin: VaultPin | null;

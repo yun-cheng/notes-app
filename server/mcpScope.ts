@@ -19,27 +19,35 @@ const IN_JSON = '(SELECT value FROM json_each(?))';
 const jsonField = (path: string) => `CASE WHEN substr(payload, 1, 1) = '{' THEN json_extract(payload, '${path}') END`;
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
 
-async function loadVaultMeta(db: Database, userId: string): Promise<VaultMeta> {
+const AI_RANK = `CASE
+  WHEN v.encryption IS NOT NULL THEN 'off'
+  WHEN m.role = 'owner' AND v.ai_temp_access = 'write' AND v.ai_access_until > ? THEN 'write'
+  WHEN (CASE WHEN v.lock != 'none' THEN COALESCE(v.ai_access_override, 'off') ELSE COALESCE(v.ai_access_override, o.ai_default_access) END) = 'write' THEN 'write'
+  WHEN m.role = 'owner' AND v.ai_temp_access = 'read' AND v.ai_access_until > ? THEN 'read'
+  WHEN (CASE WHEN v.lock != 'none' THEN COALESCE(v.ai_access_override, 'off') ELSE COALESCE(v.ai_access_override, o.ai_default_access) END) = 'read' THEN 'read'
+  ELSE 'off'
+END`;
+
+async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promise<VaultMeta> {
   const { results: all } = await db
     .prepare(
       // End-to-end encrypted vaults are always closed to AI. Non-encrypted PIN-locked vaults default to off (never
-      // inheriting the account default) and open to AI only when their owner explicitly opts them in; a member's own
-      // PIN or withheld status keeps a shared vault closed for that member.
+      // inheriting the account default) and open to AI when their owner explicitly opts them in or opens a timed
+      // temporary session (`ai_temp_access` + `ai_access_until > now`); a member's own PIN or withheld status keeps a
+      // shared vault closed for that member.
       `SELECT v.id, v.name,
          CASE WHEN m.role = 'owner' THEN CASE WHEN v.encryption IS NOT NULL THEN 'pin' ELSE 'none' END
               WHEN (v.members_need_pin = 1 AND m.pin_hash IS NULL) OR (v.encryption IS NOT NULL AND m.key_grant IS NULL) THEN 'pin'
               WHEN m.pin_hash IS NOT NULL THEN 'pin'
               ELSE 'none' END AS lock,
-         CASE WHEN v.encryption IS NOT NULL THEN 'off'
-              WHEN v.lock != 'none' THEN COALESCE(v.ai_access_override, 'off')
-              ELSE COALESCE(v.ai_access_override, o.ai_default_access) END AS ai_access,
+         ${AI_RANK} AS ai_access,
          v.owner_id, m.role
        FROM vaults v
        JOIN vault_members m ON m.vault_id = v.id
        JOIN users o ON o.id = v.owner_id
        WHERE m.user_id = ? ORDER BY v.created_at, v.id`,
     )
-    .bind(userId)
+    .bind(nowMs, nowMs, userId)
     .all<Pick<Vault, 'id' | 'name' | 'lock' | 'ai_access' | 'owner_id'> & { role: string }>();
   const vaults = new Map<string, ScopeVault>();
   for (const v of all) {
@@ -56,6 +64,7 @@ async function loadOpenShares(
   db: Database,
   open: string[],
   closedSet: Set<string>,
+  nowMs: number,
 ): Promise<{ sharedInto: Map<string, string[]>; sharedCardIds: string[] }> {
   if (!open.length) return { sharedInto: new Map(), sharedCardIds: [] };
   const { results } = await db
@@ -67,10 +76,10 @@ async function loadOpenShares(
        JOIN vaults v ON v.id = c.vault_id
        WHERE s.target_type = 'vault' AND s.target_id IN ${IN_JSON}
          AND v.encryption IS NULL
-         AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write'))
+         AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write') OR (v.ai_temp_access IN ('read', 'write') AND v.ai_access_until > ?))
        ORDER BY s.card_id, s.target_id`,
     )
-    .bind(JSON.stringify(open))
+    .bind(JSON.stringify(open), nowMs)
     .all<{ card_id: string; vault_id: string; home_vault_id: string }>();
   const sharedInto = new Map<string, string[]>();
   const sharedCardIds: string[] = [];
@@ -143,14 +152,16 @@ function withChanged(cards: readonly Card[], changed: readonly Card[]): Card[] {
 /** Each account's cards as last read for its AI apps, in this Worker's memory, incrementally updated by `seq`. */
 const scopes = new Map<string, CachedScope>();
 
-/** Clears the in-memory MCP scope cache (used by tests to verify cold-start behavior). */
-export function clearMcpScopeCache() {
-  scopes.clear();
+/** Clears the in-memory MCP scope cache (all accounts, or one account after a vault/session change). */
+export function clearMcpScopeCache(userId?: string) {
+  if (userId) scopes.delete(userId);
+  else scopes.clear();
 }
 
 /** Full scope load with incremental delta sync: after a write, only rows with `seq > maxSeq` are read and parsed. */
-export async function loadScope(db: Database, userId: string, withCards = true): Promise<Scope> {
-  const meta = await loadVaultMeta(db, userId);
+export async function loadScope(db: Database, userId: string, withCards = true, now: () => number = Date.now): Promise<Scope> {
+  const nowMs = now();
+  const meta = await loadVaultMeta(db, userId, nowMs);
   const { vaults, all, open, closed, closedSet } = meta;
   if (!withCards) return { vaults, all, index: buildIndex([], new Set()), records: new Map(), sharedInto: new Map() };
 
@@ -161,19 +172,19 @@ export async function loadScope(db: Database, userId: string, withCards = true):
       ? db
           .prepare(
             `SELECT COUNT(*) AS n, MAX(s.created_at) AS at,
-               SUM(CASE WHEN v.encryption IS NULL AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write')) THEN 1 ELSE 0 END) AS readable,
+               SUM(CASE WHEN v.encryption IS NULL AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write') OR (v.ai_temp_access IN ('read', 'write') AND v.ai_access_until > ?)) THEN 1 ELSE 0 END) AS readable,
                GROUP_CONCAT(DISTINCT c.vault_id) AS homes
              FROM card_shares s JOIN cards c ON c.id = s.card_id JOIN vaults v ON v.id = c.vault_id
              WHERE s.target_type = 'vault' AND s.target_id IN ${IN_JSON}`,
           )
-          .bind(JSON.stringify(open))
+          .bind(nowMs, JSON.stringify(open))
           .first<{ n: number; at: number | null; readable: number | null; homes: string | null }>()
       : Promise.resolve(null),
   ]);
   const vaultsKey = JSON.stringify([all, sharesMeta?.n ?? 0, sharesMeta?.at ?? 0, sharesMeta?.readable ?? 0, sharesMeta?.homes ?? '']);
   const liveMark = mark?.live_mark ?? 0;
   const kept = scopes.get(userId);
-  const checkedAt = Date.now();
+  const checkedAt = nowMs;
   if (kept && kept.vaultsKey === vaultsKey && kept.liveMark === liveMark && checkedAt - kept.checkedAt < FULL_CHECK_MS) {
     return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
   }
@@ -250,7 +261,7 @@ export async function loadScope(db: Database, userId: string, withCards = true):
     closed.length
       ? db.prepare(`SELECT id, vault_id FROM cards WHERE vault_id IN ${IN_JSON}`).bind(JSON.stringify(closed)).all<{ id: string; vault_id: string }>()
       : Promise.resolve({ results: [] as { id: string; vault_id: string }[] }),
-    loadOpenShares(db, open, closedSet),
+    loadOpenShares(db, open, closedSet, nowMs),
   ]);
 
   const extraRows = sharedCardIds.length
@@ -391,17 +402,18 @@ async function fetchWikiTargets(db: Database, titles: string[], open: string[], 
  * Warm accounts reuse the incremental delta cache (`loadScope`); cold calls to single-card, todo, stack, or
  * non-full-text listing tools query only the matching rows from D1 instead of parsing the whole account.
  */
-export async function loadScopeForTool(db: Database, userId: string, tool: Tool, args: Json): Promise<Scope> {
-  if (tool.cards === false) return loadScope(db, userId, false);
-  if (scopes.has(userId)) return loadScope(db, userId, true);
+export async function loadScopeForTool(db: Database, userId: string, tool: Tool, args: Json, now: () => number = Date.now): Promise<Scope> {
+  if (tool.cards === false) return loadScope(db, userId, false, now);
+  if (scopes.has(userId)) return loadScope(db, userId, true, now);
 
-  if (tool.name === 'list_tags' || tool.name === 'list_links' || tool.name === 'get_daily_briefing') return loadScope(db, userId, true);
-  if (tool.name === 'search_cards' && typeof args.query === 'string' && args.query.trim()) return loadScope(db, userId, true);
+  if (tool.name === 'list_tags' || tool.name === 'list_links' || tool.name === 'get_daily_briefing') return loadScope(db, userId, true, now);
+  if (tool.name === 'search_cards' && typeof args.query === 'string' && args.query.trim()) return loadScope(db, userId, true, now);
 
-  const meta = await loadVaultMeta(db, userId);
+  const nowMs = now();
+  const meta = await loadVaultMeta(db, userId, nowMs);
   const { open, closed, closedSet } = meta;
   if (!open.length) return buildTargetedScope(meta, new Map(), []);
-  const { sharedInto, sharedCardIds } = await loadOpenShares(db, open, closedSet);
+  const { sharedInto, sharedCardIds } = await loadOpenShares(db, open, closedSet, nowMs);
 
   if (tool.name === 'get_card') {
     const id = typeof args.id === 'string' ? args.id : '';
@@ -657,5 +669,5 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
     return buildTargetedScope(meta, sharedInto, [...listed, ...tagRows, ...linked], lockedRefs);
   }
 
-  return loadScope(db, userId, true);
+  return loadScope(db, userId, true, now);
 }

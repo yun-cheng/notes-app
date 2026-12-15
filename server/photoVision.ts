@@ -121,11 +121,10 @@ async function countOne(db: Database, userId: string, day: string, most: number)
 }
 
 const VISIBLE = `FROM photo_vision pv JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1
-  JOIN vault_members m ON m.vault_id = pv.vault_id AND m.user_id = ?1
   JOIN vaults v ON v.id = pv.vault_id
-  WHERE v.encryption IS NULL AND v.lock != 'pin' AND m.pin_hash IS NULL`;
+  WHERE v.encryption IS NULL AND v.photo_ocr = 1`;
 
-/** The photo vision rows `userId` may read, in spaces neither encrypted nor locked by a PIN: those changed since `since`. */
+/** The photo vision rows `userId` may read, in non-encrypted spaces with photo OCR enabled: those changed since `since`. */
 export async function visibleVision(db: Database, userId: string, since = 0): Promise<VisionRow[]> {
   const { results } = await db
     .prepare(
@@ -180,9 +179,7 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const vault = await writableVault(c.env.DB, vaultId, userId);
     if (!vault) return c.json({ error: 'Space not found' }, 404);
     if (vault.encrypted) return c.json({ error: 'Photos in an encrypted space aren’t sent to the server' }, 403);
-
-    const personalPin = await c.env.DB.prepare(`SELECT 1 AS yes FROM vault_members WHERE vault_id = ? AND user_id = ? AND pin_hash IS NOT NULL`).bind(vaultId, userId).first();
-    if (vault.pinned || personalPin) return c.json({ error: 'Photos in a space locked by a PIN aren’t scanned' }, 403);
+    if (!vault.photoOcr) return c.json({ error: 'Photo search & OCR is turned off for this space' }, 403);
     // A photo already here, or read already, is this account's to read only in a space it can edit: an ID alone, seen
     // in a shared entry or read-only space, doesn't let its description be replaced or taken elsewhere.
     const elsewhere = await c.env.DB.prepare(

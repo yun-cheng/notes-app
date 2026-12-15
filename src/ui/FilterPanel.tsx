@@ -15,7 +15,9 @@ import {
 import { quickNotesId } from '../domain/access';
 import { isChatSpace, isSavedMessages } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
+import { activeAiSession } from '../domain/privacyTiers';
 import { sortVaults } from '../domain/locks';
+import { AI_ACCESS_LABEL, useAiSession, useLiveNow } from './AiAccessField';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
 import { deviceTimeZone, effectiveNotify, isMutedNow } from '../domain/notifications';
@@ -879,6 +881,12 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
   const { locked, locks } = useCards();
   const viewOnly = useViewOnly();
   const meetingsOn = useFeature('meetings');
+  const aiMcpOn = useFeature('ai_mcp');
+  const isOwner = (vault.role ?? 'owner') === 'owner';
+  const hasTempCandidate = aiMcpOn && isOwner && !vault.encryption && !locked.has(vault.id) && !!vault.ai_temp_access && !!vault.ai_access_until;
+  const tempNow = useLiveNow(hasTempCandidate);
+  const activeTemp = hasTempCandidate ? activeAiSession(vault, tempNow) : null;
+  const { start: startTempAi, revoke: revokeTempAi, busy: tempAiBusy } = useAiSession();
   const { config: translateCfg, update: updateTranslate } = useSpaceTranslateConfig(vault.id);
   const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
   const { pathname, state } = useLocation();
@@ -1017,6 +1025,37 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
             <Icon name="lock" size={14} />
             <span className="pick-menu__name">Lock now</span>
           </button>
+        )}
+        {aiMcpOn && isOwner && !vault.encryption && !locked.has(vault.id) && (activeTemp || vault.ai_access !== 'write') && (
+          activeTemp ? (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={tempAiBusy}
+              onClick={() => {
+                close();
+                void revokeTempAi(vault.id);
+              }}
+            >
+              <Icon name="clock" size={14} />
+              <span className="pick-menu__name">Revoke temporary AI ({AI_ACCESS_LABEL[activeTemp.access]})</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={tempAiBusy}
+              onClick={() => {
+                close();
+                void startTempAi(vault.id, vault.ai_access === 'read' ? 'write' : 'read', 5);
+              }}
+            >
+              <Icon name="clock" size={14} />
+              <span className="pick-menu__name">
+                {vault.ai_access === 'read' ? 'Allow AI write for 5 min' : 'Allow AI for 5 min'}
+              </span>
+            </button>
+          )
         )}
         {row('settings', 'settings', 'Space settings', settingsPath)}
       </span>

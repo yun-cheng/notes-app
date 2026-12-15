@@ -719,4 +719,37 @@ describe('translating on the server', () => {
     const forgedRow = await t.db.prepare('SELECT pieces FROM card_translations WHERE card_id = ?').bind('signed-forged').first<{ pieces: string }>();
     expect(forgedRow?.pieces).toBe(JSON.stringify(['', '[gemma4] 偽物']));
   });
+
+  it('allows cloud translation on Screen-Locked spaces and blocks + purges cached translations when cloud_translate is turned off', async () => {
+    const t = setup({
+      ai: {
+        run: async () => ({ choices: [{ message: { content: JSON.stringify({ from: 'ja', pieces: ['Hello'] }) } }] }),
+      },
+    });
+    const ann = await t.signIn('ann');
+    const locked = (await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'FamilyPC', pin }) }, ann.cookie)).json()) as { id: string; cloud_translate: boolean };
+    expect(locked.cloud_translate).toBe(true);
+
+    await t.push(ann.cookie, [rec(locked.id, 'pin-card-1', { payload: JSON.stringify({ type: 'note', createdAt: 100, title: '', content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'こんにちは' }] }] }, tags: [] }) })]);
+
+    // Screen-Locked space with cloud_translate=true translates and caches cleanly.
+    const ok = await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: 'pin-card-1', pieces: ['こんにちは'], to: 'en' }) }, ann.cookie);
+    expect(ok.status).toBe(200);
+    expect((await t.db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('pin-card-1').first<{ n: number }>())?.n).toBe(1);
+
+    // Turning cloud_translate off purges D1 translations and blocks further /api/translate and /api/translate/batch calls.
+    const offRes = await t.call(`/api/vaults/${locked.id}`, { method: 'PATCH', body: JSON.stringify({ cloud_translate: false }) }, ann.cookie);
+    expect(offRes.status).toBe(200);
+    expect((await t.db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('pin-card-1').first<{ n: number }>())?.n).toBe(0);
+
+    const blockedSingle = await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: 'pin-card-1', pieces: ['こんにちは'], to: 'en' }) }, ann.cookie);
+    expect(blockedSingle.status).toBe(403);
+
+    const blockedBatch = await t.call(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify({ to: 'en', vaultId: locked.id, items: [{ cardId: 'pin-card-1', pieces: ['こんにちは'] }] }) },
+      ann.cookie,
+    );
+    expect(blockedBatch.status).toBe(403);
+  });
 });

@@ -31,8 +31,8 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
 
     await page.goto('/vaults/new');
     await page.getByLabel('Space name').fill(secretVaultName);
+    await page.getByRole('radio', { name: /End-to-End Encrypted/ }).check();
     await page.getByLabel('PIN', { exact: true }).fill('7373');
-    await expect(page.getByLabel('Encrypt end to end')).toBeChecked();
     await page.getByRole('button', { name: 'Create space' }).click();
     const recoveryDialog = page.getByRole('alertdialog', { name: 'Your recovery key' });
     await expect(recoveryDialog).toBeVisible({ timeout: 15_000 });

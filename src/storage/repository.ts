@@ -866,6 +866,13 @@ export class CardRepository {
     });
   }
 
+  /** Stores a fresh server-authoritative vault record immediately (e.g. after starting/revoking a timed AI session). */
+  replaceVaultLocal(vault: Vault): Promise<void> {
+    return this.enqueue(async () => {
+      await this.store.putVaults([vault]);
+    });
+  }
+
   /** Updates the account's default AI access locally and queues it for sync. */
   setAiDefaultLocal(ownerId: string, access: AiAccess): Promise<Vault[]> {
     return this.enqueue(async () => {

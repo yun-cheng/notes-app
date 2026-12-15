@@ -115,7 +115,7 @@ export function SpaceAvatar({
       emoji
     );
   }
-  if (lockedDisplay?.style === 'disguise') {
+  if (lockedDisplay?.style === 'disguise' || (locked && vault.hidden)) {
     return <Icon name={fallbackIcon} />;
   }
   if (vault.peer) {

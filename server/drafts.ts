@@ -49,7 +49,8 @@ export function draftRoutes(app: Hono<AppEnv>, now: () => number) {
     if (bodies.some((b) => b !== null && new TextEncoder().encode(b).length > MAX_DRAFT_BYTES)) return c.json({ error: 'That draft is too long to keep' }, 413);
     const user = c.get('user').id;
     const db = c.env.DB;
-    // Never accept plaintext journal/comment drafts targeting an encrypted space.
+    // Never persist plaintext journal/comment drafts targeting an encrypted space; silently tombstone them
+    // so a stale offline draft from before encryption never wedges `seen` or other spaces' draft sync.
     const encryptedRows = await db
       .prepare(`SELECT v.id FROM vaults v JOIN vault_members m ON m.vault_id = v.id WHERE m.user_id = ? AND v.encryption IS NOT NULL`)
       .bind(user)
@@ -69,13 +70,11 @@ export function draftRoutes(app: Hono<AppEnv>, now: () => number) {
         if (bodies[i] === null) continue;
         const d = changes[i];
         if (d.kind === 'comment' && encryptedCardIds.has(d.key)) {
-          return c.json({ error: 'Drafts in encrypted spaces stay on this device' }, 403);
-        }
-        if (d.kind === 'journal') {
+          bodies[i] = null;
+        } else if (d.kind === 'journal') {
           const params = new URLSearchParams(d.key.includes('?') ? d.key.slice(d.key.indexOf('?') + 1) : d.key);
-          const v = params.get('vault');
-          if (v && encryptedVaults.has(v)) {
-            return c.json({ error: 'Drafts in encrypted spaces stay on this device' }, 403);
+          if (params.getAll('vault').some((v) => encryptedVaults.has(v))) {
+            bodies[i] = null;
           }
         }
       }

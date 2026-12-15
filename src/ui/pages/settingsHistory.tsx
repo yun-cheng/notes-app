@@ -52,6 +52,8 @@ export function SettingsHistory({ vaultId }: { vaultId?: string }) {
   if (!changes) return <Empty>Loading settings history…</Empty>;
   const visible = changes.filter((c) => {
     if (!c.vault_id) return true;
+    // Hide locked spaces' settings diffs (names, descriptions, disguise/hidden flags) in the global feed.
+    if (!vaultId && locked.has(c.vault_id)) return false;
     const v = vaults.find((x) => x.id === c.vault_id);
     return !(v?.hidden && locked.has(v.id));
   });

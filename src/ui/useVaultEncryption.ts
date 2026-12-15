@@ -17,7 +17,7 @@ export class SealedOutOfReach extends Error {}
  * re-stored from this device and the server ends up holding only one kind of payload.
  */
 export function useVaultEncryption() {
-  const { repo, engine, keyring, vaults, locks, reseal, attachments } = useCards();
+  const { repo, engine, keyring, vaults, locks, reseal, attachments, photos } = useCards();
 
   const save = async (vault: Vault, changes: VaultChanges, { sync = true } = {}): Promise<Vault> => {
     const updated = await repo.updateVaultLocal(vault.id, changes);
@@ -79,6 +79,9 @@ export function useVaultEncryption() {
     await repo.setMeta(deviceKeyName(vault.id), null);
     await repo.setMeta(encryptingName(vault.id), null);
     await engine.sync();
+    // Now that `vaults.encryption` is cleared on the server, flush any unsealed photos/places queued by `reseal(seal: false)`.
+    await photos.upload().catch(() => undefined);
+    await photos.places?.load(true).catch(() => undefined);
     void attachments.sweep(true);
     // Its comments last, once its cards are done, with the key kept from before: read after the vault takes them
     // written out, so one sealed in the meantime is opened too. One that can't be stays sealed, and stops nothing.

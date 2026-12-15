@@ -64,8 +64,13 @@ export function EntrySheet() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  useEffect(() => {
+    if (lockedVault?.hidden) closeRef.current();
+  }, [lockedVault?.hidden]);
+
   const entry = card && !card.deleted && (card.type === 'note' || card.type === 'todo') ? card : undefined;
   let body;
+  if (lockedVault?.hidden) return null;
   if (lockedVault) body = <LockedVault vault={lockedVault} compact />;
   else if (!card) body = <NotHere thing="entry" />;
   else if (card.deleted) body = <Empty>This is in the Trash.</Empty>;

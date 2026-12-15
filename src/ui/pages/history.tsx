@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { linkTitle } from '../../domain/cardIndex';
 import { displayTitle } from '../../domain/content';
 import { DAY, formatClock, formatDate } from '../../domain/dates';
@@ -61,6 +61,7 @@ export function HistoryPage() {
   const lockedVault = lockedIn ? vaults.find((v) => v.id === lockedIn) : undefined;
 
   if (lockedVault) {
+    if (lockedVault.hidden) return <Navigate to="/journal" replace />;
     return (
       <Page className="page--space" title={resolveLockedDisplay(lockedVault, true).name} viewOnly={false}>
         <LockedVault vault={lockedVault} />

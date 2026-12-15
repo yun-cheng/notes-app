@@ -106,18 +106,22 @@ describe('encrypted vaults', () => {
     const [sealed] = await push(ann.cookie, [rec(vault.id, 'c1', { payload: 'e1:sealed-body' })]);
     expect(sealed.status).toBe('ok');
     const decRes = await send(ann.cookie, 'POST', `/api/vaults/${vault.id}/decrypt-cards`, {
-      records: [{ id: 'c1', updated_at: 2_000_000, payload: '{"title":"Plain"}' }],
+      records: [{ id: 'c1', updated_at: 1_002_000, payload: '{"title":"Plain"}' }],
     });
     expect(decRes.status).toBe(200);
     const decBody = (await decRes.json()) as { ok: boolean; count: number };
     expect(decBody).toEqual({ ok: true, count: 1 });
+    // Far-future timestamps are rejected.
+    expect(
+      (await send(ann.cookie, 'POST', `/api/vaults/${vault.id}/decrypt-cards`, { records: [{ id: 'c1', updated_at: 9_999_999_999, payload: '{"title":"Bad"}' }] })).status,
+    ).toBe(400);
     expect((await t.me(ann.cookie)).vaults.find((v) => v.id === vault.id)?.encryption).toBeTruthy();
     await send(ann.cookie, 'POST', `/api/vaults/${vault.id}/members`, { email: 'ben@example.com', role: 'editor' });
     expect((await send(t.ben.cookie, 'POST', `/api/vaults/${vault.id}/decrypt-cards`, { records: [] })).status).toBe(404);
   });
-  it('stores locked_display disguise settings only while locked, rejects plaintext drafts in E2EE vaults, and protects reports-*', async () => {
+  it('stores locked_display disguise settings only while locked, tombstones E2EE drafts without wedging batches, protects reports-*, and blocks guest calls', async () => {
     const t = await people();
-    const { send, json, ann } = t;
+    const { send, push, json, ann } = t;
     const vault = await json<Vault>(
       send(ann.cookie, 'POST', '/api/vaults', {
         name: 'Private',
@@ -127,7 +131,26 @@ describe('encrypted vaults', () => {
       }),
     );
     expect(vault.locked_display).toEqual({ style: 'disguise', name: 'Groceries', icon: '🛒', preview: 'Milk, eggs' });
-    expect((await send(ann.cookie, 'PUT', '/api/drafts', { drafts: [{ kind: 'journal', key: `vault=${vault.id}`, value: { text: 'secret' } }] })).status).toBe(403);
+    // Mixed batch with an encrypted journal draft + a normal seen watermark: succeeds without wedging sync, while tombstoning the E2EE draft.
+    const draftRes = await send(ann.cookie, 'PUT', '/api/drafts', {
+      drafts: [
+        { kind: 'journal', key: `/journal?vault=${vault.id}`, value: { text: 'secret' } },
+        { kind: 'seen', key: vault.id, value: { at: 1234 } },
+      ],
+    });
+    expect(draftRes.status).toBe(200);
+    const storedDraft = await t.db.prepare(`SELECT body FROM drafts WHERE user_id = ? AND kind = 'journal'`).bind(ann.user.id).first<{ body: string | null }>();
+    expect(storedDraft?.body ?? null).toBeNull();
+    // Moving a plaintext card into an encrypted vault must not leave any plaintext version in card_versions.
+    const openId = (await t.me(ann.cookie)).vaults[0].id;
+    await push(ann.cookie, [rec(openId, 'moved', { payload: '{"type":"note","title":"Secret before move","tags":[]}' })]);
+    await push(ann.cookie, [rec(vault.id, 'moved', { payload: 'e1:sealed-after-move', updated_at: 2_000 })]);
+    const plainVersions = await t.db.prepare(`SELECT payload FROM card_versions WHERE card_id = 'moved' AND payload NOT LIKE 'e1:%'`).all();
+    expect(plainVersions.results).toEqual([]);
+    // Guest call links are blocked on POST /api/calls { invite: true } for encrypted spaces.
+    const callRes = await send(ann.cookie, 'POST', '/api/calls', { vault_id: vault.id, kind: 'voice', peer_id: 'peer-1', invite: true });
+    expect(callRes.status).toBe(403);
+    // Clearing encryption drops locked_display.
     const opened = await json<Vault>(send(ann.cookie, 'PATCH', `/api/vaults/${vault.id}`, { pin: null, encryption: null }));
     expect(opened.locked_display).toBeUndefined();
     await t.db.batch([

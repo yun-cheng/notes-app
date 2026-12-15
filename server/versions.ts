@@ -83,7 +83,8 @@ export async function recordVersions(
     // Where the card was before this write: as its newest version says, or the card itself where the version doesn't.
     const was = stored?.deleted ?? (previous?.deleted ? 1 : 0);
     let last: Pick<VersionRow, 'author_id' | 'started_at' | 'saved_at' | 'payload' | 'sealed' | 'via' | 'device'> | undefined = stored;
-    if (!last && previous && (previous.payload !== record.payload || was !== trashed)) {
+    const plaintextToSealed = record.payload.startsWith('e1:') && !previous?.payload.startsWith('e1:');
+    if (!last && previous && !plaintextToSealed && (previous.payload !== record.payload || was !== trashed)) {
       insert(record.id, null, previous.updated_at, previous.payload, was, { via: null, device: null });
       last = { author_id: null, started_at: previous.updated_at, saved_at: previous.updated_at, payload: previous.payload, sealed: 0, via: null, device: null };
     }

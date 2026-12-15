@@ -171,7 +171,7 @@ export function unreadBySpace(args: Unread): Map<string, number> {
   const lockedEligibleIds = new Set<string>();
   const ownAliasByVault = new Map<string, string>();
   for (const v of vaults) {
-    if (v.withheld) continue;
+    if (v.withheld || (v.hidden && locked.has(v.id))) continue;
     eligibleIds.add(v.id);
     if (v.my_alias_id) ownAliasByVault.set(v.id, v.my_alias_id);
     if (locked.has(v.id)) {

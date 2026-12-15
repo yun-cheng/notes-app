@@ -340,8 +340,8 @@ function JournalStream() {
       if (maxTgId > 0) markTelegramChatRead(accountId, openReadableVaultId, maxTgId);
     }
   }, [openReadableVaultId, isSharedOpen, isTelegramOpen, trackRead, listed, accountId]);
-  // The space open here, for the journal to open at next time (`SpaceOrSpaces`).
-  const openSpace = location.pathname === '/journal' ? vault?.id : undefined;
+  // The space open here, for the journal to open at next time (`SpaceOrSpaces`). Never persist hidden spaces.
+  const openSpace = location.pathname === '/journal' && vault && !vault.hidden ? vault.id : undefined;
   useEffect(() => {
     if (openSpace) rememberSpace(accountId, openSpace);
   }, [openSpace, accountId]);
@@ -410,12 +410,12 @@ function JournalStream() {
   const actions = (
     <>
       {search.button}
-      {tag && (
+      {!vaultLocked && tag && (
         <Link className="icon-btn" to={`/card/${tag.id}`} aria-label={`About the ${tag.title} tag`} title="Rename, describe or pin this tag">
           <Icon name="tag" />
         </Link>
       )}
-      {filter.when && isDateKey(filter.when) && diary && filter.vaultId !== diary.id && (
+      {!vaultLocked && filter.when && isDateKey(filter.when) && diary && filter.vaultId !== diary.id && (
         <Link className="btn btn--quiet" to={journalPath({ when: filter.when, vaultId: diary.id })}>
           Diary for this day
         </Link>
@@ -438,7 +438,7 @@ function JournalStream() {
         </button>
       )}
       {/* A space's own: its Archive, Trash, History and settings. */}
-      {!selecting && !(vaultLocked && vault?.hidden) && <SpaceMenuFor filter={filter} />}
+      {!selecting && <SpaceMenuFor filter={filter} />}
     </>
   );
 
@@ -476,27 +476,29 @@ function JournalStream() {
 
   return (
     <SelectionProvider value={selection}>
-      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption} unreadIds={unreadTranslateIds} allCards={translatableCards}>
+      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption || vault?.lock === 'pin'} unreadIds={unreadTranslateIds} allCards={translatableCards}>
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}
         // A space's own Archive has an arrow back to the space, on a computer too.
-        back={filter.archived ? spaceBack : undefined}
+        back={filter.archived && !vaultLocked ? spaceBack : undefined}
         title={
           <>
-            {!selecting && !filter.archived && !filter.template && vault && (lockedDisplay?.icon || lockedDisplay?.showLockIcon || (!vaultLocked && (vault.chat?.icon || vault.peer || tgPresence?.avatarUrl))) && (
+            {!selecting && !filter.archived && !filter.template && vault && (lockedDisplay?.icon || lockedDisplay?.showLockIcon || (vaultLocked ? (!vault.hidden && lockedDisplay?.style !== 'disguise' && !!vault.peer) : !!(vault.chat?.icon || vault.peer || tgPresence?.avatarUrl))) && (
               <span className="page__title-avatar">
                 <SpaceAvatar vault={vault} avatarUrl={vaultLocked ? undefined : tgPresence?.avatarUrl} fallbackIcon="comment" size={26} online={!vaultLocked && presenceOnline} locked={vaultLocked} />
               </span>
             )}
             {selecting
               ? `${selection.ids.length} selected`
-              : filter.archived
-                ? archiveTitle
-                : filter.template
-                  ? 'Templates'
-                  : vault
-                    ? (vaultLocked ? (lockedDisplay?.name ?? '') : vault.name)
+              : vault && vaultLocked
+                ? (lockedDisplay?.name ?? '')
+                : filter.archived
+                  ? archiveTitle
+                  : filter.template
+                    ? 'Templates'
+                    : vault
+                      ? vault.name
                     : tag
                       ? tag.title
                       : // A view across spaces is named by what it shows: Due today, Waiting, a day.

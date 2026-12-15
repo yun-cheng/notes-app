@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useBackToClose } from './backStack';
 import { displayTitle } from '../domain/content';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { useLocation, useNavigate } from 'react-router';
 import { formatTime, relativeDayInSentence } from '../domain/dates';
 import { repeatLabel } from '../domain/repeat';
@@ -156,8 +157,10 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       all.push({ id: `tag-${tag.id}`, group: 'Filter', label: g ? `${g.title}: ${tag.title}` : `#${tag.title}`, icon: 'tag', keywords: `tag folder #${tag.title}`, run: narrow({ tagId: tag.id }) });
     }
     for (const vault of sortVaults(vaults).filter((v) => !(v.hidden && locked.has(v.id)))) {
-      const target = locked.has(vault.id) ? journalPath({ vaultId: vault.id }) : spacePath(vault, current.sort);
-      all.push({ id: `vault-${vault.id}`, group: 'Filter', label: `Space: ${vault.name}`, icon: locked.has(vault.id) ? 'lock' : undefined, keywords: 'space vault private unlock', run: go(target) });
+      const isLocked = locked.has(vault.id);
+      const display = resolveLockedDisplay(vault, isLocked);
+      const target = isLocked ? journalPath({ vaultId: vault.id }) : spacePath(vault, current.sort);
+      all.push({ id: `vault-${vault.id}`, group: 'Filter', label: `Space: ${display.name}`, icon: isLocked && display.showLockIcon ? 'lock' : undefined, keywords: 'space vault private unlock', run: go(target) });
     }
     for (const links of Object.keys(LINK_STYLES) as LinkStyle[]) {
       all.push({ id: `links-${links}`, group: 'Display', label: `Link previews: ${LINK_STYLES[links].toLowerCase()}`, icon: 'link', keywords: 'url web card preview style', run: () => setDisplayPrefs({ links }) });

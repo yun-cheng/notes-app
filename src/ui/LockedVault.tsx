@@ -39,11 +39,18 @@ export function LockedVault({ vault, compact = false }: { vault: Vault; compact?
   const member = !!vault.encryption && isMemberCopy(vault.encryption);
 
   useEffect(() => {
+    let active = true;
     setStep('pin');
     setValue('');
     setRecoveryKey('');
     setSaid([]);
-    void repo.getMeta(biometricKey(vault.id)).then((v) => setCredential(typeof v === 'string' ? v : null));
+    setCredential(null);
+    void repo.getMeta(biometricKey(vault.id)).then((v) => {
+      if (active) setCredential(typeof v === 'string' ? v : null);
+    });
+    return () => {
+      active = false;
+    };
   }, [repo, vault.id]);
 
   const say = (...texts: string[]) => setSaid((s) => [...s, ...texts.map((text) => ({ id: ++next.current, text }))]);
@@ -73,6 +80,7 @@ export function LockedVault({ vault, compact = false }: { vault: Vault; compact?
       } else if (member) {
         await crypt.askForKey(vault, typed);
         setValue('');
+        ask('pin', 'PIN updated. Waiting for the space owner to let you back in.');
       } else if (!(await crypt.recover(vault, recoveryKey, typed))) {
         ask('key', "That recovery key isn't right. Type it again below.");
       }

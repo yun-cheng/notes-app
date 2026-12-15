@@ -1,6 +1,6 @@
 import type { ChatFolder } from '../domain/chatFolders';
 import { isVaultAdmin, type VaultChatSettings } from '../domain/chatSettings';
-import type { LockedDisplay } from '../domain/lockedDisplay';
+import { parseLockedDisplay, type LockedDisplay } from '../domain/lockedDisplay';
 import type { VaultNotify } from '../domain/notifications';
 import type { VaultPin } from '../domain/pin';
 import type { AiAccess, AiAccessSetting, Vault } from '../domain/types';
@@ -84,41 +84,57 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
   const isOwner = (vault.role ?? 'owner') === 'owner';
   const isAdmin = !vault.withheld && isVaultAdmin(vault.role);
   const rawPin = changes.pin === undefined ? vault.pin : changes.pin;
-  const encryption = changes.encryption === undefined ? (rawPin === null && changes.pin === null ? null : vault.encryption) : changes.encryption;
-  const pin = encryption ? null : rawPin;
-  const hasLock = !!(pin || encryption);
+  let encryption = changes.encryption === undefined ? vault.encryption : changes.encryption;
+  if (!isOwner && changes.pin === null && changes.encryption === undefined && vault.encryption && 'member' in vault.encryption) {
+    encryption = { version: 1, member: null };
+  }
+  const hasActiveEncryption = !!(encryption && (!('member' in encryption) || encryption.member !== null));
+  const pin = hasActiveEncryption ? null : rawPin;
+  const hasLock = !!(pin || hasActiveEncryption);
   const hidden = hasLock && (changes.hidden === undefined ? vault.hidden : changes.hidden);
-  const locked_display = !hasLock ? null : changes.locked_display === undefined ? vault.locked_display : changes.locked_display;
+  const normalizedLd = !hasLock
+    ? null
+    : changes.locked_display === undefined
+      ? (vault.locked_display ?? null)
+      : (parseLockedDisplay(changes.locked_display) ?? null);
   const notify = changes.notify === undefined ? vault.notify : changes.notify;
   const chat = isAdmin && changes.chat !== undefined ? changes.chat : vault.chat;
   const pinned_at = changes.pinned_at === undefined ? vault.pinned_at : changes.pinned_at;
   const name = isAdmin && changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
-  if (!isOwner) return { ...vault, name, lock: hasLock ? 'pin' : 'none', pin, hidden, locked_display, encryption, notify, chat, pinned_at };
+  const applyLd = (base: Vault): Vault => {
+    if (normalizedLd) return { ...base, locked_display: normalizedLd };
+    const rest = { ...base };
+    delete rest.locked_display;
+    return rest;
+  };
+  if (!isOwner) {
+    const withheld = encryption && 'member' in encryption && encryption.member === null ? true : vault.withheld;
+    return applyLd({ ...vault, name, lock: hasLock ? 'pin' : 'none', pin, hidden, encryption, withheld, notify, chat, pinned_at });
+  }
   const membersNeedPin =
-    changes.members_need_pin === undefined ? (pin && !encryption ? vault.members_need_pin : false) : !!(pin && !encryption && changes.members_need_pin);
+    changes.members_need_pin === undefined ? (pin && !hasActiveEncryption ? vault.members_need_pin : false) : !!(pin && !hasActiveEncryption && changes.members_need_pin);
   let override = vault.ai_access_override ?? null;
-  if (encryption) {
+  if (hasActiveEncryption) {
     override = null;
   } else if (changes.ai_access !== undefined) {
     override = changes.ai_access === 'default' ? null : changes.ai_access;
   } else if (hasLock && vault.lock !== 'pin') {
     override = null;
   }
-  return {
+  return applyLd({
     ...vault,
     name,
     lock: hasLock ? 'pin' : 'none',
     pin,
     hidden,
-    locked_display,
     encryption,
     members_need_pin: membersNeedPin,
-    ai_access: aiAccessFor(encryption ?? null, override, pin ?? null, defaultAi),
+    ai_access: aiAccessFor(hasActiveEncryption ? encryption ?? null : null, override, pin ?? null, defaultAi),
     ai_access_override: override,
     notify,
     chat,
     pinned_at,
-  };
+  });
 }
 
 /** Merges a new pending vault op into the queue, coalescing repeated edits to the same vault. */

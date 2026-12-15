@@ -295,16 +295,18 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
     any('vaultId', 'Any space'),
     ...sortVaults(vaults)
       .filter((v) => !(v.hidden && locked.has(v.id)) && (!scope || scope.ids.includes(v.id) || v.id === filter.vaultId))
-      .map(
-        (v): PickItem => ({
+      .map((v): PickItem => {
+        const isLocked = locked.has(v.id);
+        const display = resolveLockedDisplay(v, isLocked);
+        return {
           key: v.id,
-          label: v.name,
-          icon: locked.has(v.id) ? 'lock' : isChatSpace(v) ? 'comment' : 'vault',
+          label: display.name,
+          icon: isLocked && display.showLockIcon ? 'lock' : isChatSpace(v) ? 'comment' : 'vault',
           checked: filter.vaultId === v.id,
           // Picked here, it narrows the layout across spaces, which keeps its chip, rather than going into the space.
           next: { ...filter, vaultId: v.id, across: place || undefined },
-        }),
-      ),
+        };
+      }),
   ];
   // Everything off but what the page is: its space, the Archive, how it's shown. On Photos or Files, their Type too.
   const cleared: StreamFilter = { sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined, across: filter.across };
@@ -391,7 +393,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
           label="Space"
           title="Space"
           noun="spaces"
-          value={filter.vaultId ? (vault?.name ?? 'Space') : undefined}
+          value={filter.vaultId ? (vault ? resolveLockedDisplay(vault, locked.has(vault.id)).name : 'Space') : undefined}
           items={spaceItems}
           empty="No spaces."
         />
@@ -1178,7 +1180,7 @@ const SidebarPreview = memo(function SidebarPreview({
   const card = !locked && !vault.withheld ? activity?.lastCard : undefined;
   const pieces = useMemo(() => (card ? extractCardTranslationPieces(card) : null), [card]);
   const translation = useTranslation(card?.id ?? '');
-  const encrypted = !!vault.encryption || keyring.isEncrypted(vault.id);
+  const stayOnDevice = !!vault.encryption || vault.lock === 'pin' || keyring.isEncrypted(vault.id);
 
   useEffect(() => {
     if (!hydrated || !config.enabled || !card || !pieces) return;
@@ -1192,11 +1194,11 @@ const SidebarPreview = memo(function SidebarPreview({
       vaultId: vault.id,
       pieces,
       to: config.to,
-      server: !encrypted,
-      keep: !encrypted,
+      server: !stayOnDevice,
+      keep: !stayOnDevice,
       skipLangs,
     });
-  }, [hydrated, config.enabled, config.to, card?.id, card?.updatedAt, card?.sentTranslation, vault.id, pieces, encrypted, skipLangs]);
+  }, [hydrated, config.enabled, config.to, card?.id, card?.updatedAt, card?.sentTranslation, vault.id, pieces, stayOnDevice, skipLangs]);
 
   const effectiveTranslation = useMemo(() => {
     if (translation) return translation;
@@ -1464,19 +1466,24 @@ export const FilterPanel = memo(function FilterPanel({
             })}
             {filteredVaults.length === 0 && <div className="nav-chat__empty">No spaces in this folder.</div>}
             </div>
-            {spaceMenu && (
-              <SpaceRowMenu
-                vault={spaceMenu.vault}
-                locked={locked.has(spaceMenu.vault.id)}
-                at={spaceMenu.at}
-                unread={(unread.get(spaceMenu.vault.id) ?? 0) > 0}
-                onPin={(on) => void repo.updateVaultLocal(spaceMenu.vault.id, { pinned_at: on ? Date.now() : null }).then(() => void engine.sync())}
-                onRead={() => markVaultSeen(accountId, spaceMenu.vault.id, Date.now())}
-                onUnread={!spaceMenu.vault.withheld ? () => markVaultUnread(accountId, spaceMenu.vault.id) : undefined}
-                onLock={spaceMenu.vault.lock === 'pin' && !locked.has(spaceMenu.vault.id) ? () => locks.lock(spaceMenu.vault.id) : undefined}
-                onClose={() => setSpaceMenu(null)}
-              />
-            )}
+            {(() => {
+              if (!spaceMenu) return null;
+              const liveVault = vaults.find((v) => v.id === spaceMenu.vault.id);
+              if (!liveVault || (liveVault.hidden && locked.has(liveVault.id))) return null;
+              return (
+                <SpaceRowMenu
+                  vault={liveVault}
+                  locked={locked.has(liveVault.id)}
+                  at={spaceMenu.at}
+                  unread={(unread.get(liveVault.id) ?? 0) > 0}
+                  onPin={(on) => void repo.updateVaultLocal(liveVault.id, { pinned_at: on ? Date.now() : null }).then(() => void engine.sync())}
+                  onRead={() => markVaultSeen(accountId, liveVault.id, Date.now())}
+                  onUnread={!liveVault.withheld ? () => markVaultUnread(accountId, liveVault.id) : undefined}
+                  onLock={liveVault.lock === 'pin' && !locked.has(liveVault.id) ? () => locks.lock(liveVault.id) : undefined}
+                  onClose={() => setSpaceMenu(null)}
+                />
+              );
+            })()}
           </nav>
         )}
       </div>

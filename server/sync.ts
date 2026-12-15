@@ -260,21 +260,33 @@ export async function pushRecords(
         );
       }
       // What AI read in its photos goes with it, so the vault it left no longer sees it; into a private one, it's deleted.
-      // Also re-home attachments immediately so deleting the old vault won't delete attachments now referenced by an encrypted payload.
+      // Also re-home unshared attachments and photo_places so old members don't retain access or delete moved media.
       const media = mediaIdsIn(existing.get(r.id)!.payload);
       if (!media.length) return;
       photosMoved.add(from).add(r.vault_id);
       const these = `photo_id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`;
+      const unsharedInFrom = `NOT EXISTS (SELECT 1 FROM cards c2 WHERE c2.vault_id = ? AND c2.id != ? AND c2.deleted = 0 AND instr(c2.payload, attachments.id) > 0)`;
       statements.push(
         db
-          .prepare(`UPDATE attachments SET vault_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
-          .bind(r.vault_id, JSON.stringify(media), from, r.id),
+          .prepare(
+            `UPDATE attachments SET vault_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unsharedInFrom} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+          )
+          .bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id),
+        encrypted.has(r.vault_id)
+          ? db.prepare(`DELETE FROM photo_places WHERE ${these}`).bind(JSON.stringify(media), from, r.id)
+          : db.prepare(`UPDATE photo_places SET vault_id = ? WHERE ${these}`).bind(r.vault_id, JSON.stringify(media), from, r.id),
         unread.has(r.vault_id)
           ? db.prepare(`DELETE FROM photo_vision WHERE ${these}`).bind(JSON.stringify(media), from, r.id)
           : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, r.id),
       );
     });
-    if (photosMoved.size) statements.push(db.prepare(PHOTOS_CHANGED('vision', `SELECT value AS vault_id FROM json_each(?)`)).bind(JSON.stringify([...photosMoved])));
+    if (photosMoved.size) {
+      const movedJson = JSON.stringify([...photosMoved]);
+      statements.push(
+        db.prepare(PHOTOS_CHANGED('places', `SELECT value AS vault_id FROM json_each(?)`)).bind(movedJson),
+        db.prepare(PHOTOS_CHANGED('vision', `SELECT value AS vault_id FROM json_each(?)`)).bind(movedJson),
+      );
+    }
     const outcomes = await db.batch<{ seq: number }>(statements);
     const written: Written[] = [];
     writes.forEach((write, i) => {

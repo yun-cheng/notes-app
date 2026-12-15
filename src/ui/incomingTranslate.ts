@@ -154,9 +154,18 @@ export async function handleIncomingTelegramCard(
   }
 
   const hidden = isPrivate;
+  const display = resolveLockedDisplay(vault, isPrivate);
   let body: string;
   if (hidden) {
-    body = encrypted ? 'New encrypted message' : 'New private message';
+    if (vault.hidden) {
+      body = 'New message';
+    } else if (display.style === 'disguise') {
+      body = display.preview || 'New message';
+    } else if (display.style === 'locked') {
+      body = encrypted ? 'New encrypted message' : 'New private message';
+    } else {
+      body = 'New message';
+    }
   } else {
     if (translateWork) {
       await withTimeout(translateWork, TRANSLATE_NOTIFY_TIMEOUT_MS);
@@ -179,12 +188,11 @@ export async function handleIncomingTelegramCard(
     }
   }
 
-  const display = resolveLockedDisplay(vault, isPrivate);
-  const spaceTitle = vault.hidden ? 'Private space' : display.name || 'Space';
+  const spaceTitle = display.name || 'Notes';
   const senderName = vault.hidden || display.style === 'disguise' ? '' : card.author?.name?.trim();
   const title = senderName && senderName !== spaceTitle ? `${senderName} in ${spaceTitle}` : spaceTitle;
-  const url = `/journal?vault=${encodeURIComponent(vault.id)}`;
-  const tag = `chat:${vault.id}`;
+  const url = vault.hidden ? '/vaults/hidden' : `/journal?vault=${encodeURIComponent(vault.id)}`;
+  const tag = vault.hidden ? 'chat:private' : `chat:${vault.id}`;
 
   lastNotifiedByVault.set(vault.id, now);
   const show = deps.showNotification ?? defaultShowNotification;

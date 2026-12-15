@@ -282,10 +282,10 @@ function PageOrNotHere() {
       </Page>
     );
   }
+  if (activeLocked && activeVault?.hidden) return null;
   // Gate all non-Journal space layouts (Calendar, Timeline, Photos, Map, Links, Files, Trash, History) behind the quiet unlock view.
   const isJournalRoute = location.pathname === '/journal' || location.pathname.startsWith('/journal/') || location.pathname === '/archive';
   if (activeLocked && activeVault && !isJournalRoute) {
-    if (activeVault.hidden) return null;
     const display = resolveLockedDisplay(activeVault, true);
     return (
       <Page className="page--space" title={display.name} viewOnly={false}>

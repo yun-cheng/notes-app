@@ -11,7 +11,7 @@ export interface Backlink {
 export interface CardIndex {
   /** Every card the user can currently see, including deleted and blank ones. */
   byId: Map<string, Card>;
-  /** Card ID to vault ID, for cards in locked vaults. Nothing else about them is exposed here. */
+  /** Card ID to vault ID, for cards in locked vaults. No content is exposed here. */
   lockedCards: Map<string, string>;
   /** Latest non-deleted activity timestamp per locked vault so sidebars keep timestamps & chronological order without exposing content. */
   lockedLastAt: Map<string, number>;
@@ -72,10 +72,12 @@ export function buildIndex(allCards: readonly Card[], locked: ReadonlySet<string
       if (!card.deleted) {
         if (card.createdAt === 0) {
           const at = card.updatedAt;
-          if (at > (lockedLastAt.get(card.vaultId) ?? 0)) lockedLastAt.set(card.vaultId, at);
-          const list = lockedActivity.get(card.vaultId);
-          if (list) list.push({ at });
-          else lockedActivity.set(card.vaultId, [{ at }]);
+          if (at > 0) {
+            if (at > (lockedLastAt.get(card.vaultId) ?? 0)) lockedLastAt.set(card.vaultId, at);
+            const list = lockedActivity.get(card.vaultId);
+            if (list) list.push({ at });
+            else lockedActivity.set(card.vaultId, [{ at }]);
+          }
         } else if (!blank(card) && card.type !== 'tag' && !card.archived && !card.template) {
           const at = card.createdAt;
           if (at > (lockedLastAt.get(card.vaultId) ?? 0)) lockedLastAt.set(card.vaultId, at);

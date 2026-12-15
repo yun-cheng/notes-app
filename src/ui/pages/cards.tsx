@@ -43,6 +43,7 @@ export function CardPage() {
   const lockedVault = lockedIn ? vaults.find((v) => v.id === lockedIn) : undefined;
 
   if (lockedVault) {
+    if (lockedVault.hidden) return <Navigate to="/journal" replace />;
     return (
       <Page className="page--space" title={resolveLockedDisplay(lockedVault, true).name} viewOnly={false}>
         <LockedVault vault={lockedVault} />

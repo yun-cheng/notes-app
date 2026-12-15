@@ -237,6 +237,7 @@ interface SidebarQueueItem {
 const sidebarQueue = new Map<string, SidebarQueueItem>();
 let sidebarTimer: ReturnType<typeof setTimeout> | null = null;
 let sidebarDraining = false;
+let forgetGen = 0;
 
 export function waitForLocalTranslations(): Promise<void> {
   return localLoadPromise;
@@ -503,6 +504,7 @@ export async function syncTranslationsFromServer(meta: {
 
 /** Forgets translations of entries `drop` picks (e.g. encrypted or newly locked spaces). Pass `includeMemory = true` to also clear in-memory E2EE/private translations. */
 export function forgetTranslations(drop: (cardId: string) => boolean, includeMemory = false) {
+  forgetGen++;
   const gone: string[] = [];
   const savedGone: string[] = [];
   for (const [id, t] of translations) {
@@ -514,6 +516,9 @@ export function forgetTranslations(drop: (cardId: string) => boolean, includeMem
   }
   for (const id of [...sameLanguageCache.keys()]) {
     if (drop(id)) sameLanguageCache.delete(id);
+  }
+  for (const id of [...sidebarQueue.keys()]) {
+    if (drop(id)) sidebarQueue.delete(id);
   }
   if (!gone.length) return;
   for (const id of gone) translations.delete(id);
@@ -680,6 +685,7 @@ export async function translateEntriesBatch(
   if (!found && !server) return { kind: 'unavailable', translated: 0, same: 0 };
 
   const activeStore = store;
+  const startGen = forgetGen;
   const previous = new Map<string, State | undefined>();
   for (const e of todo) {
     previous.set(e.cardId, translations.get(e.cardId));
@@ -701,7 +707,7 @@ export async function translateEntriesBatch(
   if (server) {
     try {
       const res = await within(translateBatchOnServer(todo, to, vaultId, skipLangs), 45_000);
-      if (store !== activeStore) return { kind: 'failed', translated: 0, same: 0 };
+      if (store !== activeStore || forgetGen !== startGen) return { kind: 'failed', translated: 0, same: 0 };
       recordTranslateUsage(res.usage);
       if ('kind' in res && res.kind === 'limit') {
         hitLimit = true;
@@ -729,7 +735,7 @@ export async function translateEntriesBatch(
         return { kind: 'ok', translated, same };
       }
     } catch {
-      if (store !== activeStore) return { kind: 'failed', translated: 0, same: 0 };
+      if (store !== activeStore || forgetGen !== startGen) return { kind: 'failed', translated: 0, same: 0 };
       fallback = !!found;
     }
   }
@@ -737,10 +743,10 @@ export async function translateEntriesBatch(
   if (fallback && found) {
     let anyWorked = false;
     for (const e of todo) {
-      if (store !== activeStore) return { kind: 'failed', translated, same };
+      if (store !== activeStore || forgetGen !== startGen) return { kind: 'failed', translated, same };
       const source = e.pieces.join('\n');
       const out = await onDevice(found, e.pieces, to, skipLangs).catch((): Outcome => ({ kind: 'failed' }));
-      if (store !== activeStore) return { kind: 'failed', translated, same };
+      if (store !== activeStore || forgetGen !== startGen) return { kind: 'failed', translated, same };
       if (out.kind === 'done') {
         sameLanguageCache.delete(e.cardId);
         const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep, auto: true };

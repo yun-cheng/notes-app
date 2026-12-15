@@ -127,12 +127,17 @@ function UnlockHiddenForm() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!pin || busy) return;
+    setBusy(true);
     setError(null);
-    const result = await locks.tryUnlockAny(vaults.filter((v) => v.hidden && locked.has(v.id)), pin);
-    setPin('');
-    if (result === 'wrong') setError("That PIN isn't right.");
-    if (result === 'throttled') setError('Too many tries. Wait 30 seconds and try again.');
-    if (result !== 'wrong' && result !== 'throttled') leave();
+    try {
+      const result = await locks.tryUnlockAny(vaults.filter((v) => v.hidden && locked.has(v.id)), pin);
+      setPin('');
+      if (result === 'wrong') setError("That PIN isn't right.");
+      if (result === 'throttled') setError('Too many tries. Wait 30 seconds and try again.');
+      if (result !== 'wrong' && result !== 'throttled') leave();
+    } finally {
+      setBusy(false);
+    }
   };
 
   const recoverHidden = async (e: FormEvent) => {
@@ -194,7 +199,7 @@ function UnlockHiddenForm() {
     <div className="vault-form">
       <form className="lock-panel__row" onSubmit={(e) => void submit(e)}>
         <PinInput value={pin} placeholder="PIN" aria-label="PIN for a hidden space" onChange={(e) => setPin(e.target.value)} />
-        <button type="submit" className="btn" disabled={!pin}>
+        <button type="submit" className="btn" disabled={!pin || busy}>
           Unlock
         </button>
       </form>
@@ -252,7 +257,12 @@ export function SpacesListPage() {
   const { index, vaults, locked } = useCards();
   const [query, setQuery] = useState('');
   const words = query.trim().toLowerCase();
-  const shown = vaults.filter((v) => !(v.hidden && locked.has(v.id)) && (!words || v.name.toLowerCase().includes(words)));
+  const shown = vaults.filter((v) => {
+    const isLocked = locked.has(v.id);
+    if (v.hidden && isLocked) return false;
+    const display = resolveLockedDisplay(v, isLocked);
+    return !words || display.name.toLowerCase().includes(words);
+  });
   return (
     <Page title="Spaces" up="/vaults" viewOnly={false}>
       <input className="text-input list-search" type="search" value={query} placeholder="Search spaces" aria-label="Search spaces" onChange={(e) => setQuery(e.target.value)} />
@@ -268,21 +278,25 @@ export function SpacesListPage() {
           </Link>
         )}
         {shown.map((v) => {
+          const isLocked = locked.has(v.id);
+          const display = resolveLockedDisplay(v, isLocked);
           const count = index.live.filter((c) => c.vaultId === v.id).length;
           const waitingIn = v.encryption && isMemberCopy(v.encryption) && v.encryption.member;
-          const state = [
-            v.withheld ? (waitingIn ? 'Waiting to be let in' : 'Needs your PIN') : locked.has(v.id) ? 'Locked' : `${plural(count, 'card')}`,
-            v.encryption && 'Encrypted',
-            v.waiting && `${v.waiting} waiting to be let in`,
-          ];
+          const state = isLocked
+            ? [display.preview]
+            : [
+                v.withheld ? (waitingIn ? 'Waiting to be let in' : 'Needs your PIN') : `${plural(count, 'card')}`,
+                v.encryption && 'Encrypted',
+                v.waiting && `${v.waiting} waiting to be let in`,
+              ];
           return (
             <Link className="row row--link" key={v.id} to={`/vault/${encodeURIComponent(v.id)}`}>
               <span className="row__icon">
-                <Icon name={v.lock === 'pin' ? 'lock' : 'notes'} size={18} />
+                <Icon name={isLocked ? (display.showLockIcon ? 'lock' : 'notes') : v.lock === 'pin' ? 'lock' : 'notes'} size={18} />
               </span>
               <span className="row__body">
-                <span className="row__title">{v.name}</span>
-                <span className="row__preview">{state.filter(Boolean).join(' · ')}</span>
+                <span className="row__title">{display.name}</span>
+                {state.filter(Boolean).length > 0 && <span className="row__preview">{state.filter(Boolean).join(' · ')}</span>}
               </span>
             </Link>
           );
@@ -365,21 +379,38 @@ function VaultSettings({ vault }: { vault: Vault }) {
     }
   };
 
+  const [stopError, setStopError] = useState<string | null>(null);
+
   useEffect(() => {
+    let active = true;
     setEditingPin(false);
     setEncryptingNow(false);
     setStopping(false);
     setStopPin('');
+    setStopError(null);
     setPin('');
     setCurrentPin('');
     setError(null);
     setEncryptError(null);
-    setDisguiseName(vault.locked_display?.name ?? '');
-    setDisguiseIcon(vault.locked_display?.icon ?? '');
-    setDisguisePreview(vault.locked_display?.preview ?? '');
-    void biometricAvailable().then(setCanUseFingerprint);
-    void repo.getMeta(biometricKey(vault.id)).then((value) => setFingerprintOn(typeof value === 'string'));
-  }, [repo, vault.id, vault.locked_display]);
+    void biometricAvailable().then((v) => {
+      if (active) setCanUseFingerprint(v);
+    });
+    void repo.getMeta(biometricKey(vault.id)).then((value) => {
+      if (active) setFingerprintOn(typeof value === 'string');
+    });
+    return () => {
+      active = false;
+    };
+  }, [repo, vault.id]);
+
+  const ldName = vault.locked_display?.name ?? '';
+  const ldIcon = vault.locked_display?.icon ?? '';
+  const ldPreview = vault.locked_display?.preview ?? '';
+  useEffect(() => {
+    setDisguiseName(ldName);
+    setDisguiseIcon(ldIcon);
+    setDisguisePreview(ldPreview);
+  }, [vault.id, ldName, ldIcon, ldPreview]);
 
   const submitPin = async (e: FormEvent) => {
     e.preventDefault();
@@ -425,13 +456,14 @@ function VaultSettings({ vault }: { vault: Vault }) {
   };
 
   /** Keeps the space locked by PIN, storing the cards readable again so the server can work on them. */
-  const stopEncrypting = () => {
+  const stopEncrypting = (e?: FormEvent) => {
+    e?.preventDefault();
     const needsNewPin = !vault.pin;
     if (needsNewPin && stopPin.length < MIN_PIN_LENGTH) {
-      setError(pinError);
+      setStopError(pinError);
       return;
     }
-    setError(null);
+    setStopError(null);
     const chosenPin = stopPin;
     return step('Decrypting…', async () => {
       await crypt.decrypt(vault, { keepPin: true, pin: needsNewPin ? chosenPin : undefined });
@@ -531,11 +563,11 @@ function VaultSettings({ vault }: { vault: Vault }) {
               <p className="prose-note">
                 Its cards, photos and files will be stored readable again, on the server and in Google Drive too. A PIN still locks it in the app, and voice transcripts, link previews and sharing start working in it.
               </p>
-              <div className="lock-panel__row">
+              <form className="lock-panel__row" onSubmit={(e) => void stopEncrypting(e)}>
                 {!vault.pin && (
                   <PinInput value={stopPin} placeholder="PIN to keep locking it" aria-label="PIN to keep locking this space" onChange={(e) => setStopPin(e.target.value)} />
                 )}
-                <button type="button" className="btn btn--primary" disabled={!!busy || (!vault.pin && stopPin.length < MIN_PIN_LENGTH)} onClick={() => void stopEncrypting()}>
+                <button type="submit" className="btn btn--primary" disabled={!!busy || (!vault.pin && stopPin.length < MIN_PIN_LENGTH)}>
                   Stop encrypting
                 </button>
                 <button
@@ -545,12 +577,13 @@ function VaultSettings({ vault }: { vault: Vault }) {
                   onClick={() => {
                     setStopping(false);
                     setStopPin('');
+                    setStopError(null);
                   }}
                 >
                   Cancel
                 </button>
-              </div>
-              {error && <p className="lock-panel__error">{error}</p>}
+              </form>
+              {stopError && <p className="lock-panel__error">{stopError}</p>}
             </>
           ) : (
             <button type="button" className="btn" disabled={!!busy} onClick={() => setStopping(true)}>
@@ -626,6 +659,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
             <input type="checkbox" checked={vault.hidden} onChange={(e) => void change({ hidden: e.target.checked }, e.target.checked ? 'Space hidden until unlocked' : 'Space shown in the list')} />
             <span>Hide this space until it is unlocked</span>
           </label>
+          {!vault.hidden && (
           <div className="vault-gap">
             <label className="field-row">
               <span className="field-row__label">When locked</span>
@@ -678,7 +712,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
                 <input
                   className="text-input"
                   value={disguiseName}
-                  maxLength={80}
+                  maxLength={60}
                   placeholder="Disguised name (e.g. Groceries)"
                   aria-label="Disguised name"
                   onChange={(e) => setDisguiseName(e.target.value)}
@@ -694,7 +728,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
                 <input
                   className="text-input"
                   value={disguisePreview}
-                  maxLength={120}
+                  maxLength={80}
                   placeholder="Disguised preview text (optional)"
                   aria-label="Disguised preview"
                   onChange={(e) => setDisguisePreview(e.target.value)}
@@ -707,6 +741,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
               </form>
             )}
           </div>
+          )}
           {canUseFingerprint && (
             <label className="check-row">
               <input type="checkbox" checked={fingerprintOn} onChange={(e) => void toggleFingerprint(e.target.checked)} />

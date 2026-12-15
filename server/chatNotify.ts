@@ -155,19 +155,27 @@ async function dispatchVaultPush(
     const isSecret = hidden && !!subs[0].is_hidden;
     const ld = hidden ? jsonColumn(subs[0].locked_display, parseLockedDisplay) : null;
     const shownSpace = ld?.style === 'disguise' && ld.name ? ld.name : msg.vault.name;
-    // Never reveal a hidden space's name or sender on the lockscreen.
+    // Never reveal a hidden space's name/sender or a disguised space's sender on the lockscreen.
     const title = isSecret
       ? (msg.isComment ? 'New comment' : 'New message')
-      : msg.isComment
-        ? `${msg.senderName} commented in ${shownSpace}`
-        : isReplyToMe
-          ? `${msg.senderName} replied in ${shownSpace}`
-          : `${msg.senderName} in ${shownSpace}`;
+      : ld?.style === 'disguise'
+        ? shownSpace
+        : msg.isComment
+          ? `${msg.senderName} commented in ${shownSpace}`
+          : isReplyToMe
+            ? `${msg.senderName} replied in ${shownSpace}`
+            : `${msg.senderName} in ${shownSpace}`;
 
     const baseBody = hidden
-      ? msg.vault.encrypted
-        ? (msg.isComment ? 'New encrypted comment' : 'New encrypted message')
-        : (msg.isComment ? 'New private comment' : 'New private message')
+      ? isSecret
+        ? (msg.isComment ? 'New comment' : 'New message')
+        : ld?.style === 'disguise'
+          ? (ld.preview || (msg.isComment ? 'New comment' : 'New message'))
+          : ld?.style === 'locked'
+            ? msg.vault.encrypted
+              ? (msg.isComment ? 'New encrypted comment' : 'New encrypted message')
+              : (msg.isComment ? 'New private comment' : 'New private message')
+            : (msg.isComment ? 'New comment' : 'New message')
       : msg.snippet;
 
     // Reply/@mention headers are inside E2EE ciphertext, so treat E2EE messages under 'replies' mode as eligible rather than silently dropping them.

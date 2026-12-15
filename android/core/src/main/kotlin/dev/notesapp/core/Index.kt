@@ -108,7 +108,8 @@ private data class LockedCardStamp(
 )
 
 /**
- * Everything derived on the device and never synced. Cards in locked vaults go no further than this.
+ * Everything derived on the device and never synced. Cards in locked vaults stay out of `byId`, `live`, `todos`,
+ * `trash`, search, and backlinks; only non-content timestamps/authors are kept in `lockedLastAt`/`lockedActivity`.
  *
  * `partial`: only some of the cards, as the journal's preview at launch (`AppModel.preview`): a link to one not among
  * them is named as the link was written, not taken for one this account can't see.

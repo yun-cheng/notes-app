@@ -97,11 +97,12 @@ object Reminders {
         val previous = scheduledEntries(c)
         val keptLocked = HashSet<String>()
         for (entry in previous) {
-            val sep = entry.indexOf('|')
-            val id = if (sep >= 0) entry.substring(0, sep) else entry
-            val vid = if (sep >= 0) entry.substring(sep + 1) else null
-            // Preserve alarms already set for locked vaults while reminders remain enabled so backgrounding/locking never wipes them.
-            if (enabled && vid != null && vid in locked) {
+            val parts = entry.split('|')
+            val id = parts[0]
+            val vid = parts.getOrNull(1)
+            val alreadyMasked = parts.getOrNull(2) == "p"
+            // Preserve alarms already set AND masked as private for locked vaults; never preserve plaintext alarms after another device locks a space.
+            if (enabled && vid != null && vid in locked && alreadyMasked) {
                 keptLocked.add(entry)
             } else {
                 runCatching { alarms.cancel(pending(c, id)) }
@@ -114,7 +115,11 @@ object Reminders {
         }
         // Kept on the device, so the next run of the app can cancel what this one set, for todos it may not see then.
         val nextEntries = HashSet(keptLocked)
-        for ((card, _) in soon) nextEntries.add("${card.id}|${card.vaultId}")
+        for ((card, _) in soon) {
+            val v = vaultById[card.vaultId]
+            val isPrivate = v != null && (v.isPrivate || v.isEncrypted)
+            nextEntries.add("${card.id}|${card.vaultId}|${if (isPrivate) "p" else "o"}")
+        }
         prefs(c).edit().putStringSet("ids", nextEntries).apply()
     }
 

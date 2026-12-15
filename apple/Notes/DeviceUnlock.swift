@@ -87,13 +87,33 @@ enum DeviceUnlock {
         SecItemDelete(query(userId, vaultId) as CFDictionary)
     }
 
-    /// Removes all saved biometric vault-unlock items on sign-out so a later user on this device inherits nothing.
-    static func clearAll() {
-        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+    /// Removes saved biometric vault-unlock items for a single signed-out account without affecting other signed-in accounts.
+    static func clearAccount(_ userId: String) {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
         #if os(iOS)
         q[kSecUseDataProtectionKeychain as String] = true
         #endif
-        SecItemDelete(q as CFDictionary)
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
+              let items = result as? [[String: Any]] else { return }
+        let prefix = "\(userId):"
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String, account.hasPrefix(prefix) else { continue }
+            var del: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+            ]
+            #if os(iOS)
+            del[kSecUseDataProtectionKeychain as String] = true
+            #endif
+            SecItemDelete(del as CFDictionary)
+        }
     }
 
     enum ReadResult {

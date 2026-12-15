@@ -171,16 +171,23 @@ class CallController(private val model: AppModel, private val context: Context) 
                 CallForegroundService.cancelIncomingNotification(context)
                 lastIncomingNotifId = null
             }
-            val title = if (activeMember.dropIn) {
-                "${activeMember.roomName ?: "Voice Room"} · ${activeMember.vaultName}"
+            val activeVault = model.vault(activeMember.vaultId)
+            val activePrivate = activeVault?.let { it.isPrivate || it.isEncrypted } == true
+            val activeLocked = activeVault != null && activeVault.id in model.lockedVaults
+            val safeVaultName = when {
+                activeVault != null && (activeLocked || activePrivate) -> activeVault.resolveLockedDisplay(true).name
+                else -> activeMember.vaultName
+            }
+            val title = if (activeMember.dropIn && !activePrivate) {
+                "${activeMember.roomName ?: "Voice Room"} · $safeVaultName"
             } else {
-                activeMember.vaultName.ifBlank { activeMember.creatorName }
+                safeVaultName.ifBlank { if (activePrivate) "Notes" else activeMember.creatorName }
             }
             val isVideo = media.video || activeMember.kind == "video"
             val isMuted = media.muted
             val isScreen = media.screen
             val startedAt = activeMember.answeredAt ?: activeMember.createdAt
-            val sig = "m|$title|$isVideo|$isMuted|$isScreen|$startedAt"
+            val sig = "m|$title|$activePrivate|$isVideo|$isMuted|$isScreen|$startedAt"
             if (sig != lastFgsSig) {
                 lastFgsSig = sig
                 CallForegroundService.startOrUpdate(
@@ -190,6 +197,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                     isMuted = isMuted,
                     isScreen = isScreen,
                     startedAt = startedAt,
+                    isPrivate = activePrivate,
                 )
             }
             return
@@ -229,14 +237,16 @@ class CallController(private val model: AppModel, private val context: Context) 
             if (lastIncomingNotifId != ring.id) {
                 lastIncomingNotifId = ring.id
                 val ringVault = model.vault(ring.vaultId)
-                val ringLocked = ringVault != null && ringVault.id in model.lockedVaults
+                val ringPrivate = ringVault?.let { it.isPrivate || it.isEncrypted } == true
+                val ringDisplay = ringVault?.resolveLockedDisplay(ringPrivate)
+                val hideCaller = ringPrivate && (ringVault?.hidden == true || ringDisplay?.style == "disguise")
                 val safeSpace = when {
                     ringVault == null -> ring.vaultName
-                    ringVault.hidden && ringLocked -> "Private space"
-                    ringLocked -> ringVault.resolveLockedDisplay(true).name.ifBlank { "Private space" }
+                    ringVault.hidden && ringPrivate -> "Notes"
+                    ringPrivate -> ringDisplay?.name?.ifBlank { "Notes" } ?: "Notes"
                     else -> ringVault.name
                 }
-                val safeCaller = if (ringVault?.hidden == true && ringLocked) "Private call" else ring.creatorName
+                val safeCaller = if (hideCaller) "Incoming call" else ring.creatorName
                 CallForegroundService.showIncomingNotification(
                     context = context,
                     callId = ring.id,

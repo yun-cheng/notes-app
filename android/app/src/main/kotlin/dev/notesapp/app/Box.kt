@@ -885,7 +885,16 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
                     for (v in targets) DropdownMenuItem(text = { Text(v.name) }, onClick = {
                         moving = false
                         val ids = manageable.map { it.id }
-                        model.performEach(ids, "Moved ${ids.size} to ${v.name}") { repo, id, group -> repo.move(id, v.id, group) }
+                        val needsReseal = manageable.any { model.vault(it.vaultId)?.isEncrypted != v.isEncrypted }
+                        model.perform { repo ->
+                            val group = "batch-${java.util.UUID.randomUUID()}"
+                            for (id in ids) repo.move(id, v.id, group)
+                            model.say("Moved ${ids.size} to ${v.name}")
+                            if (needsReseal) {
+                                model.refresh()
+                                runCatching { VaultEncryption(model).reseal(v.id, seal = v.isEncrypted) }
+                            }
+                        }
                     })
                 }
             }

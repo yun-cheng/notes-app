@@ -105,6 +105,38 @@ sealed class Page {
     data object Settings : Page()
     data object Search : Page()
 
+    /** The space ID when this page is scoped to a single space (not across spaces). */
+    val scopedVaultId: String?
+        get() = when (this) {
+            is Journal -> filter.vaultId.takeIf { !filter.across }
+            is Trash -> filter.vaultId.takeIf { !filter.across }
+            is History -> filter.vaultId.takeIf { !filter.across }
+            is Calendar -> filter.vaultId.takeIf { !filter.across }
+            is Timeline -> filter.vaultId.takeIf { !filter.across }
+            is Map -> filter.vaultId.takeIf { !filter.across }
+            is Photos -> filter.vaultId.takeIf { !filter.across }
+            is Links -> filter.vaultId.takeIf { !filter.across }
+            is Files -> filter.vaultId.takeIf { !filter.across }
+            is SpaceSettings -> vaultId
+            else -> null
+        }
+
+    /** Any space ID referenced by this page, including cross-space views filtered to a single space. */
+    val referencedVaultId: String?
+        get() = when (this) {
+            is Journal -> filter.vaultId
+            is Trash -> filter.vaultId
+            is History -> filter.vaultId
+            is Calendar -> filter.vaultId
+            is Timeline -> filter.vaultId
+            is Map -> filter.vaultId
+            is Photos -> filter.vaultId
+            is Links -> filter.vaultId
+            is Files -> filter.vaultId
+            is SpaceSettings -> vaultId
+            else -> null
+        }
+
     companion object {
         /** The page to open when picking a space: its configured `defaultLayout` when unlocked, else List. */
         fun forSpace(vault: Vault, locked: Boolean): Page {
@@ -1650,12 +1682,16 @@ class AppModel(private val context: Context, val site: String) {
         val nowMs = System.currentTimeMillis()
         val vaultById = currentVaults.associateBy { it.id }
         val activeVaultId = if (liveActiveState) (page as? Page.Journal)?.filter?.vaultId?.takeUnless { it in lockedVaults } else null
-        fun privateMessageBody(vault: Vault): String {
+        fun privateMessageBody(vault: Vault, count: Int = 1): String {
             val d = vault.resolveLockedDisplay(true)
             return when {
-                vault.hidden || d.style == "discreet" -> "New message"
-                d.style == "disguise" -> d.preview.ifBlank { "New message" }
-                else -> if (vault.isEncrypted) "New encrypted message" else "New private message"
+                vault.hidden || d.style == "discreet" -> if (count > 1) "$count new messages" else "New message"
+                d.style == "disguise" -> d.preview.ifBlank { if (count > 1) "$count new messages" else "New message" }
+                else -> if (count > 1) {
+                    if (vault.isEncrypted) "$count new encrypted messages" else "$count new private messages"
+                } else {
+                    if (vault.isEncrypted) "New encrypted message" else "New private message"
+                }
             }
         }
         data class Item(val sender: String?, val body: String, val isReplyToMe: Boolean)
@@ -1702,8 +1738,10 @@ class AppModel(private val context: Context, val site: String) {
             val allowed = (vault.notify ?: dev.notesapp.core.VaultNotify()).shouldNotify(isReplyToMe = anyReply, lastNotifiedAt = lastChatNotifiedAt[vaultId], nowMs = nowMs, defaultMode = notifyDefault)
             if (!allowed) continue
             val chosen = items.lastOrNull { it.isReplyToMe } ?: items.last()
-            val text = if (items.size > 1) "${items.size} new messages" else chosen.body
-            Reminders.notifyMessage(context, vault, if (items.size > 1) null else chosen.sender, text, anyReply)
+            val isPrivate = vault.isPrivate || vault.isEncrypted
+            val text = if (isPrivate) privateMessageBody(vault, items.size)
+            else if (items.size > 1) "${items.size} new messages" else chosen.body
+            Reminders.notifyMessage(context, vault, if (items.size > 1 || isPrivate) null else chosen.sender, text, !isPrivate && anyReply)
             lastChatNotifiedAt[vaultId] = nowMs
         }
     }
@@ -1723,21 +1761,13 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     private fun leaveHiddenPageIfLocked(lockedIds: Set<String>) {
-        val currentVaultId = when (val p = page) {
-            is Page.Journal -> p.filter.vaultId
-            is Page.SpaceSettings -> p.vaultId
-            is Page.Calendar -> p.filter.vaultId
-            is Page.Timeline -> p.filter.vaultId
-            is Page.Photos -> p.filter.vaultId
-            is Page.Map -> p.filter.vaultId
-            is Page.Links -> p.filter.vaultId
-            is Page.Files -> p.filter.vaultId
-            is Page.Trash -> p.filter.vaultId
-            is Page.History -> p.filter.vaultId
-            else -> null
+        fun isHiddenLocked(p: Page): Boolean {
+            val vid = p.referencedVaultId ?: return false
+            return vid in lockedIds && vault(vid)?.hidden == true
         }
-        if (currentVaultId != null && currentVaultId in lockedIds && vault(currentVaultId)?.hidden == true) {
-            page = Page.Journal(StreamFilter(vaultId = homeSpace))
+        trail = trail.filterNot(::isHiddenLocked)
+        if (isHiddenLocked(page)) {
+            shownPage = Page.Journal(StreamFilter(vaultId = homeSpace))
         }
     }
 
@@ -1750,7 +1780,7 @@ class AppModel(private val context: Context, val site: String) {
         Attachments.clearOpenCache()
         Attachments.evictBitmaps()
         PhotoPeopleStore.evictAvatars()
-        WebmStickerRenderer.clearCache(context)
+        scope.launch(Dispatchers.IO) { WebmStickerRenderer.clearCache(context) }
         if (VoicePlayback.item?.vaultId in lockedIds) VoicePlayback.stop()
         if (replyingTo?.card?.vaultId in lockedIds) replyingTo = null
         copyOffer = null
@@ -1764,7 +1794,12 @@ class AppModel(private val context: Context, val site: String) {
         leaveHiddenPageIfLocked(lockedIds)
     }
 
+    fun clearDeviceUnlock(vaultId: String) {
+        if (accountId.isNotEmpty()) DeviceUnlock.turnOff(context, accountId, vaultId)
+    }
+
     fun lock(vaultId: String) {
+        if (vaultId !in openVaults && repo.keyring.key(vaultId) == null) return
         openVaults = openVaults - vaultId
         repo.keyring.forget(vaultId)
         clearPrivateUiState(setOf(vaultId))
@@ -1775,9 +1810,11 @@ class AppModel(private val context: Context, val site: String) {
     fun lockAll() {
         idleLock?.cancel()
         idleLock = null
+        val hadOpen = openVaults
         openVaults = emptySet()
         repo.keyring.forgetAll()
-        clearPrivateUiState(lockedVaults)
+        if (hadOpen.isEmpty()) return
+        clearPrivateUiState(hadOpen)
         decodePhotoPlaces()
         scope.launch { refresh() }
     }

@@ -128,18 +128,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val fStatus = f.status
     val fWhen = f.`when`
     val fBoard = f.board
-    val lockedVault = fVaultId?.takeIf { it in model.lockedVaults }?.let { model.vault(it) }
+    val currentVault = fVaultId?.let { model.vault(it) }
+    val locked = currentVault?.takeIf { it.id in model.lockedVaults }
+    val lockedDisplay = locked?.resolveLockedDisplay(true)
     val title = when {
         f.archived -> if (fVaultId != null && !f.across) {
-            val v = model.vault(fVaultId)
-            val n = if (v != null && v.id in model.lockedVaults) v.resolveLockedDisplay(true).name else (v?.name ?: "Space")
-            if (lockedVault != null) n else "$n · Archive"
+            val n = lockedDisplay?.name ?: (currentVault?.name ?: "Space")
+            if (locked != null) n else "$n · Archive"
         } else "Archive"
         f.template -> "Templates"
-        fVaultId != null -> {
-            val v = model.vault(fVaultId)
-            if (v != null && v.id in model.lockedVaults) v.resolveLockedDisplay(true).name else (v?.name ?: "Space")
-        }
+        fVaultId != null -> lockedDisplay?.name ?: (currentVault?.name ?: "Space")
         fTagId != null -> model.card(fTagId)?.displayTitle ?: "Tag"
         // A view across spaces is named by what it shows: Due today, Waiting, a day.
         fStatus != null -> StreamLabels.status[fStatus] ?: "Todos"
@@ -275,7 +273,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             seenSpaceRef[1] = 0L
             return@LaunchedEffect
         }
-        val latestAt = all.maxOfOrNull { it.card.createdAt } ?: 0L
+        // For E2EE vaults, locked cards only expose `updatedAt`, so advance `seen` to `max(createdAt, updatedAt)` while open.
+        val isEncryptedOpen = openVault?.isEncrypted == true
+        val latestAt = all.maxOfOrNull { item -> if (isEncryptedOpen) maxOf(item.card.createdAt, item.card.updatedAt) else item.card.createdAt } ?: 0L
         val justOpened = seenSpaceRef[0] != vid
         val grew = latestAt > (seenSpaceRef[1] as Long)
         seenSpaceRef[0] = vid
@@ -302,7 +302,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
     val visible = if (chat) all.takeLast(shown) else all.take(shown)
-    val locked = filter.vaultId?.takeIf { it in model.lockedVaults }?.let { model.vault(it) }
 
     val (presenceLabel, presenceOnline) = remember(liveSharedVault, spacePresence, isTgOpen, tgPresence) {
         when {
@@ -336,7 +335,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val inSpaceId = if (!filter.across) filter.vaultId else null
         val compact = openDrawer != null
         val headerAvatar: (@Composable () -> Unit)? = if (picked.isEmpty() && !filter.archived && !filter.template && openVault != null &&
-            ((locked != null && (openVault.resolveLockedDisplay(true).icon != null || openVault.resolveLockedDisplay(true).showLockIcon)) ||
+            ((lockedDisplay != null && (lockedDisplay.icon != null || lockedDisplay.showLockIcon)) ||
                 (locked == null && (openVault.chat?.icon != null || openVault.peer != null || !tgPresence?.avatarUrl.isNullOrBlank())))
         ) {
             {

@@ -74,7 +74,9 @@ enum Reminders {
                 let stale = pending.compactMap { req -> String? in
                     guard req.identifier.hasPrefix("due:") else { return nil }
                     let vid = (req.content.userInfo["reminderVaultId"] as? String) ?? (req.content.userInfo["vaultId"] as? String)
-                    if let vid, locked.contains(vid) { return nil }
+                    let alreadyMasked = req.content.userInfo["isPrivate"] as? Bool == true
+                    // Only preserve locked reminders that were already masked as private; never keep plaintext reminders after cross-device locking.
+                    if let vid, locked.contains(vid), alreadyMasked { return nil }
                     return req.identifier
                 }
                 if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
@@ -88,7 +90,7 @@ enum Reminders {
                 content.title = isPrivate ? "Private reminder" : (card.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Todo" : card.title)
                 content.body = isPrivate ? "Due reminder" : (card.dueTime.map { "Due at \(TimeKey.format($0))" } ?? "Due today")
                 content.sound = .default
-                var info: [AnyHashable: Any] = ["reminderVaultId": card.vaultId]
+                var info: [AnyHashable: Any] = ["reminderVaultId": card.vaultId, "isPrivate": isPrivate]
                 if !isHidden && !isPrivate {
                     info["cardId"] = card.id
                 }

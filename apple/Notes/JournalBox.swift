@@ -93,7 +93,7 @@ struct JournalBox: View {
         #endif
     }
 
-    /// A draft bound for an encrypted vault stays on this device, in memory only.
+    /// A draft bound for a private or encrypted vault stays on this device, in memory only.
     private var keepDraftLocal: Bool {
         let v = model.vault(targetVault)
         return v?.isEncrypted == true || v?.isPrivate == true
@@ -997,9 +997,14 @@ struct BatchBar: View {
                                 Button(v.name) {
                                     let ids = manageable.map(\.id)
                                     let needsReseal = manageable.contains { (model.vault($0.vaultId)?.isEncrypted == true) != v.isEncrypted }
-                                    model.performEach(ids, say: "Moved \(ids.count) to \(v.name)") { repo, id, group in try await repo.move(id, toVault: v.id, group: group) }
-                                    if needsReseal {
-                                        Task { _ = try? await VaultEncryption(model: model).reseal(v.id, seal: v.isEncrypted) }
+                                    model.perform { repo in
+                                        let group = "batch-\(UUID().uuidString)"
+                                        for id in ids { try await repo.move(id, toVault: v.id, group: group) }
+                                        model.say("Moved \(ids.count) to \(v.name)")
+                                        if needsReseal {
+                                            await model.refresh()
+                                            _ = try? await VaultEncryption(model: model).reseal(v.id, seal: v.isEncrypted)
+                                        }
                                     }
                                 }
                             }

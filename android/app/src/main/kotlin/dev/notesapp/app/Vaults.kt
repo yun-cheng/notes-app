@@ -599,7 +599,6 @@ fun HiddenSpacePage(back: () -> Unit) {
     var newPin by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val hasEncryptedHidden = model.vaults.any { it.hidden && it.isEncrypted && !it.isMemberCopy && it.id !in model.openVaults }
     val weakWarning = if (recovering) VaultPin.foundWithin(newPin) else null
     fun open() {
         if (busy || pin.isEmpty()) return
@@ -645,12 +644,10 @@ fun HiddenSpacePage(back: () -> Unit) {
                 FormSection(footer = "A hidden space stays out of the app until its PIN is entered here.") {
                     PinField(pin, { pin = it }, onDone = ::open)
                     FormButton(if (busy) "Unlocking…" else "Unlock", enabled = !busy && pin.isNotEmpty(), onClick = ::open)
-                    if (hasEncryptedHidden) {
-                        FormDivider()
-                        FormButton("Forgot PIN? Use recovery key", enabled = !busy) {
-                            recovering = true
-                            message = null
-                        }
+                    FormDivider()
+                    FormButton("Forgot PIN? Use recovery key", enabled = !busy) {
+                        recovering = true
+                        message = null
                     }
                 }
             } else {
@@ -1035,23 +1032,21 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                             "disguise" to "Disguised (custom cover)",
                             "locked" to "Show as locked (padlock)",
                         )
+                        fun disguiseChanges() = VaultChanges(
+                            locked_display = dev.notesapp.core.LockedDisplay(
+                                style = "disguise",
+                                name = disguiseName.trim().ifEmpty { null },
+                                icon = disguiseIcon.trim().ifEmpty { null },
+                                preview = disguisePreview.trim().ifEmpty { null },
+                            ),
+                        )
                         ChoiceRow("When locked", styleOptions.firstOrNull { it.first == style }?.second ?: "Discreet (normal look)") { close ->
                             for ((k, l) in styleOptions) MenuCheck(l, style == k) {
                                 close()
                                 when (k) {
                                     "discreet" -> change(VaultChanges(clearLockedDisplay = true), "Locked appearance set to discreet")
                                     "locked" -> change(VaultChanges(locked_display = dev.notesapp.core.LockedDisplay(style = "locked")), "Locked appearance set to show as locked")
-                                    "disguise" -> change(
-                                        VaultChanges(
-                                            locked_display = dev.notesapp.core.LockedDisplay(
-                                                style = "disguise",
-                                                name = disguiseName.trim().ifEmpty { null },
-                                                icon = disguiseIcon.trim().ifEmpty { null },
-                                                preview = disguisePreview.trim().ifEmpty { null },
-                                            ),
-                                        ),
-                                        "Locked appearance set to disguised",
-                                    )
+                                    "disguise" -> change(disguiseChanges(), "Locked appearance set to disguised")
                                 }
                             }
                         }
@@ -1060,17 +1055,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                             FormField(disguiseIcon, { disguiseIcon = it.take(16) }, "Disguised icon / emoji (e.g. 🛒)")
                             FormField(disguisePreview, { disguisePreview = it.take(80) }, "Disguised preview (optional)")
                             FormButton("Save disguise", enabled = busy == null) {
-                                change(
-                                    VaultChanges(
-                                        locked_display = dev.notesapp.core.LockedDisplay(
-                                            style = "disguise",
-                                            name = disguiseName.trim().ifEmpty { null },
-                                            icon = disguiseIcon.trim().ifEmpty { null },
-                                            preview = disguisePreview.trim().ifEmpty { null },
-                                        ),
-                                    ),
-                                    "Disguise saved",
-                                )
+                                change(disguiseChanges(), "Disguise saved")
                             }
                         }
                     }
@@ -1176,6 +1161,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                             stopPin = ""
                             step("Decrypting…") {
                                 VaultEncryption(model).decrypt(vault, keepPin = true, newPin = chosen.takeIf { needsStopPin })
+                                deviceOn = false
                                 model.say("Space is no longer encrypted")
                             }
                         },

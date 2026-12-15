@@ -1231,7 +1231,7 @@ final class AppModel {
         visionProgress = VisionScanProgress()
         syncAllWindows()
         // Its todos remind no more; the next account's are scheduled once it opens.
-        DeviceUnlock.clearAll()
+        DeviceUnlock.clearAccount(leaving.id)
         Drafts.shared.clearMemory()
         Translations.shared.forget()
         VoicePlayback.shared.stop()
@@ -1492,41 +1492,8 @@ final class AppModel {
         Task { _ = await VaultEncryption(model: self).finishEncrypting(vaultId) }
     }
 
-    /// Locks one private vault again and forgets its key and transient decrypted state.
-    func lock(_ vaultId: String) {
-        openVaults.remove(vaultId)
-        repo.keyring.forget(vaultId)
-        spaceMembersByVault.removeValue(forKey: vaultId)
-        spaceEventsByVault.removeValue(forKey: vaultId)
-        presence.clearVault(vaultId)
-        Attachments.shared.forgetThumbnails()
-        Attachments.shared.forgetTempFiles()
-        Drafts.shared.clearMemory()
-        Translations.shared.forget()
-        if VoicePlayback.shared.item?.vaultId == vaultId { VoicePlayback.shared.stop() }
-        setCopyOffer(nil)
-        searchTask?.cancel()
-        searchedVersion = -1
-        readySearch = nil
-        lastSearch = nil
-        forgetPhotoText()
-        people.onVaultLocked(vaultId)
-        forgetPhotoCardIndex()
-        decodePhotoPlaces()
-        openWindows.removeAll { $0.value == nil }
-        for entry in openWindows {
-            entry.value?.scrubLockedVaults([vaultId], model: self)
-        }
-        Task { await refresh() }
-    }
-
-    /// Locks every private vault again and forgets their keys and transient decrypted state.
-    func lockAll() {
-        idleLock?.cancel()
-        idleLock = nil
-        let lockedIds = Set(vaults.filter(\.isPrivate).map(\.id))
-        openVaults = []
-        repo.keyring.forgetAll()
+    private func clearPrivateUiState(lockedIds: Set<String>, singleVaultId: String? = nil) {
+        guard !lockedIds.isEmpty else { return }
         for vid in lockedIds {
             spaceMembersByVault.removeValue(forKey: vid)
             spaceEventsByVault.removeValue(forKey: vid)
@@ -1543,13 +1510,37 @@ final class AppModel {
         readySearch = nil
         lastSearch = nil
         forgetPhotoText()
-        people.onLockAll()
+        if let singleVaultId {
+            people.onVaultLocked(singleVaultId)
+        } else {
+            people.onLockAll()
+        }
         forgetPhotoCardIndex()
         decodePhotoPlaces()
         openWindows.removeAll { $0.value == nil }
         for entry in openWindows {
             entry.value?.scrubLockedVaults(lockedIds, model: self)
         }
+    }
+
+    /// Locks one private vault again and forgets its key and transient decrypted state.
+    func lock(_ vaultId: String) {
+        guard openVaults.contains(vaultId) || repo.keyring.key(vaultId) != nil else { return }
+        openVaults.remove(vaultId)
+        repo.keyring.forget(vaultId)
+        clearPrivateUiState(lockedIds: [vaultId], singleVaultId: vaultId)
+        Task { await refresh() }
+    }
+
+    /// Locks every private vault again and forgets their keys and transient decrypted state.
+    func lockAll() {
+        idleLock?.cancel()
+        idleLock = nil
+        let hadOpen = openVaults
+        openVaults = []
+        repo.keyring.forgetAll()
+        guard !hadOpen.isEmpty else { return }
+        clearPrivateUiState(lockedIds: hadOpen)
         Task { await refresh() }
     }
 

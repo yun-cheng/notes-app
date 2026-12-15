@@ -149,7 +149,7 @@ import Testing
 
     @Test func lockedDisplayWireStyleNormalizationAndResolution() throws {
         // Server/Web/Android wire JSON uses `"style"`, never `"mode"`.
-        let serverJSON = Data(#"{"style":"disguise","name":"  Groceries\nList ","icon":"🛒","preview":"Milk\tand eggs"}"#.utf8)
+        let serverJSON = Data(#"{"style":"disguise","name":"  Groceries\r\n   List ","icon":"🛒","preview":"Milk\t\tand   eggs"}"#.utf8)
         let decoded = try JSONDecoder().decode(Vault.LockedDisplay.self, from: serverJSON)
         #expect(decoded.mode == .disguise)
         #expect(decoded.name == "Groceries List")
@@ -217,11 +217,33 @@ import Testing
         #expect(unlocked.locked_display == nil)
 
         var memberE2EE = makeVault(id: "v-e2ee", name: "Shared Secret", owner: "owner", role: .editor, lock: .pin)
-        memberE2EE.encryption = .object(["version": .int(1), "member": .object(["public": .string("pk")])])
+        memberE2EE.encryption = .object(["version": .int(1), "member": .object(["public": .string("pk"), "grant": .string("g")])])
         let cleared = VaultOps.apply(VaultChanges(pin: .some(nil)), to: memberE2EE)
         #expect(cleared.lock == .none)
         #expect(cleared.withheld == true)
         #expect(cleared.encryption?["member"] == .null)
+
+        // While awaiting the owner's grant, a withheld E2EE member keeps lock == .none.
+        let requested = VaultOps.apply(
+            VaultChanges(encryption: .some(.object(["version": .int(1), "member": .object(["public": .string("pk2")])]))),
+            to: cleared
+        )
+        #expect(requested.lock == .none)
+        #expect(requested.withheld == true)
+
+        // Creating an encrypted vault offline never keeps a PBKDF2 PIN hash alongside encryption.
+        let localE2EE = VaultOps.newLocalVault(
+            id: "v-new",
+            ownerId: "me",
+            changes: VaultChanges(
+                name: "Vault",
+                pin: .some(.object(["hash": .string("h")])),
+                encryption: .some(.object(["version": .int(1), "wrapped": .string("w")]))
+            ),
+            now: 1000
+        )
+        #expect(localE2EE.pin == nil)
+        #expect(localE2EE.lock == .pin)
     }
 
     @Test func cardIndexUpdatingInvalidatesLockedMetadataOnChange() {

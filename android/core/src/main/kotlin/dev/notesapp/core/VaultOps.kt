@@ -115,7 +115,10 @@ object VaultOps {
         val name = if (isAdmin) changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name else vault.name
         if (!vault.isOwner) {
             val withheld = if (isEmptyMemberEnc) true else vault.withheld
-            return vault.copy(name = name, lock = if (hasLock) "pin" else "none", pin = pin, hidden = hidden, locked_display = lockedDisplay, encryption = encryption, withheld = withheld, notify = notify, chat = chat, pinned_at = pinnedAt)
+            val memberGrant = encryption?.obj?.get("member")?.obj?.get("grant")
+            val memberHasGrant = memberGrant != null && !memberGrant.isNull
+            val effectiveLock = if (withheld == true && !memberHasGrant) "none" else if (hasLock) "pin" else "none"
+            return vault.copy(name = name, lock = effectiveLock, pin = pin, hidden = hidden, locked_display = lockedDisplay, encryption = encryption, withheld = withheld, notify = notify, chat = chat, pinned_at = pinnedAt)
         }
         val membersNeedPin = when {
             changes.members_need_pin != null -> pin != null && !hasActiveEncryption && changes.members_need_pin

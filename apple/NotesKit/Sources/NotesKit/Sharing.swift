@@ -351,7 +351,7 @@ extension ServerAPI {
     /// chunked at 200 records per request to match the server limit.
     public func decryptVaultCards(_ id: String, records: [DecryptedCardPayload]) async throws {
         struct Body: Encodable { let records: [DecryptedCardPayload] }
-        struct Res: Decodable { let updated: Int? }
+        struct Res: Decodable { let count: Int? }
         guard !records.isEmpty else { return }
         var start = 0
         while start < records.count {

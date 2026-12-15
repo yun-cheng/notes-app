@@ -119,6 +119,11 @@ public enum VaultOps {
         out.encryption = nextEnc
         if !vault.isOwner {
             if isEmptyMemberEnc { out.withheld = true }
+            let memberGrant = nextEnc?["member"]?["grant"]
+            let memberHasGrant = memberGrant != nil && memberGrant != .null
+            if out.isWithheld && !memberHasGrant {
+                out.lock = .none
+            }
             return out
         }
         if let mnp = changes.members_need_pin {

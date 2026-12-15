@@ -152,15 +152,40 @@ class VaultSeenAndForwardTest {
     }
 
     @Test
-    fun `VaultOps apply marks non-owner E2EE member as withheld when clearing PIN`() {
+    fun `VaultOps apply marks non-owner E2EE member as withheld when clearing PIN and keeps lock none while awaiting grant`() {
         val memberVault = Vault(
             id = "e2ee", name = "Shared Secret", owner_id = "owner", lock = "pin", role = "editor",
-            encryption = jobj("version" to j(1), "member" to jobj("public" to j("pk"))),
+            encryption = jobj("version" to j(1), "member" to jobj("public" to j("pk"), "grant" to j("g"))),
         )
         val updated = VaultOps.apply(VaultChanges(clearPin = true), memberVault)
         assertEquals("none", updated.lock)
         assertEquals(true, updated.withheld)
         assertEquals(true, updated.encryption.obj?.get("member").isNull)
+
+        val waiting = updated.copy(withheld = true)
+        val requested = VaultOps.apply(
+            VaultChanges(encryption = jobj("version" to j(1), "member" to jobj("public" to j("pk2")))),
+            waiting,
+        )
+        assertEquals("none", requested.lock)
+        assertEquals(true, requested.withheld)
+
+        val localE2ee = VaultOps.newLocalVault(
+            id = "v-new",
+            ownerId = "me",
+            changes = VaultChanges(name = "Vault", pin = jobj("hash" to j("h")), encryption = jobj("version" to j(1), "wrapped" to j("w"))),
+            now = 1000L,
+        )
+        assertNull(localE2ee.pin)
+        assertEquals("pin", localE2ee.lock)
+    }
+
+    @Test
+    fun `VaultKeys pinKey rejects excessive Argon2id memory or memory times iterations`() {
+        val hugeMemory = jobj("name" to j("argon2id"), "salt" to j("c2FsdA=="), "memory" to j(300_000L), "iterations" to j(2L), "parallelism" to j(1L))
+        assertNull(VaultKeys.pinKey("1234", hugeMemory))
+        val hugeProduct = jobj("name" to j("argon2id"), "salt" to j("c2FsdA=="), "memory" to j(262_144L), "iterations" to j(4L), "parallelism" to j(1L))
+        assertNull(VaultKeys.pinKey("1234", hugeProduct))
     }
 
     @Test

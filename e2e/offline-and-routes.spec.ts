@@ -46,6 +46,8 @@ test('compound: offline create converges on reconnect + primary routes render cl
 
     await page.goto('/settings');
     await expect(page.locator('.boot')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'App version' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Check for updates' })).toBeVisible();
     await expect(page.getByRole('link', { name: /Delete account/ })).toHaveCount(0);
     await page.getByRole('link', { name: /Account and sync/ }).click();
     await expect(page.getByRole('link', { name: /Delete account/ })).toBeVisible();

@@ -247,6 +247,13 @@ const html = `<!doctype html>
     .screen-head-title { display: flex; flex-direction: column; gap: 3px; }
     .screen-head h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
     .screen-desc { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.4; }
+    .parity-spec { padding: 10px 16px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--accent-soft) 24%, var(--surface)); font-size: 12.5px; line-height: 1.45; display: flex; flex-direction: column; gap: 6px; }
+    .parity-spec__row { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+    .parity-spec__label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); flex: none; }
+    .parity-spec__text { color: var(--text); }
+    .parity-spec__list { margin: 2px 0 0 18px; padding: 0; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+    .parity-spec__equal { font-size: 11.5px; color: var(--muted); font-style: italic; }
+    body.hide-parity .parity-spec { display: none; }
     .anchor-link { color: var(--muted); text-decoration: none; font-size: 13px; opacity: 0.6; }
     .anchor-link:hover { opacity: 1; color: var(--accent); }
     .screen-head span { font-size: 12px; color: var(--muted); }
@@ -307,7 +314,8 @@ const html = `<!doctype html>
         <button data-theme="light">Light</button>
         <button data-theme="dark">Dark</button>
       </div>
-      <input id="searchInput" type="search" placeholder="Filter features & screens…" />
+      <button id="parityToggleBtn" class="active" title="Show or hide cross-platform expectations and intentional differences on every comparison">Parity notes</button>
+      <input id="searchInput" type="search" placeholder="Filter features, screens & parity notes…" />
     </div>
   </header>
   <div class="demo-hero">
@@ -357,6 +365,7 @@ const html = `<!doctype html>
       snapA: '',
       snapB: '',
       theme: initialMode === 'demo' ? 'light' : 'both',
+      showParity: initialMode !== 'demo',
       formFactor: 'all',
       platform: 'all',
       group: 'all',
@@ -411,18 +420,47 @@ const html = `<!doctype html>
 
     function matchesQuery(item, group) {
       if (!state.query) return true;
+      const diffText = Array.isArray(item.differences) ? item.differences.join(' ') : '';
       return (
         item.title.toLowerCase().includes(state.query) ||
         item.id.toLowerCase().includes(state.query) ||
         group.toLowerCase().includes(state.query) ||
-        (item.description || '').toLowerCase().includes(state.query)
+        (item.description || '').toLowerCase().includes(state.query) ||
+        (item.expected || '').toLowerCase().includes(state.query) ||
+        diffText.toLowerCase().includes(state.query)
       );
+    }
+
+    function renderParitySpec(item) {
+      if (!item.expected && (!item.differences || item.differences.length === 0)) return null;
+      const box = document.createElement('div');
+      box.className = 'parity-spec';
+      let html = '';
+      if (item.expected) {
+        html += '<div class="parity-spec__row"><span class="parity-spec__label">Expected on all platforms</span><span class="parity-spec__text">' + esc(item.expected) + '</span></div>';
+      }
+      const diffs = Array.isArray(item.differences) ? item.differences : [];
+      if (diffs.length > 0) {
+        html += '<div><span class="parity-spec__label">Intentional platform differences</span><ul class="parity-spec__list">' +
+          diffs.map((d) => '<li>' + esc(d) + '</li>').join('') +
+          '</ul></div>';
+      } else {
+        html += '<div class="parity-spec__equal">Full 1:1 cross-platform parity expected (no intentional platform-specific differences).</div>';
+      }
+      box.innerHTML = html;
+      return box;
     }
 
     function syncModeUI() {
       document.body.classList.toggle('demo-mode', state.mode === 'demo');
+      document.body.classList.toggle('hide-parity', !state.showParity);
       document.querySelectorAll('#modeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
       document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.theme === state.theme));
+      const parityBtn = document.getElementById('parityToggleBtn');
+      if (parityBtn) {
+        parityBtn.classList.toggle('active', state.showParity);
+        parityBtn.setAttribute('aria-pressed', String(state.showParity));
+      }
     }
 
     function syncResetButton() {
@@ -518,6 +556,7 @@ const html = `<!doctype html>
       const applyMode = (mode) => {
         if (state.mode === mode) return;
         state.mode = mode;
+        state.showParity = mode !== 'demo';
         if (mode === 'demo' && state.theme === 'both') {
           state.theme = 'light';
         }
@@ -529,6 +568,10 @@ const html = `<!doctype html>
       document.querySelectorAll('#modeBtns button').forEach((btn) => {
         btn.onclick = () => applyMode(btn.dataset.mode);
       });
+      document.getElementById('parityToggleBtn').onclick = () => {
+        state.showParity = !state.showParity;
+        syncModeUI();
+      };
       syncModeUI();
 
       renderGroupBar();
@@ -714,6 +757,8 @@ const html = `<!doctype html>
         right.appendChild(metaSpan);
         head.appendChild(right);
         sec.appendChild(head);
+        const flowSpec = renderParitySpec(flow);
+        if (flowSpec) sec.appendChild(flowSpec);
 
         const grid = document.createElement('div');
         grid.className = 'cards' + (wideCards ? ' wide' : '');
@@ -775,6 +820,8 @@ const html = `<!doctype html>
           ' · ' +
           esc(scr.id) +
           '</span></div>';
+        const scrSpec = renderParitySpec(scr);
+        if (scrSpec) sec.appendChild(scrSpec);
         const grid = document.createElement('div');
         grid.className = 'cards' + (wideCards ? ' wide' : '');
 

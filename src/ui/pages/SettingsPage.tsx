@@ -28,6 +28,8 @@ import { useToast } from '../Toast';
 const AiAppsSection = lazy(() => import('./ai').then((m) => ({ default: m.AiAppsSection })));
 import { DriveStorageSection, PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
+import { applyAppUpdate, checkForAppUpdates, useAppUpdate } from '../appUpdate';
+import { APP_VERSION } from '../reportDetails';
 import { useTelegramStatus } from '../../telegram/status';
 
 const GooglePhotosPicker = lazy(() => import('../GooglePhotosPicker').then((m) => ({ default: m.GooglePhotosPicker })));
@@ -132,7 +134,38 @@ function SettingsGroups() {
           </Link>
         )}
       </div>
+      <AppVersionSection />
     </>
+  );
+}
+
+/** Shows the running web build version and lets the user manually check for or apply PWA updates. */
+function AppVersionSection() {
+  const update = useAppUpdate();
+  const shortVersion = APP_VERSION.length > 7 && APP_VERSION !== 'unknown' ? APP_VERSION.slice(0, 7) : APP_VERSION;
+  return (
+    <Section title="App version">
+      <div className="setting-value-row">
+        <span className="setting-value-row__label">
+          <strong>Notes {shortVersion}</strong>
+          {update.message && <span className="prose-note">{update.message}</span>}
+        </span>
+        {update.step === 'available' ? (
+          <button type="button" className="btn btn--primary" onClick={() => void applyAppUpdate()}>
+            Update now
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn"
+            disabled={update.step === 'checking'}
+            onClick={() => void checkForAppUpdates()}
+          >
+            {update.step === 'checking' ? 'Checking…' : 'Check for updates'}
+          </button>
+        )}
+      </div>
+    </Section>
   );
 }
 

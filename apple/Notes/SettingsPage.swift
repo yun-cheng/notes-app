@@ -90,13 +90,15 @@ struct SettingsPage: View {
             Section {
                 OpenRow(title: "Help and feedback", icon: "exclamationmark.bubble", detail: "Report a problem, suggest something, see the answers", new: Feedback.shared.unread > 0) { route = .feedback }
             }
-            #if os(macOS)
             Section("App version") {
+                #if os(macOS)
                 LabeledContent("Notes \(AppBuild.version)") {
                     if let updates = Updates.shared { CheckForUpdatesButton(updates: updates) }
                 }
+                #else
+                Text("Notes \(AppBuild.version)")
+                #endif
             }
-            #endif
         }
         .themedForm()
         .navigationTitle(switcher ? "Account" : "Settings")

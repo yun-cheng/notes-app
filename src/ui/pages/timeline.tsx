@@ -16,8 +16,16 @@ import { usePermissions } from '../viewOnly';
 import { dateNav, useDatedTodos, useMoveTodo, useOpenCard } from './calendar';
 import { usePageSearch } from '../PageSearch';
 
-/** How wide a day is, in pixels. */
-const DAY = 34;
+type TimelineZoom = 'compact' | 'standard' | 'wide';
+/** How wide a day is, in pixels, at each zoom level. */
+const ZOOM_WIDTHS: Record<TimelineZoom, number> = { compact: 24, standard: 34, wide: 48 };
+const ZOOM_OPTIONS: readonly { id: TimelineZoom; label: string }[] = [
+  { id: 'compact', label: 'Compact' },
+  { id: 'standard', label: 'Standard' },
+  { id: 'wide', label: 'Wide' },
+];
+/** Only label bars at least this wide so inline titles don't truncate mid-word; shorter bars are named by their row. */
+const MIN_BAR_LABEL_PX = 150;
 /** How many days the timeline shows, and how far the arrows move it. */
 const LENGTH = 56;
 const STEP = 14;
@@ -53,11 +61,28 @@ export function TimelinePage() {
   // Search, as the journal's: the todos with the words typed (since 2026-12-05).
   const search = usePageSearch({ placeholder: 'Search todos' });
   const [showDone, setShowDone] = useState(false);
+  const [zoom, setZoom] = useState<TimelineZoom>('standard');
+  const dayWidth = ZOOM_WIDTHS[zoom];
   const all = useDatedTodos(filter, search.found);
   const [params, setParams] = useSearchParams();
   const param = params.get('from');
   const from = param && isDateKey(param) ? param : addDays(weekOf(today), -7);
   const days = useMemo(() => Array.from({ length: LENGTH }, (_, i) => addDays(from, i)), [from]);
+  const dayCells = useMemo(
+    () =>
+      days.map((d) => {
+        const date = parseDateKey(d);
+        return {
+          key: d,
+          dayNum: date.getDate(),
+          monthShort: date.getDate() === 1 || d === from ? formatDate(date, { month: 'short' }) : null,
+          weekday: formatDate(date, { weekday: 'narrow' }),
+          weekend: date.getDay() === 0 || date.getDay() === 6,
+        };
+      }),
+    [days, from],
+  );
+  const todayIndex = useMemo(() => days.indexOf(today), [days, today]);
   const placed = useMemo(
     () =>
       all.flatMap((span) => {
@@ -78,28 +103,36 @@ export function TimelinePage() {
     onEarlier: () => go(addDays(from, -STEP)),
     onLater: () => go(addDays(from, STEP)),
     onToday: () => go(addDays(weekOf(today), -7)),
-    extra:
-      filter.status !== 'done' && doneCount > 0 ? (
-        <button
-          type="button"
-          className={`btn btn--quiet timeline__done-toggle${showDone ? ' is-active' : ''}`}
-          aria-pressed={showDone}
-          onClick={() => setShowDone((v) => !v)}
-        >
-          {showDone ? `Hide done (${doneCount})` : `Show done (${doneCount})`}
-        </button>
-      ) : null,
+    extra: (
+      <div className="timeline__controls">
+        <div className="segmented timeline__zoom" role="group" aria-label="Timeline zoom">
+          {ZOOM_OPTIONS.map((opt) => (
+            <button key={opt.id} type="button" aria-pressed={zoom === opt.id} onClick={() => setZoom(opt.id)}>
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        {filter.status !== 'done' && doneCount > 0 && (
+          <button
+            type="button"
+            className={`btn btn--quiet timeline__done-toggle${showDone ? ' is-active' : ''}`}
+            aria-pressed={showDone}
+            onClick={() => setShowDone((v) => !v)}
+          >
+            {showDone ? `Hide done (${doneCount})` : `Show done (${doneCount})`}
+          </button>
+        )}
+      </div>
+    ),
   });
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
-  // Opened, today is in sight, a week in from the left.
+  // Opened or zoomed, keep today in sight, a week in from the left.
   useLayoutEffect(() => {
     const el = scroller.current;
-    const at = days.indexOf(today);
-    if (el && at >= 0) el.scrollLeft = Math.max(0, (at - 7) * DAY);
-    // Only when the range changes.
-  }, [from]);
+    if (el && todayIndex >= 0) el.scrollLeft = Math.max(0, (todayIndex - 7) * dayWidth);
+  }, [from, dayWidth, todayIndex]);
 
   const change = (span: Span, handle: Handle, n: number) => {
     const todo = span.card;
@@ -121,7 +154,7 @@ export function TimelinePage() {
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
       if (Math.abs(ev.clientX - x0) > 3) moved = true;
-      const nextDays = Math.round((ev.clientX - x0) / DAY);
+      const nextDays = Math.round((ev.clientX - x0) / dayWidth);
       setDrag((prev) => (prev?.id === span.card.id && prev.handle === handle && prev.days === nextDays ? prev : { id: span.card.id, handle, days: nextDays }));
     };
     const onUp = (ev: PointerEvent) => {
@@ -130,7 +163,7 @@ export function TimelinePage() {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       setDrag(null);
-      const n = Math.round((ev.clientX - x0) / DAY);
+      const n = Math.round((ev.clientX - x0) / dayWidth);
       if (ev.type === 'pointerup' && moved) change(span, handle, n);
       else if (ev.type === 'pointerup' && handle === 'move') open(span.card);
     };
@@ -169,27 +202,31 @@ export function TimelinePage() {
       }
     >
       {nav.row}
-      <div ref={scroller} className="timeline" style={{ '--day': `${DAY}px` } as CSSProperties}>
-        <div className="timeline__inner" style={{ width: `calc(var(--names) + ${LENGTH * DAY}px)` }}>
+      <div ref={scroller} className="timeline" style={{ '--day': `${dayWidth}px` } as CSSProperties}>
+        <div className="timeline__inner" style={{ width: `calc(var(--names) + ${LENGTH * dayWidth}px)` }}>
           <div className="timeline__head" aria-hidden="true">
             <span className="timeline__corner" />
-            {days.map((d) => {
-              const date = parseDateKey(d);
-              const first = date.getDate() === 1 || d === from;
-              const weekend = date.getDay() === 0 || date.getDay() === 6;
-              return (
-                <span key={d} className={`timeline__day${weekend ? ' is-weekend' : ''}${d === today ? ' is-today' : ''}`}>
-                  {first && <span className="timeline__month">{formatDate(date, { month: 'short' })}</span>}
-                  <span className="timeline__wd">{formatDate(date, { weekday: 'narrow' })}</span>
-                  {date.getDate()}
-                </span>
-              );
-            })}
+            {dayCells.map((cell) => (
+              <span key={cell.key} className={`timeline__day${cell.weekend ? ' is-weekend' : ''}${cell.key === today ? ' is-today' : ''}`}>
+                {cell.monthShort && <span className="timeline__month">{cell.monthShort}</span>}
+                <span className="timeline__wd">{cell.weekday}</span>
+                <span className="timeline__day-num">{cell.dayNum}</span>
+              </span>
+            ))}
           </div>
           <div className="timeline__body">
-            {days.indexOf(today) >= 0 && <span className="timeline__now" style={{ left: `calc(var(--names) + ${(days.indexOf(today) + 0.5) * DAY}px)` }} />}
+            <div className="timeline__grid" aria-hidden="true">
+              {dayCells.map((cell) => (
+                <span key={cell.key} className={cell.weekend ? 'timeline__col is-weekend' : 'timeline__col'} />
+              ))}
+            </div>
+            {todayIndex >= 0 && <span className="timeline__now" style={{ left: `calc(var(--names) + ${(todayIndex + 0.5) * dayWidth}px)` }} />}
             {rows.map(({ span, at, length }) => {
               const todo = span.card;
+              const title = displayTitle(todo);
+              const range = (sep: string) => (span.from === span.to ? formatDay(span.to) : `${formatDay(span.from)}${sep}${formatDay(span.to)}`);
+              const dateRange = range(' – ');
+              const ariaDateRange = range(' to ');
               const dragging = drag?.id === todo.id ? drag : null;
               // While dragged, the bar shows where it would go.
               let left = at;
@@ -202,6 +239,7 @@ export function TimelinePage() {
               }
               if (dragging?.handle === 'end') width = Math.max(1, width + dragging.days);
               const movable = may(todo).edit;
+              const showLabel = width * dayWidth >= MIN_BAR_LABEL_PX;
               const cls = ['timeline__bar', colorClass(todo).trim(), todo.status === 'done' && 'is-done', todo.status === 'open' && todo.waiting && 'is-waiting', dragging && 'is-dragging', span.from < days[0] && 'is-cut-start', span.to > days[days.length - 1] && 'is-cut-end']
                 .filter(Boolean)
                 .join(' ');
@@ -212,21 +250,20 @@ export function TimelinePage() {
                       className={`timeline__status${todo.status === 'done' ? ' is-done' : todo.waiting ? ' is-waiting' : ''}`}
                       aria-hidden="true"
                     />
-                    <span className="timeline__name-text">{displayTitle(todo)}</span>
+                    <span className="timeline__name-text">{title}</span>
                   </button>
                   <div
                     className={cls}
                     role="button"
                     tabIndex={0}
-                    aria-label={`${displayTitle(todo)}: ${span.from === span.to ? formatDay(span.to) : `${formatDay(span.from)} to ${formatDay(span.to)}`}${movable ? '. Arrow keys move it, Shift with them its due date' : ''}`}
-                    title={span.from === span.to ? formatDay(span.to) : `${formatDay(span.from)} – ${formatDay(span.to)}`}
-                    style={{ left: `calc(var(--names) + ${left * DAY + 2}px)`, width: `${width * DAY - 4}px` }}
+                    aria-label={`${title}: ${ariaDateRange}${movable ? '. Arrow keys move it, Shift with them its due date' : ''}`}
+                    title={`${title} · ${dateRange}`}
+                    style={{ left: `calc(var(--names) + ${left * dayWidth + 2}px)`, width: `${width * dayWidth - 4}px` }}
                     onPointerDown={(e) => startDrag(e, span, 'move')}
                     onKeyDown={(e) => onKey(e, span)}
                   >
                     {movable && <span className="timeline__end timeline__end--start" onPointerDown={(e) => startDrag(e, span, 'start')} />}
-                    {/* Only label wide bars; short bars are named by their row alone so labels don't truncate mid-word. */}
-                    <span className="timeline__label">{width >= 5 ? displayTitle(todo) : ''}</span>
+                    {showLabel && <span className="timeline__label">{title}</span>}
                     {movable && <span className="timeline__end timeline__end--end" onPointerDown={(e) => startDrag(e, span, 'end')} />}
                   </div>
                 </div>

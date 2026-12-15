@@ -82,7 +82,7 @@ const GROUPS: readonly Group[] = [
   { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, Telegram, Notion, Google Photos, WhatsApp, Keep, Drive' },
 ];
 
-/** The groups of settings, as rows to their pages, then help and feedback, with Delete account apart at the end. */
+/** The groups of settings, as rows to their pages, followed by help and feedback. */
 function SettingsGroups() {
   const { unread, owner } = useReportsSummary();
   return (
@@ -131,17 +131,6 @@ function SettingsGroups() {
             </span>
           </Link>
         )}
-        <Link className="row row--link row--danger" to="/settings/delete">
-          <span className="row__icon">
-            <Icon name="trash" size={18} />
-          </span>
-          <span className="row__body">
-            <span className="row__title">Delete account</span>
-          </span>
-          <span className="row__chevron" aria-hidden="true">
-            <Icon name="right" size={16} />
-          </span>
-        </Link>
       </div>
     </>
   );
@@ -186,7 +175,7 @@ export function SettingsGroupPage() {
     );
   }
   return (
-    <Page title={page.title} up="/settings" viewOnly={false}>
+    <Page title={page.title} up={group === 'delete' ? '/settings/account' : '/settings'} viewOnly={false}>
       {page.body()}
     </Page>
   );
@@ -328,6 +317,22 @@ function AccountSettings() {
       </Section>
       <ProfileAvatarSection />
       <DriveStorageSection />
+      <Section title="Danger zone">
+        <div className="list">
+          <Link className="row row--link row--danger" to="/settings/delete">
+            <span className="row__icon">
+              <Icon name="trash" size={18} />
+            </span>
+            <span className="row__body">
+              <span className="row__title">Delete account</span>
+              <span className="row__preview">Permanently erase your account and all synced notes</span>
+            </span>
+            <span className="row__chevron" aria-hidden="true">
+              <Icon name="right" size={16} />
+            </span>
+          </Link>
+        </div>
+      </Section>
     </>
   );
 }
@@ -518,8 +523,7 @@ function FeaturesSettings() {
     <>
       <Section title="What do you mainly use Notes for?">
         <p className="prose-note">
-          Core basics — Journal, Notes, Todos, Photos, Links, Files, Map, Stickers, and simple Voice/Video Calls — always stay on. Pick your main
-          uses below to turn specialized tools on or off in one click.
+          Core basics always stay on. Pick your main uses below to toggle specialized tools together.
         </p>
         <div className="button-row" role="group" aria-label="Main usage goals" style={{ flexWrap: 'wrap', gap: 8 }}>
           {USAGE_GOALS.map((goal) => {
@@ -543,8 +547,7 @@ function FeaturesSettings() {
 
       <Section title="Specialized features">
         <p className="prose-note">
-          Turning a feature off only hides it from menus and sidebars — your existing notes, todos, and spaces stay completely safe and reappear if
-          you turn it back on.
+          Hiding a feature only removes it from menus and sidebars — your notes and spaces stay intact.
         </p>
         <div className="stack">
           {userFeatures.map((meta) => {
@@ -776,7 +779,7 @@ function DataSettings() {
         </p>
       </Section>
       <Section title="Backup & export">
-        <p className="prose-note">Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.</p>
+        <p className="prose-note">Download a local copy or export. Unlock a private space first to include it.</p>
         <div className="button-row">
           <button type="button" className="btn btn--primary" onClick={() => setModal('export-dialog')}>
             Rich export & calendar feed…
@@ -795,7 +798,7 @@ function DataSettings() {
       </Section>
       <Section title="Quick capture & Web Clipper">
         <p className="prose-note">
-          Drag “Clip to Notes” to your browser’s bookmarks bar to clip any webpage or highlighted quote in one click. Installed PWAs also appear in your device’s Share menu.
+          Drag “Clip to Notes” to your bookmarks bar to save webpages or quotes in one click.
         </p>
         <div className="button-row">
           <a

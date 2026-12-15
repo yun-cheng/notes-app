@@ -152,3 +152,16 @@ export function extractSdpFingerprint(sdp: string | undefined | null): string | 
   const match = /^a=fingerprint:([^\r\n]+)/m.exec(sdp);
   return match ? match[1].trim() : null;
 }
+
+/** What decides whether a space offers its drop-in voice room. */
+export interface VoiceRoomVisibility {
+  shared: boolean;
+  meetingsOn: boolean;
+  hasActiveRoom: boolean;
+  inThisRoom: boolean;
+}
+
+/** Drop-in voice rooms can only be started in shared spaces with Meetings enabled, while active/joined rooms always stay reachable. */
+export function canShowVoiceRoom({ shared, meetingsOn, hasActiveRoom, inThisRoom }: VoiceRoomVisibility): boolean {
+  return (shared && meetingsOn) || hasActiveRoom || inThisRoom;
+}

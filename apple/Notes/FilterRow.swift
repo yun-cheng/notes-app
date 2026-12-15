@@ -1235,7 +1235,7 @@ struct LayoutMenu: View {
     }
 }
 
-/// A space's `⋯` button in its title bar: Archive, Trash, History, and Space settings, each scoped to that space.
+/// A space's `⋯` button in its title bar: optional calls, View only, Archive, Trash, History, and Space settings.
 struct SpaceMenuButton: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
@@ -1270,7 +1270,7 @@ struct SpaceMenuButton: View {
         var items: [FilterPickItem] = []
         let showCalls = includeCalls && model.isFeatureEnabled(FeatureFlags.calls)
         if showCalls {
-            if model.isFeatureEnabled(FeatureFlags.meetings) {
+            if model.calls.canShowVoiceRoom(for: vault, meetingsEnabled: model.isFeatureEnabled(FeatureFlags.meetings)) {
                 items.append(FilterPickItem(id: "call-room", label: "Voice room", icon: "headphones", headingId: "calls", headingTitle: "Call", checked: false) {
                     Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
                 })
@@ -1285,6 +1285,9 @@ struct SpaceMenuButton: View {
         let spaceHeadingId = showCalls ? "space" : nil
         let spaceHeadingTitle = showCalls ? "Space" : nil
         items.append(contentsOf: [
+            FilterPickItem(id: "view-only", label: "View only", icon: model.viewOnly ? "eye.fill" : "eye", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: model.viewOnly) {
+                model.viewOnly.toggle()
+            },
             FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .archive) {
                 if here != .archive { window.page = .journal(StreamFilter(vaultId: vault.id, archived: true, across: false)) }
             },

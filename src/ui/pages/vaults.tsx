@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLeave } from '../useLeave';
 import { AiAccessField, useVaultSaver } from '../AiAccessField';
 import { count as plural } from '../../domain/plural';
-import { Link, useLocation, useNavigate, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
@@ -35,6 +35,7 @@ import { VaultPeopleSection } from './people';
 import { SharePlacesField } from '../SharePlacesField';
 import { askForPlace, setPlaceChoice, usePlaceChoices } from '../location';
 import { useDisplayPrefs } from '../displayPrefs';
+import { FoldersListContent } from './folders';
 
 const pinError = `Use at least ${MIN_PIN_LENGTH} characters.`;
 
@@ -214,57 +215,52 @@ function UnlockHiddenForm() {
 }
 
 /**
- * Spaces and folders, from Edit over the list of spaces: two rows, each to its own page, the spaces (with a search, as
- * there may be hundreds) and the folders (in their order as tabs).
+ * Spaces and folders, directly segmented into Spaces | Folders so opening it lands straight on your spaces list with
+ * one click to switch to folder tabs (while keeping `/vaults/spaces` and `/folders` routes intact).
  */
 export function VaultsPage() {
-  const { vaults, locked, chatFolders } = useCards();
-  const spaces = vaults.filter((v) => !(v.hidden && locked.has(v.id))).length;
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') === 'folders' ? 'folders' : 'spaces';
+  const setTab = (next: 'spaces' | 'folders') => {
+    setParams(next === 'folders' ? { tab: 'folders' } : {}, { replace: true });
+  };
   return (
     <Page title="Spaces and folders" up="/settings" viewOnly={false}>
-      <div className="list settings-groups">
-        <Link className="row row--link" to="/vaults/spaces">
-          <span className="row__icon">
-            <Icon name="vault" size={18} />
-          </span>
-          <span className="row__body">
-            <span className="row__title">Spaces</span>
-            <span className="row__preview">{plural(spaces, 'space')}: who can see a note, its lock, AI access and people</span>
-          </span>
-          <span className="row__chevron" aria-hidden="true">
-            <Icon name="right" size={16} />
-          </span>
-        </Link>
-        <Link className="row row--link" to="/folders">
-          <span className="row__icon">
-            <Icon name="list" size={18} />
-          </span>
-          <span className="row__body">
-            <span className="row__title">Folders</span>
-            <span className="row__preview">{plural(chatFolders.length, 'folder')}: the tabs above the list of spaces, and their order</span>
-          </span>
-          <span className="row__chevron" aria-hidden="true">
-            <Icon name="right" size={16} />
-          </span>
-        </Link>
+      <div className="segmented vaults-tabs" role="group" aria-label="Spaces and folders">
+        <button type="button" aria-pressed={tab === 'spaces'} onClick={() => setTab('spaces')}>
+          Spaces
+        </button>
+        <button type="button" aria-pressed={tab === 'folders'} onClick={() => setTab('folders')}>
+          Folders
+        </button>
       </div>
+      {tab === 'spaces' ? <SpacesListContent /> : <FoldersListContent />}
     </Page>
   );
 }
 
-/** Every space, found by name: New space first, each to its settings, Open a hidden space last. */
-export function SpacesListPage() {
+/** Shared Spaces list body used by both `VaultsPage` and `/vaults/spaces`. */
+function SpacesListContent() {
   const { index, vaults, locked } = useCards();
   const [query, setQuery] = useState('');
   const words = query.trim().toLowerCase();
-  const shown = vaults.filter((v) => {
-    const isLocked = locked.has(v.id);
-    if (v.hidden && isLocked) return false;
-    const display = resolveLockedDisplay(v, isLocked);
-    return !words || display.name.toLowerCase().includes(words);
-  });
+  const counts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of index.live) map.set(c.vaultId, (map.get(c.vaultId) ?? 0) + 1);
+    return map;
+  }, [index.live]);
+  // Search matches what the row shows: a locked space's discreet display name, never its real one.
+  const shown = useMemo(
+    () =>
+      vaults.filter((v) => {
+        const isLocked = locked.has(v.id);
+        if (v.hidden && isLocked) return false;
+        return !words || resolveLockedDisplay(v, isLocked).name.toLowerCase().includes(words);
+      }),
+    [vaults, locked, words],
+  );
   return (
-    <Page title="Spaces" up="/vaults" viewOnly={false}>
+    <>
       <input className="text-input list-search" type="search" value={query} placeholder="Search spaces" aria-label="Search spaces" onChange={(e) => setQuery(e.target.value)} />
       <div className="list">
         {!words && (
@@ -280,7 +276,7 @@ export function SpacesListPage() {
         {shown.map((v) => {
           const isLocked = locked.has(v.id);
           const display = resolveLockedDisplay(v, isLocked);
-          const count = index.live.filter((c) => c.vaultId === v.id).length;
+          const count = counts.get(v.id) ?? 0;
           const waitingIn = v.encryption && isMemberCopy(v.encryption) && v.encryption.member;
           const state = isLocked
             ? [display.preview]
@@ -314,6 +310,15 @@ export function SpacesListPage() {
         )}
       </div>
       <p className="prose-note">A space decides who can see a note. Use tags for topics.</p>
+    </>
+  );
+}
+
+/** Every space, found by name: New space first, each to its settings, Open a hidden space last. */
+export function SpacesListPage() {
+  return (
+    <Page title="Spaces" up="/vaults" viewOnly={false}>
+      <SpacesListContent />
     </Page>
   );
 }

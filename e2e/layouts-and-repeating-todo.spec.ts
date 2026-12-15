@@ -104,6 +104,15 @@ test('compound: repeating todo advances on tick + URL appears in /links + Board,
       await page.goto(route);
       await expect(page.locator('.boot')).toHaveCount(0);
       await expect(page.getByRole('main')).toBeVisible();
+      if (route === '/timeline') {
+        const zoom = page.locator('[aria-label="Timeline zoom"]');
+        await expect(zoom).toBeVisible();
+        await zoom.getByRole('button', { name: 'Compact' }).click();
+        await expect(zoom.getByRole('button', { name: 'Compact' })).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.locator('.timeline')).toHaveCSS('--day', '24px');
+        await zoom.getByRole('button', { name: 'Wide' }).click();
+        await expect(page.locator('.timeline')).toHaveCSS('--day', '48px');
+      }
     }
   } finally {
     await cleanupDemoCardsContaining(page, todoMarker, since).catch(() => {});

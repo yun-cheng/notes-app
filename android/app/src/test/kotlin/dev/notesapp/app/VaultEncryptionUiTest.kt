@@ -155,7 +155,7 @@ class VaultEncryptionUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Spaces").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Spaces").assertIsDisplayed()
         assertFalse(model.shownVaults.any { it.id == hiddenVault.id })
         composeRule.onNodeWithText("Vault Nine").assertDoesNotExist()
 

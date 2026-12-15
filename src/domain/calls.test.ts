@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   callCardId,
+  canShowVoiceRoom,
   callPresentation,
   deriveCallSafetyEmojis,
   extractSdpFingerprint,
@@ -68,5 +69,24 @@ describe('calls domain helpers', () => {
     const sdp = 'v=0\r\na=fingerprint:sha-256 12:34:56:78\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
     expect(extractSdpFingerprint(sdp)).toBe('sha-256 12:34:56:78');
     expect(extractSdpFingerprint('v=0\r\n')).toBeNull();
+  });
+});
+
+describe('canShowVoiceRoom', () => {
+  const base = { shared: false, meetingsOn: false, hasActiveRoom: false, inThisRoom: false };
+
+  it('hides drop-in voice rooms in solo spaces when no room is active', () => {
+    expect(canShowVoiceRoom({ ...base, meetingsOn: true })).toBe(false);
+    expect(canShowVoiceRoom(base)).toBe(false);
+  });
+
+  it('shows drop-in voice rooms in shared spaces only when Meetings is enabled', () => {
+    expect(canShowVoiceRoom({ ...base, shared: true, meetingsOn: true })).toBe(true);
+    expect(canShowVoiceRoom({ ...base, shared: true })).toBe(false);
+  });
+
+  it('keeps an active or joined voice room reachable regardless of space type or feature flag', () => {
+    expect(canShowVoiceRoom({ ...base, hasActiveRoom: true })).toBe(true);
+    expect(canShowVoiceRoom({ ...base, inThisRoom: true })).toBe(true);
   });
 });

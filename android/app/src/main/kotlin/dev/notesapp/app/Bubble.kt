@@ -229,6 +229,7 @@ fun BubbleView(
     grouped: Boolean = false,
     groupedNext: Boolean = false,
     highlighted: Boolean = false,
+    compact: Boolean = false,
     onPick: () -> Unit = {},
 ) {
     if (card.call != null) {
@@ -246,7 +247,8 @@ fun BubbleView(
     val shown = minOf(page, pages.size - 1)
     val doc = pages[shown]
     val blank = remember(card.id, card.updatedAt, shown) { Doc.isBlank(doc) }
-    val long = remember(card.id, card.updatedAt, shown) { Doc.previewLines(doc).size > 6 }
+    val foldLines = if (compact) COMPACT_FOLD_LINES else DEFAULT_FOLD_LINES
+    val long = remember(card.id, card.updatedAt, shown, foldLines) { Doc.previewLines(doc).size > foldLines }
     val paged = pages.size > 1
     val bigEmoji = remember(card.id, card.updatedAt) { dev.notesapp.core.BigEmoji.bigEmojiOf(card) }
     val translated = (Translations.states[card.id] as? Translations.State.Done)?.kept?.takeIf { it.shown && page == 0 }
@@ -326,7 +328,14 @@ fun BubbleView(
                         if (card.type == CardType.todo) TodoCheck(card)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             translated.pieces.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f)) }
-                            Text(translated.pieces.drop(1).joinToString("\n"), color = Theme.text, fontSize = Theme.entrySp(16f), lineHeight = Theme.entrySp(22f))
+                            Text(
+                                translated.pieces.drop(1).joinToString("\n"),
+                                color = Theme.text,
+                                fontSize = Theme.entrySp(16f),
+                                lineHeight = Theme.entrySp(22f),
+                                maxLines = if (compact && !unfolded) foldLines else Int.MAX_VALUE,
+                                overflow = if (compact && !unfolded) TextOverflow.Ellipsis else TextOverflow.Clip,
+                            )
                         }
                     }
                 } else if (card.type == CardType.todo) {
@@ -337,7 +346,7 @@ fun BubbleView(
                                 card.title, color = if (card.isDone) Theme.muted else Theme.text, fontSize = Theme.entrySp(16f),
                                 textDecoration = if (card.isDone) TextDecoration.LineThrough else null,
                             )
-                            if (!blank || page > 0) BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
+                            if (!blank || page > 0) BubbleText(doc, folded = !unfolded, foldLines = foldLines, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown", clampVisual = compact)
                         }
                     }
                     if (shown == 0) AttachedPhotos(card, (maxWidth - startPad - endPad).coerceAtLeast(160.dp), edgeToEdge = false)
@@ -353,7 +362,7 @@ fun BubbleView(
                     } else if (card.title.isNotBlank() && page == 0) {
                         Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
                     }
-                    BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
+                    BubbleText(doc, folded = !unfolded, foldLines = foldLines, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown", clampVisual = compact)
                     if (card.isStack && card.id !in model.openStacks) StackPreview(card)
                 }
                 if (shown == 0) AttachedFiles(card)
@@ -888,16 +897,19 @@ fun TodoCheck(card: Card) {
     }
 }
 
+private const val DEFAULT_FOLD_LINES = 6
+private const val COMPACT_FOLD_LINES = 2
+
 /**
  * A document's text as a bubble shows it: lines with list markers, code blocks apart, links pressable, hidden words
- * under dots until shown, folded to six lines.
+ * under dots until shown, folded to `foldLines` paragraph lines when `folded`.
  */
 @Composable
-private fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = false, memo: String? = null) {
+private fun BubbleText(doc: JsonElement, folded: Boolean = true, foldLines: Int = DEFAULT_FOLD_LINES, revealed: Boolean = false, memo: String? = null, clampVisual: Boolean = false) {
     val model = LocalModel.current
     // `memo` names the card version and page shown, a cheaper key than the document; links show under the index's titles.
     val parts = remember(memo ?: doc, model.shown) { Doc.previewParts(doc, model.shown.titleOf, markCode = true, hidden = Doc.Hidden.mark, markCards = true) }
-    val limited = remember(parts, folded) { if (folded) fold(parts, 6) else parts }
+    val limited = remember(parts, folded, foldLines) { if (folded) fold(parts, foldLines) else parts }
     val sunken = Theme.sunken
     val muted = Theme.muted
     val accent = Theme.accent
@@ -930,7 +942,15 @@ private fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boole
                     val covered = styled.getStringAnnotations("hidden-cover", 0, styled.length)
                     SelectionContainer {
                         if (covered.isEmpty()) {
-                            Text(styled, color = Theme.text, fontSize = Theme.entrySp(16f), lineHeight = Theme.entrySp(22f))
+                            Text(
+                                styled,
+                                color = Theme.text,
+                                fontSize = Theme.entrySp(16f),
+                                lineHeight = Theme.entrySp(22f),
+                                // Board cards (`clampVisual`) also cap wrapped lines so one long paragraph stays compact.
+                                maxLines = if (folded && clampVisual) foldLines else Int.MAX_VALUE,
+                                overflow = if (folded && clampVisual) TextOverflow.Ellipsis else TextOverflow.Clip,
+                            )
                         } else {
                             DriftingHiddenText(styled, covered)
                         }

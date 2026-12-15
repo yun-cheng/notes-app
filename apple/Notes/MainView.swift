@@ -182,7 +182,7 @@ struct PlacesPhoneTail: ViewModifier {
 struct PhoneHeader {
     var filters: Bool
     var openFilters: () -> Void
-    /// Whether the page shows the eye, as the web's: not on Settings, Vaults, Photos, Links or Files.
+    /// Whether the page shows the active view-only indicator, as the web's: not on Settings, Vaults, Photos, Links or Files.
     var eye = true
 }
 
@@ -190,7 +190,7 @@ extension EnvironmentValues {
     @Entry var phoneHeader: PhoneHeader?
 }
 
-/// The sync state and the eye, as the web shows them by every page's title (the eye where something can be changed).
+/// The sync state and (when active) the view-only indicator, shown by each page's title.
 struct PageStatus: View {
     @Environment(AppModel.self) private var model
     var eye = true
@@ -202,11 +202,11 @@ struct PageStatus: View {
         }
         #endif
         SyncBadge()
-        if eye {
-            Button { model.viewOnly.toggle() } label: {
-                Label(model.viewOnly ? "Turn off view only" : "View only", systemImage: model.viewOnly ? "eye.fill" : "eye")
+        if eye && model.viewOnly {
+            Button { model.viewOnly = false } label: {
+                Label("Turn off view only", systemImage: "eye.fill")
             }
-            .help("View only: read without changing anything by mistake")
+            .help("View only: nothing can be changed. Press to make changes again")
         }
     }
 }

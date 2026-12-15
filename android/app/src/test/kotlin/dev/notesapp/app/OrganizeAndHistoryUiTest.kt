@@ -98,8 +98,7 @@ class OrganizeAndHistoryUiTest {
             }
         }
 
-        // Open Spaces list from VaultsPage -> NewSpacePage -> create a space.
-        composeRule.onNodeWithText("Spaces").assertIsDisplayed().performClick()
+        // VaultsPage lands directly on Spaces -> NewSpacePage -> create a space.
         composeRule.onNodeWithText("New space").assertIsDisplayed().performClick()
         composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("Field notes")
         composeRule.onNodeWithText("Create space").performScrollTo().performClick()
@@ -109,7 +108,7 @@ class OrganizeAndHistoryUiTest {
         }
         val created = model.vaults.first { it.name == "Field notes" }
 
-        // Open the newly created space settings from SpacesListPage and rename it.
+        // Open the newly created space settings from VaultsPage's Spaces tab and rename it.
         composeRule.onNodeWithText("Field notes").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Rename").performScrollTo().performClick()
         composeRule.onAllNodes(hasSetTextAction())[0].performTextReplacement("Studio notes")

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ViewKanban
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Button
@@ -969,7 +970,7 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
     }
 }
 
-/** A space's `⋯` button in its title bar: Archive, Trash, History, and Space settings, each scoped to that space. */
+/** A space's `⋯` button in its title bar: optional calls, View only, Archive, Trash, History, and Space settings. */
 @Composable
 fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boolean = false) {
     val model = LocalModel.current
@@ -1008,6 +1009,9 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
             )
         } else emptyList()
         val items = callItems + listOf(
+            FilterPickItem("view-only", "View only", Icons.Outlined.Visibility, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = model.viewOnly) {
+                model.viewOnly = !model.viewOnly
+            },
             FilterPickItem("archive", "Archive", Icons.Outlined.Archive, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Archive) {
                 if (here != SpacePlace.Archive) model.page = Page.Journal(StreamFilter(vaultId = vault.id, archived = true, across = false))
             },

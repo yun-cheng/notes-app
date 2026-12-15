@@ -88,7 +88,7 @@ enum class SettingsRoute { Account, Features, Notifications, Appearance, Writing
 
 /**
  * Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to its
- * own page, with Delete account apart at the end. A phone's Account tab is the same.
+ * own page. A phone's Account tab is the same.
  */
 @Composable
 fun SettingsPage(
@@ -112,14 +112,6 @@ fun SettingsPage(
     }
     LaunchedEffect(Feedback.openPage) {
         if (Feedback.openPage && !tab) { Feedback.openPage = false; route = SettingsRoute.Feedback }
-    }
-    var deleting by remember { mutableStateOf(false) }
-    val exportDoc = rememberDocumentExporter()
-    fun exportMarkdown() {
-        val index = model.index
-        exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
-            Backup.zip(Backup.markdownFiles(index))
-        }
     }
 
     route?.let { current ->
@@ -168,12 +160,8 @@ fun SettingsPage(
                 OpenRow("Help and feedback", Icons.Outlined.Feedback, "Report a problem, suggest something, see the answers", new = Feedback.unread > 0) { route = SettingsRoute.Feedback }
             }
             UpdateSection()
-            FormSection {
-                OpenRow("Delete account", Icons.Outlined.Delete, danger = true) { deleting = true }
-            }
         }
     }
-    if (deleting) DeleteAccountSheet({ deleting = false }, ::exportMarkdown)
 }
 
 private val PROFILE_EMOJIS = listOf("🦊", "🐻", "🦉", "🌿", "🚀", "✨", "🎨", "☕", "🌊", "🎵")
@@ -454,6 +442,21 @@ private fun DriveStorageMeter(storage: DriveStorage, appBytes: Long) {
     }
 }
 
+private typealias DocumentExporter = (filename: String, error: String, build: () -> ByteArray) -> Unit
+
+@Composable
+private fun rememberMarkdownExporter(exportDoc: DocumentExporter = rememberDocumentExporter()): () -> Unit {
+    val model = LocalModel.current
+    return remember(model, exportDoc) {
+        {
+            val index = model.index
+            exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
+                Backup.zip(Backup.markdownFiles(index))
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
     val model = LocalModel.current
@@ -461,6 +464,8 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
     var drive by remember { mutableStateOf<DriveStorageStatus?>(null) }
     var offline by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
+    var deleting by remember { mutableStateOf(false) }
+    val exportMarkdown = rememberMarkdownExporter()
     LaunchedEffect(reload, model.driveReturned) {
         offline = false
         try { drive = model.api.driveStorage() } catch (_: Exception) { offline = true }
@@ -511,8 +516,12 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                     }
                 }
             }
+            FormSection("Danger zone") {
+                OpenRow("Delete account", Icons.Outlined.Delete, "Permanently erase your account and all synced notes", danger = true) { deleting = true }
+            }
         }
     }
+    if (deleting) DeleteAccountSheet({ deleting = false }, exportMarkdown)
 }
 
 @Composable
@@ -611,6 +620,8 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                 ChoiceRow("Text size", sizes.firstOrNull { it.first == Settings.textSize }?.second ?: "Default") { close ->
                     for ((k, l) in sizes) MenuCheck(l, Settings.textSize == k) { Settings.textSizeAs(k); close() }
                 }
+                FormDivider()
+                SwitchRow("View only", model.viewOnly) { model.viewOnly = it }
             }
             FormSection("Journal display", "How web links and photos show under entries on this device. Links in the text can always be opened. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the rail is let go.") {
                 val links = mapOf("card" to "Cards", "compact" to "One line", "off" to "Off")
@@ -1185,6 +1196,7 @@ private fun SettingsDataPage(back: () -> Unit) {
         try { drive = model.api.driveStorage() } catch (_: Exception) { offline = true }
     }
     val exportDoc = rememberDocumentExporter()
+    val exportMarkdown = rememberMarkdownExporter(exportDoc)
     fun readUriBounded(uri: Uri, maxBytes: Int): ByteArray? = context.contentResolver.openInputStream(uri)?.use { stream ->
         stream.readBounded(maxBytes) ?: throw IllegalArgumentException("That file is too large to import (limit ${maxBytes / (1024 * 1024)} MB).")
     }
@@ -1195,12 +1207,6 @@ private fun SettingsDataPage(back: () -> Unit) {
         exportDoc("notes-backup-${DateKey.today()}.json", "Couldn't prepare the backup.") {
             model.trackEvent("backup_exported")
             Backup.make(vaults, cards).toByteArray()
-        }
-    }
-    fun exportMarkdown() {
-        val index = model.index
-        exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
-            Backup.zip(Backup.markdownFiles(index))
         }
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -1254,7 +1260,7 @@ private fun SettingsDataPage(back: () -> Unit) {
                 FormDivider()
                 FormButton("Download backup", onClick = ::exportBackup)
                 FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
-                FormButton("Quick Markdown export", onClick = ::exportMarkdown)
+                FormButton("Quick Markdown export", onClick = exportMarkdown)
             }
             val showTelegram = model.isFeatureEnabled(FeatureFlags.TELEGRAM_SYNC)
             val showIntegrations = model.isFeatureEnabled(FeatureFlags.INTEGRATIONS)
@@ -1364,7 +1370,7 @@ private fun SettingsDataPage(back: () -> Unit) {
 }
 
 @Composable
-private fun rememberDocumentExporter(): (filename: String, error: String, build: () -> ByteArray) -> Unit {
+private fun rememberDocumentExporter(): DocumentExporter {
     val model = LocalModel.current
     val context = LocalContext.current
     var pending by remember { mutableStateOf<ByteArray?>(null) }

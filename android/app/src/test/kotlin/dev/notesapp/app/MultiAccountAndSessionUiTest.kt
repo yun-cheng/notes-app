@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.Account
@@ -112,9 +113,11 @@ class MultiAccountAndSessionUiTest {
         composeRule.waitForIdle()
         assertFalse(model.addingAccount)
 
+        composeRule.onNodeWithText("Delete account").assertDoesNotExist()
         composeRule.onNodeWithText("Account and sync").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Sign out").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("Delete account").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Sign out").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         NotesUiTestEnv.waitUntilUi(composeRule) {
             model.account?.id == "u-sam" && model.loaded && model.syncStatus.state != SyncEngine.State.syncing
         }

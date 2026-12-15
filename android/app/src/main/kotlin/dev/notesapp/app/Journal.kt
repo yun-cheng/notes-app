@@ -368,11 +368,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 return@TopBar
             }
             SyncBadge()
-            if (locked == null) {
-                IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
-                    Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
-                }
-            }
+            if (locked == null) ViewOnlyIndicator()
             val canCall = openReadableVault != null && !filter.archived && !filter.template && !model.viewOnly
             val hasActiveCall = openReadableVault != null && model.calls.activeCallForVault(openReadableVault.id) != null
             if (canCall && (!compact || hasActiveCall)) {

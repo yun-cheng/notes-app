@@ -16,7 +16,7 @@ import {
 } from '../../domain/board';
 import { relativeDayInSentence } from '../../domain/dates';
 import { displayTitle } from '../../domain/content';
-import { effectiveType, type StreamFilter, type StreamItem } from '../../domain/stream';
+import { effectiveType, filterParams, type StreamFilter, type StreamItem } from '../../domain/stream';
 import type { TagGroup } from '../../domain/tagGroups';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
@@ -69,6 +69,8 @@ function rememberBoard(id: string) {
 
 /** How many cards a column draws at first, and adds with each Show more. */
 const COLUMN_PAGE = 100;
+/** Done columns start compact so long completion histories don't dominate the board. */
+const DONE_COLUMN_PAGE = 20;
 
 /** Where a dragged card would land: a column, and its place among that column's other cards. */
 export interface Target {
@@ -232,11 +234,13 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`.board [data-entry-id="${CSS.escape(card.id)}"] .board__grip`)?.focus());
   };
 
+  // Include board scope in each column key so local "Show more" pagination resets when switching space, filter, or board kind.
+  const scopeKey = `${kind.id}:${filterParams(filter).toString()}:${filter.vaultIds?.join(',') ?? ''}`;
   return (
     <div ref={drag.board} className={`board${drag.dragging ? ' is-dragging' : ''}`} aria-label={`Board by ${kind.name}`}>
       {columns.map((column, i) => (
         <Column
-          key={column.key || 'none'}
+          key={`${scopeKey}:${column.key || 'none'}`}
           column={column}
           title={kind.title(column.key)}
           tint={kind.tint(column.key)}
@@ -267,7 +271,8 @@ interface ColumnProps {
 }
 
 function Column({ column, title, tint, addInto, folded, onFold, dragging, onPointerDown, onMoveKey, filter }: ColumnProps) {
-  const [count, setCount] = useState(COLUMN_PAGE);
+  const pageStep = column.key === 'done' ? DONE_COLUMN_PAGE : COLUMN_PAGE;
+  const [count, setCount] = useState(pageStep);
   const viewOnly = useViewOnly();
   const target = dragging?.to?.key === column.key ? dragging.to.index : null;
   const shown = column.items.slice(0, count);
@@ -308,8 +313,8 @@ function Column({ column, title, tint, addInto, folded, onFold, dragging, onPoin
       <div className="board__cards">
         {cards}
         {column.items.length > count && (
-          <button type="button" className="btn btn--quiet board__more" onClick={() => setCount((n) => n + COLUMN_PAGE)}>
-            Show {Math.min(COLUMN_PAGE, column.items.length - count)} more
+          <button type="button" className="btn btn--quiet board__more" onClick={() => setCount((n) => n + pageStep)}>
+            Show {Math.min(pageStep, column.items.length - count)} more
           </button>
         )}
       </div>

@@ -1243,7 +1243,7 @@ struct JournalView: View {
             let canCall = openReadableVault != nil && !model.viewOnly && (openReadableVault?.canPost ?? false) && model.isFeatureEnabled(FeatureFlags.calls)
             let hasActiveCall = openReadableVault.map { model.calls.activeCall(inVault: $0.id) != nil } ?? false
             if let vault = openReadableVault, canCall, !isCompactPhone || hasActiveCall {
-                if model.isFeatureEnabled(FeatureFlags.meetings) {
+                if model.calls.canShowVoiceRoom(for: vault, meetingsEnabled: model.isFeatureEnabled(FeatureFlags.meetings)) {
                     Button {
                         Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
                     } label: {

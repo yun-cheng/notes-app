@@ -51,4 +51,21 @@ final class CallsIntegrationTests: XCTestCase {
         XCTAssertEqual(card.call?.callId, active.id)
         XCTAssertEqual(card.call?.outcome, .cancelled)
     }
+
+    func testCanShowVoiceRoomRule() throws {
+        var solo = try XCTUnwrap(model.quickNotesVault ?? model.vaults.first)
+        solo.members = 1
+        var shared = solo
+        shared.members = 2
+
+        // With no room live, only shared spaces with Meetings on can start one.
+        XCTAssertFalse(model.calls.canShowVoiceRoom(for: solo, meetingsEnabled: true))
+        XCTAssertFalse(model.calls.canShowVoiceRoom(for: solo, meetingsEnabled: false))
+        XCTAssertTrue(model.calls.canShowVoiceRoom(for: shared, meetingsEnabled: true))
+        XCTAssertFalse(model.calls.canShowVoiceRoom(for: shared, meetingsEnabled: false))
+
+        // A live or joined room stays reachable regardless of space type or the Meetings flag.
+        XCTAssertTrue(CallController.canShowVoiceRoom(isShared: false, meetingsEnabled: false, hasActiveRoom: true, inThisRoom: false))
+        XCTAssertTrue(CallController.canShowVoiceRoom(isShared: false, meetingsEnabled: false, hasActiveRoom: false, inThisRoom: true))
+    }
 }

@@ -1233,7 +1233,10 @@ fun SyncBadge() {
 /** Inline title-bar search state when a page's search field takes the title's place. */
 data class TopBarSearch(val query: String, val placeholder: String, val onQuery: (String) -> Unit, val onClose: () -> Unit)
 
-/** A page's top bar: the drawer's button, its title (or inline search field while searching), and what it offers on the right. */
+/**
+ * A page's top bar: the drawer's button, its title (or inline search field while searching), and what it offers on the right.
+ * `eye` lets the page show the view-only indicator (only while view-only is on).
+ */
 @Composable
 fun TopBar(
     title: String, openDrawer: (() -> Unit)?, subtitle: String? = null, filters: Boolean = true, eye: Boolean = true, status: Boolean = true,
@@ -1289,16 +1292,24 @@ fun TopBar(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-            // As the web's on every page: the sync state, and the eye where something can be changed. The journal
+            // As the web's on every page: the sync state, plus the view-only indicator while active. The journal
             // places its own (`status = false`).
             if (status) {
                 SyncBadge()
-                if (eye) IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
-                    Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
-                }
+                if (eye) ViewOnlyIndicator()
             }
             actions()
         }
+    }
+}
+
+/** The title bar's view-only indicator: shown only while view-only is on; pressing it turns view-only off. */
+@Composable
+fun ViewOnlyIndicator() {
+    val model = LocalModel.current
+    if (!model.viewOnly) return
+    IconButton(onClick = { model.viewOnly = false }) {
+        Icon(Icons.Outlined.Visibility, "Turn off view only", tint = Theme.accent)
     }
 }
 

@@ -28,8 +28,8 @@ export function LocationSection() {
       <Choice label="Add location to new entries" options={ADD_PLACES} value={prefs.addPlace} onPick={(addPlace: AddPlace) => void pick(addPlace)} />
       <p className="prose-note">
         {prefs.addPlace === 'on'
-          ? 'Each entry written on this device gets where it was written, shown under it and in the open entry, where it can be taken off. Everyone in a shared space sees it; an encrypted space keeps it encrypted.'
-          : 'Entries get a place only when you add one from + in the writing box. On, each entry written on this device gets where it was written.'}
+          ? 'Tags new entries on this device with your current place (visible to shared-space members; encrypted in encrypted spaces).'
+          : 'Off by default. You can still attach a place to any entry from + in the writing box.'}
       </p>
       {own.length > 0 && (
         <p className="prose-note">

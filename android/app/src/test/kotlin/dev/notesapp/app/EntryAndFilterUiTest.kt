@@ -12,8 +12,10 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -34,6 +36,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -146,5 +149,70 @@ class EntryAndFilterUiTest {
         NotesUiTestEnv.waitUntilUi(composeRule) { model.card(todoId)?.due == DateKey.adding(7, today) }
         assertFalse(model.card(todoId)!!.isDone)
         assertEquals(DateKey.adding(7, today), model.card(todoId)!!.due)
+    }
+
+    @Test
+    fun viewOnlyIndicatorHidesAtRestAndTogglesViaSpaceMenu() {
+        model.page = Page.Journal(StreamFilter(vaultId = "notes-u-demo"))
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Hidden at rest when viewOnly is off.
+        composeRule.onNodeWithContentDescription("Turn off view only").assertDoesNotExist()
+
+        // Enable View only from the space overflow menu -> active indicator appears in header.
+        composeRule.onNodeWithContentDescription("More in Quick notes").performSemanticsAction(SemanticsActions.OnClick)
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("View only").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("View only").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertTrue(model.viewOnly)
+        composeRule.onNodeWithContentDescription("Turn off view only").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertFalse(model.viewOnly)
+        composeRule.onNodeWithContentDescription("Turn off view only").assertDoesNotExist()
+    }
+
+    @Test
+    fun boardDoneColumnPaginatesAtTwentyAndResetsOnFilterChange() {
+        val entries = (1..25).map { i ->
+            Entry(Entry.Kind.todo, title = "Completed task $i", content = Doc.empty, tags = emptyList(), done = true)
+        }
+        NotesUiTestEnv.awaitMainIdle {
+            model.save(entries, SaveOptions(vaultId = "notes-u-demo"))
+            model.refresh()
+        }
+        model.page = Page.Journal(StreamFilter(vaultId = "notes-u-demo", board = Board.STATE))
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Done column starts capped at 20 with "Show 5 more" at index 20.
+        composeRule.onNodeWithTag("board-column-done").performScrollToIndex(20)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Show 5 more").assertExists().performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Show 5 more").assertDoesNotExist()
+
+        // Changing filter resets pagination back to 20.
+        composeRule.runOnUiThread {
+            model.page = Page.Journal(StreamFilter(vaultId = "notes-u-demo", type = StreamFilter.EntryType.todo, board = Board.STATE))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("board-column-done").performScrollToIndex(20)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Show 5 more").assertExists()
     }
 }

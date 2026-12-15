@@ -34,12 +34,20 @@ struct BoardView: View {
 
 struct BoardColumnView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let column: BoardColumn
     let group: TagGroup?
     let filter: StreamFilter
     @State private var adding = ""
     @State private var showingAdd = false
     @State private var targeted = false
+    @State private var pagesLoaded = 1
+
+    private static let columnPage = 100
+    private static let doneColumnPage = 20
+
+    private var pageStep: Int { column.key == "done" ? Self.doneColumnPage : Self.columnPage }
+    private var shownLimit: Int { pageStep * pagesLoaded }
 
     private var dotColor: Color? {
         if let group { return group.members.first(where: { $0.id == column.key })?.color.map(Theme.tint) }
@@ -64,15 +72,30 @@ struct BoardColumnView: View {
             }
             .padding(.horizontal, 4)
             ScrollView {
+                let shown = column.items.prefix(shownLimit)
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(column.items.enumerated()), id: \.element.id) { i, item in
-                        BubbleView(card: item.card, fullWidth: true)
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, item in
+                        BubbleView(card: item.card, fullWidth: true, compact: true)
                             .draggable(item.card.id)
                             .dropDestination(for: String.self) { ids, _ in
                                 guard let id = ids.first else { return false }
                                 drop(id, at: i)
                                 return true
                             }
+                    }
+                    if column.items.count > shown.count {
+                        let more = min(pageStep, column.items.count - shown.count)
+                        Button {
+                            pagesLoaded += 1
+                        } label: {
+                            Text("Show \(more) more")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.muted)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                     Color.clear.frame(height: 40)
                         .dropDestination(for: String.self) { ids, _ in
@@ -114,6 +137,8 @@ struct BoardColumnView: View {
                 }
             }
         }
+        .onChange(of: filter) { _, _ in pagesLoaded = 1 }
+        .onChange(of: window.pickedFolderId) { _, _ in pagesLoaded = 1 }
         .padding(10)
         .frame(width: 300)
         .background(RoundedRectangle(cornerRadius: 12).fill(targeted ? Theme.accentSoft : Theme.sunken.opacity(0.5)))

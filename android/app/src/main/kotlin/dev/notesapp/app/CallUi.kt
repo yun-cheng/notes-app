@@ -333,14 +333,16 @@ fun SpaceCallButtons(vault: Vault) {
         }
     }
 
-    if (meetingsOn || activeRoom != null || (inThisCall && calls.currentCall?.dropIn == true)) {
+    val inThisRoom = inThisCall && calls.currentCall?.dropIn == true
+    val showVoiceRoom = (shared && meetingsOn) || activeRoom != null || inThisRoom
+    if (showVoiceRoom) {
         IconButton(enabled = !calls.busy && !inOtherCall, onClick = { triggerRoom() }) {
             Icon(
                 Icons.Outlined.Headset,
-                if (inThisCall && calls.currentCall?.dropIn == true) "Return to voice room"
+                if (inThisRoom) "Return to voice room"
                 else if (activeRoom != null) "Drop into ${activeRoom.roomName ?: "Voice Room"}"
                 else "Open voice room",
-                tint = if ((inThisCall && calls.currentCall?.dropIn == true) || activeRoom != null) CallGreen else Theme.text,
+                tint = if (inThisRoom || activeRoom != null) CallGreen else Theme.text,
             )
         }
     }

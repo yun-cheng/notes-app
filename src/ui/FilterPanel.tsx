@@ -822,11 +822,11 @@ export function useSpaceTitle(filter: StreamFilter, own: string): string {
 
 /** A space's ⋯ on the pages that are its own (`SpaceMenu`): none across spaces, and hidden while locked since none of its options work until unlocked. */
 export function SpaceMenuFor({ filter }: { filter: StreamFilter }) {
-  const { vault, isLocked } = useCardsSelect((v) => {
+  const vault = useCardsSelect((v) => {
     const found = filter.vaultId && !filter.across ? v.vaults.find((x) => x.id === filter.vaultId) : undefined;
-    return { vault: found, isLocked: !!found && v.locked.has(found.id) };
+    return found && !found.withheld && !v.locked.has(found.id) ? found : undefined;
   });
-  return vault && !vault.withheld && !isLocked ? <SpaceMenu vault={vault} /> : null;
+  return vault ? <SpaceMenu vault={vault} /> : null;
 }
 
 /**

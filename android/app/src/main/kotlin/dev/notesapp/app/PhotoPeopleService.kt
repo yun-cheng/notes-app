@@ -139,6 +139,10 @@ object PhotoPeopleStore {
     fun merge(sourceId: String, targetId: String) = persist(PhotoPeople.mergePeople(data, sourceId, targetId))
     fun removeFace(faceId: String) = persist(PhotoPeople.removeFaceFromPerson(data, faceId))
     fun toggleHide(personId: String) = persist(PhotoPeople.toggleHidePerson(data, personId))
+    fun evictAvatars() {
+        avatarCache.evictAll()
+    }
+
     fun clearAll() {
         stopScan()
         persist(PhotoPeople.EMPTY)
@@ -156,7 +160,8 @@ object PhotoPeopleStore {
     fun scanPhotos(model: AppModel, photos: List<ScannablePhoto>) {
         if (running || photos.isEmpty()) return
         val scannedSet = data.scanned.toSet()
-        val todo = photos.filter { it.photoId !in scannedSet }
+        // Never persist unencrypted face crops from end-to-end encrypted spaces to plaintext disk JSON.
+        val todo = photos.filter { it.photoId !in scannedSet && model.vault(it.vaultId)?.isEncrypted != true }
         if (todo.isEmpty()) return
         running = true
         done = 0

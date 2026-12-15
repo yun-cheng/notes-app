@@ -54,6 +54,7 @@ class VaultSeenAndForwardTest {
         val tgSaved = Vault(id = "tg3", name = "Saved", owner_id = "me", chat = VaultChatSettings(telegram = TelegramSpaceLink("103", saved = true)))
         val personal = Vault(id = "pers", name = "Personal", owner_id = "me")
         val lockedVault = Vault(id = "lock", name = "Locked", owner_id = "me", lock = "pin")
+        val withheldVault = Vault(id = "held", name = "Withheld", owner_id = "other", lock = "none", withheld = true)
 
         val cards = listOf(
             card("c1", "shared", 100L, "other", "Sam"),
@@ -69,14 +70,16 @@ class VaultSeenAndForwardTest {
             "tg3" to SeenEntry(400L),
             "pers" to SeenEntry(100L, unread = true),
             "lock" to SeenEntry(100L, unread = true),
+            "held" to SeenEntry(100L, unread = true),
         )
-        val counts = VaultSeen.unreadBySpace(index, emptyMap(), listOf(shared, tgVisited, tgFresh, tgSaved, personal, lockedVault), setOf("lock"), "me", seen)
+        val counts = VaultSeen.unreadBySpace(index, emptyMap(), listOf(shared, tgVisited, tgFresh, tgSaved, personal, lockedVault, withheldVault), setOf("lock"), "me", seen)
         assertEquals(1, counts["shared"])
         assertEquals(1, counts["tg1"])
         assertNull(counts["tg2"]) // fresh archive import stays calm
         assertNull(counts["tg3"]) // Saved Messages doesn't badge
         assertEquals(1, counts["pers"]) // manually marked unread
-        assertNull(counts["lock"]) // locked space omitted
+        assertEquals(1, counts["lock"]) // locked space keeps unread badge
+        assertNull(counts["held"]) // withheld space omitted
     }
 
     @Test

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
@@ -127,10 +128,18 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val fStatus = f.status
     val fWhen = f.`when`
     val fBoard = f.board
+    val lockedVault = fVaultId?.takeIf { it in model.lockedVaults }?.let { model.vault(it) }
     val title = when {
-        f.archived -> if (fVaultId != null && !f.across) "${model.vault(fVaultId)?.name ?: "Space"} · Archive" else "Archive"
+        f.archived -> if (fVaultId != null && !f.across) {
+            val v = model.vault(fVaultId)
+            val n = if (v != null && v.id in model.lockedVaults) v.resolveLockedDisplay(true).name else (v?.name ?: "Space")
+            if (lockedVault != null) n else "$n · Archive"
+        } else "Archive"
         f.template -> "Templates"
-        fVaultId != null -> model.vault(fVaultId)?.name ?: "Space"
+        fVaultId != null -> {
+            val v = model.vault(fVaultId)
+            if (v != null && v.id in model.lockedVaults) v.resolveLockedDisplay(true).name else (v?.name ?: "Space")
+        }
         fTagId != null -> model.card(fTagId)?.displayTitle ?: "Tag"
         // A view across spaces is named by what it shows: Due today, Waiting, a day.
         fStatus != null -> StreamLabels.status[fStatus] ?: "Todos"
@@ -323,16 +332,17 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val inSpaceId = if (!filter.across) filter.vaultId else null
         val compact = openDrawer != null
         val headerAvatar: (@Composable () -> Unit)? = if (picked.isEmpty() && !filter.archived && !filter.template && openVault != null &&
-            (openVault.chat?.icon != null || openVault.peer != null || !tgPresence?.avatarUrl.isNullOrBlank())
+            ((locked != null && (openVault.resolveLockedDisplay(true).icon != null || openVault.resolveLockedDisplay(true).showLockIcon)) ||
+                (locked == null && (openVault.chat?.icon != null || openVault.peer != null || !tgPresence?.avatarUrl.isNullOrBlank())))
         ) {
             {
                 SpaceAvatar(
                     vault = openVault,
                     fallbackIcon = Icons.Outlined.ChatBubbleOutline,
                     size = 26.dp,
-                    online = presenceOnline,
-                    telegramAvatar = tgPresence?.avatarUrl,
-                    locked = openVault.id in model.lockedVaults,
+                    online = locked == null && presenceOnline,
+                    telegramAvatar = if (locked != null) null else tgPresence?.avatarUrl,
+                    locked = locked != null,
                 )
             }
         } else null
@@ -355,8 +365,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 return@TopBar
             }
             SyncBadge()
-            IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
-                Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
+            if (locked == null) {
+                IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
+                    Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
+                }
             }
             val canCall = openReadableVault != null && !filter.archived && !filter.template && !model.viewOnly
             val hasActiveCall = openReadableVault != null && model.calls.activeCallForVault(openReadableVault.id) != null
@@ -376,10 +388,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     Icon(Icons.Outlined.Info, "About this space", tint = Theme.text)
                 }
             }
+            if (openReadableVault != null && openReadableVault.isPrivate) {
+                IconButton(onClick = { model.lock(openReadableVault.id) }) {
+                    Icon(Icons.Outlined.Lock, "Lock space", tint = Theme.text)
+                }
+            }
             if (locked == null) {
                 IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
-            if (inSpaceId != null) {
+            if (inSpaceId != null && locked == null) {
                 SpaceMenuButton(
                     inSpaceId,
                     here = if (filter.archived) SpacePlace.Archive else null,

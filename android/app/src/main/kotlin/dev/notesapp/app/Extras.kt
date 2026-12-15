@@ -220,6 +220,12 @@ object Translations {
 
     val states = mutableStateMapOf<String, State>()
 
+    /** Clears in-memory translations for cards matching `drop` (e.g., when a private space locks). */
+    fun forget(drop: (String) -> Boolean) {
+        val gone = states.keys.filter(drop)
+        for (id in gone) states.remove(id)
+    }
+
     /** The language to translate into: this device's, as the translators name it. */
     val deviceLanguage: String
         get() {
@@ -234,10 +240,10 @@ object Translations {
     fun translate(card: Card, model: AppModel) {
         val pieces = pieces(card, model.index)
         states[card.id] = State.Working
-        val encrypted = model.vault(card.vaultId)?.isEncrypted == true
+        val isPrivate = model.vault(card.vaultId)?.let { it.isEncrypted || it.isPrivate } == true
         val mine = deviceLanguage
         model.scope.launch {
-            if (!encrypted) when (val r = model.api.translate(card.id, pieces, mine, if (mine == "en") null else "en")) {
+            if (!isPrivate) when (val r = model.api.translate(card.id, pieces, mine, if (mine == "en") null else "en")) {
                 is ServerApi.Translated.Done -> { states[card.id] = State.Done(Kept(pieces.joinToString("\n"), r.pieces, r.from, r.to)); return@launch }
                 is ServerApi.Translated.Same -> { states.remove(card.id); model.say("It's in your language already."); return@launch }
                 else -> {}

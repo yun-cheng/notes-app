@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
@@ -51,6 +52,15 @@ class MainActivity : FragmentActivity() {
         FeedbackButton.start(this)
         if (savedInstanceState == null) handle(intent)
         setContent {
+            // Keep unlocked private spaces out of Android Recents / screenshots.
+            val hasUnlockedPrivate = model.openVaults.isNotEmpty()
+            androidx.compose.runtime.LaunchedEffect(hasUnlockedPrivate) {
+                if (hasUnlockedPrivate) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model) { Root() }
             }
@@ -94,11 +104,24 @@ class MainActivity : FragmentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    /** Set while a screen the app opened itself is in front: a picker, the share sheet, a browser tab. */
+    /** Set while an internal picker or chooser the app opened is in front, NOT an external browser tab. */
     private var ownScreen = false
 
+    private fun isInternalPickerIntent(intent: Intent?): Boolean {
+        val action = intent?.action ?: return false
+        return action == Intent.ACTION_GET_CONTENT ||
+            action == Intent.ACTION_OPEN_DOCUMENT ||
+            action == Intent.ACTION_OPEN_DOCUMENT_TREE ||
+            action == Intent.ACTION_CREATE_DOCUMENT ||
+            action == Intent.ACTION_PICK ||
+            action == Intent.ACTION_CHOOSER ||
+            action == android.provider.MediaStore.ACTION_IMAGE_CAPTURE ||
+            action == android.provider.MediaStore.ACTION_VIDEO_CAPTURE ||
+            intent.component?.packageName == packageName
+    }
+
     override fun startActivity(intent: Intent, options: Bundle?) {
-        ownScreen = true
+        ownScreen = isInternalPickerIntent(intent)
         try {
             super.startActivity(intent, options)
         } catch (e: Exception) {
@@ -109,7 +132,7 @@ class MainActivity : FragmentActivity() {
 
     @Deprecated("Called by the activity result launchers, which open the pickers")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
-        ownScreen = true
+        ownScreen = isInternalPickerIntent(intent)
         try {
             @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
         } catch (e: Exception) {

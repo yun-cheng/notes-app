@@ -214,7 +214,7 @@ class CallForegroundService : Service() {
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(openPending)

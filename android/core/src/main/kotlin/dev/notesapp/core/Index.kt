@@ -95,6 +95,7 @@ fun tagNamed(name: String, tags: List<Card>, vaultId: String?, sharedInto: Share
 fun tagsForAll(tags: List<Card>, vaultIds: List<String>, sharedInto: SharedInto) = tags.filter { t -> vaultIds.all { t.offeredIn(it, sharedInto) } }
 
 data class Backlink(val from: Card, val kind: Kind) { enum class Kind { link, tag } }
+data class LockedActivityItem(val at: Long, val authorId: String?)
 
 /**
  * Everything derived on the device and never synced. Cards in locked vaults go no further than this.
@@ -104,6 +105,8 @@ data class Backlink(val from: Card, val kind: Kind) { enum class Kind { link, ta
  */
 class CardIndex private constructor(
     val lockedCards: MutableMap<String, String>,
+    val lockedLastAt: Map<String, Long>,
+    val lockedActivity: Map<String, List<LockedActivityItem>>,
     val byId: Map<String, Card>,
     val live: List<Card>,
     val tags: List<Card>,
@@ -116,7 +119,7 @@ class CardIndex private constructor(
     private val partial: Boolean,
 ) {
     private constructor(built: Built, partial: Boolean) : this(
-        built.lockedCards, built.byId, built.live, built.tags, built.tagGroups, built.pinnedTags,
+        built.lockedCards, built.lockedLastAt, built.lockedActivity, built.byId, built.live, built.tags, built.tagGroups, built.pinnedTags,
         built.todos, built.trash, built.backlinks, built.stackOf, partial,
     )
 
@@ -257,6 +260,8 @@ class CardIndex private constructor(
 
         return CardIndex(
             lockedCards = lockedCards,
+            lockedLastAt = lockedLastAt,
+            lockedActivity = lockedActivity,
             byId = nextById,
             live = nextLive,
             tags = nextTags,
@@ -291,6 +296,8 @@ class CardIndex private constructor(
 
     private class Built(
         val lockedCards: MutableMap<String, String>,
+        val lockedLastAt: Map<String, Long>,
+        val lockedActivity: Map<String, List<LockedActivityItem>>,
         val byId: Map<String, Card>,
         val live: List<Card>,
         val tags: List<Card>,
@@ -318,6 +325,8 @@ class CardIndex private constructor(
 
         private fun build(all: List<Card>, locked: Set<String>): Built {
             val lockedCards = HashMap<String, String>()
+            val lockedLastAt = HashMap<String, Long>()
+            val lockedActivity = HashMap<String, MutableList<LockedActivityItem>>()
             val byId = HashMap<String, Card>(all.size * 2)
             val live = ArrayList<Card>(all.size)
             val trash = ArrayList<Card>()
@@ -326,6 +335,17 @@ class CardIndex private constructor(
             for (c in all) {
                 if (c.vaultId in locked || c.sealed) {
                     lockedCards[c.id] = c.vaultId
+                    if (!c.deleted) {
+                        if (c.sealed) {
+                            val at = c.updatedAt
+                            if (at > (lockedLastAt[c.vaultId] ?: 0L)) lockedLastAt[c.vaultId] = at
+                            lockedActivity.getOrPut(c.vaultId) { ArrayList() }.add(LockedActivityItem(at, null))
+                        } else if (!c.isBlank && c.isEntry && !c.archived && !c.template) {
+                            val at = c.createdAt
+                            if (at > (lockedLastAt[c.vaultId] ?: 0L)) lockedLastAt[c.vaultId] = at
+                            lockedActivity.getOrPut(c.vaultId) { ArrayList() }.add(LockedActivityItem(at, c.author?.id))
+                        }
+                    }
                     continue
                 }
                 byId[c.id] = c
@@ -356,6 +376,8 @@ class CardIndex private constructor(
             val tags = tagCards.filterNot { it.isGroup }
             return Built(
                 lockedCards = lockedCards,
+                lockedLastAt = lockedLastAt,
+                lockedActivity = lockedActivity,
                 byId = byId,
                 live = live,
                 tags = tags,

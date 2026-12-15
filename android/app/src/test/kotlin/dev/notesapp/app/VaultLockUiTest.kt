@@ -82,8 +82,10 @@ class VaultLockUiTest {
             }
         }
 
-        // Settings must NOT render while the space is locked (PIN bypass regression check).
-        composeRule.onNodeWithText("Diary is locked. Type its PIN below to open it.").assertIsDisplayed()
+        // Settings must NOT render while the space is locked (PIN bypass regression check),
+        // and the quiet unlock composer should not announce that the space is locked.
+        composeRule.onNodeWithText("Diary is locked. Type its PIN below to open it.").assertDoesNotExist()
+        composeRule.onNode(hasSetTextAction()).assertIsDisplayed()
         composeRule.onNodeWithText("Rename").assertDoesNotExist()
 
         // Wrong PIN increments failure counter and keeps the space locked.
@@ -110,11 +112,12 @@ class VaultLockUiTest {
             }
         }
 
-        // Secret note and search/filter chrome must stay hidden while locked.
+        // Secret note and search/filter chrome must stay hidden while locked, without announcing locked state.
         composeRule.onNodeWithText("Private confession").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Search").assertDoesNotExist()
         composeRule.onNodeWithText("Type").assertDoesNotExist()
-        composeRule.onNodeWithText("Diary is locked. Type its PIN below to open it.").assertIsDisplayed()
+        composeRule.onNodeWithText("Diary is locked. Type its PIN below to open it.").assertDoesNotExist()
+        composeRule.onNode(hasSetTextAction()).assertIsDisplayed()
 
         // Unlock with correct PIN -> entry and search/filter chrome appear immediately.
         composeRule.onNode(hasSetTextAction()).performTextInput("2468")

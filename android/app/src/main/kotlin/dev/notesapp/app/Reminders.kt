@@ -109,11 +109,16 @@ object Reminders {
             Intent(c, MainActivity::class.java).putExtra("vaultId", vault.id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = if (!sender.isNullOrBlank()) "$sender: $body" else body
+        val isPrivate = vault.isPrivate || vault.isEncrypted
+        val display = vault.resolveLockedDisplay(isPrivate)
+        val spaceTitle = if (vault.hidden) "Private space" else display.name.ifBlank { "Space" }
+        val safeSender = if (vault.hidden || display.style == "disguise") null else sender
+        val text = if (!safeSender.isNullOrBlank()) "$safeSender: $body" else body
         val n = Notification.Builder(c, MESSAGES_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(if (isReply) "${vault.name} · Reply" else vault.name)
+            .setContentTitle(if (isReply && !isPrivate) "$spaceTitle · Reply" else spaceTitle)
             .setContentText(text)
+            .setVisibility(if (isPrivate) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC)
             .setContentIntent(open)
             .setGroup("chat:${vault.id}")
             .setAutoCancel(true)

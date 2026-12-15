@@ -86,6 +86,11 @@ object Drafts {
         storing = m.scope.launch { delay(500); store() }
     }
 
+    /** Clears in-memory private/E2EE drafts when spaces lock so nothing lingers in RAM. */
+    fun clearMemory() {
+        memory.clear()
+    }
+
     fun get(kind: String, key: String): JsonElement? {
         val k = "$kind:$key"
         memory[k]?.let { return it }

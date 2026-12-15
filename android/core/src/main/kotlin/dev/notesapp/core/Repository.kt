@@ -278,6 +278,16 @@ class Repository(
         }
     }
 
+    /** Decodes every readable card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
+    suspend fun decryptedVaultPayloads(vaultId: String): List<Triple<String, String, Long>> = locked {
+        val t = now()
+        store.listCards()
+            .filter { it.vault_id == vaultId }
+            .map(::decode)
+            .filter { !it.sealed }
+            .map { Triple(it.id, it.payload.toString(), maxOf(it.updatedAt, t)) }
+    }
+
     /** Stores every readable card in a vault again, after its key was unlocked or its encryption changed. */
     suspend fun recodeVault(vaultId: String) = locked {
         val records = store.listCards().filter { it.vault_id == vaultId }.map(::decode).filter { !it.sealed }.map(::encode)
@@ -326,16 +336,22 @@ class Repository(
         done
     }
 
-    suspend fun undo(): Int {
+    suspend fun undo(locked: Set<String> = emptySet()): Int {
         val rows = changes()
         val current = rows.associate { it.first.cardId to it.second }
-        return revert(Changes.nextUndo(rows.map { it.first }) { Changes.canUndo(it, current[it.cardId]) }.map { it.n }, true).size
+        return revert(Changes.nextUndo(rows.map { it.first }) {
+            val v = current[it.cardId]?.vaultId ?: it.after.vaultId
+            v !in locked && it.before?.vaultId !in locked && Changes.canUndo(it, current[it.cardId])
+        }.map { it.n }, true).size
     }
 
-    suspend fun redo(): Int {
+    suspend fun redo(locked: Set<String> = emptySet()): Int {
         val rows = changes()
         val current = rows.associate { it.first.cardId to it.second }
-        return revert(Changes.nextRedo(rows.map { it.first }) { Changes.canRedo(it, current[it.cardId]) }.map { it.n }, false).size
+        return revert(Changes.nextRedo(rows.map { it.first }) {
+            val v = current[it.cardId]?.vaultId ?: it.after.vaultId
+            v !in locked && it.before?.vaultId !in locked && Changes.canRedo(it, current[it.cardId])
+        }.map { it.n }, false).size
     }
 
     suspend fun takeBack(change: Change): Boolean = locked {
@@ -475,6 +491,8 @@ class Repository(
                             pin = if (c.pin != s.pin) c.pin else null,
                             clearPin = c.clearPin && !s.clearPin,
                             hidden = if (c.hidden != s.hidden) c.hidden else null,
+                            locked_display = if (c.locked_display != s.locked_display) c.locked_display else null,
+                            clearLockedDisplay = c.clearLockedDisplay && !s.clearLockedDisplay,
                             ai_access = if (c.ai_access != s.ai_access) c.ai_access else null,
                             encryption = if (c.encryption != s.encryption) c.encryption else null,
                             clearEncryption = c.clearEncryption && !s.clearEncryption,
@@ -675,7 +693,7 @@ class Repository(
         onChange?.invoke()
     }
 
-    suspend fun importBackup(cards: List<Card>): Triple<Int, Int, Int> = locked {
+    suspend fun importBackup(cards: List<Card>, locked: Set<String> = emptySet()): Triple<Int, Int, Int> = locked {
         val known = store.listVaults().map { it.id }.toSet()
         // This account's own vault, not merely the oldest here, which may be someone else's shared one.
         val target = runCatching { defaultVaultId() }.getOrNull()
@@ -685,7 +703,7 @@ class Repository(
         val pending = LinkedHashMap<String, Pair<Card, CardRecord>>()
         for (c0 in cards) {
             var c = if (c0.vaultId !in known && target != null) c0.copy(vaultId = target) else c0
-            if (keyring.isEncrypted(c.vaultId) && !keyring.hasKey(c.vaultId)) {
+            if (c.vaultId in locked || (keyring.isEncrypted(c.vaultId) && !keyring.hasKey(c.vaultId))) {
                 skipped++
                 continue
             }

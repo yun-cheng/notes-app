@@ -59,10 +59,17 @@ object VaultSeen {
     ): Map<String, Int> {
         val sharedIds = HashSet<String>()
         val telegramIds = HashSet<String>()
-        val readableIds = HashSet<String>()
+        val eligibleIds = HashSet<String>()
+        val lockedEligibleIds = HashSet<String>()
         for (v in vaults) {
-            if (v.id in locked || v.isWithheld) continue
-            readableIds.add(v.id)
+            if (v.isWithheld) continue
+            eligibleIds.add(v.id)
+            if (v.id in locked) {
+                if ((v.members ?: 1) > 1 || (v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?: 0L) > 0L)) {
+                    lockedEligibleIds.add(v.id)
+                }
+                continue
+            }
             if ((v.members ?: 1) > 1) {
                 sharedIds.add(v.id)
             } else if (v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?: 0L) > 0L) {
@@ -89,7 +96,16 @@ object VaultSeen {
                 }
             }
         }
-        for (vid in readableIds) {
+        // Keep unread badges working for locked spaces using only non-content timestamps/authors.
+        for (vid in lockedEligibleIds) {
+            val seenAt = seen[vid]?.at ?: 0L
+            val vault = vaultById[vid]
+            for (item in index.lockedActivity[vid].orEmpty()) {
+                if (item.authorId != null && SpacePresence.isOwnAuthor(item.authorId, accountId, vault)) continue
+                if (item.at > seenAt) counts[vid] = (counts[vid] ?: 0) + 1
+            }
+        }
+        for (vid in eligibleIds) {
             if (seen[vid]?.unread == true && vid !in counts) counts[vid] = 1
         }
         return counts

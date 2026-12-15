@@ -1502,7 +1502,7 @@ fun TrashedAttachments(vaultId: String? = null) {
     val model = LocalModel.current
     val all = AttachmentKeeper.trash.value
     var confirming by remember { mutableStateOf<StoredAttachment?>(null) }
-    val items = all.filter { (vaultId == null || it.vault_id == vaultId) && !it.id.endsWith("-poster") }
+    val items = all.filter { it.vault_id !in model.lockedVaults && (vaultId == null || it.vault_id == vaultId) && !it.id.endsWith("-poster") }
     val shown = items.filter { !it.isFile || it.mime.startsWith("video/") } + items.filter { it.isFile && !it.mime.startsWith("video/") }
     if (shown.isEmpty()) return
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

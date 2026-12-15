@@ -264,7 +264,7 @@ object VaultKeys {
         return next.with("grant", j(grant(vaultKey, next["public"].str!!, vaultId)))
     }
 
-    private fun code(bytes: ByteArray) = (0 until 8 step 2).joinToString(" ") { i -> "%04d".format((((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)) % 10_000) }
+    private fun code(bytes: ByteArray) = (0 until 8 step 2).joinToString(" ") { i -> String.format(java.util.Locale.US, "%04d", (((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)) % 10_000) }
 
     fun keyCode(publicKey: String) = code(MessageDigest.getInstance("SHA-256").digest(unb64(publicKey) ?: ByteArray(0)))
 

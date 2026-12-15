@@ -140,8 +140,8 @@ fun JournalBox(
     val draftKey = filter.copy(sort = StreamFilter.Sort.Written).journalPath
     // The space what's added goes into: the journal's, or Quick notes.
     val targetVault = filter.vaultId ?: model.quickNotesVault?.id ?: ""
-    // A draft bound for an encrypted vault stays on this device, in memory only.
-    val encrypted = model.vault(targetVault)?.isEncrypted == true
+    // A draft bound for a private or encrypted vault stays on this device, in memory only.
+    val encrypted = model.vault(targetVault)?.let { it.isEncrypted || it.isPrivate } == true
     // What the box starts with: a checkbox where the journal shows todos, as the web's.
     val start = if (filter.effectiveType == StreamFilter.EntryType.todo) TodoLines.BOX else ""
     val textState = remember(draftKey) { TextFieldState(Drafts.get("journal", draftKey)?.let(Drafts::text) ?: start) }

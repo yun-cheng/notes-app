@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { matchesSkipLang, parseSkipLangsDraft, sameLanguageTag, validSentTranslation } from '../domain/translatePieces';
 import { resolveSidebarPreview } from './FilterPanel';
-import { parseSpaceTranslate, pickNextTranslateBatch, SEND_LANG_AUTO, type PendingTranslateItem } from './spaceTranslate';
+import { parseSpaceTranslate, pickNextTranslateBatch, resolveTranslatedCardSnippet, SEND_LANG_AUTO, type PendingTranslateItem } from './spaceTranslate';
 import { languageOptionLabel } from './translate';
 
 function fakeEl(connected = true): HTMLElement {
@@ -199,5 +199,48 @@ describe('Do-Not-Translate language helpers', () => {
     expect(
       validSentTranslation({ from: 'ja', to: 'en', source: '\nこんにちは', pieces: ['', 123 as unknown as string] }, ['', 'こんにちは']),
     ).toBeNull();
+  });
+
+  it('resolves translated snippets for quoted replies and pinned banners from cache or sentTranslation', () => {
+    const pieces = ['', '明日の会議は3時です'];
+    const tr = {
+      source: '\n明日の会議は3時です',
+      pieces: ['', 'Tomorrow’s meeting is at 3'],
+      from: 'ja',
+      to: 'en',
+      shown: true,
+      saved: true,
+      auto: true,
+    };
+    expect(
+      resolveTranslatedCardSnippet({ pieces, translation: tr, enabled: true, to: 'en', skipLangs: [], fallback: '明日の会議は3時です' }),
+    ).toBe('Tomorrow’s meeting is at 3');
+    // Respects Show original (shown: false), Do-Not-Translate, and space-off.
+    expect(
+      resolveTranslatedCardSnippet({ pieces, translation: { ...tr, shown: false }, enabled: true, to: 'en', skipLangs: [], fallback: '明日の会議は3時です' }),
+    ).toBe('明日の会議は3時です');
+    expect(
+      resolveTranslatedCardSnippet({ pieces, translation: tr, enabled: true, to: 'en', skipLangs: ['ja'], fallback: '明日の会議は3時です' }),
+    ).toBe('明日の会議は3時です');
+    expect(
+      resolveTranslatedCardSnippet({ pieces, translation: tr, enabled: false, to: 'en', skipLangs: [], fallback: '明日の会議は3時です' }),
+    ).toBe('明日の会議は3時です');
+    // Falls back to card.sentTranslation when space translation is off or matches target.
+    const cardWithSent = {
+      id: 'c1',
+      vaultId: 'v1',
+      type: 'note' as const,
+      title: '',
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '了解' }] }] },
+      tags: [],
+      createdAt: 1,
+      updatedAt: 1,
+      deleted: false,
+      seq: 1,
+      sentTranslation: { from: 'ja', to: 'en', source: '\n了解', pieces: ['', 'Understood'] },
+    };
+    expect(
+      resolveTranslatedCardSnippet({ card: cardWithSent, pieces: ['', '了解'], translation: undefined, enabled: false, to: 'en', skipLangs: [], fallback: '了解' }),
+    ).toBe('Understood');
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useContext, createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { inferSendLanguage, type InferredSendLanguage } from '../domain/detectLanguage';
-import { extractCardTranslationPieces, matchesSkipLang, parseSkipLangsDraft, TRANSLATE_PREFS_KEY } from '../domain/translatePieces';
+import { extractCardTranslationPieces, matchesSkipLang, parseSkipLangsDraft, TRANSLATE_PREFS_KEY, translatedSnippet, validSentTranslation } from '../domain/translatePieces';
 import type { Card } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import type { Drafts } from '../state/drafts';
@@ -18,9 +18,11 @@ import {
   translateEntriesBatch,
   translatesOnDevice,
   translationOf,
+  useTranslation,
   useTranslationsRevision,
   waitForLocalTranslations,
   type BatchEntryInput,
+  type Translation,
 } from './translate';
 
 /**
@@ -221,6 +223,136 @@ const SpaceTranslateStatusContext = createContext<SpaceTranslateStatusValue>({
   translatingAll: false,
   retry: () => undefined,
 });
+
+/**
+ * Pure helper resolving the 1-line translated snippet for a quoted reply, composer reply bar, or pinned banner.
+ * Uses cached/D1 translation first, then valid `card.sentTranslation`, honoring space toggle & Do-Not-Translate.
+ */
+export function resolveTranslatedCardSnippet({
+  card,
+  pieces,
+  translation,
+  enabled,
+  to,
+  skipLangs,
+  fallback,
+}: {
+  card?: Card;
+  pieces: readonly string[] | null;
+  translation: Translation | 'working' | undefined;
+  enabled: boolean;
+  to: string;
+  skipLangs: readonly string[];
+  fallback: string;
+}): string {
+  if (!pieces || !pieces.length) return fallback;
+  const source = pieces.join('\n');
+  if (translation && translation !== 'working' && translation.source === source && translation.shown) {
+    const langOk = !enabled || sameLanguageCode(translation.to, to);
+    const modeOk = enabled || !translation.auto;
+    const skipOk = !enabled || !translation.auto || !matchesSkipLang(translation.from, skipLangs);
+    if (langOk && modeOk && skipOk) {
+      const snip = translatedSnippet(translation.pieces);
+      if (snip) return snip;
+    }
+  }
+  if (card?.sentTranslation) {
+    const sent = validSentTranslation(card.sentTranslation, pieces);
+    if (sent && (!enabled || sameLanguageCode(sent.to, to))) {
+      const snip = translatedSnippet(sent.pieces);
+      if (snip) return snip;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Returns the translated 1-line preview for a quoted card or excerpt (`customText`), automatically queuing
+ * an off-screen parent card or custom quote excerpt when whole-space translation is enabled.
+ */
+export function useTranslatedSnippet({
+  card,
+  customId,
+  customText,
+  vaultId,
+  createdAt = 0,
+  fallback,
+  el,
+}: {
+  card?: Card;
+  customId?: string;
+  customText?: string;
+  vaultId?: string;
+  createdAt?: number;
+  fallback: string;
+  el?: HTMLElement | null;
+}): string {
+  const spaceTranslate = useSpaceTranslateContext();
+  const targetId = card ? card.id : (customId ?? '');
+  const pieces = useMemo(() => {
+    if (card) return extractCardTranslationPieces(card);
+    if (customText && customText.trim() && hasTranslatableText([customText])) return ['', customText];
+    return null;
+  }, [card, customText]);
+  const translation = useTranslation(targetId);
+  const autoOn =
+    !!spaceTranslate?.enabled &&
+    !!targetId &&
+    !!pieces &&
+    (!vaultId || spaceTranslate.vaultId === vaultId);
+  const targetTo = autoOn ? spaceTranslate!.to : '';
+  const sourceKey = pieces ? pieces.join('\n') : '';
+  const alreadyCovered = useMemo(() => {
+    if (!autoOn || !pieces) return true;
+    if (
+      translation &&
+      translation !== 'working' &&
+      translation.source === sourceKey &&
+      sameLanguageCode(translation.to, targetTo)
+    ) {
+      return true;
+    }
+    if (card?.sentTranslation) {
+      const sent = validSentTranslation(card.sentTranslation, pieces);
+      if (sent && (sameLanguageCode(sent.to, targetTo) || (sent.from !== 'und' && sameLanguageCode(sent.from, targetTo)))) {
+        return true;
+      }
+    }
+    return false;
+  }, [autoOn, pieces, translation, sourceKey, targetTo, card?.sentTranslation]);
+
+  const requestAutoTranslate = spaceTranslate?.requestAutoTranslate;
+  const piecesRef = useRef(pieces);
+  piecesRef.current = pieces;
+  useEffect(() => {
+    if (!autoOn || !requestAutoTranslate || alreadyCovered || !piecesRef.current) return;
+    const trigger = () => {
+      if (piecesRef.current) requestAutoTranslate(targetId, piecesRef.current, { createdAt, el: el ?? null });
+    };
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      trigger();
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) trigger();
+      },
+      { rootMargin: '500px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [autoOn, requestAutoTranslate, alreadyCovered, targetId, createdAt, el, sourceKey, targetTo]);
+
+  return resolveTranslatedCardSnippet({
+    card,
+    pieces,
+    translation,
+    enabled: !!spaceTranslate?.enabled,
+    to: spaceTranslate?.to ?? '',
+    skipLangs: spaceTranslate?.skipLangs ?? [],
+    fallback,
+  });
+}
 
 export function useSpaceTranslateContext(): SpaceTranslateContextValue | null {
   return useContext(SpaceTranslateContext);

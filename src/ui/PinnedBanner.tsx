@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { displayTitle } from '../domain/content';
+import { extractCardTranslationPieces } from '../domain/translatePieces';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { Icon } from './Icon';
+import { resolveTranslatedCardSnippet, useSpaceTranslateContext, useTranslatedSnippet } from './spaceTranslate';
+import { translationOf } from './translate';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useUndo } from './useUndo';
@@ -12,8 +15,7 @@ import { usePermissions } from './viewOnly';
 
 type Entry = NoteCard | TodoCard;
 
-function pinPreview(entry: Entry, names: boolean): string {
-  const text = displayTitle(entry);
+function withAuthor(entry: Entry, text: string, names: boolean): string {
   return names && entry.author?.name ? `${entry.author.name}: ${text}` : text;
 }
 
@@ -44,6 +46,15 @@ export function PinnedBanner({
   const [listOpen, setListOpen] = useState(false);
   const backdrop = useBackdropClose(() => setListOpen(false));
   useBackToClose(() => setListOpen(false), listOpen);
+  const spaceTranslate = useSpaceTranslateContext();
+  const safeIndex = pinned.length ? index % pinned.length : 0;
+  const current = pinned[safeIndex];
+  const currentText = useTranslatedSnippet({
+    card: current,
+    vaultId: current?.vaultId,
+    createdAt: current?.createdAt ?? 0,
+    fallback: current ? displayTitle(current) : '',
+  });
 
   useEffect(() => {
     if (!listOpen) return;
@@ -57,9 +68,7 @@ export function PinnedBanner({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [listOpen]);
 
-  if (!pinned.length) return null;
-  const safeIndex = index % pinned.length;
-  const current = pinned[safeIndex];
+  if (!pinned.length || !current) return null;
 
   const unpin = (entry: Entry) => {
     const action = repo.action();
@@ -83,7 +92,7 @@ export function PinnedBanner({
             <span className="pinned-banner__label">
               {pinned.length > 1 ? `Pinned message ${safeIndex + 1} of ${pinned.length}` : 'Pinned message'}
             </span>
-            <span className="pinned-banner__text">{pinPreview(current, names)}</span>
+            <span className="pinned-banner__text">{withAuthor(current, currentText, names)}</span>
           </span>
         </button>
         {pinned.length > 1 && (
@@ -131,7 +140,21 @@ export function PinnedBanner({
                         onJump(entry.id);
                       }}
                     >
-                      <span className="pinned-list__text">{pinPreview(entry, names)}</span>
+                      <span className="pinned-list__text">
+                        {withAuthor(
+                          entry,
+                          resolveTranslatedCardSnippet({
+                            card: entry,
+                            pieces: extractCardTranslationPieces(entry),
+                            translation: translationOf(entry.id),
+                            enabled: !!spaceTranslate?.enabled,
+                            to: spaceTranslate?.to ?? '',
+                            skipLangs: spaceTranslate?.skipLangs ?? [],
+                            fallback: displayTitle(entry),
+                          }),
+                          names,
+                        )}
+                      </span>
                     </button>
                     {mayUnpin(entry) && (
                       <button

@@ -55,7 +55,7 @@ import { tagsFor } from '../domain/tagScope';
 import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
 import { sendTelegramTyping } from '../telegram/presence';
-import { SEND_LANG_AUTO, useSpaceSendTarget, useSpaceTranslateContext } from './spaceTranslate';
+import { SEND_LANG_AUTO, useSpaceSendTarget, useSpaceTranslateContext, useTranslatedSnippet } from './spaceTranslate';
 import { hasTranslatableText, languageName, languageOptionLabel, TRANSLATE_LANGUAGES, translateDraftText } from './translate';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
@@ -183,6 +183,14 @@ export function JournalBox({
   const spaceTranslate = useSpaceTranslateContext();
   const activeSendTarget = useSpaceSendTarget(replyTo?.card.id);
   const effectiveSendTo = activeSendTarget.code;
+  const replyPreviewText = useTranslatedSnippet({
+    card: replyTo && !replyTo.quote ? replyTo.card : undefined,
+    customId: replyTo?.quote ? `${replyTo.card.id}:composer-quote` : undefined,
+    customText: replyTo?.quote,
+    vaultId: replyTo?.card.vaultId,
+    createdAt: replyTo?.card.createdAt ?? 0,
+    fallback: replyTo ? (replyTo.quote || displayTitle(replyTo.card)) : '',
+  });
   const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; waiting?: boolean } | null>(null);
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -879,7 +887,7 @@ export function JournalBox({
         <div className="composer__reply">
           <div className="composer__reply-body">
             <span className="composer__reply-label">Replying to {replyTo.card.author?.name || 'entry'}</span>
-            <span className="composer__reply-preview">{replyTo.quote ? `“${replyTo.quote}”` : displayTitle(replyTo.card)}</span>
+            <span className="composer__reply-preview">{replyTo.quote ? `“${replyPreviewText}”` : replyPreviewText}</span>
           </div>
           <button type="button" className="composer__reply-close" aria-label="Cancel reply" onClick={() => onClearReply?.()}>
             <Icon name="close" size={14} />

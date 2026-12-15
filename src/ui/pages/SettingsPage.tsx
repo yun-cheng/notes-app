@@ -303,7 +303,6 @@ function AccountSettings() {
   const sync = useSyncStatus();
   return (
     <>
-      <ProfileAvatarSection />
       <Section title="Account">
         <p className="prose-note">
           Signed in as {account.name} ({account.email}). {describeSync(sync)}
@@ -327,6 +326,7 @@ function AccountSettings() {
           </button>
         </div>
       </Section>
+      <ProfileAvatarSection />
       <DriveStorageSection />
     </>
   );

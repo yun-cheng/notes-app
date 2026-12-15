@@ -351,8 +351,8 @@ struct JournalBox: View {
             if let offer = pastedBox, offer.textSnapshot != new {
                 pastedBox = nil
             }
-            // A draft put back in the box wasn't pasted.
-            if pastedBox == nil, let inserted = Self.insertedSlice(from: old, to: new), inserted.count >= 2,
+            // A draft or starter prefix (e.g. "- [ ] " on Today/Upcoming) put back in the box wasn't pasted.
+            if pastedBox == nil, new != start, let inserted = Self.insertedSlice(from: old, to: new), inserted.count >= 2,
                Drafts.shared.get("journal", draftKey).map(Drafts.text) != new {
                 let clip = PastedClip(text: inserted, rich: nil)
                 let style = PasteStyle.chosen

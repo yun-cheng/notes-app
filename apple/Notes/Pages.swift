@@ -1269,12 +1269,18 @@ struct CommandPalette: View {
 
     private func paletteChip(_ title: String, systemImage: String, accent: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.subheadline)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(accent ? Theme.accentSoft : Theme.sunken))
-                .foregroundStyle(accent ? Theme.accent : Theme.text)
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.caption)
+                Text(title)
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .font(.subheadline)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(accent ? Theme.accentSoft : Theme.sunken))
+            .foregroundStyle(accent ? Theme.accent : Theme.text)
         }
         .buttonStyle(.plain)
     }

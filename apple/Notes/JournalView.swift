@@ -397,7 +397,7 @@ struct JournalView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8, pinnedViews: .sectionHeaders) {
+                        LazyVStack(alignment: .leading, spacing: 8) {
                             earlierEntriesHeader(all: all, visible: visible, proxy: proxy)
                             ForEach(visibleGroups, id: \.day) { group in
                                 let units = group.units

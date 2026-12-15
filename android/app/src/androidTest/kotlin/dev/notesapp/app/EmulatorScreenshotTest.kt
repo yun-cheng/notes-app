@@ -311,10 +311,10 @@ class EmulatorScreenshotTest {
                     m.toast = null
                     step.navigate()
                 }
-                dismissKeyboard()
                 pumpFrames(step.settleMs)
+                dismissKeyboard()
                 composeRule.runOnUiThread { m.toast = null }
-                pumpFrames(200L)
+                pumpFrames(250L)
                 val bmp = if (step.fullPage) {
                     captureFullPage(uiAutomation, "$variantPrefix-$theme/${step.id}")
                 } else {

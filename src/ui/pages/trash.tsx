@@ -28,8 +28,9 @@ const isEntry = (c: Card): c is NoteCard | TodoCard => c.type === 'note' || c.ty
  * A page of its own since 2026-11-18, a list at the foot of Settings before, then a plain list here.
  */
 export function TrashPage() {
-  const { index, sharedInto, attachments } = useCards();
-  const heldThere = !!useSyncExternalStore(attachments.subscribe, attachments.getState).trash?.length;
+  const { index, sharedInto, attachments, locked } = useCards();
+  const trashItems = useSyncExternalStore(attachments.subscribe, attachments.getState).trash;
+  const heldThere = !!trashItems?.some((a) => !locked.has(a.vault_id));
   const today = useToday();
   const filter = useJournalFilter();
   const title = useSpacePlaceTitle(filter, 'Trash');

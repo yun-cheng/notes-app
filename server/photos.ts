@@ -242,9 +242,24 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
 
   /** An upload under way, its vault one the user can change. */
   const uploadRow = (c: Context<AppEnv>, id: string) =>
-    c.env.DB.prepare(`SELECT * FROM attachment_uploads WHERE id = ? AND vault_id IN (${EDITABLE_VAULTS})`)
+    c.env.DB.prepare(
+      `SELECT u.*, v.encryption AS vault_encryption FROM attachment_uploads u JOIN vaults v ON v.id = u.vault_id WHERE u.id = ? AND u.vault_id IN (${EDITABLE_VAULTS})`,
+    )
       .bind(id, c.get('user').id)
-      .first<{ id: string; owner_id: string; vault_id: string; session_url: string; mime: string; size: number; name: string | null; width: number | null; height: number | null; duration: number | null; sealed: number }>();
+      .first<{
+        id: string;
+        owner_id: string;
+        vault_id: string;
+        session_url: string;
+        mime: string;
+        size: number;
+        name: string | null;
+        width: number | null;
+        height: number | null;
+        duration: number | null;
+        sealed: number;
+        vault_encryption: string | null;
+      }>();
 
   /** Where an upload stands, from Drive's answer: the next byte to send, or done (the file noted, the session dropped). */
   const progress = async (c: Context<AppEnv>, row: NonNullable<Awaited<ReturnType<typeof uploadRow>>>, got: UploadProgress) => {
@@ -303,6 +318,10 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
   app.put('/attachments/:id/upload', async (c) => {
     const row = await uploadRow(c, c.req.param('id'));
     if (!row) return c.json({ error: 'upload_expired' }, 409);
+    if (row.vault_encryption && !row.sealed) {
+      await c.env.DB.prepare(`DELETE FROM attachment_uploads WHERE id = ?`).bind(row.id).run();
+      return c.json({ error: 'Attachments in encrypted spaces must be sealed' }, 403);
+    }
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(c.req.header('content-range') ?? '');
     const bytes = await c.req.arrayBuffer();
     const start = Number(range?.[1]);

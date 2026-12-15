@@ -464,7 +464,10 @@ async function getCallSession(db: Database, callId: string): Promise<CallSession
 }
 
 async function getCallByInviteToken(db: Database, token: string): Promise<CallSession | null> {
-  const row = await db.prepare(`${CALL_SELECT} WHERE c.invite_token = ?`).bind(token).first<CallRow>();
+  const row = await db
+    .prepare(`${CALL_SELECT} WHERE c.invite_token = ? AND v.encryption IS NULL AND v.lock != 'pin' AND v.members_need_pin = 0`)
+    .bind(token)
+    .first<CallRow>();
   if (!row) return null;
   const parts = await db
     .prepare(
@@ -549,16 +552,11 @@ async function notifyNativeCallPushes(
   session: CallSession,
   now: number,
   webFetch: WebFetch,
+  callerDisplayName: string,
 ): Promise<void> {
   const hasApns = !!(env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_PRIVATE_KEY && env.APNS_BUNDLE_ID);
   const hasFcm = !!(env.FCM_PROJECT_ID && env.FCM_ACCESS_TOKEN);
   if (!hasApns && !hasFcm) return;
-
-  const callerRow = await db
-    .prepare(`SELECT alias FROM vault_members WHERE vault_id = ? AND user_id = ?`)
-    .bind(session.vaultId, caller.id)
-    .first<{ alias: string | null }>();
-  const callerDisplayName = callerRow?.alias || caller.name;
 
   const { results } = await db
     .prepare(
@@ -586,8 +584,8 @@ async function notifyNativeCallPushes(
   for (const row of results) {
     const ld = row.is_private ? jsonColumn(row.locked_display, parseLockedDisplay) : null;
     const isHidden = !!row.is_private && !!row.is_hidden;
-    const shownVaultName = isHidden ? 'Private space' : ld?.style === 'disguise' && ld.name ? ld.name : session.vaultName;
-    const shownCaller = isHidden ? 'Someone' : callerDisplayName;
+    const shownVaultName = isHidden ? 'Notes' : ld?.style === 'disguise' && ld.name ? ld.name : session.vaultName;
+    const shownCaller = isHidden || ld?.style === 'disguise' ? 'Someone' : callerDisplayName;
     if (row.platform === 'ios_voip' && apnsJwt) {
       const res = await webFetch(`${apnsHost}/3/device/${encodeURIComponent(row.token)}`, {
         method: 'POST',
@@ -660,16 +658,16 @@ async function notifyIncomingCallPush(
   webFetch: WebFetch,
   override?: SendPush,
 ): Promise<void> {
-  await notifyNativeCallPushes(db, env, caller, session, now, webFetch).catch((err) =>
-    console.error('Native call push failed', err),
-  );
-  const send = pushSender(env, now, override);
-  if (!send) return;
   const callerRow = await db
     .prepare(`SELECT alias FROM vault_members WHERE vault_id = ? AND user_id = ?`)
     .bind(session.vaultId, caller.id)
     .first<{ alias: string | null }>();
   const callerDisplayName = callerRow?.alias || caller.name;
+  await notifyNativeCallPushes(db, env, caller, session, now, webFetch, callerDisplayName).catch((err) =>
+    console.error('Native call push failed', err),
+  );
+  const send = pushSender(env, now, override);
+  if (!send) return;
 
   const { results } = await db
     .prepare(
@@ -693,7 +691,7 @@ async function notifyIncomingCallPush(
     const isHidden = !!sub.is_private && !!sub.is_hidden;
     const shownVaultName = isHidden ? null : ld?.style === 'disguise' && ld.name ? ld.name : session.vaultName;
     const payload = {
-      title: isHidden ? 'Incoming call' : `${callerDisplayName} is calling`,
+      title: isHidden || ld?.style === 'disguise' ? 'Incoming call' : `${callerDisplayName} is calling`,
       body: shownVaultName
         ? session.mode === 'group'
           ? `Group ${label} in ${shownVaultName}`
@@ -1241,6 +1239,15 @@ export function callRoutes(
     }
     if (!(await userHasVaultAccess(c.env.DB, user.id, vaultId))) {
       return c.json({ error: 'Space not found' }, 404);
+    }
+    if (wantInvite) {
+      const vMeta = await c.env.DB
+        .prepare(`SELECT encryption, lock, members_need_pin FROM vaults WHERE id = ?`)
+        .bind(vaultId)
+        .first<{ encryption: string | null; lock: string; members_need_pin: number }>();
+      if (vMeta && (vMeta.encryption || vMeta.lock === 'pin' || vMeta.members_need_pin)) {
+        return c.json({ error: 'Guest links are not available for private or encrypted spaces' }, 403);
+      }
     }
     const members = await vaultMemberIds(c.env.DB, vaultId);
     if (members.length < 2 && !wantInvite && !dropIn) {

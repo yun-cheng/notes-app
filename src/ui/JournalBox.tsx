@@ -353,7 +353,10 @@ export function JournalBox({
   };
 
   const isEncryptedTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) =>
-    targetVaultIds(entries, f, vs).some((id) => !!vs.find((v) => v.id === id)?.encryption);
+    targetVaultIds(entries, f, vs).some((id) => {
+      const v = vs.find((x) => x.id === id);
+      return !!v?.encryption || v?.lock === 'pin';
+    });
 
   const bubblePiecesOf = (e: Entry) => {
     const parts = previewParts(e.content, linkTitleOf(), { hidden: 'mask' });

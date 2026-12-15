@@ -42,7 +42,7 @@ export async function vaultPeople(db: Database, vaultId: string, viewerUserId?: 
       .prepare(
         `SELECT u.id AS user_id, u.name, u.email, COALESCE(u.avatar, u.picture) AS picture, m.alias, m.alias_id,
            ${ROLE_SQL('m')} AS role,
-           (CASE WHEN m.role = 'owner' THEN v.lock = 'pin' ELSE m.pin_hash IS NOT NULL END) AS locked,
+           (CASE WHEN m.role = 'owner' THEN v.lock = 'pin' ELSE (m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) END) AS locked,
            v.encryption IS NOT NULL AS sealed, m.encryption AS copy, m.key_grant IS NOT NULL AS given
          FROM vault_members m JOIN users u ON u.id = m.user_id JOIN vaults v ON v.id = m.vault_id
          WHERE m.vault_id = ? ORDER BY m.role = 'owner' DESC, m.is_admin DESC, COALESCE(m.alias, u.name)`,

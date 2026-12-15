@@ -249,15 +249,15 @@ export class CardRepository {
   }
 
   /** Decodes every readable card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
-  decryptedVaultPayloads(vaultId: string): Promise<{ id: string; payload: string; updated_at: number }[]> {
+  decryptedVaultPayloads(vaultId: string): Promise<{ id: string; payload: string; updated_at: number; seq?: number }[]> {
     return this.enqueue(async () => {
-      const out: { id: string; payload: string; updated_at: number }[] = [];
+      const out: { id: string; payload: string; updated_at: number; seq?: number }[] = [];
       for (const record of await this.store.listCards()) {
         if (record.vault_id !== vaultId) continue;
         const card = await this.decode(record);
         if (isSealed(card)) continue;
-        const { id, vaultId: _own, updatedAt, deleted: _del, seq: _seq, ...payload } = card;
-        out.push({ id, payload: JSON.stringify(payload), updated_at: Math.max(updatedAt, this.now()) });
+        const { id, vaultId: _own, updatedAt, deleted: _del, seq, ...payload } = card;
+        out.push({ id, payload: JSON.stringify(payload), updated_at: Math.max(updatedAt, this.now()), ...(seq > 0 ? { seq } : {}) });
       }
       return out;
     });

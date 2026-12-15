@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import { unreadBySpace, useVaultSeen } from './vaultSeen';
 
@@ -8,7 +9,7 @@ const APP_NAME = typeof document === 'undefined' ? 'Notes' : document.title;
 
 /**
  * The browser tab says which space is open and how many unread messages wait in shared spaces, as a chat app's does:
- * "(3) Family – Notes". A hidden space's name isn't shown while it's locked.
+ * "(3) Family – Notes". A hidden space's name isn't shown while it's locked, and a disguised space shows its cover name.
  */
 export function useTabTitle() {
   const { accountId } = useServices();
@@ -22,7 +23,10 @@ export function useTabTitle() {
   });
   const name = useCardsSelect((v) => {
     const vault = v.vaults.find((x) => x.id === spaceId);
-    return vault && !(vault.hidden && v.locked.has(vault.id)) ? vault.name : null;
+    if (!vault) return null;
+    const isLocked = v.locked.has(vault.id);
+    if (vault.hidden && isLocked) return null;
+    return resolveLockedDisplay(vault, isLocked).name;
   });
   useEffect(() => {
     document.title = `${unread > 0 ? `(${unread > 99 ? '99+' : unread}) ` : ''}${name ? `${name} – ` : ''}${APP_NAME}`;

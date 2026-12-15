@@ -19,7 +19,7 @@ const STYLES = new Set<string>(['discreet', 'disguise', 'locked']);
 
 function trimLimit(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
+  const trimmed = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!trimmed) return undefined;
   let out = '';
   for (const ch of trimmed) {
@@ -43,11 +43,11 @@ export function parseLockedDisplay(value: unknown): LockedDisplay | null | undef
   if (raw.preview !== undefined && raw.preview !== null && typeof raw.preview !== 'string') return undefined;
 
   const style = (raw.style as LockedDisplayStyle | undefined) ?? 'discreet';
-  const name = trimLimit(raw.name, 60);
-  const icon = trimLimit(raw.icon, 16);
-  const preview = trimLimit(raw.preview, 80);
+  const name = style === 'disguise' ? trimLimit(raw.name, 60) : undefined;
+  const icon = style === 'disguise' ? trimLimit(raw.icon, 16) : undefined;
+  const preview = style === 'disguise' ? trimLimit(raw.preview, 80) : undefined;
 
-  if (style === 'discreet' && !name && !icon && !preview) return null;
+  if (style === 'discreet') return null;
   return {
     style,
     ...(name ? { name } : {}),

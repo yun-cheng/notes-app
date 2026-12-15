@@ -28,6 +28,9 @@ import { PhotoPlaces } from '../photos/places';
 import { PhotoVisionStore } from '../photos/vision';
 import { PhotoPeopleStore } from '../photos/people';
 import { forgetTranslations, keepTranslationsIn, markTranslationsHydrated, syncTranslationsFromServer } from '../ui/translate';
+import { closeChoiceNear } from '../ui/clipboardChoice';
+import { forgetVoiceMemory } from '../ui/voice';
+import { diaryVault } from '../domain/access';
 import { bindVaultSeenDrafts, forgetVaultSeen } from '../ui/vaultSeen';
 import { bindStickerMetaDrafts } from './stickerSync';
 import { Drafts, forgetDrafts } from './drafts';
@@ -353,30 +356,34 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     };
   }, [engine, drafts]);
 
-  // An entry moved into an encrypted vault, or whose vault became one, keeps no saved translation in the clear here.
-  // And whenever any private space locks, wipe in-memory translations and in-memory private drafts for locked spaces.
+  // An entry moved into an encrypted or private vault keeps no saved translation in the clear here.
+  // And whenever any private space locks, wipe in-memory translations, private drafts, voice buffers, and copy offers.
   useEffect(() => {
     if (!index || !vaults) return;
-    const sealed = new Set(vaults.filter((v) => v.encryption).map((v) => v.id));
-    if (sealed.size) {
+    const privateIds = new Set(vaults.filter((v) => v.encryption || v.lock === 'pin').map((v) => v.id));
+    if (privateIds.size) {
       forgetTranslations((id) => {
         const vid = index.byId.get(id)?.vaultId ?? index.lockedCards.get(id) ?? '';
-        return sealed.has(vid);
+        return privateIds.has(vid);
       });
     }
     if (locked.size) {
+      const diaryId = diaryVault(vaults, accountId)?.id;
+      const diaryLocked = !!diaryId && locked.has(diaryId);
       forgetTranslations((id) => index.lockedCards.has(id), true);
       drafts.clearMemory((kind, key) => {
         if (kind === 'comment') return index.lockedCards.has(key);
         if (kind === 'journal') {
           const params = new URLSearchParams(key.includes('?') ? key.slice(key.indexOf('?') + 1) : key);
           const vid = params.get('vault');
-          return !!vid && locked.has(vid);
+          return (!!vid && locked.has(vid)) || (!vid && diaryLocked);
         }
         return false;
       });
+      closeChoiceNear();
+      forgetVoiceMemory();
     }
-  }, [index, vaults, locked, drafts]);
+  }, [index, vaults, locked, drafts, accountId]);
 
   // A vault whose encryption was turned on but not finished (the tab closed, a sync failed) is finished when opened.
   useEffect(() => {

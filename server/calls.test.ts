@@ -644,7 +644,7 @@ describe('calls signaling & lifecycle API', () => {
     const encCall = (await (
       await t.call(
         '/api/calls',
-        { method: 'POST', body: JSON.stringify({ vault_id: encVault.id, kind: 'voice', peer_id: 'p-enc-ann', invite: true }) },
+        { method: 'POST', body: JSON.stringify({ vault_id: encVault.id, kind: 'voice', peer_id: 'p-enc-ann', drop_in: true }) },
         ann.cookie,
       )
     ).json()) as { call: CallSession };

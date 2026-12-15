@@ -155,7 +155,7 @@ describe('handleIncomingTelegramCard', () => {
     );
     expect(shown[0]?.body).toBe('おはよう');
 
-    // PIN-locked space never leaks message text.
+    // PIN-locked space never leaks message text (discreet by default -> neutral "New message").
     shown.length = 0;
     resetIncomingNotifyState();
     await handleIncomingTelegramCard(makeCard('おはよう'), makeVault({ lock: 'pin' }), {
@@ -168,7 +168,7 @@ describe('handleIncomingTelegramCard', () => {
       translateBatch,
       getTranslation: (id) => translatedStore.get(id),
     });
-    expect(shown[0]?.body).toBe('New private message');
+    expect(shown[0]?.body).toBe('New message');
 
     // Muted space suppresses notification completely.
     shown.length = 0;

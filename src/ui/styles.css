@@ -2272,11 +2272,12 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .translate-bar__skip { position: relative; display: inline-flex; }
 .translate-bar__skip-menu {
   position: absolute; left: 0; top: calc(100% + 6px); z-index: 40;
-  width: 230px; padding: 8px; border-radius: 11px;
+  width: 230px; max-width: calc(100vw - 24px); padding: 8px; border-radius: 11px;
   background: var(--surface); border: 1px solid var(--line);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
   display: flex; flex-direction: column; gap: 6px;
 }
+.translate-bar__skip-menu.is-right { left: auto; right: 0; }
 .translate-bar__skip-head { font-size: 11px; font-weight: 600; color: var(--muted); padding: 0 2px; }
 .translate-bar__skip-list {
   max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;

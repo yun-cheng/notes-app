@@ -20,6 +20,8 @@ export interface IncomingTranslateDeps {
   drafts: Drafts;
   isEncrypted: (vaultId: string) => boolean;
   notifyDefault: NotifyMode;
+  /** True when the incoming message replies to one of this user's own entries or @mentions them (for `mode: 'replies'`). */
+  isReplyToMe?: boolean;
   now?: () => number;
   timeZone?: string;
   /** Override for tests; defaults to checking `document.hasFocus()` and current `/journal?vault=...` URL. */
@@ -144,7 +146,7 @@ export async function handleIncomingTelegramCard(
     vault.notify?.timeZone ??
     (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC');
 
-  if (!shouldNotifyVault(notify, { isReplyToMe: false, lastNotifiedAt, now, timeZone })) {
+  if (!shouldNotifyVault(notify, { isReplyToMe: !!deps.isReplyToMe, lastNotifiedAt, now, timeZone })) {
     if (translateWork) await translateWork;
     return;
   }

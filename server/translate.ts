@@ -668,17 +668,21 @@ export interface IncomingTranslation {
 const MAX_INCOMING_AGE_MS = 24 * 60 * 60_000;
 
 /**
- * Eagerly translates fresh incoming cards for non-encrypted spaces where at least one member has whole-space
- * translation turned on (`drafts` `kind = 'translate'`). Persists results to `card_translations` so all devices
- * see translations instantly on open, and returns a lookup map (`${cardId}:${dbLang(to)}`) for push notifications.
+ * Eagerly translates fresh incoming cards for non-encrypted spaces where at least one other member
+ * (`user_id != senderId`) has whole-space translation turned on (`drafts` `kind = 'translate'`).
+ * Persists results to `card_translations` so recipients see translations instantly on open, and returns
+ * a lookup map (`${cardId}:${dbLang(to)}`) for push notifications. Skips solo/pushing-device vaults so
+ * live Telegram messages translated on the pushing device don't trigger a duplicate AI call.
  */
 export async function autoTranslateIncomingCards(
   db: Database,
   ai: AiBinding | undefined,
+  senderId: string,
   written: readonly Written[],
   now: number,
 ): Promise<Map<string, IncomingTranslation>> {
   const out = new Map<string, IncomingTranslation>();
+  if (!ai) return out;
   const fresh = written
     .filter((w) => !w.previous && !w.record.deleted && !w.record.payload.startsWith('e1:') && now - w.record.updated_at <= MAX_INCOMING_AGE_MS)
     .slice(0, MAX_BATCH_ITEMS);
@@ -692,9 +696,9 @@ export async function autoTranslateIncomingCards(
        JOIN vault_access a ON a.vault_id = d.key AND a.user_id = d.user_id
        JOIN vaults v ON v.id = d.key AND v.encryption IS NULL
        LEFT JOIN drafts p ON p.user_id = d.user_id AND p.kind = 'translate' AND p.key = ?
-       WHERE d.kind = 'translate' AND d.body IS NOT NULL AND d.key IN (SELECT value FROM json_each(?))`,
+       WHERE d.kind = 'translate' AND d.body IS NOT NULL AND d.user_id != ? AND d.key IN (SELECT value FROM json_each(?))`,
     )
-    .bind(TRANSLATE_PREFS_KEY, JSON.stringify(vaultIds))
+    .bind(TRANSLATE_PREFS_KEY, senderId, JSON.stringify(vaultIds))
     .all<{ user_id: string; vault_id: string; body: string; prefs_body: string | null }>();
 
   if (!prefRows.length) return out;
@@ -754,6 +758,7 @@ export async function autoTranslateIncomingCards(
     const savedById = new Map(savedRows.map((r) => [r.card_id, r]));
 
     const missing: BatchTranslateInput[] = [];
+    let missingChars = 0;
     for (const item of items) {
       const hit = savedById.get(item.cardId);
       const savedPieces = hit && hit.source_text === item.pieces.join('\n') ? parseStoredPieces(hit.pieces) : null;
@@ -765,11 +770,14 @@ export async function autoTranslateIncomingCards(
           snippet: translatedSnippet(savedPieces),
         });
       } else {
+        const len = item.pieces.join('').length;
+        if (missing.length > 0 && missingChars + len > MAX_BATCH_CHARS) continue;
         missing.push(item);
+        missingChars += len;
       }
     }
 
-    if (!missing.length || !ai) continue;
+    if (!missing.length) continue;
 
     // Claim quota from any subscriber who still has daily budget left.
     let billed = false;

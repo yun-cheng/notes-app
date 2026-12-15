@@ -134,18 +134,19 @@ export interface Translation {
 type State = Translation | 'working';
 
 const translations = new Map<string, State>();
-/** In-memory memo of entries already detected as matching a target language, so auto-translate never re-asks. */
-const sameLanguageCache = new Map<string, { source: string; to: string; from: string }>();
+/** In-memory memo of entries already detected as matching a target/skipped language, so auto-translate never re-asks. */
+const sameLanguageCache = new Map<string, { source: string; to: string; from: string; skipKey: string }>();
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => (listeners.add(l), () => listeners.delete(l));
+const skipKeyOf = (skipLangs: readonly string[]) => [...skipLangs].sort().join(',');
 
 export function isKnownSameLanguage(id: string, source: string, to: string, skipLangs: readonly string[] = []): boolean {
   const hit = sameLanguageCache.get(id);
   if (!hit || hit.source !== source) return false;
   if (sameLanguageCode(hit.from, to)) return true;
   if (matchesSkipLang(hit.from, skipLangs)) return true;
-  return hit.from === 'und' && sameLanguageCode(hit.to, to);
+  return hit.from === 'und' && sameLanguageCode(hit.to, to) && hit.skipKey === skipKeyOf(skipLangs);
 }
 
 /** The signed-in account's database, where translations are kept durably on this device. */
@@ -388,7 +389,7 @@ export async function translateEntry(
     if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') out = device;
   }
   if (out.kind !== 'done') {
-    if (out.kind === 'same' && to) sameLanguageCache.set(id, { source, to, from: out.language });
+    if (out.kind === 'same' && to) sameLanguageCache.set(id, { source, to, from: out.language, skipKey: '' });
     translations.delete(id);
     changed();
     return out;
@@ -477,7 +478,7 @@ export async function translateEntriesBatch(
             if (keep) save(e.cardId, made);
             translated++;
           } else if (r?.kind === 'same') {
-            sameLanguageCache.set(e.cardId, { source, to, from: r.from });
+            sameLanguageCache.set(e.cardId, { source, to, from: r.from, skipKey: skipKeyOf(skipLangs) });
             restore(e.cardId);
             same++;
           } else {
@@ -508,7 +509,7 @@ export async function translateEntriesBatch(
         translated++;
         anyWorked = true;
       } else if (out.kind === 'same') {
-        sameLanguageCache.set(e.cardId, { source, to, from: out.language });
+        sameLanguageCache.set(e.cardId, { source, to, from: out.language, skipKey: skipKeyOf(skipLangs) });
         restore(e.cardId);
         same++;
         anyWorked = true;

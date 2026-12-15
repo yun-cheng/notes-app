@@ -1,9 +1,12 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { extractMentionHandles, mentionHandle } from '../domain/aliases';
+import { plainText } from '../domain/content';
 import { useServices } from '../state/CardsContext';
 import { getNotifyDefault } from '../state/notifyDefault';
 import { telegramKeys } from '../telegram/keys';
 import { getTelegramStatus, setStatus, setTelegramOn, subscribeTelegramStatus, telegramOn, useTelegramStatus } from '../telegram/status';
 import { handleIncomingTelegramCard } from './incomingTranslate';
+import { isOwnAuthor } from './spaceMembers';
 import { useToast } from './Toast';
 import { useAuthor } from './useSaveEntry';
 
@@ -129,10 +132,17 @@ export function useTelegramLive() {
           onCards: subscribe,
           tell: (text: string) => tellRef.current(text, { sticky: true }),
           onIncomingCard: (card: import('../domain/types').Card, vault: import('../domain/types').Vault) => {
+            const replied = card.type !== 'tag' && card.replyTo ? latest().index.byId.get(card.replyTo.id) : undefined;
+            const repliedToMe =
+              !!replied && replied.type !== 'tag' && !!replied.author && isOwnAuthor(replied.author.id, accountId, vault);
+            const myHandle = mentionHandle(vault.my_alias ?? account.current.name).toLowerCase();
+            const text = card.type !== 'tag' ? `${card.title} ${plainText(card.content)}` : '';
+            const mentionedMe = !!myHandle && extractMentionHandles(text).includes(myHandle);
             void handleIncomingTelegramCard(card, vault, {
               drafts,
               isEncrypted: (vid) => keyring.isEncrypted(vid),
               notifyDefault: getNotifyDefault(accountId),
+              isReplyToMe: repliedToMe || mentionedMe,
             }).catch(() => undefined);
           },
         };

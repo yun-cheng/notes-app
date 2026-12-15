@@ -124,13 +124,24 @@ async function dispatchVaultPush(
   const notifiedUsers: string[] = [];
   const commentTranslations = new Map<string, { from: string; text: string } | null>();
 
+  // Pre-compute eligible users and group comment translation requests by target language so if one
+  // recipient is over their daily quota, another eligible recipient's budget can still translate it.
+  const prepared: {
+    userId: string;
+    eligibleSubs: RecipientRow[];
+    title: string;
+    hidden: boolean;
+    baseBody: string;
+    trPref: { enabled: boolean; to: string } | null;
+    skipLangs: string[];
+  }[] = [];
+  const commentUsersByLang = new Map<string, { to: string; userIds: string[] }>();
+
   for (const [userId, subs] of byUser) {
     // The space's own, or the account's default for its spaces.
     const notify = effectiveNotify(jsonColumn(subs[0].notify, parseVaultNotify), parseNotifyMode(subs[0].notify_default));
     const lastNotifiedAt = subs[0].last_notified_at ?? null;
     const isReplyToMe = msg.repliedToUserIds.has(userId);
-    const url = `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
-    const tag = `chat:${msg.vault.id}`;
     const title = msg.isComment
       ? `${msg.senderName} commented in ${msg.vault.name}`
       : isReplyToMe
@@ -138,37 +149,48 @@ async function dispatchVaultPush(
         : `${msg.senderName} in ${msg.vault.name}`;
 
     const hidden = msg.vault.encrypted || msg.vault.pinned || !!subs[0].pinned;
-    let body = hidden
+    const baseBody = hidden
       ? msg.vault.encrypted
         ? (msg.isComment ? 'New encrypted comment' : 'New encrypted message')
         : (msg.isComment ? 'New private comment' : 'New private message')
       : msg.snippet;
 
-    // Pre-check whether any of this user's subscriptions will actually be notified before doing comment translation.
     const eligibleSubs = subs.filter(
       (sub) => !gone.has(sub.sub_id) && shouldNotifyVault(notify, { isReplyToMe, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' }),
     );
     if (!eligibleSubs.length) continue;
 
-    if (!hidden) {
-      const trPref = parseTranslateDraft(subs[0].translate_draft);
-      if (trPref?.enabled) {
-        const skipLangs = parseSkipLangsDraft(subs[0].translate_prefs);
-        const storedTo = dbLang(trPref.to);
-        if (!msg.isComment && msg.cardId && msg.translations) {
-          const hit = msg.translations.get(`${msg.cardId}:${storedTo}`);
-          if (hit && hit.snippet && !sameLanguage(hit.from, trPref.to) && !matchesSkipLang(hit.from, skipLangs)) {
-            body = hit.snippet;
-          }
-        } else if (msg.isComment && msg.rawText && msg.ai) {
-          if (!commentTranslations.has(storedTo)) {
-            const tr = await translateIncomingSnippet(db, msg.ai, [userId], msg.rawText, trPref.to, now).catch(() => null);
-            commentTranslations.set(storedTo, tr);
-          }
-          const hit = commentTranslations.get(storedTo);
-          if (hit && hit.text && !sameLanguage(hit.from, trPref.to) && !matchesSkipLang(hit.from, skipLangs)) {
-            body = hit.text;
-          }
+    const trPref = hidden ? null : parseTranslateDraft(subs[0].translate_draft);
+    const skipLangs = trPref ? parseSkipLangsDraft(subs[0].translate_prefs) : [];
+    if (msg.isComment && !hidden && trPref?.enabled && msg.rawText && msg.ai) {
+      const storedTo = dbLang(trPref.to);
+      const bucket = commentUsersByLang.get(storedTo) ?? { to: trPref.to, userIds: [] };
+      bucket.userIds.push(userId);
+      commentUsersByLang.set(storedTo, bucket);
+    }
+    prepared.push({ userId, eligibleSubs, title, hidden, baseBody, trPref, skipLangs });
+  }
+
+  for (const [storedTo, { to, userIds }] of commentUsersByLang) {
+    const tr = await translateIncomingSnippet(db, msg.ai, userIds, msg.rawText!, to, now).catch(() => null);
+    commentTranslations.set(storedTo, tr);
+  }
+
+  const url = `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
+  const tag = `chat:${msg.vault.id}`;
+  for (const { userId, eligibleSubs, title, hidden, baseBody, trPref, skipLangs } of prepared) {
+    let body = baseBody;
+    if (!hidden && trPref?.enabled) {
+      const storedTo = dbLang(trPref.to);
+      if (!msg.isComment && msg.cardId && msg.translations) {
+        const hit = msg.translations.get(`${msg.cardId}:${storedTo}`);
+        if (hit && hit.snippet && !sameLanguage(hit.from, trPref.to) && !matchesSkipLang(hit.from, skipLangs)) {
+          body = hit.snippet;
+        }
+      } else if (msg.isComment) {
+        const hit = commentTranslations.get(storedTo);
+        if (hit && hit.text && !sameLanguage(hit.from, trPref.to) && !matchesSkipLang(hit.from, skipLangs)) {
+          body = hit.text;
         }
       }
     }
@@ -266,6 +288,7 @@ export async function notifyNewMessages(
       ? await autoTranslateIncomingCards(
           db,
           env.AI,
+          sender.id,
           fresh.filter((w) => sharedVaults.has(w.record.vault_id)),
           now,
         ).catch(() => new Map<string, IncomingTranslation>())

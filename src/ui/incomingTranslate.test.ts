@@ -183,5 +183,33 @@ describe('handleIncomingTelegramCard', () => {
       translateBatch,
     });
     expect(shown).toHaveLength(0);
+
+    // Replies-only mode suppresses normal messages and delivers notifications for replies/mentions.
+    shown.length = 0;
+    resetIncomingNotifyState();
+    await handleIncomingTelegramCard(makeCard('おはよう'), makeVault({ notify: { mode: 'replies' } }), {
+      drafts,
+      isEncrypted: () => false,
+      notifyDefault: 'all',
+      isReplyToMe: false,
+      isSpaceFocused: () => false,
+      canNotify: () => true,
+      showNotification: (p) => void shown.push(p),
+      translateBatch,
+    });
+    expect(shown).toHaveLength(0);
+
+    await handleIncomingTelegramCard(makeCard('おはよう'), makeVault({ notify: { mode: 'replies' } }), {
+      drafts,
+      isEncrypted: () => false,
+      notifyDefault: 'all',
+      isReplyToMe: true,
+      isSpaceFocused: () => false,
+      canNotify: () => true,
+      showNotification: (p) => void shown.push(p),
+      translateBatch,
+      getTranslation: (id) => translatedStore.get(id),
+    });
+    expect(shown).toHaveLength(1);
   });
 });

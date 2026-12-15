@@ -515,5 +515,19 @@ describe('translating on the server', () => {
     expect(byEndpoint.get(`https://push.test/${alice.user.id}`)?.body).toBe('[en] 明日の会議は3時です');
     expect(byEndpoint.get(`https://push.test/${carol.user.id}`)?.body).toBe('明日の会議は3時です');
     expect(byEndpoint.get(`https://push.test/${dave.user.id}`)?.body).toBe('明日の会議は3時です');
+
+    // Solo vault push by Alice (with space translation ON for herself) does NOT trigger a duplicate server AI call.
+    await t.call(
+      '/api/drafts',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          drafts: [{ kind: 'translate', key: alice.vault, value: { enabled: true, to: 'en', mode: 'bilingual' } }],
+        }),
+      },
+      alice.cookie,
+    );
+    await t.push(alice.cookie, [rec(alice.vault, 'solo-ja-1', { payload: notePayload('個人メモ') })]);
+    expect(aiCalls).toBe(1);
   });
 });

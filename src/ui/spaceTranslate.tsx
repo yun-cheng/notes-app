@@ -415,12 +415,12 @@ export function SpaceTranslateProvider({
     }
   }, [vaultId, config.enabled, config.to, encrypted]);
 
-  // Track when this space session started so messages arriving afterwards jump to Tier 0 (live incoming).
+  // Track when this translation session started so only messages arriving after it's active jump to Tier 0.
   useEffect(() => {
     const now = Date.now();
     openedAtRef.current = now;
     setOpenedAt(now);
-  }, [vaultId]);
+  }, [vaultId, config.enabled, config.to]);
 
   // Reset queue and pre-fetch any durable D1 translations for this space + target language before draining new batches.
   useEffect(() => {
@@ -566,6 +566,7 @@ export function SpaceTranslateBar() {
   const ctx = useSpaceTranslateContext();
   const { status, workingCount, retry } = useContext(SpaceTranslateStatusContext);
   const [skipOpen, setSkipOpen] = useState(false);
+  const [skipAlignRight, setSkipAlignRight] = useState(false);
   const skipRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -659,13 +660,18 @@ export function SpaceTranslateBar() {
           className={`translate-bar__send-toggle${activeSkipCount > 0 ? ' is-active' : ''}`}
           aria-haspopup="dialog"
           aria-expanded={skipOpen}
-          onClick={() => setSkipOpen((v) => !v)}
+          onClick={() => {
+            if (!skipOpen && skipRef.current) {
+              setSkipAlignRight(skipRef.current.getBoundingClientRect().left + 236 > window.innerWidth - 12);
+            }
+            setSkipOpen((v) => !v);
+          }}
           title={skipTitle}
         >
           {activeSkipCount > 0 ? `Skip · ${activeSkipCount}` : 'Don’t translate'}
         </button>
         {skipOpen && (
-          <div className="translate-bar__skip-menu" role="dialog" aria-label="Do not translate languages">
+          <div className={`translate-bar__skip-menu${skipAlignRight ? ' is-right' : ''}`} role="dialog" aria-label="Do not translate languages">
             <div className="translate-bar__skip-head">Do not auto-translate</div>
             <div className="translate-bar__skip-list">
               {TRANSLATE_LANGUAGES.filter((l) => !sameLanguageCode(l.code, ctx.to)).map((opt) => {

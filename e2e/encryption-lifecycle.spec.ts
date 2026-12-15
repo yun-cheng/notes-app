@@ -92,8 +92,12 @@ test('compound: encrypted space lifecycle (create, recovery key, E2EE wire check
     await page.getByRole('menuitemradio', { name: 'Space settings' }).click();
     await page.getByRole('button', { name: 'Lock now' }).click();
 
-    await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`).click();
+    const spaceLink = page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`);
+    await spaceLink.click();
     await page.waitForURL((u) => u.pathname === '/journal');
+    // Wait for React Router's startTransition to commit the journal route (otherwise .pin-input still matches
+    // the unmounting /vault/:id LockedVault and gets reset mid-submit when JournalPage mounts).
+    await expect(spaceLink).toHaveAttribute('aria-current', 'page');
     const pinInput = page.locator('.pin-input');
     await expect(pinInput).toBeVisible();
     await expect(page.locator('.bubble__lines', { hasText: secretMarker })).toHaveCount(0);

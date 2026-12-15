@@ -17,6 +17,7 @@ export class LiveSync {
   /** How long to wait after a sync the stream started failed: kept apart from `backoffMs`, which a hello resets. */
   private failedSyncMs = 1000;
   private lastComments = 0;
+  private lastMark: number | null = null;
 
   constructor(
     private accountId: string,
@@ -96,27 +97,36 @@ export class LiveSync {
     if (!this.running || !this.shouldConnect() || this.source || document.visibilityState !== 'visible') return;
     const params = new URLSearchParams({ account: this.accountId, since: String(since) });
     if (this.lastComments > 0) params.set('commentsSince', String(this.lastComments));
+    if (this.lastMark !== null) params.set('markSince', String(this.lastMark));
     const es = new EventSource(`/api/sync/events?${params.toString()}`, { withCredentials: true });
     this.source = es;
 
     let gotDone = false;
     let handled = false;
-    /** Parses what the server sent without advancing `lastComments` until the sync succeeds. */
-    const parsePayload = (ev: Event): LiveNews & { commentsAt: number | null } => {
+    /** Parses what the server sent without advancing `lastComments`/`lastMark` until the sync succeeds. */
+    const parsePayload = (ev: Event): LiveNews & { commentsAt: number | null; mark: number | null } => {
       try {
-        const data = JSON.parse((ev as MessageEvent<string>).data) as { seq?: number; comments?: number; changed?: boolean };
+        const data = JSON.parse((ev as MessageEvent<string>).data) as { seq?: number; comments?: number; mark?: number; changed?: boolean };
         const commentsAt = typeof data.comments === 'number' ? data.comments : null;
+        const mark = typeof data.mark === 'number' ? data.mark : null;
         const comments = commentsAt !== null && commentsAt > this.lastComments;
-        return { seq: typeof data.seq === 'number' ? data.seq : Number.MAX_SAFE_INTEGER, comments, ...(data.changed ? { changed: true } : {}), commentsAt };
+        return {
+          seq: typeof data.seq === 'number' ? data.seq : Number.MAX_SAFE_INTEGER,
+          comments,
+          ...(data.changed ? { changed: true } : {}),
+          commentsAt,
+          mark,
+        };
       } catch {
-        return { seq: Number.MAX_SAFE_INTEGER, comments: true, commentsAt: null };
+        return { seq: Number.MAX_SAFE_INTEGER, comments: true, commentsAt: null, mark: null };
       }
     };
 
     es.addEventListener('hello', (ev) => {
-      const { commentsAt } = parsePayload(ev);
-      // Establish baseline on first hello (when lastComments is still 0) without skipping unread comments.
+      const { commentsAt, mark } = parsePayload(ev);
+      // Establish baseline on first hello so missed comments/wakeups between reconnects trigger immediately.
       if (this.lastComments === 0 && commentsAt !== null && commentsAt > 0) this.lastComments = commentsAt;
+      if (this.lastMark === null && mark !== null) this.lastMark = mark;
     });
 
     es.addEventListener('done', () => {
@@ -128,7 +138,7 @@ export class LiveSync {
       if (handled) return;
       handled = true;
       this.backoffMs = 1000;
-      const { commentsAt, ...news } = parsePayload(ev);
+      const { commentsAt, mark, ...news } = parsePayload(ev);
       if (this.source === es) this.source = null;
       es.close();
       // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
@@ -136,6 +146,7 @@ export class LiveSync {
         .catch(() => false)
         .then((ok) => {
           if (ok && commentsAt !== null && commentsAt > this.lastComments) this.lastComments = commentsAt;
+          if (ok && mark !== null && (this.lastMark === null || mark > this.lastMark)) this.lastMark = mark;
           if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible') return;
           if (ok) {
             this.failedSyncMs = 1000;

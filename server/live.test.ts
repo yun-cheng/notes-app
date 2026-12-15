@@ -125,6 +125,17 @@ describe('live sync events (SSE)', () => {
     expect(body).toContain('event: sync');
   });
 
+  it('says a non-seq wakeup (e.g. a call or voice room) came while the stream was away, from markSince', async () => {
+    const { ann, call, db } = await people();
+    const hello = await readStreamText(await call('/api/sync/events?since=0&timeout=50', {}, ann.cookie));
+    const mark = (JSON.parse(hello.split('data: ')[1].split('\n')[0]) as { mark: number }).mark;
+    await wakeUsers(db, [ann.user.id]);
+    const body = await readStreamText(await call(`/api/sync/events?since=0&markSince=${mark}&timeout=50`, {}, ann.cookie));
+    expect(body).toContain('event: sync');
+    expect(body).toContain('"changed":true');
+    expect(body).toContain(`"mark":${mark + 1}`);
+  });
+
   it('does not drop a wakeup that arrives before the stream enters its wait loop', async () => {
     const { ann, call, db } = await people();
     const realPrepare = db.prepare;

@@ -105,6 +105,38 @@ sealed class Page {
     data object Settings : Page()
     data object Search : Page()
 
+    /** The space ID when this page is scoped to a single space (not across spaces). */
+    val scopedVaultId: String?
+        get() = when (this) {
+            is Journal -> filter.vaultId.takeIf { !filter.across }
+            is Trash -> filter.vaultId.takeIf { !filter.across }
+            is History -> filter.vaultId.takeIf { !filter.across }
+            is Calendar -> filter.vaultId.takeIf { !filter.across }
+            is Timeline -> filter.vaultId.takeIf { !filter.across }
+            is Map -> filter.vaultId.takeIf { !filter.across }
+            is Photos -> filter.vaultId.takeIf { !filter.across }
+            is Links -> filter.vaultId.takeIf { !filter.across }
+            is Files -> filter.vaultId.takeIf { !filter.across }
+            is SpaceSettings -> vaultId
+            else -> null
+        }
+
+    /** Any space ID referenced by this page, including cross-space views filtered to a single space. */
+    val referencedVaultId: String?
+        get() = when (this) {
+            is Journal -> filter.vaultId
+            is Trash -> filter.vaultId
+            is History -> filter.vaultId
+            is Calendar -> filter.vaultId
+            is Timeline -> filter.vaultId
+            is Map -> filter.vaultId
+            is Photos -> filter.vaultId
+            is Links -> filter.vaultId
+            is Files -> filter.vaultId
+            is SpaceSettings -> vaultId
+            else -> null
+        }
+
     companion object {
         /** The page to open when picking a space: its configured `defaultLayout` when unlocked, else List. */
         fun forSpace(vault: Vault, locked: Boolean): Page {
@@ -577,7 +609,11 @@ class AppModel(private val context: Context, val site: String) {
         for (v in vaults) {
             out[v.id] = when {
                 v.isWithheld -> VaultPreview(0L, if (v.isEncrypted) "Waiting to be let in" else "Set a PIN to view", "")
-                v.id in lockedVaults -> VaultPreview(0L, "Locked", "")
+                v.id in lockedVaults -> {
+                    val display = v.resolveLockedDisplay(true)
+                    val lastAt = index.lockedLastAt[v.id] ?: 0L
+                    VaultPreview(lastAt, display.preview, if (lastAt > 0L) formatTime(lastAt) else "")
+                }
                 else -> {
                     val last = latestByVault[v.id]
                     if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
@@ -773,8 +809,10 @@ class AppModel(private val context: Context, val site: String) {
         set(next) {
             val old = shownPage
             shownPage = next
-            // The space open, for the journal to open at next time (`homeSpace`).
-            (next as? Page.Journal)?.filter?.vaultId?.let { id -> account?.let { Settings.lastSpaceAs(it.id, id) } }
+            // The space open, for the journal to open at next time (`homeSpace`). Never persist a hidden space.
+            (next as? Page.Journal)?.filter?.vaultId?.let { id ->
+                if (vault(id)?.hidden != true) account?.let { Settings.lastSpaceAs(it.id, id) }
+            }
             if (!goingBack) trail = trailAfter(trail, old, next)
         }
     /** The pages a phone's page was opened from, under it, as back goes to each in turn before the list of spaces. */
@@ -1484,6 +1522,8 @@ class AppModel(private val context: Context, val site: String) {
         resetSessionState()
         calls.cleanup()
         Reminders.cancelAll(context)
+        DeviceUnlock.clearAccount(context, leaving.id)
+        WebmStickerRenderer.clearCache(context)
         scope.launch {
             // A sync still running, or one about to start, would open the database again after it's deleted.
             engine?.stop()
@@ -1624,7 +1664,7 @@ class AppModel(private val context: Context, val site: String) {
         }
         warmSearch(next)
         if (!sameLock || next.todos != prevIndex.todos) {
-            Reminders.reschedule(context, next)
+            Reminders.reschedule(context, next, vaults, lockedVaults)
         }
         Transcriber.apply(this)
         autoArchiveIfDue()
@@ -1641,7 +1681,19 @@ class AppModel(private val context: Context, val site: String) {
     private fun notifyNewMessages(arrived: List<Card>, currentVaults: List<Vault>, nextIndex: CardIndex, unsyncedIds: Set<String>) {
         val nowMs = System.currentTimeMillis()
         val vaultById = currentVaults.associateBy { it.id }
-        val activeVaultId = if (liveActiveState) (page as? Page.Journal)?.filter?.vaultId else null
+        val activeVaultId = if (liveActiveState) (page as? Page.Journal)?.filter?.vaultId?.takeUnless { it in lockedVaults } else null
+        fun privateMessageBody(vault: Vault, count: Int = 1): String {
+            val d = vault.resolveLockedDisplay(true)
+            return when {
+                vault.hidden || d.style == "discreet" -> if (count > 1) "$count new messages" else "New message"
+                d.style == "disguise" -> d.preview.ifBlank { if (count > 1) "$count new messages" else "New message" }
+                else -> if (count > 1) {
+                    if (vault.isEncrypted) "$count new encrypted messages" else "$count new private messages"
+                } else {
+                    if (vault.isEncrypted) "New encrypted message" else "New private message"
+                }
+            }
+        }
         data class Item(val sender: String?, val body: String, val isReplyToMe: Boolean)
         val byVault = mutableMapOf<String, MutableList<Item>>()
         for (card in arrived) {
@@ -1651,15 +1703,23 @@ class AppModel(private val context: Context, val site: String) {
             if (vault.id == activeVaultId) continue
             if (card.sealed) {
                 if (nowMs - card.updatedAt <= 10 * 60_000L) {
-                    byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, "New encrypted message", false))
+                    // Replies/mentions live inside ciphertext, so mark isReplyToMe=true to avoid dropping under "replies" mode.
+                    byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, privateMessageBody(vault), true))
                 }
                 continue
             }
             if (!card.isEntry || card.archived || card.template) continue
             if (nowMs - card.createdAt > 10 * 60_000L) continue
             val author = card.author ?: continue
-            if (author.id == accountId) continue
-            val isReplyToMe = card.replyTo?.let { r -> nextIndex.byId[r.id]?.author?.id == accountId } ?: false
+            if (dev.notesapp.core.SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue
+            val isReplyToMe = card.replyTo?.let { r ->
+                val targetAuthor = nextIndex.byId[r.id]?.author?.id
+                targetAuthor != null && dev.notesapp.core.SpacePresence.isOwnAuthor(targetAuthor, accountId, vault)
+            } ?: false
+            if (vault.isPrivate || vault.isEncrypted) {
+                byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, privateMessageBody(vault), isReplyToMe))
+                continue
+            }
             val trimmedTitle = card.title.trim()
             val plain = Doc.plainText(card.content).trim()
             val snippet = when {
@@ -1678,8 +1738,10 @@ class AppModel(private val context: Context, val site: String) {
             val allowed = (vault.notify ?: dev.notesapp.core.VaultNotify()).shouldNotify(isReplyToMe = anyReply, lastNotifiedAt = lastChatNotifiedAt[vaultId], nowMs = nowMs, defaultMode = notifyDefault)
             if (!allowed) continue
             val chosen = items.lastOrNull { it.isReplyToMe } ?: items.last()
-            val text = if (items.size > 1) "${items.size} new messages" else chosen.body
-            Reminders.notifyMessage(context, vault, if (items.size > 1) null else chosen.sender, text, anyReply)
+            val isPrivate = vault.isPrivate || vault.isEncrypted
+            val text = if (isPrivate) privateMessageBody(vault, items.size)
+            else if (items.size > 1) "${items.size} new messages" else chosen.body
+            Reminders.notifyMessage(context, vault, if (items.size > 1 || isPrivate) null else chosen.sender, text, !isPrivate && anyReply)
             lastChatNotifiedAt[vaultId] = nowMs
         }
     }
@@ -1698,13 +1760,49 @@ class AppModel(private val context: Context, val site: String) {
         decodePhotoPlaces()
     }
 
-    fun lock(vaultId: String) {
-        openVaults = openVaults - vaultId
-        repo.keyring.forget(vaultId)
+    private fun leaveHiddenPageIfLocked(lockedIds: Set<String>) {
+        fun isHiddenLocked(p: Page): Boolean {
+            val vid = p.referencedVaultId ?: return false
+            return vid in lockedIds && vault(vid)?.hidden == true
+        }
+        trail = trail.filterNot(::isHiddenLocked)
+        if (isHiddenLocked(page)) {
+            shownPage = Page.Journal(StreamFilter(vaultId = homeSpace))
+        }
+    }
+
+    private fun clearPrivateUiState(lockedIds: Set<String>) {
+        if (lockedIds.isEmpty()) return
+        searchJob?.cancel()
+        searchedIndex = null
+        readySearch = null
+        forgetPhotoText()
         Attachments.clearOpenCache()
         Attachments.evictBitmaps()
-        if (openEntry?.let { card(it)?.vaultId == vaultId } == true) openEntry = null
-        if (panel?.let { card(it.id)?.vaultId == vaultId } == true) panel = null
+        PhotoPeopleStore.evictAvatars()
+        scope.launch(Dispatchers.IO) { WebmStickerRenderer.clearCache(context) }
+        if (VoicePlayback.item?.vaultId in lockedIds) VoicePlayback.stop()
+        if (replyingTo?.card?.vaultId in lockedIds) replyingTo = null
+        copyOffer = null
+        Drafts.clearMemory()
+        Translations.forget { id ->
+            val vid = index.byId[id]?.vaultId ?: index.lockedCards[id]
+            vid != null && vid in lockedIds
+        }
+        if (openEntry?.let { (card(it)?.vaultId ?: index.lockedCards[it]) in lockedIds } == true) openEntry = null
+        if (panel?.let { (card(it.id)?.vaultId ?: index.lockedCards[it.id]) in lockedIds } == true) panel = null
+        leaveHiddenPageIfLocked(lockedIds)
+    }
+
+    fun clearDeviceUnlock(vaultId: String) {
+        if (accountId.isNotEmpty()) DeviceUnlock.turnOff(context, accountId, vaultId)
+    }
+
+    fun lock(vaultId: String) {
+        if (vaultId !in openVaults && repo.keyring.key(vaultId) == null) return
+        openVaults = openVaults - vaultId
+        repo.keyring.forget(vaultId)
+        clearPrivateUiState(setOf(vaultId))
         decodePhotoPlaces()
         scope.launch { refresh() }
     }
@@ -1712,13 +1810,11 @@ class AppModel(private val context: Context, val site: String) {
     fun lockAll() {
         idleLock?.cancel()
         idleLock = null
+        val hadOpen = openVaults
         openVaults = emptySet()
         repo.keyring.forgetAll()
-        Attachments.clearOpenCache()
-        Attachments.evictBitmaps()
-        val locked = lockedVaults
-        if (openEntry?.let { card(it)?.vaultId in locked } == true) openEntry = null
-        if (panel?.let { card(it.id)?.vaultId in locked } == true) panel = null
+        if (hadOpen.isEmpty()) return
+        clearPrivateUiState(hadOpen)
         decodePhotoPlaces()
         scope.launch { refresh() }
     }
@@ -1876,8 +1972,8 @@ class AppModel(private val context: Context, val site: String) {
         toast = Toast(message, undoable)
     }
 
-    fun undo() = perform { if (it.undo() == 0) say("Nothing to undo") }
-    fun redo() = perform { if (it.redo() == 0) say("Nothing to redo") }
+    fun undo() = perform { if (it.undo(lockedVaults) == 0) say("Nothing to undo") }
+    fun redo() = perform { if (it.redo(lockedVaults) == 0) say("Nothing to redo") }
 
     /**
      * Ticks a todo or opens it again, saying when a repeating one is due next. On a board by a group with a Done tag,

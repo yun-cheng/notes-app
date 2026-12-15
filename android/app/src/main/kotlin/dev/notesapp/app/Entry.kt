@@ -142,9 +142,18 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
     val model = LocalModel.current
     val card = model.card(id)
     if (card == null) {
+        val lockedVid = model.index.lockedCards[id]
+        val lockedVault = lockedVid?.let { model.vault(it) }?.takeIf { !it.hidden && it.id in model.lockedVaults }
+        if (lockedVault != null) {
+            val d = lockedVault.resolveLockedDisplay(true)
+            FullScreen(d.name, dismiss) {
+                UnlockView(lockedVault, Modifier.fillMaxSize())
+            }
+            return
+        }
         FullScreen("Not here", dismiss) {
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("This entry isn't on this device, or its space is locked.", color = Theme.muted)
+                Text("This entry isn't available here.", color = Theme.muted)
             }
         }
         return
@@ -1081,13 +1090,32 @@ private fun VaultPicker(id: String) {
     val card = model.card(id) ?: return
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         SectionTitle("Lives in")
-        for (vault in model.vaults.filter { it.role != "viewer" && !it.isWithheld }) {
-            CheckRow(vault.name, card.vaultId == vault.id, enabled = vault.id !in model.lockedVaults) { model.perform { it.move(id, vault.id) } }
+        for (vault in model.shownVaults.filter { it.role != "viewer" && !it.isWithheld }) {
+            val isLocked = vault.id in model.lockedVaults
+            val label = vault.resolveLockedDisplay(isLocked).name
+            CheckRow(label, card.vaultId == vault.id, enabled = !isLocked) {
+                val fromVault = model.vault(card.vaultId)
+                val needsReseal = fromVault?.isEncrypted != vault.isEncrypted
+                model.perform {
+                    it.move(id, vault.id)
+                    if (needsReseal) {
+                        model.refresh()
+                        runCatching { VaultEncryption(model).reseal(vault.id, seal = vault.isEncrypted) }
+                    }
+                }
+            }
         }
-        val shared = model.sharedInto[card.id]
+        val shared = model.sharedInto[card.id]?.filter { vid ->
+            val v = model.vault(vid)
+            !(v?.hidden == true && vid in model.lockedVaults)
+        }
         if (!shared.isNullOrEmpty()) {
             SectionTitle("Also in")
-            for (v in shared) Text(model.vault(v)?.name ?: v, Modifier.padding(horizontal = 20.dp, vertical = 13.dp), color = Theme.text)
+            for (vid in shared) {
+                val v = model.vault(vid)
+                val text = if (v != null) v.resolveLockedDisplay(vid in model.lockedVaults).name else vid
+                Text(text, Modifier.padding(horizontal = 20.dp, vertical = 13.dp), color = Theme.text)
+            }
         }
     }
 }

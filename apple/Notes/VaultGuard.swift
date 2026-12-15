@@ -91,9 +91,10 @@ enum VaultActivity {
             return event
         }
         let lock: @Sendable (Notification) -> Void = { [weak model] _ in Task { @MainActor in model?.lockAll() } }
-        let lockIfAllMinimized: @Sendable (Notification) -> Void = { [weak model] _ in
+        let lockIfAllMinimized: @Sendable (Notification) -> Void = { [weak model] note in
+            let closing = note.name == NSWindow.willCloseNotification ? (note.object as? NSWindow) : nil
             Task { @MainActor in
-                let anyVisibleMain = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
+                let anyVisibleMain = NSApp.windows.contains { $0 !== closing && $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
                 if !anyVisibleMain {
                     model?.lockAll()
                 }
@@ -103,7 +104,9 @@ enum VaultActivity {
         let workspace = NSWorkspace.shared.notificationCenter
         hidden = [
             center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: nil, queue: .main, using: lockIfAllMinimized),
+            center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main, using: lockIfAllMinimized),
             center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main, using: lock),
+            workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: lock),
             workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: lock),
             workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main, using: lock),
             DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: lock),
@@ -134,12 +137,16 @@ final class TouchWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
 
 @MainActor
 enum VaultActivity {
-    private static var watched = false
+    private static let watchedWindows = NSHashTable<UIWindow>.weakObjects()
 
     static func watch(_ model: AppModel) {
-        guard !watched, let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
-        watched = true
-        window.addGestureRecognizer(TouchWatcher { [weak model] in Task { @MainActor in model?.touchVaults() } })
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        for window in windows where !watchedWindows.contains(window) {
+            watchedWindows.add(window)
+            window.addGestureRecognizer(TouchWatcher { [weak model] in Task { @MainActor in model?.touchVaults() } })
+        }
     }
 }
 #endif

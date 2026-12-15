@@ -65,7 +65,7 @@ struct QuickCaptureView: View {
     }
 
     private var writableVaults: [Vault] {
-        model.vaults.filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) && $0.canPost }
+        model.shownVaults.filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) && $0.canPost }
     }
 
     var body: some View {

@@ -269,9 +269,10 @@ fun FilterRow(
 
                 if (space) {
                     val pickedVault = filter.vaultId?.let { model.vault(it) }
+                    val pickedLocked = pickedVault != null && pickedVault.id in model.lockedVaults
                     PickMenuChip(
                         title = "Space",
-                        label = pickedVault?.name ?: "Space",
+                        label = pickedVault?.resolveLockedDisplay(pickedLocked)?.name ?: "Space",
                         isSet = filter.vaultId != null,
                         searchNoun = "spaces",
                         emptyText = "No spaces.",
@@ -372,12 +373,14 @@ private fun buildSpaceItems(model: AppModel, filter: StreamFilter, set: (StreamF
     }
     return listOf(FilterPickItem("any", "Any space", checked = filter.vaultId == null) { set(filter.copy(vaultId = null)) }) +
         vaults.map { v ->
+            val isLocked = v.id in locked
+            val display = v.resolveLockedDisplay(isLocked)
             val icon = when {
-                v.id in locked -> Icons.Outlined.Lock
-                (v.members ?: 1) > 1 -> Icons.Outlined.Forum
+                isLocked && display.showLockIcon -> Icons.Outlined.Lock
+                !isLocked && (v.members ?: 1) > 1 -> Icons.Outlined.Forum
                 else -> Icons.Outlined.Inventory2
             }
-            FilterPickItem(v.id, v.name, icon, checked = filter.vaultId == v.id) { set(filter.copy(vaultId = v.id)) }
+            FilterPickItem(v.id, display.name, icon, checked = filter.vaultId == v.id) { set(filter.copy(vaultId = v.id)) }
         }
 }
 
@@ -971,7 +974,8 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
 fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boolean = false) {
     val model = LocalModel.current
     val vault = model.vault(vaultId) ?: return
-    if (vault.isWithheld) return
+    // Hide the space menu completely while locked or withheld so no non-working Archive/Trash/History/Settings options show.
+    if (vault.isWithheld || vault.id in model.lockedVaults) return
     val runWithPerms = if (includeCalls) rememberCallPermissionRunner() else null
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }) {
@@ -996,6 +1000,13 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
         }
         val spaceHeadingId = if (callItems.isNotEmpty()) "space" else null
         val spaceHeadingTitle = if (callItems.isNotEmpty()) "Space" else null
+        val lockItems = if (vault.isPrivate && vault.id !in model.lockedVaults) {
+            listOf(
+                FilterPickItem("lock-now", "Lock now", Icons.Outlined.Lock, headingId = "settings", headingTitle = "Settings", checked = false) {
+                    model.lock(vault.id)
+                },
+            )
+        } else emptyList()
         val items = callItems + listOf(
             FilterPickItem("archive", "Archive", Icons.Outlined.Archive, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Archive) {
                 if (here != SpacePlace.Archive) model.page = Page.Journal(StreamFilter(vaultId = vault.id, archived = true, across = false))
@@ -1006,6 +1017,7 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
             FilterPickItem("history", "History", Icons.Outlined.History, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.History) {
                 if (here != SpacePlace.History) model.page = Page.History(StreamFilter(vaultId = vault.id, across = false))
             },
+        ) + lockItems + listOf(
             FilterPickItem("settings", "Space settings", Icons.Outlined.Settings, headingId = "settings", headingTitle = "Settings", checked = here == SpacePlace.Settings) {
                 if (here != SpacePlace.Settings) model.page = Page.SpaceSettings(vault.id)
             },

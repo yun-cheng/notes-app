@@ -102,8 +102,15 @@ struct EntrySheet: View {
     private var frame: some View {
         if let card = model.card(id) {
             content(card)
+        } else if let vid = model.index.lockedCards[id], let lockedVault = model.vault(vid), !lockedVault.hidden {
+            UnlockView(vault: lockedVault)
+                #if os(macOS)
+                .frame(height: 360)
+                #endif
+                .navigationTitle(lockedVault.resolveLockedDisplay(locked: true).name)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { close() } } }
         } else {
-            ContentUnavailableView("Not here", systemImage: "questionmark.square.dashed", description: Text("This entry isn't on this device, or its space is locked."))
+            ContentUnavailableView("Not here", systemImage: "questionmark.square.dashed", description: Text("This entry isn't available here."))
                 #if os(macOS)
                 .frame(height: 240)
                 #endif
@@ -842,14 +849,23 @@ struct VaultPicker: View {
         if let card = model.card(id) {
             List {
                 Section("Lives in") {
-                    ForEach(model.vaults.filter { $0.role != .viewer && !$0.isWithheld }) { vault in
+                    ForEach(model.shownVaults.filter { $0.role != .viewer && !$0.isWithheld }) { vault in
                         Button {
                             let id = card.id
                             let target = vault.id
-                            model.perform { try await $0.move(id, toVault: target) }
+                            let fromEnc = model.vault(card.vaultId)?.isEncrypted == true
+                            let toEnc = vault.isEncrypted
+                            model.perform {
+                                try await $0.move(id, toVault: target)
+                                if fromEnc != toEnc {
+                                    await model.refresh()
+                                    _ = try? await VaultEncryption(model: model).reseal(target, seal: toEnc)
+                                }
+                            }
                         } label: {
                             HStack {
-                                Text(vault.name)
+                                let isLocked = model.lockedVaults.contains(vault.id)
+                                Text(vault.resolveLockedDisplay(locked: isLocked).name)
                                 Spacer()
                                 if card.vaultId == vault.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                             }
@@ -859,9 +875,18 @@ struct VaultPicker: View {
                         .disabled(model.lockedVaults.contains(vault.id))
                     }
                 }
-                if let shared = model.sharedInto[card.id], !shared.isEmpty {
-                    Section("Also in") {
-                        ForEach(shared, id: \.self) { v in Text(model.vault(v)?.name ?? v) }
+                if let rawShared = model.sharedInto[card.id] {
+                    let shared = rawShared.filter { vid in
+                        guard let v = model.vault(vid) else { return true }
+                        return !(v.hidden && model.lockedVaults.contains(vid))
+                    }
+                    if !shared.isEmpty {
+                        Section("Also in") {
+                            ForEach(shared, id: \.self) { vid in
+                                let label = model.vault(vid).map { $0.resolveLockedDisplay(locked: model.lockedVaults.contains(vid)).name } ?? vid
+                                Text(label)
+                            }
+                        }
                     }
                 }
             }

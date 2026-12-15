@@ -257,14 +257,18 @@ object UrlConnectionTransport : Transport {
  */
 @Serializable
 data class VaultChanges(
-    val id: String? = null, val name: String? = null, val pin: JsonElement? = null, val clearPin: Boolean = false, val hidden: Boolean? = null, val ai_access: String? = null,
+    val id: String? = null, val name: String? = null, val pin: JsonElement? = null, val clearPin: Boolean = false, val hidden: Boolean? = null,
+    val locked_display: LockedDisplay? = null, val clearLockedDisplay: Boolean = false,
+    val ai_access: String? = null,
     val encryption: JsonElement? = null, val clearEncryption: Boolean = false, val members_need_pin: Boolean? = null,
     val notify: VaultNotify? = null, val clearNotify: Boolean = false,
     val chat: VaultChatSettings? = null, val clearChat: Boolean = false,
     val pinned_at: Long? = null, val clearPinnedAt: Boolean = false,
 ) {
     val json: JsonObject get() = jobj(
-        "id" to id?.let(::j), "name" to name?.let(::j), "pin" to (if (clearPin) JsonNull else pin), "hidden" to hidden?.let(::j), "ai_access" to ai_access?.let(::j),
+        "id" to id?.let(::j), "name" to name?.let(::j), "pin" to (if (clearPin) JsonNull else pin), "hidden" to hidden?.let(::j),
+        "locked_display" to (if (clearLockedDisplay) JsonNull else locked_display?.let { dev.notesapp.core.json.encodeToJsonElement(LockedDisplay.serializer(), it) }),
+        "ai_access" to ai_access?.let(::j),
         "encryption" to (if (clearEncryption) JsonNull else encryption), "members_need_pin" to members_need_pin?.let(::j),
         "notify" to (if (clearNotify) JsonNull else notify?.let { dev.notesapp.core.json.encodeToJsonElement(VaultNotify.serializer(), it) }),
         "chat" to (if (clearChat) JsonNull else chat?.let { dev.notesapp.core.json.encodeToJsonElement(VaultChatSettings.serializer(), it) }),
@@ -283,6 +287,7 @@ data class VaultChanges(
 
     fun merging(other: VaultChanges): VaultChanges {
         val (nextPin, nextClearPin) = mergeClearable(pin, clearPin, other.pin, other.clearPin)
+        val (nextLockedDisplay, nextClearLockedDisplay) = mergeClearable(locked_display, clearLockedDisplay, other.locked_display, other.clearLockedDisplay)
         val (nextEnc, nextClearEnc) = mergeClearable(encryption, clearEncryption, other.encryption, other.clearEncryption)
         val (nextNotify, nextClearNotify) = mergeClearable(notify, clearNotify, other.notify, other.clearNotify)
         val (nextChat, nextClearChat) = mergeClearable(chat, clearChat, other.chat, other.clearChat)
@@ -292,6 +297,7 @@ data class VaultChanges(
             name = other.name ?: name,
             pin = nextPin, clearPin = nextClearPin,
             hidden = other.hidden ?: hidden,
+            locked_display = nextLockedDisplay, clearLockedDisplay = nextClearLockedDisplay,
             ai_access = other.ai_access ?: ai_access,
             encryption = nextEnc, clearEncryption = nextClearEnc,
             members_need_pin = other.members_need_pin ?: members_need_pin,
@@ -577,6 +583,13 @@ class ServerApi(
     }
     /** Removes plaintext versions from an encrypted vault's history on the server. */
     suspend fun purgePlaintextHistory(vaultId: String) { ok(send(vault(vaultId) + "/purge-plaintext", "POST", jobj())) }
+    /** Crash-safe E2EE decryption: uploads decrypted card batches while `vaults.encryption` stays intact on the server. */
+    suspend fun decryptVaultCards(vaultId: String, records: List<DecryptedCardPayload>) {
+        for (batch in records.chunked(200)) {
+            val arr = JsonArray(batch.map { r -> jobj("id" to j(r.id), "payload" to j(r.payload), "updated_at" to j(r.updatedAt), "seq" to j(r.seq)) })
+            ok(send(vault(vaultId) + "/decrypt-cards", "POST", jobj("records" to arr)))
+        }
+    }
 
     // Sharing a card
 

@@ -172,7 +172,9 @@ fun CommentsSection(card: Card) {
     var sending by remember(card.id) { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var showResolved by remember { mutableStateOf(false) }
-    val encrypted = model.vault(card.vaultId)?.isEncrypted == true
+    val vault = model.vault(card.vaultId)
+    val encrypted = vault?.isEncrypted == true
+    val isPrivate = encrypted || vault?.isPrivate == true
     val key = if (encrypted) model.repo.keyring.key(card.vaultId) else null
     fun requestComments(work: suspend (ServerApi) -> List<CardComment>) {
         val api = model.api
@@ -232,7 +234,7 @@ fun CommentsSection(card: Card) {
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicTextField(
-                draft, { t -> draft = t; Drafts.set("comment", card.id, if (t.isBlank()) null else j(t), onlyHere = encrypted) },
+                draft, { t -> draft = t; Drafts.set("comment", card.id, if (t.isBlank()) null else j(t), onlyHere = isPrivate) },
                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Theme.surface).padding(10.dp), maxLines = 5,
                 textStyle = TextStyle(color = Theme.text, fontSize = 15.sp), cursorBrush = SolidColor(Theme.accent),
                 decorationBox = { inner -> Box { if (draft.isEmpty()) Text("Write a comment", color = Theme.muted, fontSize = 15.sp); inner() } },

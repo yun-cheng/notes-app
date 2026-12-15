@@ -23,10 +23,10 @@ struct VaultEncryption {
     static func encryptingName(_ vaultId: String) -> String { "encrypting:\(vaultId)" }
 
     @discardableResult
-    func save(_ vault: Vault, _ changes: VaultChanges) async throws -> Vault {
+    func save(_ vault: Vault, _ changes: VaultChanges, sync: Bool = true) async throws -> Vault {
         let updated = try await repo.updateVaultLocal(id: vault.id, changes: changes)
         await model.refresh()
-        model.sync?.schedule(after: 0)
+        if sync { model.sync?.schedule(after: 0) }
         return updated
     }
 
@@ -37,7 +37,7 @@ struct VaultEncryption {
         // Noted first, so the cards are still stored again if this stops partway.
         try await repo.setMeta(Self.encryptingName(vault.id), true)
         do {
-            try await save(vault, VaultChanges(pin: .some(VaultPin.hash(pin)), encryption: .some(made.encryption)))
+            try await save(vault, VaultChanges(pin: .some(nil), encryption: .some(made.encryption)), sync: false)
         } catch {
             try? await repo.setMeta(Self.encryptingName(vault.id), Bool?.none)
             throw error
@@ -71,21 +71,38 @@ struct VaultEncryption {
         }
     }
 
-    /// Stores the vault's cards readable again and drops its PIN, or with `keepPin`, keeps it locked by the PIN alone.
-    func decrypt(_ vault: Vault, keepPin: Bool = false) async throws {
+    /// Stores the vault's cards readable again and drops its PIN, or with `stopPin`, keeps it locked by that PIN alone.
+    func decrypt(_ vault: Vault, stopPin: String? = nil) async throws {
         // Its cards can only be stored readable again with its key open here; without it they'd stay sealed for good.
-        guard repo.keyring.key(vault.id) != nil else { throw NeedsPin() }
+        guard let key = repo.keyring.key(vault.id) else { throw NeedsPin() }
         await model.sync?.sync()
         // Its photos and files are opened first, while the key is here.
         let failed = try await reseal(vault.id, seal: false)
         if failed > 0 { throw OutOfReach(count: failed) }
-        let key = repo.keyring.key(vault.id)
-        try await save(vault, keepPin ? VaultChanges(encryption: .some(nil)) : VaultChanges(pin: .some(nil), encryption: .some(nil)))
+        // Upload plaintext card payloads BEFORE clearing `encryption` so a crash mid-way cannot leave ciphertext with no key.
+        let payloads = try await repo.decryptedVaultPayloads(vault.id)
+        if !payloads.isEmpty {
+            try await api.decryptVaultCards(vault.id, records: payloads)
+        }
+        let hashedPin: JSONValue? = if let stopPin, !stopPin.isEmpty {
+            await Task.detached { VaultPin.hash(stopPin) }.value
+        } else {
+            nil
+        }
+        try await save(vault, VaultChanges(pin: .some(hashedPin), encryption: .some(nil)), sync: false)
+        // Always remove the stored 32-byte E2EE biometric key from Keychain (even if keeping a PIN)
+        // so a future re-encryption under a new key cannot load the stale AES key.
+        if let userId = model.account?.id {
+            DeviceUnlock.turnOff(userId, vault.id)
+        }
         try await repo.recodeVault(vault.id)
         try? await repo.setMeta(Self.encryptingName(vault.id), Bool?.none)
         await model.sync?.sync()
+        // Flush any unsealed attachments/places queued by `reseal(seal: false)` now that `vaults.encryption` is cleared on the server.
+        await Attachments.shared.upload(model: model)
+        await model.syncPhotoPlaces()
         // Its comments last, once its cards are done.
-        if let key, let sealed = try? await api.vaultComments(vault.id).filter({ VaultCrypto.isEncrypted($0.body) }) {
+        if let sealed = try? await api.vaultComments(vault.id).filter({ VaultCrypto.isEncrypted($0.body) }) {
             let opened = sealed.compactMap { c in VaultKeys.decryptComment(key, c.body, cardId: c.card_id, vaultId: vault.id).map { (c.id, $0) } }
             try? await api.putVaultComments(vault.id, opened)
         }
@@ -101,13 +118,13 @@ struct VaultEncryption {
                 ? ["version": 1, "member": try VaultKeys.changeMemberPin(key, newPin: newPin, vaultId: id)]
                 : try VaultKeys.changePin(encryption, key: key, newPin: newPin)
         }.value
-        try await save(vault, VaultChanges(pin: .some(VaultPin.hash(newPin)), encryption: .some(next)))
+        try await save(vault, VaultChanges(pin: .some(nil), encryption: .some(next)))
     }
 
     /// A member of an encrypted vault sets their own PIN, which asks its owner for its key.
     func askForKey(_ vault: Vault, pin: String) async throws {
         let member = try await Task.detached { try VaultKeys.request(pin: pin) }.value
-        try await save(vault, VaultChanges(pin: .some(VaultPin.hash(pin)), encryption: .some(["version": 1, "member": member])))
+        try await save(vault, VaultChanges(pin: .some(nil), encryption: .some(["version": 1, "member": member])))
     }
 
     /// Recovers an owner's encrypted vault with its recovery key, wraps its key under a new PIN, and opens it.
@@ -116,8 +133,7 @@ struct VaultEncryption {
         let unlocked = await Task.detached { VaultCrypto.unlock(encryption: encryption, recoveryKey: recoveryKey) }.value
         guard let key = unlocked else { return false }
         let next = try await Task.detached { try VaultKeys.changePin(encryption, key: key, newPin: newPin) }.value
-        let hashed = await Task.detached { VaultPin.hash(newPin) }.value
-        try await save(vault, VaultChanges(pin: .some(hashed), encryption: .some(next)))
+        try await save(vault, VaultChanges(pin: .some(nil), encryption: .some(next)))
         repo.keyring.set(vault.id, key: key)
         await model.open(vault.id)
         return true

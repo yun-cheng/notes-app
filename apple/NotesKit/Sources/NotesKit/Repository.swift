@@ -328,6 +328,19 @@ public actor Repository {
         }
     }
 
+    /// Decodes every readable card in a vault into plaintext JSON payloads for crash-safe E2EE decryption upload.
+    public func decryptedVaultPayloads(_ vaultId: String) throws -> [ServerAPI.DecryptedCardPayload] {
+        let t = now()
+        return try store.listCards()
+            .filter { $0.vault_id == vaultId }
+            .map(decode)
+            .filter { !$0.sealed }
+            .map { card in
+                let text = try JSON.string(JSONValue.object(card.payload))
+                return ServerAPI.DecryptedCardPayload(id: card.id, payload: text, updated_at: max(card.updatedAt, t), seq: card.seq)
+            }
+    }
+
     /// Stores every readable card in a vault again, after its key was unlocked or its encryption changed.
     public func recodeVault(_ vaultId: String) throws {
         let records = try store.listCards().filter { $0.vault_id == vaultId }.map(decode).filter { !$0.sealed }.map(encode)
@@ -390,18 +403,26 @@ public actor Repository {
 
     /// Undoes the newest action with anything that can be undone. Returns how many changes it took back.
     @discardableResult
-    public func undo() throws -> Int {
+    public func undo(locked: Set<String> = []) throws -> Int {
         let rows = try changes()
         let current = Dictionary(rows.map { ($0.change.cardId, $0.current) }) { a, _ in a }
-        let next = Changes.nextUndo(rows.map(\.change)) { Changes.canUndo($0, current[$0.cardId] ?? nil) }
+        let next = Changes.nextUndo(rows.map(\.change)) {
+            let v = (current[$0.cardId] ?? nil)?.vaultId ?? $0.after.vaultId
+            guard !locked.contains(v) && !($0.before.map { locked.contains($0.vaultId) } ?? false) else { return false }
+            return Changes.canUndo($0, current[$0.cardId] ?? nil)
+        }
         return try revert(next.map(\.n), undo: true).count
     }
 
     @discardableResult
-    public func redo() throws -> Int {
+    public func redo(locked: Set<String> = []) throws -> Int {
         let rows = try changes()
         let current = Dictionary(rows.map { ($0.change.cardId, $0.current) }) { a, _ in a }
-        let next = Changes.nextRedo(rows.map(\.change)) { Changes.canRedo($0, current[$0.cardId] ?? nil) }
+        let next = Changes.nextRedo(rows.map(\.change)) {
+            let v = (current[$0.cardId] ?? nil)?.vaultId ?? $0.after.vaultId
+            guard !locked.contains(v) && !($0.before.map { locked.contains($0.vaultId) } ?? false) else { return false }
+            return Changes.canRedo($0, current[$0.cardId] ?? nil)
+        }
         return try revert(next.map(\.n), undo: false).count
     }
 
@@ -569,6 +590,7 @@ public actor Repository {
                     if c.notify != s.notify { rem.notify = c.notify }
                     if c.chat != s.chat { rem.chat = c.chat }
                     if c.pinned_at != s.pinned_at { rem.pinned_at = c.pinned_at }
+                    if c.locked_display != s.locked_display { rem.locked_display = c.locked_display }
                     if rem != VaultChanges() { next.append(PendingVaultOp(op: .update, id: item.id, changes: rem)) }
                 }
             } else {

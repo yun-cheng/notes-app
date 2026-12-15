@@ -83,7 +83,8 @@ class VaultEncryption(private val model: AppModel) {
         // Noted first, so the cards are still stored again if this stops partway.
         repo.setMetaString(encryptingName(vault.id), "true")
         try {
-            save(vault, VaultChanges(pin = hashPin(pin), encryption = made.encryption), sync = false)
+            // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
+            save(vault, VaultChanges(encryption = made.encryption), sync = false)
         } catch (e: Exception) {
             repo.setMetaString(encryptingName(vault.id), null)
             throw e
@@ -119,8 +120,8 @@ class VaultEncryption(private val model: AppModel) {
         }
     }
 
-    /** Stores the vault's cards readable again and drops its PIN, or with `keepPin`, keeps it locked by the PIN alone. */
-    suspend fun decrypt(vault: Vault, keepPin: Boolean = false) {
+    /** Stores the vault's cards readable again and drops its PIN, or with `keepPin`, keeps it locked by the PIN alone. Crash-safe: pushes plaintext batches before clearing encryption. */
+    suspend fun decrypt(vault: Vault, keepPin: Boolean = false, newPin: String? = null) {
         // Its cards can only be stored readable again with its key open here; without it they'd stay sealed for good.
         if (repo.keyring.key(vault.id) == null) throw NeedsPin()
         model.sync?.sync()
@@ -128,10 +129,21 @@ class VaultEncryption(private val model: AppModel) {
         val failed = reseal(vault.id, seal = false)
         if (failed > 0) throw OutOfReach(failed)
         val key = repo.keyring.key(vault.id)
-        save(vault, if (keepPin) VaultChanges(clearEncryption = true) else VaultChanges(clearPin = true, clearEncryption = true), sync = false)
+        // Push decrypted plaintext batches FIRST while `vaults.encryption` (and its recovery key) stay intact on the server.
+        val plain = repo.decryptedVaultPayloads(vault.id)
+        if (plain.isNotEmpty()) api.decryptVaultCards(vault.id, plain)
+        val pinChange = if (keepPin) (newPin?.let { hashPin(it) } ?: vault.pin) else null
+        val patch = if (keepPin && pinChange != null) VaultChanges(pin = pinChange, clearEncryption = true) else VaultChanges(clearPin = true, clearEncryption = true)
+        save(vault, patch, sync = false)
+        // Always clear any stored 32-byte E2EE biometric key from Keystore even when keeping a PIN lock,
+        // so a future re-encryption under a new key cannot be corrupted by loading the stale AES key.
+        model.clearDeviceUnlock(vault.id)
         repo.recodeVault(vault.id)
         repo.setMetaString(encryptingName(vault.id), null)
         model.sync?.sync()
+        // Flush any unsealed attachments/places queued by `reseal(seal = false)` now that `vaults.encryption` is cleared on the server.
+        runCatching { Attachments.upload(model) }
+        runCatching { model.syncPhotoPlaces() }
         // Its comments last, once its cards are done.
         if (key != null) runCatching {
             val sealed = api.vaultComments(vault.id).filter { VaultCrypto.isEncrypted(it.body) }
@@ -150,13 +162,13 @@ class VaultEncryption(private val model: AppModel) {
             if (VaultKeys.isMemberCopy(encryption)) jobj("version" to j(1), "member" to VaultKeys.changeMemberPin(key, newPin, vault.id))
             else VaultKeys.changePin(encryption, key, newPin)
         }
-        save(vault, VaultChanges(pin = hashPin(newPin), encryption = next))
+        save(vault, VaultChanges(encryption = next))
     }
 
     /** A member of an encrypted vault sets their own PIN, which asks its owner for its key. */
     suspend fun askForKey(vault: Vault, pin: String) {
         val member = withContext(Dispatchers.Default) { VaultKeys.request(pin) }
-        save(vault, VaultChanges(pin = hashPin(pin), encryption = jobj("version" to j(1), "member" to member)))
+        save(vault, VaultChanges(encryption = jobj("version" to j(1), "member" to member)))
     }
 
     /** Recovers an owner's encrypted vault with its recovery key, wraps its key under a new PIN, and opens it. */
@@ -165,8 +177,7 @@ class VaultEncryption(private val model: AppModel) {
         if (VaultKeys.isMemberCopy(encryption)) return false
         val key = withContext(Dispatchers.Default) { VaultCrypto.unlock(encryption, recoveryKey) } ?: return false
         val next = withContext(Dispatchers.Default) { VaultKeys.changePin(encryption, key, newPin) }
-        val hashed = hashPin(newPin)
-        save(vault, VaultChanges(pin = hashed, encryption = next))
+        save(vault, VaultChanges(encryption = next))
         repo.keyring.set(vault.id, key)
         model.openVault(vault.id)
         return true

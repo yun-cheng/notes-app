@@ -1,9 +1,9 @@
 import NotesKit
 import SwiftUI
 
-/// A vault locked by a PIN, shown as a chat stream + writing box matching the web's `LockedVault`:
-/// one entry says it's locked and to type its PIN below; the PIN goes in the usual composer dock as dots,
-/// whose `+` is a lock menu (Use Face ID/Touch ID, Forgot PIN?, or Use my PIN while recovering) with no mic.
+/// A vault locked by a PIN, shown as a quiet journal stream + writing box matching the web's `LockedVault`:
+/// starts empty so it looks like an ordinary blank space; the PIN goes in the usual composer dock as dots,
+/// whose `+` opens subtle options (Face ID/Touch ID, Forgot PIN?, or Use my PIN while recovering) with no mic.
 struct UnlockView: View {
     @Environment(AppModel.self) private var model
     let vault: Vault
@@ -40,7 +40,6 @@ struct UnlockView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
-                        bubble("\(vault.hidden ? "This" : vault.name) is locked. Type its PIN below to open it.")
                         ForEach(said) { item in
                             bubble(item.text, alert: item.alert)
                                 .id(item.id)
@@ -93,7 +92,7 @@ struct UnlockView: View {
                             }
                         }
                     } label: {
-                        Image(systemName: "lock")
+                        Image(systemName: "plus")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(Theme.muted)
                             .frame(width: 32, height: 32)
@@ -102,16 +101,16 @@ struct UnlockView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .accessibilityLabel("Unlock options")
+                    .accessibilityLabel("More options")
                 } else {
                     Button { focused = true } label: {
-                        Image(systemName: "lock")
+                        Image(systemName: "plus")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(Theme.muted)
                             .frame(width: 32, height: 32)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Unlock")
+                    .accessibilityLabel("More options")
                 }
 
                 if step == .key {
@@ -209,9 +208,14 @@ struct UnlockView: View {
         guard !working else { return }
         working = true
         Task {
-            let opened = await model.unlockWithDevice(vault)
+            let outcome = await model.unlockWithDeviceDetailed(vault)
             working = false
-            if !opened {
+            switch outcome {
+            case .opened:
+                break
+            case .cancelled:
+                focused = true
+            case .failed:
                 deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
                 append("\(DeviceUnlock.name) didn't work. Use your PIN.", alert: true)
                 focused = true
@@ -278,7 +282,10 @@ extension AppModel {
             }
             return stored.map { VaultPin.verify(pin, against: $0) } ?? false
         }.value
-        if opened { await open(vault.id) }
+        if opened {
+            pinFailures = 0
+            await open(vault.id)
+        }
         return opened
     }
 }

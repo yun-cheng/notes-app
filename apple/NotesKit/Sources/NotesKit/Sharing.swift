@@ -234,8 +234,9 @@ public struct VaultChanges: Codable, Sendable, Equatable {
     public var notify: VaultNotify??
     public var chat: Vault.ChatSettings??
     public var pinned_at: Int64??
+    public var locked_display: Vault.LockedDisplay??
 
-    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil, notify: VaultNotify?? = nil, chat: Vault.ChatSettings?? = nil, pinned_at: Int64?? = nil) {
+    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil, notify: VaultNotify?? = nil, chat: Vault.ChatSettings?? = nil, pinned_at: Int64?? = nil, locked_display: Vault.LockedDisplay?? = nil) {
         self.id = id
         self.name = name
         self.pin = pin
@@ -246,9 +247,10 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         self.notify = notify
         self.chat = chat
         self.pinned_at = pinned_at
+        self.locked_display = locked_display
     }
 
-    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, encryption, members_need_pin, notify, chat, pinned_at }
+    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, encryption, members_need_pin, notify, chat, pinned_at, locked_display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -274,6 +276,9 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         if c.contains(.pinned_at) {
             pinned_at = .some(try c.decodeIfPresent(Int64.self, forKey: .pinned_at))
         } else { pinned_at = nil }
+        if c.contains(.locked_display) {
+            locked_display = .some(try c.decodeIfPresent(Vault.LockedDisplay.self, forKey: .locked_display))
+        } else { locked_display = nil }
     }
 
     /// A field left nil is left out; one set to `.some(nil)` is sent as null, to clear it.
@@ -295,6 +300,9 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         if let pinned_at {
             if let value = pinned_at { try c.encode(value, forKey: .pinned_at) } else { try c.encodeNil(forKey: .pinned_at) }
         }
+        if let locked_display {
+            if let value = locked_display { try c.encode(value, forKey: .locked_display) } else { try c.encodeNil(forKey: .locked_display) }
+        }
     }
 
     /// Merges newer changes on top of earlier ones.
@@ -309,7 +317,8 @@ public struct VaultChanges: Codable, Sendable, Equatable {
             members_need_pin: other.members_need_pin ?? members_need_pin,
             notify: other.notify != nil ? other.notify : notify,
             chat: other.chat != nil ? other.chat : chat,
-            pinned_at: other.pinned_at != nil ? other.pinned_at : pinned_at
+            pinned_at: other.pinned_at != nil ? other.pinned_at : pinned_at,
+            locked_display: other.locked_display != nil ? other.locked_display : locked_display
         )
     }
 }
@@ -323,6 +332,34 @@ extension ServerAPI {
 
     public func createVault(_ changes: VaultChanges) async throws -> Vault { try await json(Vault.self, "/vaults", method: "POST", body: changes) }
     public func updateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault { try await json(Vault.self, Self.vault(id), method: "PATCH", body: changes) }
+
+    public struct DecryptedCardPayload: Encodable, Sendable {
+        public var id: String
+        public var payload: String
+        public var updated_at: Int64
+        public var seq: Int64?
+
+        public init(id: String, payload: String, updated_at: Int64, seq: Int64? = nil) {
+            self.id = id
+            self.payload = payload
+            self.updated_at = updated_at
+            self.seq = seq
+        }
+    }
+
+    /// Uploads plaintext payloads for an encrypted vault before turning encryption off (`POST /vaults/:id/decrypt-cards`),
+    /// chunked at 200 records per request to match the server limit.
+    public func decryptVaultCards(_ id: String, records: [DecryptedCardPayload]) async throws {
+        struct Body: Encodable { let records: [DecryptedCardPayload] }
+        struct Res: Decodable { let count: Int? }
+        guard !records.isEmpty else { return }
+        var start = 0
+        while start < records.count {
+            let end = min(start + 200, records.count)
+            _ = try await json(Res.self, Self.vault(id) + "/decrypt-cards", method: "POST", body: Body(records: Array(records[start..<end])))
+            start = end
+        }
+    }
     /// Deletes a space for everyone in it (owner only), and optionally its photos and files from the owner's Google Drive.
     @discardableResult
     public func deleteVault(_ id: String, fromDrive: Bool = false) async throws -> Int {

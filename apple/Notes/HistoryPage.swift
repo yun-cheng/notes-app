@@ -392,7 +392,12 @@ struct SettingsHistoryView: View {
         }
         .task(id: "\(vaultId ?? ""):\(round)") {
             do {
-                changes = try await model.api.settingsHistory(vaultId: vaultId)
+                let raw = try await model.api.settingsHistory(vaultId: vaultId)
+                let locked = model.lockedVaults
+                changes = raw.filter { c in
+                    guard let vid = c.vault_id, let v = model.vault(vid) else { return true }
+                    return !(v.hidden && locked.contains(vid))
+                }
                 failed = false
             } catch {
                 failed = true
@@ -414,7 +419,15 @@ struct SettingsHistoryView: View {
         let desc = SettingsChanges.describe(c)
         let who = c.actor_id == model.accountId ? "You" : (c.actor_name ?? "Someone")
         let time = Date(ms: c.at).formatted(date: .omitted, time: .shortened)
-        let meta = who + (c.via.map { ", via \($0)" } ?? "") + (vaultId == nil ? (c.vault_name.map { " · \($0)" } ?? "") : "") + " · \(time)"
+        let vaultLocked = c.vault_id.map { model.lockedVaults.contains($0) } ?? false
+        let displayVaultName: String? = {
+            guard vaultId == nil else { return nil }
+            if let vid = c.vault_id, let v = model.vault(vid) {
+                return v.resolveLockedDisplay(locked: vaultLocked).name
+            }
+            return c.vault_name
+        }()
+        let meta = who + (c.via.map { ", via \($0)" } ?? "") + (displayVaultName.map { " · \($0)" } ?? "") + " · \(time)"
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 summaryText(desc)
@@ -425,7 +438,7 @@ struct SettingsHistoryView: View {
                     .foregroundStyle(Theme.muted)
             }
             Spacer()
-            if SettingsChanges.revertible.contains(c.field) {
+            if SettingsChanges.revertible.contains(c.field) && !vaultLocked {
                 Button("Change back") { Task { await changeBack(c) } }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -471,6 +484,7 @@ extension AppModel {
             _ = try await repo.setChatFoldersLocal(folders)
         default:
             guard let vid = c.vault_id, let vault = vault(vid) else { throw APIError.status(404) }
+            guard !lockedVaults.contains(vid) else { throw APIError.status(403) }
             switch c.field {
             case "name":
                 guard let name = c.before?.stringValue else { throw APIError.status(400) }

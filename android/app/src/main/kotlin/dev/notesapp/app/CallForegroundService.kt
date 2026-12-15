@@ -43,9 +43,10 @@ class CallForegroundService : Service() {
         val isMuted = intent?.getBooleanExtra(EXTRA_MUTED, false) ?: false
         val isScreen = intent?.getBooleanExtra(EXTRA_SCREEN, false) ?: false
         val startedAt = intent?.getLongExtra(EXTRA_STARTED_AT, 0L) ?: 0L
+        val isPrivate = intent?.getBooleanExtra(EXTRA_PRIVATE, false) ?: false
 
         ensureChannels(this)
-        val notification = buildOngoingNotification(this, title, isVideo, isMuted, startedAt)
+        val notification = buildOngoingNotification(this, title, isVideo, isMuted, startedAt, isPrivate)
 
         acquireWakeLock()
         try {
@@ -138,6 +139,7 @@ class CallForegroundService : Service() {
         const val EXTRA_STARTED_AT = "call_started_at"
         const val EXTRA_CALL_ID = "call_id"
         const val EXTRA_RETURN_TO_CALL = "return_to_call"
+        const val EXTRA_PRIVATE = "call_private"
 
         private const val MAX_WAKELOCK_MS = 2 * 60 * 60 * 1000L
 
@@ -179,6 +181,7 @@ class CallForegroundService : Service() {
             isMuted: Boolean,
             isScreen: Boolean = false,
             startedAt: Long = 0L,
+            isPrivate: Boolean = false,
         ) {
             val intent = Intent(context, CallForegroundService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
@@ -187,6 +190,7 @@ class CallForegroundService : Service() {
                 putExtra(EXTRA_MUTED, isMuted)
                 putExtra(EXTRA_SCREEN, isScreen)
                 putExtra(EXTRA_STARTED_AT, startedAt)
+                putExtra(EXTRA_PRIVATE, isPrivate)
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure { e -> Log.w("NotesCall", "Could not start CallForegroundService: ${e.message}") }
@@ -214,7 +218,7 @@ class CallForegroundService : Service() {
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(openPending)
@@ -239,6 +243,7 @@ class CallForegroundService : Service() {
             isVideo: Boolean,
             isMuted: Boolean,
             startedAt: Long,
+            isPrivate: Boolean = false,
         ): Notification {
             val caller = Person.Builder().setName(title).setImportant(true).build()
             val openPending = returnToAppIntent(context, requestCode = 4101)
@@ -250,7 +255,7 @@ class CallForegroundService : Service() {
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setVisibility(if (isPrivate) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
                 .setColor(0xFF16A34A.toInt())
                 .setOngoing(true)
                 .setAutoCancel(false)

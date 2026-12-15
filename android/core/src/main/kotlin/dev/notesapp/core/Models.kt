@@ -104,6 +104,57 @@ data class VaultChatSettings(
     }
 }
 
+/** Per-space locked appearance: discreet (default), disguised (custom name/icon/preview), or classic padlock. */
+@Serializable
+data class LockedDisplay(
+    val style: String = "discreet", // "discreet" | "disguise" | "locked"
+    val name: String? = null,
+    val icon: String? = null,
+    val preview: String? = null,
+) {
+    fun normalized(): LockedDisplay? {
+        val cleanStyle = when (style) {
+            "discreet", "disguise", "locked" -> style
+            else -> "discreet"
+        }
+        val cleanName = cleanField(name, 60)
+        val cleanIcon = cleanField(icon, 16)
+        val cleanPreview = cleanField(preview, 80)
+        if (cleanStyle == "discreet") return null
+        if (cleanStyle == "locked") return LockedDisplay(style = "locked")
+        return LockedDisplay(style = "disguise", name = cleanName, icon = cleanIcon, preview = cleanPreview)
+    }
+
+    companion object {
+        private val CONTROL_CHARS = Regex("[\\u0000-\\u001F\\u007F]+")
+        private val WHITESPACE = Regex("\\s+")
+        internal fun cleanField(raw: String?, max: Int): String? {
+            if (raw == null) return null
+            val trimmed = WHITESPACE.replace(CONTROL_CHARS.replace(raw, " "), " ").trim()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.length <= max) return trimmed
+            val end = if (Character.isHighSurrogate(trimmed[max - 1])) max - 1 else max
+            return trimmed.substring(0, end).trimEnd().ifEmpty { null }
+        }
+    }
+}
+
+data class ResolvedLockedDisplay(
+    val style: String,
+    val name: String,
+    val icon: String?,
+    val preview: String,
+    val showLockIcon: Boolean,
+)
+
+/** A decrypted card payload uploaded to `/vaults/:id/decrypt-cards` before clearing `vaults.encryption`. */
+data class DecryptedCardPayload(
+    val id: String,
+    val payload: String,
+    val updatedAt: Long,
+    val seq: Long,
+)
+
 /** In a 2-member shared space, the other member's display identity (or anonymous alias) for sidebar/header avatars. */
 @Serializable
 data class VaultPeer(
@@ -124,6 +175,8 @@ data class Vault(
     /** PIN verifier: salt, hash and iterations, as the web app makes them. This account's own. */
     val pin: JsonElement? = null,
     val hidden: Boolean = false,
+    /** How this private space looks while locked (`discreet`, `disguise`, or `locked`). */
+    val locked_display: LockedDisplay? = null,
     val role: String? = null,
     val members: Int? = null,
     /** Set when the vault is end-to-end encrypted: the owner's copy of its key, or a member's (`member`). */
@@ -160,6 +213,40 @@ data class Vault(
     val aiAccessSetting get() = ai_access_override ?: "default"
     fun isDiary(userId: String) = id == "diary-$userId"
     fun isDefault(userId: String) = id == "vault-$userId"
+    fun isReports(userId: String) = id == "reports-$userId"
+    /** Resolves how this space should appear when locked vs unlocked. Never leaks a hidden space's real name. */
+    fun resolveLockedDisplay(isLocked: Boolean): ResolvedLockedDisplay {
+        if (!isLocked) return ResolvedLockedDisplay("discreet", name, chat?.icon, "", false)
+        // Hidden spaces stay completely neutral when locked — never show a padlock or custom disguise.
+        if (hidden) return ResolvedLockedDisplay("discreet", "Notes", null, "", false)
+        val cfg = locked_display?.normalized()
+        val style = cfg?.style ?: "discreet"
+        if (style == "disguise") {
+            return ResolvedLockedDisplay(
+                style = "disguise",
+                name = cfg?.name ?: name,
+                icon = cfg?.icon ?: chat?.icon,
+                preview = cfg?.preview ?: "",
+                showLockIcon = false,
+            )
+        }
+        if (style == "locked") {
+            return ResolvedLockedDisplay(
+                style = "locked",
+                name = name,
+                icon = null,
+                preview = "Locked",
+                showLockIcon = true,
+            )
+        }
+        return ResolvedLockedDisplay(
+            style = "discreet",
+            name = name,
+            icon = chat?.icon,
+            preview = "",
+            showLockIcon = false,
+        )
+    }
     /** Every account's Quick notes, made at sign-in (or by the app, for an account from before it), as the web's. */
     fun isQuickNotes(userId: String) = id == quickNotesId(userId)
     /** The built-in spaces an account comes with (Personal, Quick notes, Diary, Reports), which can't be deleted. */

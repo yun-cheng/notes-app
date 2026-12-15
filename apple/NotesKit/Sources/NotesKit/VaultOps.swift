@@ -38,11 +38,13 @@ public enum VaultOps {
     }
 
     public static func newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Int64, defaultAi: Vault.AIAccess = .off) -> Vault {
-        let pin: JSONValue? = changes.pin ?? nil
-        let hasPin = pin != nil && pin != .null
+        let rawPin: JSONValue? = changes.pin ?? nil
         let rawEnc: JSONValue? = changes.encryption ?? nil
         let isMemberEnc = rawEnc?.objectValue?.keys.contains("member") ?? false
-        let encryption: JSONValue? = hasPin && rawEnc != nil && rawEnc != .null && !isMemberEnc ? rawEnc : nil
+        let encryption: JSONValue? = rawEnc != nil && rawEnc != .null && !isMemberEnc ? rawEnc : nil
+        // Encrypted vaults authenticate solely via Argon2id wrapped key; never keep a weak PBKDF2 hash.
+        let pin: JSONValue? = encryption != nil ? nil : (rawPin == .null ? nil : rawPin)
+        let hasLock = pin != nil || encryption != nil
         let override: Vault.AIAccess? = if encryption != nil {
             nil
         } else if let req = changes.ai_access, req != .default {
@@ -50,69 +52,95 @@ public enum VaultOps {
         } else {
             nil
         }
-        let aiAccess: Vault.AIAccess = encryption != nil ? .off : (override ?? (hasPin ? .off : defaultAi))
+        let aiAccess: Vault.AIAccess = encryption != nil ? .off : (override ?? (hasLock ? .off : defaultAi))
+        let lockedDisplay = hasLock ? (changes.locked_display ?? nil)?.normalized : nil
         return Vault(
             id: id,
             name: spaceName(changes.name),
             owner_id: ownerId,
-            lock: hasPin ? .pin : .none,
+            lock: hasLock ? .pin : .none,
             ai_access: aiAccess,
             created_at: now,
-            pin: hasPin ? pin : nil,
-            hidden: hasPin && (changes.hidden ?? false),
+            pin: pin,
+            hidden: hasLock && (changes.hidden ?? false),
             role: .owner,
             members: 1,
             encryption: encryption,
             waiting: nil,
-            members_need_pin: hasPin && encryption == nil && (changes.members_need_pin ?? false),
+            members_need_pin: hasLock && encryption == nil && (changes.members_need_pin ?? false),
             withheld: nil,
             ai_access_override: override,
-            chat: changes.chat ?? nil
+            chat: changes.chat ?? nil,
+            locked_display: lockedDisplay
         )
     }
 
     /// Applies `changes` locally to an existing `Vault`.
     public static func apply(_ changes: VaultChanges, to vault: Vault, defaultAi: Vault.AIAccess = .off) -> Vault {
         var out = vault
-        let pin: JSONValue? = if let p = changes.pin { p == .null ? nil : p } else { vault.pin }
-        let hasPin = pin != nil && pin != .null
-        let hidden = hasPin && (changes.hidden ?? vault.hidden)
-        out.lock = hasPin ? .pin : .none
-        out.pin = hasPin ? pin : nil
+        let isAdmin = !vault.isWithheld && vault.isAdmin
+        let pinCleared: Bool = if let p = changes.pin { p == nil || p == .null } else { false }
+        let rawPin: JSONValue? = if let p = changes.pin {
+            (p == nil || p == .null) ? nil : p
+        } else {
+            vault.pin
+        }
+        var nextEnc: JSONValue? = if let enc = changes.encryption {
+            (enc == nil || enc == .null) ? nil : enc
+        } else {
+            vault.encryption
+        }
+        if !vault.isOwner && pinCleared && changes.encryption == nil && vault.isMemberCopy {
+            nextEnc = .object(["version": .int(1), "member": .null])
+        }
+        let isEmptyMemberEnc: Bool = if let obj = nextEnc?.objectValue, obj.keys.contains("member") {
+            obj["member"] == nil || obj["member"] == .null
+        } else {
+            false
+        }
+        let hasActiveEnc = nextEnc != nil && nextEnc != .null && !isEmptyMemberEnc
+        let nextPin: JSONValue? = hasActiveEnc ? nil : rawPin
+        let hasLock = nextPin != nil || hasActiveEnc
+        let hidden = hasLock && (changes.hidden ?? vault.hidden)
+        out.lock = hasLock ? .pin : .none
+        out.pin = nextPin
         out.hidden = hidden
+        if !hasLock {
+            out.locked_display = nil
+        } else if let ld = changes.locked_display {
+            out.locked_display = ld?.normalized
+        }
         if let notify = changes.notify { out.notify = notify }
         if let pinned = changes.pinned_at { out.pinned_at = pinned }
-        if vault.isAdmin {
+        if isAdmin {
             if let name = changes.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { out.name = name }
             if let chat = changes.chat { out.chat = chat }
         }
+        out.encryption = nextEnc
         if !vault.isOwner {
-            if let enc = changes.encryption { out.encryption = enc == .null ? nil : enc }
-            else if !hasPin { out.encryption = nil }
+            if isEmptyMemberEnc { out.withheld = true }
+            let memberGrant = nextEnc?["member"]?["grant"]
+            let memberHasGrant = memberGrant != nil && memberGrant != .null
+            if out.isWithheld && !memberHasGrant {
+                out.lock = .none
+            }
             return out
         }
-        let encryption: JSONValue? = if let enc = changes.encryption {
-            enc == .null ? nil : enc
-        } else {
-            hasPin ? vault.encryption : nil
-        }
-        out.encryption = encryption
-        let hasEnc = encryption != nil && encryption != .null
         if let mnp = changes.members_need_pin {
-            out.members_need_pin = hasPin && !hasEnc && mnp
-        } else if !hasPin || hasEnc {
+            out.members_need_pin = nextPin != nil && !hasActiveEnc && mnp
+        } else if nextPin == nil || hasActiveEnc {
             out.members_need_pin = false
         }
         var override = vault.ai_access_override
-        if hasEnc {
+        if hasActiveEnc {
             override = nil
         } else if let req = changes.ai_access {
             override = req == .default ? nil : Vault.AIAccess(rawValue: req.rawValue)
-        } else if hasPin && !vault.isPrivate {
+        } else if hasLock && !vault.isPrivate {
             override = nil
         }
         out.ai_access_override = override
-        out.ai_access = hasEnc ? .off : (override ?? (hasPin ? .off : defaultAi))
+        out.ai_access = hasActiveEnc ? .off : (override ?? (hasLock ? .off : defaultAi))
         return out
     }
 

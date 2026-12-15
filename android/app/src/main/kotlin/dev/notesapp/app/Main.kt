@@ -252,6 +252,11 @@ private fun SpacesHome() {
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         Column(Modifier.fillMaxSize()) {
             if (!onAccount || !inside) TopBar(tabLabel(tab), null, filters = false, eye = false) {
+                if (model.openVaults.isNotEmpty()) {
+                    IconButton(onClick = { model.lockAll() }) {
+                        Icon(Icons.Outlined.Lock, "Lock private spaces", tint = Theme.text)
+                    }
+                }
                 if (!onAccount) IconButton(onClick = { model.page = Page.Search }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
             Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true, onInside = { inside = it }) }
@@ -319,6 +324,22 @@ private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
             LoadingNotes()
         }
         return
+    }
+    // Gate all non-Journal space-scoped layouts (Calendar, Timeline, Photos, Map, Links, Files, Trash, History) behind quiet UnlockView.
+    val scopedVaultId = if (page !is Page.Journal && page !is Page.SpaceSettings) page.scopedVaultId else null
+    if (scopedVaultId != null && scopedVaultId in model.lockedVaults) {
+        val lockedVault = model.vault(scopedVaultId)
+        if (lockedVault != null) {
+            if (lockedVault.hidden) {
+                LaunchedEffect(lockedVault.id) { model.page = Page.Journal(StreamFilter(vaultId = model.homeSpace)) }
+                return
+            }
+            Column(Modifier.fillMaxSize().background(Theme.bg)) {
+                TopBar(lockedVault.resolveLockedDisplay(true).name, openDrawer, filters = false, eye = false)
+                UnlockView(lockedVault, Modifier.weight(1f))
+            }
+            return
+        }
     }
     when (page) {
         // On a wide screen the bare journal opens the space last open here, or Quick notes, as no stream mixes every
@@ -513,8 +534,11 @@ private fun Sidebar(
                     }
                 },
                 onMarkRead = { model.markVaultSeen(vault.id, System.currentTimeMillis()) },
-                onMarkUnread = if (vault.id !in model.lockedVaults && !vault.isWithheld) {
+                onMarkUnread = if (!vault.isWithheld) {
                     { model.markVaultUnread(vault.id) }
+                } else null,
+                onLock = if (vault.isPrivate && vault.id !in model.lockedVaults) {
+                    { model.lock(vault.id) }
                 } else null,
             ) {
                 go(Page.forSpace(vault, vault.id in model.lockedVaults))
@@ -705,10 +729,12 @@ private fun ChatVaultRow(
     onPinToggle: () -> Unit,
     onMarkRead: () -> Unit,
     onMarkUnread: (() -> Unit)?,
+    onLock: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val shared = (vault.members ?: 1) > 1
-    val layoutIcon = if (locked) null else when (vault.chat?.defaultLayout) {
+    val display = vault.resolveLockedDisplay(locked)
+    val layoutIcon = if (locked && display.showLockIcon) null else when (vault.chat?.defaultLayout) {
         "board" -> Icons.Outlined.ViewKanban
         "calendar" -> Icons.Outlined.CalendarMonth
         "timeline" -> Icons.Outlined.Timeline
@@ -719,7 +745,7 @@ private fun ChatVaultRow(
         else -> null
     }
     val icon = when {
-        locked -> Icons.Outlined.Lock
+        display.showLockIcon -> Icons.Outlined.Lock
         layoutIcon != null -> layoutIcon
         shared -> Icons.Outlined.ChatBubbleOutline
         vault.isQuickNotes(LocalModel.current.accountId) -> Icons.Outlined.Description
@@ -751,7 +777,7 @@ private fun ChatVaultRow(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        vault.name,
+                        display.name,
                         Modifier.weight(1f),
                         fontSize = 14.sp,
                         fontWeight = if (badge > 0 || selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -804,6 +830,13 @@ private fun ChatVaultRow(
                     text = { Text("Mark as unread") },
                     leadingIcon = { Icon(Icons.Outlined.ChatBubbleOutline, null) },
                     onClick = { menuOpen = false; onMarkUnread() },
+                )
+            }
+            if (onLock != null) {
+                DropdownMenuItem(
+                    text = { Text("Lock now") },
+                    leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                    onClick = { menuOpen = false; onLock() },
                 )
             }
         }
@@ -1033,7 +1066,14 @@ fun SpaceAvatar(
     telegramAvatar: String? = null,
     locked: Boolean = false,
 ) {
-    val customIcon = if (locked) null else vault.chat?.icon?.takeIf { it.isNotBlank() }
+    val lockedDisplay = if (locked) vault.resolveLockedDisplay(true) else null
+    if (lockedDisplay?.showLockIcon == true) {
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Lock, null, Modifier.size(19.dp), tint = if (selected) Theme.accent else Theme.muted)
+        }
+        return
+    }
+    val customIcon = if (lockedDisplay != null) lockedDisplay.icon else vault.chat?.icon?.takeIf { it.isNotBlank() }
     if (customIcon != null) {
         Box(Modifier.size(size)) {
             Box(Modifier.fillMaxSize().clip(CircleShape).background(Theme.sunken), contentAlignment = Alignment.Center) {
@@ -1054,11 +1094,17 @@ fun SpaceAvatar(
         }
         return
     }
+    if (lockedDisplay?.style == "disguise") {
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+            Icon(fallbackIcon, null, Modifier.size(19.dp), tint = if (selected) Theme.accent else Theme.muted)
+        }
+        return
+    }
     if (!locked && !telegramAvatar.isNullOrBlank()) {
         PersonAvatar(vault.id, vault.name, telegramAvatar, size = size, online = online)
         return
     }
-    val peer = if (locked) null else vault.peer
+    val peer = if (locked && vault.hidden) null else vault.peer
     if (peer != null) {
         PersonAvatar(peer.id, peer.name, peer.picture, size = size, online = online)
         return

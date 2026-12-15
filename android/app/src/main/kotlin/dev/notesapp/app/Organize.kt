@@ -824,6 +824,7 @@ internal suspend fun revertSettingsChange(model: AppModel, c: dev.notesapp.core.
         }
         else -> {
             val vid = c.vault_id ?: error("gone")
+            if (vid in model.lockedVaults) error("locked")
             val vault = model.vault(vid) ?: error("gone")
             when (c.field) {
                 "name" -> {
@@ -893,7 +894,11 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
         }
     }
 
-    val list = changes
+    val list = changes?.filter { c ->
+        val vid = c.vault_id ?: return@filter true
+        val v = model.vault(vid)
+        !(v?.hidden == true && vid in model.lockedVaults)
+    }
     androidx.compose.foundation.lazy.LazyColumn(
         modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
@@ -922,10 +927,13 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
                         item(key = "sc:${c.id}") {
                             val desc = dev.notesapp.core.SettingsChanges.describe(c)
                             val who = if (c.actor_id == model.accountId) "You" else (c.actor_name ?: "Someone")
+                            val targetVault = c.vault_id?.let { model.vault(it) }
+                            val isLockedTarget = c.vault_id != null && c.vault_id in model.lockedVaults
+                            val spaceLabel = if (targetVault != null) targetVault.resolveLockedDisplay(isLockedTarget).name else c.vault_name
                             val meta = buildString {
                                 append(who)
                                 c.via?.let { append(", via $it") }
-                                if (vaultId == null) c.vault_name?.let { append(" · $it") }
+                                if (vaultId == null) spaceLabel?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
                                 append(" · ")
                                 append(formatMillis(c.at, date = null))
                             }
@@ -949,7 +957,7 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
                                         Text(summary, fontSize = 15.sp, color = Theme.text)
                                         Text(meta, fontSize = 12.sp, color = Theme.muted)
                                     }
-                                    if (c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE) {
+                                    if (c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE && !isLockedTarget) {
                                         TextButton(onClick = { changeBack(c) }) { Text("Change back") }
                                     }
                                 }

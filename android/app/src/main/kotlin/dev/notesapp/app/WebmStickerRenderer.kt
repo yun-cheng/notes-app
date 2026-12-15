@@ -48,6 +48,11 @@ object WebmStickerRenderer {
 
     private fun cacheDir(context: Context): File = File(context.cacheDir, "webm-awebp")
 
+    /** Wipes transcoded WebM stickers from disk cache (called on vault lock and sign-out so E2EE stickers never linger on disk). */
+    fun clearCache(context: Context) {
+        runCatching { cacheDir(context).deleteRecursively() }
+    }
+
     private fun cacheFile(context: Context, key: String, maxSide: Int): File {
         val safe = key.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(cacheDir(context), "${safe}_${maxSide}.webp")

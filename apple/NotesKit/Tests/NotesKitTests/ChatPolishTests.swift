@@ -103,6 +103,8 @@ import Testing
         let tgVisited = makeVault(id: "v-tg-vis", name: "Alice TG", members: 1, chat: Vault.ChatSettings(telegram: .init(chat: "c2", personal: true)))
         let tgSaved = makeVault(id: "v-tg-saved", name: "Saved", members: 1, chat: Vault.ChatSettings(telegram: .init(chat: "c3", me: "user3", saved: true)))
         let locked = makeVault(id: "v-locked", name: "Secret", members: 2, lock: .pin)
+        var hiddenLocked = makeVault(id: "v-hidden", name: "Ghost", members: 2, lock: .pin)
+        hiddenLocked.hidden = true
 
         let cards = [
             makeCard(id: "c1", vaultId: "v-shared", authorId: "sam", authorName: "Sam", createdAt: 1000),
@@ -113,20 +115,25 @@ import Testing
             makeCard(id: "c6", vaultId: "v-tg-vis", authorId: "alice", authorName: "Alice", createdAt: 2500),
             makeCard(id: "c7", vaultId: "v-tg-saved", authorId: "other", authorName: "Other", createdAt: 2500),
             makeCard(id: "c8", vaultId: "v-locked", authorId: "sam", authorName: "Sam", createdAt: 2500),
+            makeCard(id: "c9", vaultId: "v-hidden", authorId: "sam", authorName: "Sam", createdAt: 2500),
         ]
-        let index = CardIndex(cards)
+        let index = CardIndex(cards, locked: ["v-locked", "v-hidden"])
+        var withheld = makeVault(id: "v-withheld", name: "Pending", members: 2)
+        withheld.withheld = true
         let seen: [String: SeenEntry] = [
             "v-personal": SeenEntry(at: 0, unread: true),
             "v-shared": SeenEntry(at: 1500),
             "v-tg-vis": SeenEntry(at: 2000),
             "v-tg-saved": SeenEntry(at: 1000),
             "v-locked": SeenEntry(at: 0, unread: true),
+            "v-hidden": SeenEntry(at: 0, unread: true),
+            "v-withheld": SeenEntry(at: 0, unread: true),
         ]
         let counts = VaultSeen.unreadCounts(
             index: index,
             sharedInto: [:],
-            vaults: [personal, shared, tgFresh, tgVisited, tgSaved, locked],
-            locked: ["v-locked"],
+            vaults: [personal, shared, tgFresh, tgVisited, tgSaved, locked, hiddenLocked, withheld],
+            locked: ["v-locked", "v-hidden"],
             accountId: "me",
             seen: seen
         )
@@ -135,7 +142,121 @@ import Testing
         #expect(counts["v-tg-fresh"] == nil) // fresh archive import stays calm
         #expect(counts["v-tg-vis"] == 1)
         #expect(counts["v-tg-saved"] == nil)
-        #expect(counts["v-locked"] == nil)
+        #expect(counts["v-locked"] == 1)
+        #expect(counts["v-hidden"] == nil) // locked hidden space never inflates unread totals
+        #expect(counts["v-withheld"] == nil)
+    }
+
+    @Test func lockedDisplayWireStyleNormalizationAndResolution() throws {
+        // Server/Web/Android wire JSON uses `"style"`, never `"mode"`.
+        let serverJSON = Data(#"{"style":"disguise","name":"  Groceries\r\n   List ","icon":"🛒","preview":"Milk\t\tand   eggs"}"#.utf8)
+        let decoded = try JSONDecoder().decode(Vault.LockedDisplay.self, from: serverJSON)
+        #expect(decoded.mode == .disguise)
+        #expect(decoded.name == "Groceries List")
+        #expect(decoded.icon == "🛒")
+        #expect(decoded.preview == "Milk and eggs")
+
+        let reencoded = String(data: try JSONEncoder().encode(decoded), encoding: .utf8)!
+        #expect(reencoded.contains(#""style":"disguise""#))
+        #expect(!reencoded.contains(#""mode""#))
+
+        // Unknown/missing style falls back to discreet and strips disguise fields.
+        let fallback = try JSONDecoder().decode(Vault.LockedDisplay.self, from: Data(#"{"name":"Secret"}"#.utf8))
+        #expect(fallback.mode == .discreet)
+        #expect(fallback.name == nil)
+        #expect(fallback.normalized == nil)
+
+        // Caps match server/web/android (60 / 16 / 80).
+        let over = Vault.LockedDisplay(
+            mode: .disguise,
+            name: String(repeating: "a", count: 80),
+            icon: String(repeating: "b", count: 30),
+            preview: String(repeating: "c", count: 120)
+        )
+        #expect(over.name?.utf16.count == 60)
+        #expect(over.icon?.utf16.count == 16)
+        #expect(over.preview?.utf16.count == 80)
+
+        var disguised = makeVault(id: "v1", name: "Private Diary", lock: .pin, chat: Vault.ChatSettings(icon: "📓"))
+        disguised.locked_display = Vault.LockedDisplay(mode: .disguise, name: "Groceries", preview: "Milk")
+        let dRes = disguised.resolveLockedDisplay(locked: true)
+        #expect(dRes.name == "Groceries")
+        #expect(dRes.icon == "📓")
+        #expect(dRes.preview == "Milk")
+        #expect(!dRes.showLockIcon)
+        #expect(dRes.isDisguised)
+
+        var padlock = disguised
+        padlock.locked_display = Vault.LockedDisplay(mode: .locked)
+        let pRes = padlock.resolveLockedDisplay(locked: true)
+        #expect(pRes.name == "Private Diary")
+        #expect(pRes.icon == nil)
+        #expect(pRes.preview == "Locked")
+        #expect(pRes.showLockIcon)
+
+        var hidden = padlock
+        hidden.hidden = true
+        let hRes = hidden.resolveLockedDisplay(locked: true)
+        #expect(hRes.name == "Notes")
+        #expect(hRes.icon == nil)
+        #expect(hRes.preview == nil)
+        #expect(!hRes.showLockIcon)
+        #expect(!hRes.isDisguised)
+    }
+
+    @Test func vaultOpsApplyClearsPinAndHandlesNonOwnerE2EEMember() {
+        var pinVault = makeVault(id: "v-pin", name: "Diary", lock: .pin)
+        pinVault.pin = .object(["salt": .string("s"), "hash": .string("h")])
+        pinVault.hidden = true
+        pinVault.locked_display = Vault.LockedDisplay(mode: .locked)
+
+        let unlocked = VaultOps.apply(VaultChanges(pin: .some(nil)), to: pinVault)
+        #expect(unlocked.lock == .none)
+        #expect(unlocked.pin == nil)
+        #expect(!unlocked.hidden)
+        #expect(unlocked.locked_display == nil)
+
+        var memberE2EE = makeVault(id: "v-e2ee", name: "Shared Secret", owner: "owner", role: .editor, lock: .pin)
+        memberE2EE.encryption = .object(["version": .int(1), "member": .object(["public": .string("pk"), "grant": .string("g")])])
+        let cleared = VaultOps.apply(VaultChanges(pin: .some(nil)), to: memberE2EE)
+        #expect(cleared.lock == .none)
+        #expect(cleared.withheld == true)
+        #expect(cleared.encryption?["member"] == .null)
+
+        // While awaiting the owner's grant, a withheld E2EE member keeps lock == .none.
+        let requested = VaultOps.apply(
+            VaultChanges(encryption: .some(.object(["version": .int(1), "member": .object(["public": .string("pk2")])]))),
+            to: cleared
+        )
+        #expect(requested.lock == .none)
+        #expect(requested.withheld == true)
+
+        // Creating an encrypted vault offline never keeps a PBKDF2 PIN hash alongside encryption.
+        let localE2EE = VaultOps.newLocalVault(
+            id: "v-new",
+            ownerId: "me",
+            changes: VaultChanges(
+                name: "Vault",
+                pin: .some(.object(["hash": .string("h")])),
+                encryption: .some(.object(["version": .int(1), "wrapped": .string("w")]))
+            ),
+            now: 1000
+        )
+        #expect(localE2EE.pin == nil)
+        #expect(localE2EE.lock == .pin)
+    }
+
+    @Test func cardIndexUpdatingInvalidatesLockedMetadataOnChange() {
+        let c1 = makeCard(id: "c1", vaultId: "v-lock", authorId: "sam", authorName: "Sam", createdAt: 1000)
+        let initial = CardIndex([c1], locked: ["v-lock"])
+        #expect(initial.lockedLastAt["v-lock"] == 1000)
+        #expect(initial.lockedActivity["v-lock"]?.count == 1)
+
+        var c1Archived = c1
+        c1Archived.payload["archived"] = true
+        let afterArchive = initial.updating(nextCards: [c1Archived], locked: ["v-lock"])
+        #expect(afterArchive.lockedLastAt["v-lock"] == nil)
+        #expect(afterArchive.lockedActivity["v-lock"] == nil)
     }
 
     @Test func unreadDividerPlacementAndSkipping() {

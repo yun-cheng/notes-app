@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
@@ -51,6 +52,15 @@ class MainActivity : FragmentActivity() {
         FeedbackButton.start(this)
         if (savedInstanceState == null) handle(intent)
         setContent {
+            // Keep unlocked private spaces out of Android Recents / screenshots.
+            val hasUnlockedPrivate = model.openVaults.isNotEmpty()
+            androidx.compose.runtime.LaunchedEffect(hasUnlockedPrivate) {
+                if (hasUnlockedPrivate) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model) { Root() }
             }
@@ -94,11 +104,28 @@ class MainActivity : FragmentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    /** Set while a screen the app opened itself is in front: a picker, the share sheet, a browser tab. */
+    /** Set while an internal picker or chooser the app opened is in front, NOT an external browser tab. */
     private var ownScreen = false
 
+    private fun isInternalPickerIntent(intent: Intent?): Boolean {
+        intent ?: return false
+        if (intent.component?.packageName == packageName) return true
+        val action = intent.action ?: return false
+        return action == Intent.ACTION_GET_CONTENT ||
+            action == Intent.ACTION_OPEN_DOCUMENT ||
+            action == Intent.ACTION_OPEN_DOCUMENT_TREE ||
+            action == Intent.ACTION_CREATE_DOCUMENT ||
+            action == Intent.ACTION_PICK ||
+            action == Intent.ACTION_CHOOSER ||
+            action == "android.provider.action.PICK_IMAGES" ||
+            action == "androidx.activity.result.contract.action.PICK_IMAGES" ||
+            action == "android.content.pm.action.REQUEST_PERMISSIONS" ||
+            action == android.provider.MediaStore.ACTION_IMAGE_CAPTURE ||
+            action == android.provider.MediaStore.ACTION_VIDEO_CAPTURE
+    }
+
     override fun startActivity(intent: Intent, options: Bundle?) {
-        ownScreen = true
+        ownScreen = isInternalPickerIntent(intent)
         try {
             super.startActivity(intent, options)
         } catch (e: Exception) {
@@ -109,7 +136,7 @@ class MainActivity : FragmentActivity() {
 
     @Deprecated("Called by the activity result launchers, which open the pickers")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
-        ownScreen = true
+        ownScreen = isInternalPickerIntent(intent)
         try {
             @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
         } catch (e: Exception) {
@@ -118,9 +145,9 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    // Leaving the app (Home, or switching to another) locks every private vault, as the web's do when the page is
-    // hidden. Android gives the same hint when the app opens a picker or a browser tab on a tap, so those are told
-    // apart: locking there would lock the vault an entry being written is in. The idle minutes still run meanwhile.
+    // Leaving the app (Home, switching to another app, or opening an external browser tab) locks every private vault,
+    // as the web's do when the page is hidden. Android gives the same hint when the app opens an internal media/file
+    // picker or permission sheet, so those alone are exempted while the idle timer keeps running.
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (ownScreen) ownScreen = false else model.lockAll()
@@ -156,8 +183,18 @@ class MainActivity : FragmentActivity() {
             model.calls.minimized = false
             intent.removeExtra(CallForegroundService.EXTRA_RETURN_TO_CALL)
         }
-        intent.getStringExtra("cardId")?.let { model.openEntry = it }
-        intent.getStringExtra("vaultId")?.let { model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = it)) }
+        intent.getStringExtra("cardId")?.let { cid ->
+            val lockedVid = model.index.lockedCards[cid]
+            if (lockedVid == null || model.vault(lockedVid)?.hidden != true) {
+                model.openEntry = cid
+            }
+        }
+        intent.getStringExtra("vaultId")?.let { vid ->
+            val v = model.vault(vid)
+            if (v == null || !v.hidden || vid in model.openVaults) {
+                model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = vid))
+            }
+        }
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()

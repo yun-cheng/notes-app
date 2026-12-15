@@ -47,41 +47,85 @@ enum Reminders {
 
     /// What's scheduled now; nil until this launch first schedules, so what an earlier launch left is cleared too.
     private static var scheduled: String?
+    private static var rescheduleTask: Task<Void, Never>?
 
-    /// Schedules the soonest reminders again from the todos as they are now, when they changed.
-    static func reschedule(_ index: CardIndex) {
+    /// Schedules the soonest reminders again from the todos as they are now, masking private spaces and preserving
+    /// already-scheduled reminders for vaults that are currently locked so backgrounding does not drop them.
+    static func reschedule(_ index: CardIndex, vaults: [Vault] = [], locked: Set<String> = []) {
         let now = Date()
-        let soon = on ? Array(index.todos.compactMap { card in fireAt(card).map { (card, $0) } }.filter { $0.1 > now }.sorted { $0.1 < $1.1 }.prefix(most)) : []
-        let signature = soon.map { "\($0.0.id)|\($0.0.title)|\($0.1.timeIntervalSince1970)" }.joined(separator: ",")
+        let privateVaultIds = Set(vaults.filter { $0.isPrivate || $0.isEncrypted }.map(\.id))
+        let hiddenVaultIds = Set(vaults.filter(\.hidden).map(\.id))
+        let enabled = on
+        let soon = enabled ? Array(index.todos.compactMap { card in fireAt(card).map { (card, $0) } }.filter { $0.1 > now }.sorted { $0.1 < $1.1 }.prefix(most)) : []
+        let signature = ([enabled ? "1" : "0"] + soon.map { "\($0.0.id)|\(privateVaultIds.contains($0.0.vaultId) ? "p" : $0.0.title)|\($0.1.timeIntervalSince1970)" } + locked.sorted()).joined(separator: ",")
         guard signature != scheduled else { return }
         scheduled = signature
-        let center = UNUserNotificationCenter.current()
-        center.removeAllPendingNotificationRequests()
-        for (card, at) in soon {
-            let content = UNMutableNotificationContent()
-            content.title = card.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Todo" : card.title
-            content.body = card.dueTime.map { "Due at \(TimeKey.format($0))" } ?? "Due today"
-            content.sound = .default
-            content.userInfo = ["cardId": card.id]
-            content.threadIdentifier = "due"
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
-            center.add(UNNotificationRequest(identifier: "due:\(card.id)", content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+        rescheduleTask?.cancel()
+        rescheduleTask = Task {
+            let center = UNUserNotificationCenter.current()
+            if !enabled || locked.isEmpty {
+                let pending = await center.pendingNotificationRequests()
+                guard !Task.isCancelled else { return }
+                let dueIds = pending.filter { $0.identifier.hasPrefix("due:") }.map(\.identifier)
+                if !dueIds.isEmpty { center.removePendingNotificationRequests(withIdentifiers: dueIds) }
+            } else {
+                let pending = await center.pendingNotificationRequests()
+                guard !Task.isCancelled else { return }
+                let stale = pending.compactMap { req -> String? in
+                    guard req.identifier.hasPrefix("due:") else { return nil }
+                    let vid = (req.content.userInfo["reminderVaultId"] as? String) ?? (req.content.userInfo["vaultId"] as? String)
+                    let alreadyMasked = req.content.userInfo["isPrivate"] as? Bool == true
+                    // Only preserve locked reminders that were already masked as private; never keep plaintext reminders after cross-device locking.
+                    if let vid, locked.contains(vid), alreadyMasked { return nil }
+                    return req.identifier
+                }
+                if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
+            }
+            guard enabled, !Task.isCancelled else { return }
+            for (card, at) in soon {
+                guard !Task.isCancelled else { return }
+                let isPrivate = privateVaultIds.contains(card.vaultId)
+                let isHidden = hiddenVaultIds.contains(card.vaultId)
+                let content = UNMutableNotificationContent()
+                content.title = isPrivate ? "Private reminder" : (card.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Todo" : card.title)
+                content.body = isPrivate ? "Due reminder" : (card.dueTime.map { "Due at \(TimeKey.format($0))" } ?? "Due today")
+                content.sound = .default
+                var info: [AnyHashable: Any] = ["reminderVaultId": card.vaultId, "isPrivate": isPrivate]
+                if !isHidden && !isPrivate {
+                    info["cardId"] = card.id
+                }
+                content.userInfo = info
+                content.threadIdentifier = "due"
+                let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
+                try? await center.add(UNNotificationRequest(identifier: "due:\(card.id)", content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+            }
         }
     }
 
     /// Fires a local OS notification for a newly received shared-vault message or reply.
-    static func notifyMessage(vault: Vault, sender: String?, body: String, isReply: Bool) {
+    static func notifyMessage(vault: Vault, locked: Bool = false, sender: String?, body: String, isReply: Bool) {
         let content = UNMutableNotificationContent()
-        content.title = isReply ? "\(vault.name) · Reply" : vault.name
-        if let sender, !sender.isEmpty {
+        let isPrivate = vault.isPrivate || vault.isEncrypted
+        let titleBase: String
+        if vault.hidden {
+            titleBase = "Notes"
+        } else if locked || isPrivate {
+            titleBase = vault.resolveLockedDisplay(locked: true).name
+        } else {
+            titleBase = vault.name
+        }
+        content.title = (isReply && !isPrivate) ? "\(titleBase) · Reply" : titleBase
+        if !isPrivate, let sender, !sender.isEmpty {
             content.body = "\(sender): \(body)"
         } else {
             content.body = body
         }
         content.sound = .default
-        content.userInfo = ["vaultId": vault.id]
-        content.threadIdentifier = "chat:\(vault.id)"
-        let request = UNNotificationRequest(identifier: "chat:\(vault.id):\(UUID().uuidString)", content: content, trigger: nil)
+        if !vault.hidden {
+            content.userInfo = ["vaultId": vault.id]
+        }
+        content.threadIdentifier = vault.hidden ? "chat:private" : "chat:\(vault.id)"
+        let request = UNNotificationRequest(identifier: "chat:\(vault.hidden ? "private" : vault.id):\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
 }
@@ -94,10 +138,10 @@ final class ReminderDelegate: NSObject, UNUserNotificationCenterDelegate, @unche
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
-        if let vaultId = info["vaultId"] as? String {
-            await MainActor.run { openVault?(vaultId) }
-        } else if let id = info["cardId"] as? String {
+        if let id = info["cardId"] as? String {
             await MainActor.run { open?(id) }
+        } else if let vaultId = info["vaultId"] as? String {
+            await MainActor.run { openVault?(vaultId) }
         }
     }
 
@@ -123,7 +167,7 @@ struct RemindersSettings: View {
                     Button("Send a test") { Reminders.test(); model.say("Sent a test reminder") }.buttonStyle(.borderless)
                     Button("Turn off") {
                         on = false
-                        Reminders.reschedule(model.index)
+                        Reminders.reschedule(model.index, vaults: model.vaults, locked: model.lockedVaults)
                         model.say("Reminders are off on this device")
                     }
                     .buttonStyle(.bordered)
@@ -131,7 +175,7 @@ struct RemindersSettings: View {
                     Button("Turn on reminders") {
                         Task {
                             if await Reminders.turnOn() {
-                                Reminders.reschedule(model.index)
+                                Reminders.reschedule(model.index, vaults: model.vaults, locked: model.lockedVaults)
                                 model.say("Reminders are on on this device")
                             } else {
                                 model.say("Notifications are off for this app. Turn them on in Settings.")
@@ -141,7 +185,7 @@ struct RemindersSettings: View {
                     .buttonStyle(.borderedProminent)
                 }
             }
-            Picker("Todos with a time", selection: Binding(get: { lead }, set: { lead = $0; Reminders.reschedule(model.index) })) {
+            Picker("Todos with a time", selection: Binding(get: { lead }, set: { lead = $0; Reminders.reschedule(model.index, vaults: model.vaults, locked: model.lockedVaults) })) {
                 Text("At the due time").tag(0)
                 Text("5 minutes before").tag(5)
                 Text("10 minutes before").tag(10)
@@ -150,7 +194,7 @@ struct RemindersSettings: View {
                 Text("1 hour before").tag(60)
                 Text("2 hours before").tag(120)
             }
-            DatePicker("Todos with only a date", selection: Binding(get: { DuePicker.date(at) }, set: { at = TimeKey.of($0); Reminders.reschedule(model.index) }), displayedComponents: .hourAndMinute)
+            DatePicker("Todos with only a date", selection: Binding(get: { DuePicker.date(at) }, set: { at = TimeKey.of($0); Reminders.reschedule(model.index, vaults: model.vaults, locked: model.lockedVaults) }), displayedComponents: .hourAndMinute)
         } header: {
             Text("Reminders & notifications")
         }

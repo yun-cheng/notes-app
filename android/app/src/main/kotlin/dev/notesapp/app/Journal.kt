@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
@@ -127,10 +128,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val fStatus = f.status
     val fWhen = f.`when`
     val fBoard = f.board
+    val currentVault = fVaultId?.let { model.vault(it) }
+    val locked = currentVault?.takeIf { it.id in model.lockedVaults }
+    val lockedDisplay = locked?.resolveLockedDisplay(true)
     val title = when {
-        f.archived -> if (fVaultId != null && !f.across) "${model.vault(fVaultId)?.name ?: "Space"} · Archive" else "Archive"
+        f.archived -> if (fVaultId != null && !f.across) {
+            val n = lockedDisplay?.name ?: (currentVault?.name ?: "Space")
+            if (locked != null) n else "$n · Archive"
+        } else "Archive"
         f.template -> "Templates"
-        fVaultId != null -> model.vault(fVaultId)?.name ?: "Space"
+        fVaultId != null -> lockedDisplay?.name ?: (currentVault?.name ?: "Space")
         fTagId != null -> model.card(fTagId)?.displayTitle ?: "Tag"
         // A view across spaces is named by what it shows: Due today, Waiting, a day.
         fStatus != null -> StreamLabels.status[fStatus] ?: "Todos"
@@ -266,7 +273,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             seenSpaceRef[1] = 0L
             return@LaunchedEffect
         }
-        val latestAt = all.maxOfOrNull { it.card.createdAt } ?: 0L
+        // For E2EE vaults, locked cards only expose `updatedAt`, so advance `seen` to `max(createdAt, updatedAt)` while open.
+        val isEncryptedOpen = openVault?.isEncrypted == true
+        val latestAt = all.maxOfOrNull { item -> if (isEncryptedOpen) maxOf(item.card.createdAt, item.card.updatedAt) else item.card.createdAt } ?: 0L
         val justOpened = seenSpaceRef[0] != vid
         val grew = latestAt > (seenSpaceRef[1] as Long)
         seenSpaceRef[0] = vid
@@ -293,7 +302,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
     val visible = if (chat) all.takeLast(shown) else all.take(shown)
-    val locked = filter.vaultId?.takeIf { it in model.lockedVaults }?.let { model.vault(it) }
 
     val (presenceLabel, presenceOnline) = remember(liveSharedVault, spacePresence, isTgOpen, tgPresence) {
         when {
@@ -305,10 +313,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val shownCount = remember(all, filter.board) {
         if (filter.board == Board.STATE) all.count { it.card.type == CardType.todo } else all.size
     }
-    LaunchedEffect(locked != null) {
+    LaunchedEffect(locked?.id, locked?.hidden) {
         if (locked != null) {
             searching = false
             query = ""
+            picked = emptySet()
+            if (locked.hidden) {
+                model.page = Page.Journal(StreamFilter(vaultId = model.homeSpace))
+            }
         }
     }
     val subtitle = when {
@@ -323,16 +335,17 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val inSpaceId = if (!filter.across) filter.vaultId else null
         val compact = openDrawer != null
         val headerAvatar: (@Composable () -> Unit)? = if (picked.isEmpty() && !filter.archived && !filter.template && openVault != null &&
-            (openVault.chat?.icon != null || openVault.peer != null || !tgPresence?.avatarUrl.isNullOrBlank())
+            ((lockedDisplay != null && (lockedDisplay.icon != null || lockedDisplay.showLockIcon)) ||
+                (locked == null && (openVault.chat?.icon != null || openVault.peer != null || !tgPresence?.avatarUrl.isNullOrBlank())))
         ) {
             {
                 SpaceAvatar(
                     vault = openVault,
                     fallbackIcon = Icons.Outlined.ChatBubbleOutline,
                     size = 26.dp,
-                    online = presenceOnline,
-                    telegramAvatar = tgPresence?.avatarUrl,
-                    locked = openVault.id in model.lockedVaults,
+                    online = locked == null && presenceOnline,
+                    telegramAvatar = if (locked != null) null else tgPresence?.avatarUrl,
+                    locked = locked != null,
                 )
             }
         } else null
@@ -355,8 +368,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 return@TopBar
             }
             SyncBadge()
-            IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
-                Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
+            if (locked == null) {
+                IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
+                    Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
+                }
             }
             val canCall = openReadableVault != null && !filter.archived && !filter.template && !model.viewOnly
             val hasActiveCall = openReadableVault != null && model.calls.activeCallForVault(openReadableVault.id) != null
@@ -376,10 +391,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     Icon(Icons.Outlined.Info, "About this space", tint = Theme.text)
                 }
             }
+            if (openReadableVault != null && openReadableVault.isPrivate) {
+                IconButton(onClick = { model.lock(openReadableVault.id) }) {
+                    Icon(Icons.Outlined.Lock, "Lock space", tint = Theme.text)
+                }
+            }
             if (locked == null) {
                 IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
-            if (inSpaceId != null) {
+            if (inSpaceId != null && locked == null) {
                 SpaceMenuButton(
                     inSpaceId,
                     here = if (filter.archived) SpacePlace.Archive else null,

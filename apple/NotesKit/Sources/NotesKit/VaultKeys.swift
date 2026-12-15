@@ -34,7 +34,7 @@ public enum VaultKeys {
             let salt = kdf?["salt"]?.stringValue.flatMap({ Data(base64Encoded: $0) }),
             let memory = kdf?["memory"]?.intValue, let iterations = kdf?["iterations"]?.intValue,
             let parallelism = kdf?["parallelism"]?.intValue,
-            memory >= 8, memory <= 1_048_576, iterations >= 1, iterations <= 64, parallelism >= 1, parallelism <= 16
+            memory >= 8, memory <= 262_144, iterations >= 1, iterations <= 64, parallelism >= 1, parallelism <= 16
         else { return nil }
         let raw = Argon2id.hash(
             password: Data(pin.precomposedStringWithCanonicalMapping.utf8), salt: salt,

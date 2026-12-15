@@ -121,6 +121,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             let spaceHeadingId = includeCalls ? "space" : nil
             let spaceHeadingTitle = includeCalls ? "Space" : nil
             items.append(contentsOf: [
+                FilterPickItem(id: "view-only", label: "View only", icon: "eye", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
                 FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
                 FilterPickItem(id: "trash", label: "Trash", icon: "trash", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
                 FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},

@@ -85,19 +85,20 @@ export function useCanRestore(): (card: Card) => boolean {
 export const VIEW_ONLY_NOTE = 'View only is on. Turn it off in the top bar to make changes.';
 
 /**
- * The top bar's switch: an eye, tinted while it's on. It keeps its size either way, so the title bar doesn't shift;
- * the bar in place of the writing box says it's on in words.
+ * The top bar's view-only indicator: shown only while view-only is active so the header stays quiet at rest,
+ * while turning it off remains a single click. (Turn it on from the space `···` menu or Command Palette.)
  */
 export function ViewOnlyToggle() {
   const on = useViewOnly();
+  if (!on) return null;
   return (
     <button
       type="button"
-      className={`view-only-toggle${on ? ' is-on' : ''}`}
-      aria-pressed={on}
-      aria-label="View only"
-      title={on ? 'View only: nothing can be changed. Press to make changes again' : 'View only: read without changing anything'}
-      onClick={() => setViewOnly(!on)}
+      className="view-only-toggle is-on"
+      aria-pressed={true}
+      aria-label="Turn off view only"
+      title="View only: nothing can be changed. Press to make changes again"
+      onClick={() => setViewOnly(false)}
     >
       <Icon name="eye" size={16} />
     </button>

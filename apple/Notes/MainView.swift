@@ -202,9 +202,9 @@ struct PageStatus: View {
         }
         #endif
         SyncBadge()
-        if eye {
-            Button { model.viewOnly.toggle() } label: {
-                Label(model.viewOnly ? "Turn off view only" : "View only", systemImage: model.viewOnly ? "eye.fill" : "eye")
+        if eye && model.viewOnly {
+            Button { model.viewOnly = false } label: {
+                Label("Turn off view only", systemImage: "eye.fill")
             }
             .help("View only: read without changing anything by mistake")
         }

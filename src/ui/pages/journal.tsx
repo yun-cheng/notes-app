@@ -930,7 +930,7 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
 
   return (
     <span className={active ? 'space-call-btns space-call-btns--active' : 'space-call-btns'}>
-      {(meetingsOn || !!activeRoom || (inThisCall && currentCall?.dropIn)) && (
+      {((shared && meetingsOn) || !!activeRoom || (inThisCall && currentCall?.dropIn)) && (
         <button
           type="button"
           className={`icon-btn${inThisCall && currentCall?.dropIn ? ' is-on' : activeRoom ? ' is-room-live' : ''}`}

@@ -373,37 +373,109 @@ fun describe(vault: Vault): String {
 
 /** What a page of Spaces and folders has open over it. */
 private sealed class VaultsRoute {
-    data object Spaces : VaultsRoute()
-    data object Folders : VaultsRoute()
     data class Space(val id: String) : VaultsRoute()
     data object NewSpace : VaultsRoute()
     data object Hidden : VaultsRoute()
     data class Folder(val id: String?) : VaultsRoute()
 }
 
+private enum class VaultsTab { Spaces, Folders }
+
 /**
- * Spaces and folders, as the web's: two rows, each to its own page, the spaces (with a search, as there may be hundreds)
- * and the folders (in their order as tabs).
+ * Spaces and folders, segmented directly into Spaces | Folders so opening it lands straight on the spaces list with
+ * one tap to switch to folder tabs.
  */
 @Composable
 fun VaultsPage(openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
+    var tab by remember { mutableStateOf(VaultsTab.Spaces) }
     var route by remember { mutableStateOf<VaultsRoute?>(null) }
+    var query by remember { mutableStateOf("") }
     route?.let { r ->
         val close = { route = null }
         BackHandler(onBack = close)
-        if (r == VaultsRoute.Folders) FoldersPage(close) else SpacesListPage(close)
+        when (r) {
+            is VaultsRoute.Space -> VaultDetail(r.id, back = close)
+            VaultsRoute.Hidden -> HiddenSpacePage(close)
+            VaultsRoute.NewSpace -> NewSpacePage(close)
+            is VaultsRoute.Folder -> FolderPage(r.id, close)
+        }
         return
     }
-    val spaces = model.shownVaults.size
-    val folders = model.chatFolders.size
+    val words = query.trim().lowercase()
+    val counts = remember(model.index) { model.index.live.groupingBy { it.vaultId }.eachCount() }
+    val shown = remember(model.shownVaults, words) { model.shownVaults.filter { words.isEmpty() || it.name.lowercase().contains(words) } }
+    val folders = model.chatFolders
+    fun moveFolder(from: Int, to: Int) {
+        if (from !in folders.indices || to !in folders.indices) return
+        val next = folders.toMutableList()
+        next.add(to, next.removeAt(from))
+        model.saveChatFolders(next)
+    }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Spaces and folders", openDrawer, filters = false, eye = false)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .background(Theme.sunken, RoundedCornerShape(10.dp))
+                .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            listOf(VaultsTab.Spaces to "Spaces", VaultsTab.Folders to "Folders").forEach { (id, label) ->
+                val selected = tab == id
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) Theme.surface else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable { tab = id }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) Theme.text else Theme.muted,
+                    )
+                }
+            }
+        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            FormSection {
-                OpenRow("Spaces", Icons.Outlined.Layers, "$spaces ${if (spaces == 1) "space" else "spaces"}: who can see a note, its lock, AI access and people") { route = VaultsRoute.Spaces }
-                FormDivider()
-                OpenRow("Folders", Icons.Outlined.Folder, "$folders ${if (folders == 1) "folder" else "folders"}: the tabs above the list of spaces, and their order") { route = VaultsRoute.Folders }
+            if (tab == VaultsTab.Spaces) {
+                ListSearch(query) { query = it }
+                FormSection(footer = "A space decides who can see a note. Use tags for topics.") {
+                    if (words.isEmpty()) {
+                        OpenRow("New space", Icons.Outlined.Add, accent = true) { route = VaultsRoute.NewSpace }
+                        FormDivider()
+                        OpenRow("Join via invite link", Icons.Outlined.Link) { model.pendingJoinToken = "" }
+                    }
+                    shown.forEachIndexed { i, v ->
+                        if (i > 0 || words.isEmpty()) FormDivider()
+                        OpenRow(v.name, if (v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description, vaultState(model, v, counts[v.id] ?: 0)) { route = VaultsRoute.Space(v.id) }
+                    }
+                    if (words.isNotEmpty() && shown.isEmpty()) FormText("No space is called that.")
+                    if (words.isEmpty() && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)) {
+                        FormDivider()
+                        OpenRow("Open a hidden space", Icons.Outlined.Lock, quiet = true) { route = VaultsRoute.Hidden }
+                    }
+                }
+            } else {
+                FormSection(footer = "Group spaces into folder tabs shown above your spaces list. Synced across devices.") {
+                    OpenRow("New folder", Icons.Outlined.Add, accent = true) { route = VaultsRoute.Folder(null) }
+                    folders.forEachIndexed { i, f ->
+                        FormDivider()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) {
+                                OpenRow(f.name, Icons.Outlined.Folder, "${f.vaultIds.size} ${if (f.vaultIds.size == 1) "space" else "spaces"}", arrow = false) { route = VaultsRoute.Folder(f.id) }
+                            }
+                            IconButton(onClick = { moveFolder(i, i - 1) }, enabled = i > 0) { Icon(Icons.Outlined.KeyboardArrowUp, "Move ${f.name} up", tint = if (i > 0) Theme.accent else Theme.line) }
+                            IconButton(onClick = { moveFolder(i, i + 1) }, enabled = i < folders.size - 1) { Icon(Icons.Outlined.KeyboardArrowDown, "Move ${f.name} down", tint = if (i < folders.size - 1) Theme.accent else Theme.line) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -413,87 +485,6 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
 @Composable
 private fun ListSearch(query: String, set: (String) -> Unit) {
     FormSection { FormField(query, set, "Search spaces") }
-}
-
-/** Every space, found by name: New space first, each to its settings, Open a hidden space last. */
-@Composable
-private fun SpacesListPage(back: () -> Unit) {
-    val model = LocalModel.current
-    var route by remember { mutableStateOf<VaultsRoute?>(null) }
-    var query by remember { mutableStateOf("") }
-    route?.let { r ->
-        val close = { route = null }
-        BackHandler(onBack = close)
-        when (r) {
-            is VaultsRoute.Space -> VaultDetail(r.id, back = close)
-            VaultsRoute.Hidden -> HiddenSpacePage(close)
-            else -> NewSpacePage(close)
-        }
-        return
-    }
-    val words = query.trim().lowercase()
-    val counts = remember(model.index) { model.index.live.groupingBy { it.vaultId }.eachCount() }
-    val shown = remember(model.shownVaults, words) { model.shownVaults.filter { words.isEmpty() || it.name.lowercase().contains(words) } }
-    Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Spaces", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            ListSearch(query) { query = it }
-            FormSection(footer = "A space decides who can see a note. Use tags for topics.") {
-                if (words.isEmpty()) {
-                    OpenRow("New space", Icons.Outlined.Add, accent = true) { route = VaultsRoute.NewSpace }
-                    FormDivider()
-                    OpenRow("Join via invite link", Icons.Outlined.Link) { model.pendingJoinToken = "" }
-                }
-                shown.forEachIndexed { i, v ->
-                    if (i > 0 || words.isEmpty()) FormDivider()
-                    OpenRow(v.name, if (v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description, vaultState(model, v, counts[v.id] ?: 0)) { route = VaultsRoute.Space(v.id) }
-                }
-                if (words.isNotEmpty() && shown.isEmpty()) FormText("No space is called that.")
-                if (words.isEmpty() && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)) {
-                    FormDivider()
-                    OpenRow("Open a hidden space", Icons.Outlined.Lock, quiet = true) { route = VaultsRoute.Hidden }
-                }
-            }
-        }
-    }
-}
-
-/** The folders, in their order as tabs: New folder first, each to its page, with arrows to move it up or down the tabs. */
-@Composable
-private fun FoldersPage(back: () -> Unit) {
-    val model = LocalModel.current
-    var route by remember { mutableStateOf<VaultsRoute.Folder?>(null) }
-    route?.let { r ->
-        val close = { route = null }
-        BackHandler(onBack = close)
-        FolderPage(r.id, close)
-        return
-    }
-    val folders = model.chatFolders
-    fun move(from: Int, to: Int) {
-        if (from !in folders.indices || to !in folders.indices) return
-        val next = folders.toMutableList()
-        next.add(to, next.removeAt(from))
-        model.saveChatFolders(next)
-    }
-    Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Folders", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            FormSection(footer = "Group spaces into folders, shown as tabs above the list of spaces in this order, after All, Shared and Personal. Synced across all your devices.") {
-                OpenRow("New folder", Icons.Outlined.Add, accent = true) { route = VaultsRoute.Folder(null) }
-                folders.forEachIndexed { i, f ->
-                    FormDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            OpenRow(f.name, Icons.Outlined.Folder, "${f.vaultIds.size} ${if (f.vaultIds.size == 1) "space" else "spaces"}", arrow = false) { route = VaultsRoute.Folder(f.id) }
-                        }
-                        IconButton(onClick = { move(i, i - 1) }, enabled = i > 0) { Icon(Icons.Outlined.KeyboardArrowUp, "Move ${f.name} up", tint = if (i > 0) Theme.accent else Theme.line) }
-                        IconButton(onClick = { move(i, i + 1) }, enabled = i < folders.size - 1) { Icon(Icons.Outlined.KeyboardArrowDown, "Move ${f.name} down", tint = if (i < folders.size - 1) Theme.accent else Theme.line) }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /** A row that opens a page: its icon, its name with a line under it, and the arrow on the right. */

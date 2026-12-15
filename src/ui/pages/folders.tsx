@@ -13,10 +13,10 @@ import { useLeave } from '../useLeave';
 export { useLeave };
 
 /**
- * The folders, in their order as tabs above the list of spaces: New folder first, each to its own page (its name, its
- * spaces, Delete), with arrows to move it up or down the tabs.
+ * The folders list body: New folder first, each to its own page (its name, its spaces, Delete), with arrows to move it
+ * up or down the tabs. Shared between the segmented Spaces and folders hub and `/folders`.
  */
-export function FoldersPage() {
+export function FoldersListContent() {
   const { chatFolders, repo, engine } = useCards();
   const toast = useToast();
   const move = (from: number, to: number) => {
@@ -29,7 +29,7 @@ export function FoldersPage() {
       .catch(() => toast("Couldn't save folders."));
   };
   return (
-    <Page title="Folders" up="/vaults" viewOnly={false}>
+    <>
       <div className="list">
         <Link className="row row--link row--add" to="/folders/new">
           <span className="row__icon">
@@ -61,7 +61,19 @@ export function FoldersPage() {
           </div>
         ))}
       </div>
-      <p className="prose-note">Group spaces into folders, shown as tabs above the list of spaces in this order, after All, Shared and Personal. Synced across all your devices.</p>
+      <p className="prose-note">Group spaces into folder tabs shown above your spaces list. Synced across devices.</p>
+    </>
+  );
+}
+
+/**
+ * The folders, in their order as tabs above the list of spaces: New folder first, each to its own page (its name, its
+ * spaces, Delete), with arrows to move it up or down the tabs.
+ */
+export function FoldersPage() {
+  return (
+    <Page title="Folders" up="/vaults" viewOnly={false}>
+      <FoldersListContent />
     </Page>
   );
 }

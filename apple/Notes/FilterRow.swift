@@ -1268,7 +1268,9 @@ struct SpaceMenuButton: View {
         var items: [FilterPickItem] = []
         let showCalls = includeCalls && model.isFeatureEnabled(FeatureFlags.calls)
         if showCalls {
-            if model.isFeatureEnabled(FeatureFlags.meetings) {
+            let isShared = (vault.members ?? 1) > 1
+            let hasActiveRoom = model.calls.activeCalls(inVault: vault.id).contains { $0.dropIn == true }
+            if (isShared && model.isFeatureEnabled(FeatureFlags.meetings)) || hasActiveRoom {
                 items.append(FilterPickItem(id: "call-room", label: "Voice room", icon: "headphones", headingId: "calls", headingTitle: "Call", checked: false) {
                     Task { await model.calls.startVoiceRoom(in: vault, roomName: "Lounge", model: model) }
                 })
@@ -1283,6 +1285,9 @@ struct SpaceMenuButton: View {
         let spaceHeadingId = showCalls ? "space" : nil
         let spaceHeadingTitle = showCalls ? "Space" : nil
         items.append(contentsOf: [
+            FilterPickItem(id: "view-only", label: "View only", icon: model.viewOnly ? "eye.fill" : "eye", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: model.viewOnly) {
+                model.viewOnly.toggle()
+            },
             FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .archive) {
                 if here != .archive { window.page = .journal(StreamFilter(vaultId: vault.id, archived: true, across: false)) }
             },

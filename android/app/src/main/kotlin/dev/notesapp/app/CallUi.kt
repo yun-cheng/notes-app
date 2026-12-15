@@ -333,7 +333,7 @@ fun SpaceCallButtons(vault: Vault) {
         }
     }
 
-    if (meetingsOn || activeRoom != null || (inThisCall && calls.currentCall?.dropIn == true)) {
+    if ((shared && meetingsOn) || activeRoom != null || (inThisCall && calls.currentCall?.dropIn == true)) {
         IconButton(enabled = !calls.busy && !inOtherCall, onClick = { triggerRoom() }) {
             Icon(
                 Icons.Outlined.Headset,

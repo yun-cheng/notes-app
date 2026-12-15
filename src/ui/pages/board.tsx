@@ -69,6 +69,8 @@ function rememberBoard(id: string) {
 
 /** How many cards a column draws at first, and adds with each Show more. */
 const COLUMN_PAGE = 100;
+/** Done columns start compact so long completion histories don't dominate the board. */
+const DONE_COLUMN_PAGE = 20;
 
 /** Where a dragged card would land: a column, and its place among that column's other cards. */
 export interface Target {
@@ -267,7 +269,8 @@ interface ColumnProps {
 }
 
 function Column({ column, title, tint, addInto, folded, onFold, dragging, onPointerDown, onMoveKey, filter }: ColumnProps) {
-  const [count, setCount] = useState(COLUMN_PAGE);
+  const pageStep = column.key === 'done' ? DONE_COLUMN_PAGE : COLUMN_PAGE;
+  const [count, setCount] = useState(pageStep);
   const viewOnly = useViewOnly();
   const target = dragging?.to?.key === column.key ? dragging.to.index : null;
   const shown = column.items.slice(0, count);
@@ -308,8 +311,8 @@ function Column({ column, title, tint, addInto, folded, onFold, dragging, onPoin
       <div className="board__cards">
         {cards}
         {column.items.length > count && (
-          <button type="button" className="btn btn--quiet board__more" onClick={() => setCount((n) => n + COLUMN_PAGE)}>
-            Show {Math.min(COLUMN_PAGE, column.items.length - count)} more
+          <button type="button" className="btn btn--quiet board__more" onClick={() => setCount((n) => n + pageStep)}>
+            Show {Math.min(pageStep, column.items.length - count)} more
           </button>
         )}
       </div>

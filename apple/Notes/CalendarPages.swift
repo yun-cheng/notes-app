@@ -393,7 +393,7 @@ struct TimelinePage: View {
     @State private var showDone = false
     @State private var jumpToToday = 0
     static let day: CGFloat = 34
-    static let headHeight: CGFloat = 50
+    static let headHeight: CGFloat = 54
     static let length = 56
     static let step = 14
 
@@ -562,11 +562,17 @@ struct TimelineHead: View {
             ForEach(Array(days.enumerated()), id: \.element) { i, d in
                 let date = DateKey.date(d) ?? Date()
                 let today = d == model.today
-                VStack(spacing: 0) {
-                    Text(date.formatted(.dateTime.weekday(.narrow))).font(.system(size: 10))
-                    Text(String(Int(d.suffix(2)) ?? 0)).font(.system(size: 12, weight: today ? .bold : .regular)).monospacedDigit()
+                VStack(spacing: 1) {
+                    Text(date.formatted(.dateTime.weekday(.narrow)))
+                        .font(.system(size: 10))
+                        .foregroundStyle(today ? Theme.accent : Theme.muted)
+                    Text(String(Int(d.suffix(2)) ?? 0))
+                        .font(.system(size: 12, weight: today ? .semibold : .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(today ? Theme.onAccent : Theme.muted)
+                        .frame(minWidth: 22, minHeight: 18)
+                        .background(Capsule().fill(today ? Theme.accent : .clear))
                 }
-                .foregroundStyle(today ? Theme.accent : Theme.muted)
                 .padding(.top, 18).padding(.bottom, 4)
                 .frame(width: TimelinePage.day)
                 .background(Self.weekend(d) ? Theme.sunken.opacity(0.6) : .clear)

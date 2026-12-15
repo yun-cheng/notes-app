@@ -12,8 +12,6 @@ struct SettingsPage: View {
     /// As the phone's Account tab: titled "Account" instead of "Settings".
     var switcher = false
     @State private var route: Route?
-    @State private var deleting = false
-    @State private var exporting: ExportFile?
 
     enum Route: Hashable, Identifiable {
         case account, features, vaults, tags, stickers, notifications, appearance, writing, privacy, data, feedback
@@ -97,16 +95,6 @@ struct SettingsPage: View {
                 }
             }
             #endif
-            Section {
-                Button(role: .destructive) { deleting = true } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "trash").frame(width: 20).foregroundStyle(Theme.alert)
-                        Text("Delete account").foregroundStyle(Theme.alert)
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.6))
-                    }
-                }
-            }
         }
         .themedForm()
         .navigationTitle(switcher ? "Account" : "Settings")
@@ -123,14 +111,6 @@ struct SettingsPage: View {
         }
         .navigationDestination(item: $route) { dest in
             destination(dest)
-        }
-        .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .zip, defaultFilename: exporting?.name) { _ in
-            exporting = nil
-        }
-        .sheet(isPresented: $deleting) {
-            DeleteAccountSheet {
-                exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index)), type: .zip, name: "notes-markdown-\(DateKey.today()).zip")
-            }
         }
     }
 
@@ -290,6 +270,8 @@ private struct SettingsAccountPage: View {
     @State private var pickingAvatarPhoto = false
     @State private var pickedAvatarItem: PhotosPickerItem?
     @State private var importingAvatarFile = false
+    @State private var deleting = false
+    @State private var exporting: ExportFile?
 
     var body: some View {
         Form {
@@ -383,9 +365,30 @@ private struct SettingsAccountPage: View {
                     Text("Checking Google Drive storage…").foregroundStyle(Theme.muted)
                 }
             }
+            Section("Danger zone") {
+                Button(role: .destructive) { deleting = true } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "trash").frame(width: 20).foregroundStyle(Theme.alert)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Delete account").foregroundStyle(Theme.alert)
+                            Text("Permanently erase your account and all synced notes").font(.caption).foregroundStyle(Theme.muted)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.6))
+                    }
+                }
+            }
         }
         .themedForm()
         .navigationTitle("Account and sync")
+        .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .zip, defaultFilename: exporting?.name) { _ in
+            exporting = nil
+        }
+        .sheet(isPresented: $deleting) {
+            DeleteAccountSheet {
+                exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index)), type: .zip, name: "notes-markdown-\(DateKey.today()).zip")
+            }
+        }
         .photosPicker(isPresented: $pickingAvatarPhoto, selection: $pickedAvatarItem, matching: .images)
         .onChange(of: pickedAvatarItem) { _, item in
             guard let item else { return }

@@ -35,6 +35,7 @@ struct BubbleView: View {
     #endif
     let card: Card
     var fullWidth = false
+    var compact = false
     var mine = false
     var grouped = false
     var hideSender = false
@@ -167,7 +168,7 @@ struct BubbleView: View {
                     .foregroundStyle(card.isDone ? Theme.muted : Theme.text)
                     .strikethrough(card.isDone, color: Theme.muted)
                 if !BubbleMemo.value(model, card, "blank\(shown)", { Doc.isBlank(doc) }) || page > 0 {
-                    BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
+                    BubbleText(doc: doc, folded: !unfolded, maxLines: compact ? 2 : 6, revealed: revealed, memo: (card, shown))
                 }
             }
         }
@@ -188,7 +189,7 @@ struct BubbleView: View {
             Text(card.title).fontWeight(.semibold)
         }
         if !BubbleMemo.value(model, card, "textEmpty\(shown)", { Doc.previewParts(doc).isEmpty }) {
-            BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
+            BubbleText(doc: doc, folded: !unfolded, maxLines: compact ? 2 : 6, revealed: revealed, memo: (card, shown))
         }
         if card.isStack && !window.openStacks.contains(card.id) {
             StackPreview(stack: card)
@@ -1154,6 +1155,7 @@ struct BubbleText: View {
     @Environment(AppModel.self) private var model
     let doc: JSONValue
     var folded = true
+    var maxLines = 6
     var revealed = false
     /// The card and page it shows, to keep its parts between redraws.
     var memo: (card: Card, page: Int)? = nil
@@ -1163,7 +1165,7 @@ struct BubbleText: View {
     var body: some View {
         let make = { Doc.previewParts(doc, titleOf: model.index.titleOf, markCode: true, hidden: .mark) }
         let parts = memo.map { m in BubbleMemo.value(model, m.card, "parts\(m.page)", make) } ?? make()
-        let limited = folded ? Self.fold(parts, lines: 6) : parts
+        let limited = folded ? Self.fold(parts, lines: maxLines) : parts
         // Each text part numbers its hidden stretches on from the ones before it.
         let starts = limited.reduce(into: [Int]()) { acc, part in
             let before = acc.last.map { last in last + Self.hiddenCount(limited[acc.count - 1]) } ?? 0

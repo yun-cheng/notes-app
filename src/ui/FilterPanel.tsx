@@ -22,6 +22,7 @@ import { extractCardTranslationPieces, matchesSkipLang, translatedSnippet } from
 import { useSkipLangs, useSpaceTranslateConfig } from './spaceTranslate';
 import { requestSidebarTranslate, sameLanguageCode, useTranslation, useTranslationsHydrated, type Translation } from './translate';
 import { useFeature } from '../state/features';
+import { setViewOnly, useViewOnly } from './viewOnly';
 import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
 import {
   CONTAINS_LABEL,
@@ -939,6 +940,10 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     </button>
   );
   const canTranslate = !here && !locked.has(vault.id) && !vault.withheld;
+  const viewOnly = useViewOnly();
+  const shared = (vault.members ?? 1) > 1;
+  const meetingsOn = useFeature('meetings');
+  const showRoom = (shared && meetingsOn) || !!activeRoom || (inThisCall && currentCall?.dropIn);
   const toggleSpaceTranslate = () => {
     close();
     updateTranslate({ enabled: !translateCfg.enabled });
@@ -947,16 +952,18 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     <>
       {canCall && (
         <span className="style-menu__group pick-menu__list">
-          <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={openRoom}>
-            <Icon name="headphones" size={14} />
-            <span className="pick-menu__name">
-              {inThisCall && currentCall?.dropIn
-                ? 'Return to voice room'
-                : activeRoom
-                  ? `Drop into ${activeRoom.roomName ?? 'Voice Room'}`
-                  : 'Voice room (drop in)'}
-            </span>
-          </button>
+          {showRoom && (
+            <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={openRoom}>
+              <Icon name="headphones" size={14} />
+              <span className="pick-menu__name">
+                {inThisCall && currentCall?.dropIn
+                  ? 'Return to voice room'
+                  : activeRoom
+                    ? `Drop into ${activeRoom.roomName ?? 'Voice Room'}`
+                    : 'Voice room (drop in)'}
+              </span>
+            </button>
+          )}
           <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={() => startOrJoin('voice')}>
             <Icon name="phone" size={14} />
             <span className="pick-menu__name">{inThisCall ? 'Return to call' : activeCall ? 'Join voice call' : 'Voice call'}</span>
@@ -978,6 +985,13 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
           </button>
         </span>
       )}
+      <span className="style-menu__group pick-menu__list">
+        <button type="button" role="menuitemcheckbox" aria-checked={viewOnly} onClick={() => { close(); setViewOnly(!viewOnly); }}>
+          <Icon name="eye" size={14} />
+          <span className="pick-menu__name">View only</span>
+          {viewOnly && <Icon name="check" size={14} />}
+        </button>
+      </span>
       <span className="style-menu__group pick-menu__list">
         {row('archive', 'archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }))}
         {row('trash', 'trash', 'Trash', trashPath({ vaultId: vault.id }))}

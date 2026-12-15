@@ -496,7 +496,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
             Text(emptyMsg, Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
             return@Column
         }
-        val headHeight = 52.dp
+        val headHeight = 54.dp
         Row(Modifier.padding(16.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState())) {
             Column(Modifier.width(names)) {
                 Spacer(Modifier.height(headHeight))
@@ -538,7 +538,21 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
                                 }
                             }
                             Text(cell.weekdayLetter, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, color = if (today) Theme.accent else Theme.muted)
-                            Text(cell.dayOfMonth, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, fontWeight = if (today) FontWeight.Bold else FontWeight.Normal, color = if (today) Theme.accent else Theme.muted)
+                            Box(
+                                Modifier
+                                    .size(width = 22.dp, height = 18.dp)
+                                    .background(if (today) Theme.accent else Color.Transparent, RoundedCornerShape(9.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    cell.dayOfMonth,
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    maxLines = 1,
+                                    fontWeight = if (today) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (today) Theme.onAccent else Theme.muted,
+                                )
+                            }
                         }
                     }
                 }

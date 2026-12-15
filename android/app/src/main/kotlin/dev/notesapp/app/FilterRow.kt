@@ -63,6 +63,7 @@ import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ViewKanban
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Button
@@ -997,6 +998,9 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
         val spaceHeadingId = if (callItems.isNotEmpty()) "space" else null
         val spaceHeadingTitle = if (callItems.isNotEmpty()) "Space" else null
         val items = callItems + listOf(
+            FilterPickItem("view-only", "View only", Icons.Outlined.Visibility, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = model.viewOnly) {
+                model.viewOnly = !model.viewOnly
+            },
             FilterPickItem("archive", "Archive", Icons.Outlined.Archive, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Archive) {
                 if (here != SpacePlace.Archive) model.page = Page.Journal(StreamFilter(vaultId = vault.id, archived = true, across = false))
             },

@@ -229,6 +229,7 @@ fun BubbleView(
     grouped: Boolean = false,
     groupedNext: Boolean = false,
     highlighted: Boolean = false,
+    compact: Boolean = false,
     onPick: () -> Unit = {},
 ) {
     if (card.call != null) {
@@ -337,7 +338,7 @@ fun BubbleView(
                                 card.title, color = if (card.isDone) Theme.muted else Theme.text, fontSize = Theme.entrySp(16f),
                                 textDecoration = if (card.isDone) TextDecoration.LineThrough else null,
                             )
-                            if (!blank || page > 0) BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
+                            if (!blank || page > 0) BubbleText(doc, folded = !unfolded, maxLines = if (compact) 2 else 6, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
                         }
                     }
                     if (shown == 0) AttachedPhotos(card, (maxWidth - startPad - endPad).coerceAtLeast(160.dp), edgeToEdge = false)
@@ -353,7 +354,7 @@ fun BubbleView(
                     } else if (card.title.isNotBlank() && page == 0) {
                         Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
                     }
-                    BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
+                    BubbleText(doc, folded = !unfolded, maxLines = if (compact) 2 else 6, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
                     if (card.isStack && card.id !in model.openStacks) StackPreview(card)
                 }
                 if (shown == 0) AttachedFiles(card)
@@ -893,11 +894,11 @@ fun TodoCheck(card: Card) {
  * under dots until shown, folded to six lines.
  */
 @Composable
-private fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = false, memo: String? = null) {
+private fun BubbleText(doc: JsonElement, folded: Boolean = true, maxLines: Int = 6, revealed: Boolean = false, memo: String? = null) {
     val model = LocalModel.current
     // `memo` names the card version and page shown, a cheaper key than the document; links show under the index's titles.
     val parts = remember(memo ?: doc, model.shown) { Doc.previewParts(doc, model.shown.titleOf, markCode = true, hidden = Doc.Hidden.mark, markCards = true) }
-    val limited = remember(parts, folded) { if (folded) fold(parts, 6) else parts }
+    val limited = remember(parts, folded, maxLines) { if (folded) fold(parts, maxLines) else parts }
     val sunken = Theme.sunken
     val muted = Theme.muted
     val accent = Theme.accent

@@ -54,7 +54,7 @@ export function LookSection() {
           <>
             <Choice label="Search inside photos" options={PHOTO_SEARCH} value={prefs.photoSearch} onPick={(photoSearch: PhotoSearchPref) => setDisplayPrefs({ photoSearch })} />
             <p className="prose-note">
-              Off unless you turn it on. Photos you add are then read by AI on the app’s server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.
+              Off by default. Sends new photos to server AI so search can match objects, scenes, and text (never for PIN-locked or encrypted spaces).
             </p>
             <PhotoSearchStatus enabled={prefs.photoSearch === 'on'} />
           </>
@@ -224,8 +224,7 @@ export function PrivacyDeviceSection() {
     <Section title="Private spaces">
       <Choice label="Lock after" options={LOCK_AFTERS} value={prefs.lockAfter} onPick={(lockAfter: LockAfter) => setDisplayPrefs({ lockAfter })} />
       <p className="prose-note">
-        How long a private space stays open on this device with nothing done. It always locks when the app goes to the background or the
-        page is reloaded.
+        How long a private space stays open while idle on this device; always locks on reload or background.
       </p>
     </Section>
   );
@@ -241,8 +240,7 @@ export function DisplaySection() {
       <Choice label="Photos" options={PHOTO_STYLES} value={prefs.photos} onPick={(photos: PhotoStyle) => setDisplayPrefs({ photos })} />
       <Choice label="Rail years" options={RAIL_SPACINGS} value={prefs.rail} onPick={(rail: RailSpacingChoice) => setDisplayPrefs({ rail })} />
       <p className="prose-note">
-        The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're
-        reading, less the further off. It changes once the pointer leaves the rail.
+        Controls how the date rail spaces years on long pages: proportional by count, or larger near the year you’re reading.
       </p>
     </Section>
   );

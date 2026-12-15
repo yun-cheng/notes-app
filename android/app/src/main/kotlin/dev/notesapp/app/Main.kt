@@ -1247,8 +1247,8 @@ fun TopBar(
             // places its own (`status = false`).
             if (status) {
                 SyncBadge()
-                if (eye) IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
-                    Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
+                if (eye && model.viewOnly) IconButton(onClick = { model.viewOnly = false }) {
+                    Icon(Icons.Outlined.Visibility, "Turn off view only", tint = Theme.accent)
                 }
             }
             actions()

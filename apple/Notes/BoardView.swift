@@ -40,6 +40,10 @@ struct BoardColumnView: View {
     @State private var adding = ""
     @State private var showingAdd = false
     @State private var targeted = false
+    @State private var extraPages = 0
+
+    private var pageStep: Int { column.key == "done" ? 20 : 100 }
+    private var shownLimit: Int { pageStep * (1 + extraPages) }
 
     private var dotColor: Color? {
         if let group { return group.members.first(where: { $0.id == column.key })?.color.map(Theme.tint) }
@@ -64,15 +68,27 @@ struct BoardColumnView: View {
             }
             .padding(.horizontal, 4)
             ScrollView {
+                let shown = Array(column.items.prefix(shownLimit))
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(column.items.enumerated()), id: \.element.id) { i, item in
-                        BubbleView(card: item.card, fullWidth: true)
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, item in
+                        BubbleView(card: item.card, fullWidth: true, compact: true)
                             .draggable(item.card.id)
                             .dropDestination(for: String.self) { ids, _ in
                                 guard let id = ids.first else { return false }
                                 drop(id, at: i)
                                 return true
                             }
+                    }
+                    if column.items.count > shown.count {
+                        let more = min(pageStep, column.items.count - shown.count)
+                        Button("Show \(more) more") {
+                            extraPages += 1
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
                     }
                     Color.clear.frame(height: 40)
                         .dropDestination(for: String.self) { ids, _ in

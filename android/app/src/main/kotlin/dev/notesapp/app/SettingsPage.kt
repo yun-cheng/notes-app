@@ -113,14 +113,6 @@ fun SettingsPage(
     LaunchedEffect(Feedback.openPage) {
         if (Feedback.openPage && !tab) { Feedback.openPage = false; route = SettingsRoute.Feedback }
     }
-    var deleting by remember { mutableStateOf(false) }
-    val exportDoc = rememberDocumentExporter()
-    fun exportMarkdown() {
-        val index = model.index
-        exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
-            Backup.zip(Backup.markdownFiles(index))
-        }
-    }
 
     route?.let { current ->
         val close = { route = null; model.settingsRoute = null }
@@ -168,12 +160,8 @@ fun SettingsPage(
                 OpenRow("Help and feedback", Icons.Outlined.Feedback, "Report a problem, suggest something, see the answers", new = Feedback.unread > 0) { route = SettingsRoute.Feedback }
             }
             UpdateSection()
-            FormSection {
-                OpenRow("Delete account", Icons.Outlined.Delete, danger = true) { deleting = true }
-            }
         }
     }
-    if (deleting) DeleteAccountSheet({ deleting = false }, ::exportMarkdown)
 }
 
 private val PROFILE_EMOJIS = listOf("🦊", "🐻", "🦉", "🌿", "🚀", "✨", "🎨", "☕", "🌊", "🎵")
@@ -461,6 +449,14 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
     var drive by remember { mutableStateOf<DriveStorageStatus?>(null) }
     var offline by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
+    var deleting by remember { mutableStateOf(false) }
+    val exportDoc = rememberDocumentExporter()
+    fun exportMarkdown() {
+        val index = model.index
+        exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
+            Backup.zip(Backup.markdownFiles(index))
+        }
+    }
     LaunchedEffect(reload, model.driveReturned) {
         offline = false
         try { drive = model.api.driveStorage() } catch (_: Exception) { offline = true }
@@ -511,8 +507,12 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                     }
                 }
             }
+            FormSection("Danger zone") {
+                OpenRow("Delete account", Icons.Outlined.Delete, "Permanently erase your account and all synced notes", danger = true) { deleting = true }
+            }
         }
     }
+    if (deleting) DeleteAccountSheet({ deleting = false }, ::exportMarkdown)
 }
 
 @Composable

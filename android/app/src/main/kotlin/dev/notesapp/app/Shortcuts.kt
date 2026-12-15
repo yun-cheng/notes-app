@@ -285,7 +285,8 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             })
             for (v in model.shownVaults) {
                 val locked = v.id in model.lockedVaults
-                add(PaletteCommand("space-${v.id}", "Spaces", v.name, icon = if (locked) Icons.Outlined.Lock else Icons.Outlined.Folder, keywords = "space vault") {
+                val display = v.resolveLockedDisplay(locked)
+                add(PaletteCommand("space-${v.id}", "Spaces", display.name, icon = if (locked && display.showLockIcon) Icons.Outlined.Lock else Icons.Outlined.Folder, keywords = "space vault") {
                     model.page = Page.forSpace(v, locked)
                 })
             }

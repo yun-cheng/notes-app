@@ -159,9 +159,33 @@ public struct CardIndex: Sendable {
     public var lockedCards: [String: String] = [:]
     /// Most recent live activity timestamp per locked vault (envelope metadata only, never content).
     public var lockedLastAt: [String: Int64] = [:]
+    private struct LockedCardStamp: Equatable, Sendable {
+        let vaultId: String
+        let updatedAt: Int64
+        let createdAt: Int64
+        let deleted: Bool
+        let archived: Bool
+        let template: Bool
+        let sealed: Bool
+        let authorId: String?
+    }
+
+    private static func lockedStamp(for card: Card) -> LockedCardStamp {
+        LockedCardStamp(
+            vaultId: card.vaultId,
+            updatedAt: card.updatedAt,
+            createdAt: card.sealed ? 0 : card.createdAt,
+            deleted: card.deleted,
+            archived: card.sealed ? false : card.archived,
+            template: card.sealed ? false : card.template,
+            sealed: card.sealed,
+            authorId: card.sealed ? nil : card.author?.id
+        )
+    }
+
     /// Minimal timestamp/author entries per locked vault for unread badge counts (nil authorId when E2EE-sealed).
     public var lockedActivity: [String: [LockedActivityItem]] = [:]
-    private var lockedStamps: [String: Int64] = [:]
+    private var lockedStamps: [String: LockedCardStamp] = [:]
     /// Cards shown in lists, search and export: not trashed, not blank. Most recently edited first.
     public var live: [Card] = []
     /// Tags that can be put on entries, by title. Groups aren't among them.
@@ -182,16 +206,18 @@ public struct CardIndex: Sendable {
         for card in all {
             if locked.contains(card.vaultId) || card.sealed {
                 lockedCards[card.id] = card.vaultId
-                lockedStamps[card.id] = card.deleted ? -card.updatedAt : card.updatedAt
+                lockedStamps[card.id] = Self.lockedStamp(for: card)
                 if !card.deleted {
                     if card.sealed {
                         let at = card.updatedAt
-                        if at > (lockedLastAt[card.vaultId] ?? 0) { lockedLastAt[card.vaultId] = at }
-                        lockedActivity[card.vaultId, default: []].append(LockedActivityItem(at: at, authorId: nil))
-                    } else if card.isEntry && !card.isBlank {
+                        if at > 0 {
+                            if at > (lockedLastAt[card.vaultId] ?? 0) { lockedLastAt[card.vaultId] = at }
+                            lockedActivity[card.vaultId, default: []].append(LockedActivityItem(at: at, authorId: nil))
+                        }
+                    } else if card.isEntry && !card.isBlank && !card.archived && !card.template {
                         let at = card.createdAt > 0 ? card.createdAt : card.updatedAt
-                        if at > (lockedLastAt[card.vaultId] ?? 0) { lockedLastAt[card.vaultId] = at }
-                        if !card.archived && !card.template {
+                        if at > 0 {
+                            if at > (lockedLastAt[card.vaultId] ?? 0) { lockedLastAt[card.vaultId] = at }
                             lockedActivity[card.vaultId, default: []].append(LockedActivityItem(at: at, authorId: card.author?.id))
                         }
                     }
@@ -230,8 +256,7 @@ public struct CardIndex: Sendable {
         for card in all {
             let nowLocked = locked.contains(card.vaultId) || card.sealed
             if nowLocked {
-                let stamp = card.deleted ? -card.updatedAt : card.updatedAt
-                if lockedCards[card.id] == card.vaultId && lockedStamps[card.id] == stamp {
+                if lockedStamps[card.id] == Self.lockedStamp(for: card) {
                     seenLocked += 1
                     continue
                 }

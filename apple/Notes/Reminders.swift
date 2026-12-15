@@ -47,55 +47,73 @@ enum Reminders {
 
     /// What's scheduled now; nil until this launch first schedules, so what an earlier launch left is cleared too.
     private static var scheduled: String?
+    private static var rescheduleTask: Task<Void, Never>?
 
     /// Schedules the soonest reminders again from the todos as they are now, masking private spaces and preserving
     /// already-scheduled reminders for vaults that are currently locked so backgrounding does not drop them.
     static func reschedule(_ index: CardIndex, vaults: [Vault] = [], locked: Set<String> = []) {
         let now = Date()
         let privateVaultIds = Set(vaults.filter { $0.isPrivate || $0.isEncrypted }.map(\.id))
-        let soon = on ? Array(index.todos.compactMap { card in fireAt(card).map { (card, $0) } }.filter { $0.1 > now }.sorted { $0.1 < $1.1 }.prefix(most)) : []
-        let signature = (soon.map { "\($0.0.id)|\(privateVaultIds.contains($0.0.vaultId) ? "p" : $0.0.title)|\($0.1.timeIntervalSince1970)" } + locked.sorted()).joined(separator: ",")
+        let hiddenVaultIds = Set(vaults.filter(\.hidden).map(\.id))
+        let enabled = on
+        let soon = enabled ? Array(index.todos.compactMap { card in fireAt(card).map { (card, $0) } }.filter { $0.1 > now }.sorted { $0.1 < $1.1 }.prefix(most)) : []
+        let signature = ([enabled ? "1" : "0"] + soon.map { "\($0.0.id)|\(privateVaultIds.contains($0.0.vaultId) ? "p" : $0.0.title)|\($0.1.timeIntervalSince1970)" } + locked.sorted()).joined(separator: ",")
         guard signature != scheduled else { return }
         scheduled = signature
-        let center = UNUserNotificationCenter.current()
-        if locked.isEmpty || !on {
-            center.removeAllPendingNotificationRequests()
-        } else {
-            center.getPendingNotificationRequests { pending in
+        rescheduleTask?.cancel()
+        rescheduleTask = Task {
+            let center = UNUserNotificationCenter.current()
+            if !enabled || locked.isEmpty {
+                let pending = await center.pendingNotificationRequests()
+                guard !Task.isCancelled else { return }
+                let dueIds = pending.filter { $0.identifier.hasPrefix("due:") }.map(\.identifier)
+                if !dueIds.isEmpty { center.removePendingNotificationRequests(withIdentifiers: dueIds) }
+            } else {
+                let pending = await center.pendingNotificationRequests()
+                guard !Task.isCancelled else { return }
                 let stale = pending.compactMap { req -> String? in
                     guard req.identifier.hasPrefix("due:") else { return nil }
-                    if let vid = req.content.userInfo["vaultId"] as? String, locked.contains(vid) { return nil }
+                    let vid = (req.content.userInfo["reminderVaultId"] as? String) ?? (req.content.userInfo["vaultId"] as? String)
+                    if let vid, locked.contains(vid) { return nil }
                     return req.identifier
                 }
                 if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
             }
-        }
-        for (card, at) in soon {
-            let isPrivate = privateVaultIds.contains(card.vaultId)
-            let content = UNMutableNotificationContent()
-            content.title = isPrivate ? "Private reminder" : (card.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Todo" : card.title)
-            content.body = card.dueTime.map { "Due at \(TimeKey.format($0))" } ?? "Due today"
-            content.sound = .default
-            content.userInfo = ["cardId": card.id, "vaultId": card.vaultId]
-            content.threadIdentifier = "due"
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
-            center.add(UNNotificationRequest(identifier: "due:\(card.id)", content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+            guard enabled, !Task.isCancelled else { return }
+            for (card, at) in soon {
+                guard !Task.isCancelled else { return }
+                let isPrivate = privateVaultIds.contains(card.vaultId)
+                let isHidden = hiddenVaultIds.contains(card.vaultId)
+                let content = UNMutableNotificationContent()
+                content.title = isPrivate ? "Private reminder" : (card.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Todo" : card.title)
+                content.body = isPrivate ? "Due reminder" : (card.dueTime.map { "Due at \(TimeKey.format($0))" } ?? "Due today")
+                content.sound = .default
+                var info: [AnyHashable: Any] = ["reminderVaultId": card.vaultId]
+                if !isHidden && !isPrivate {
+                    info["cardId"] = card.id
+                }
+                content.userInfo = info
+                content.threadIdentifier = "due"
+                let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
+                try? await center.add(UNNotificationRequest(identifier: "due:\(card.id)", content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+            }
         }
     }
 
     /// Fires a local OS notification for a newly received shared-vault message or reply.
     static func notifyMessage(vault: Vault, locked: Bool = false, sender: String?, body: String, isReply: Bool) {
         let content = UNMutableNotificationContent()
+        let isPrivate = vault.isPrivate || vault.isEncrypted
         let titleBase: String
         if vault.hidden {
-            titleBase = "New message"
-        } else if locked || vault.isPrivate || vault.isEncrypted {
+            titleBase = "Notes"
+        } else if locked || isPrivate {
             titleBase = vault.resolveLockedDisplay(locked: true).name
         } else {
             titleBase = vault.name
         }
-        content.title = isReply ? "\(titleBase) · Reply" : titleBase
-        if let sender, !sender.isEmpty {
+        content.title = (isReply && !isPrivate) ? "\(titleBase) · Reply" : titleBase
+        if !isPrivate, let sender, !sender.isEmpty {
             content.body = "\(sender): \(body)"
         } else {
             content.body = body
@@ -105,7 +123,7 @@ enum Reminders {
             content.userInfo = ["vaultId": vault.id]
         }
         content.threadIdentifier = vault.hidden ? "chat:private" : "chat:\(vault.id)"
-        let request = UNNotificationRequest(identifier: "chat:\(vault.id):\(UUID().uuidString)", content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: "chat:\(vault.hidden ? "private" : vault.id):\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
 }
@@ -118,10 +136,10 @@ final class ReminderDelegate: NSObject, UNUserNotificationCenterDelegate, @unche
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
-        if let vaultId = info["vaultId"] as? String {
-            await MainActor.run { openVault?(vaultId) }
-        } else if let id = info["cardId"] as? String {
+        if let id = info["cardId"] as? String {
             await MainActor.run { open?(id) }
+        } else if let vaultId = info["vaultId"] as? String {
+            await MainActor.run { openVault?(vaultId) }
         }
     }
 

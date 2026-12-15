@@ -269,9 +269,10 @@ fun FilterRow(
 
                 if (space) {
                     val pickedVault = filter.vaultId?.let { model.vault(it) }
+                    val pickedLocked = pickedVault != null && pickedVault.id in model.lockedVaults
                     PickMenuChip(
                         title = "Space",
-                        label = pickedVault?.name ?: "Space",
+                        label = pickedVault?.resolveLockedDisplay(pickedLocked)?.name ?: "Space",
                         isSet = filter.vaultId != null,
                         searchNoun = "spaces",
                         emptyText = "No spaces.",
@@ -372,12 +373,14 @@ private fun buildSpaceItems(model: AppModel, filter: StreamFilter, set: (StreamF
     }
     return listOf(FilterPickItem("any", "Any space", checked = filter.vaultId == null) { set(filter.copy(vaultId = null)) }) +
         vaults.map { v ->
+            val isLocked = v.id in locked
+            val display = v.resolveLockedDisplay(isLocked)
             val icon = when {
-                v.id in locked -> Icons.Outlined.Lock
-                (v.members ?: 1) > 1 -> Icons.Outlined.Forum
+                isLocked && display.showLockIcon -> Icons.Outlined.Lock
+                !isLocked && (v.members ?: 1) > 1 -> Icons.Outlined.Forum
                 else -> Icons.Outlined.Inventory2
             }
-            FilterPickItem(v.id, v.name, icon, checked = filter.vaultId == v.id) { set(filter.copy(vaultId = v.id)) }
+            FilterPickItem(v.id, display.name, icon, checked = filter.vaultId == v.id) { set(filter.copy(vaultId = v.id)) }
         }
 }
 

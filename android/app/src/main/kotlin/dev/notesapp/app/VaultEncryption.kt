@@ -138,6 +138,9 @@ class VaultEncryption(private val model: AppModel) {
         repo.recodeVault(vault.id)
         repo.setMetaString(encryptingName(vault.id), null)
         model.sync?.sync()
+        // Flush any unsealed attachments/places queued by `reseal(seal = false)` now that `vaults.encryption` is cleared on the server.
+        runCatching { Attachments.upload(model) }
+        runCatching { model.syncPhotoPlaces() }
         // Its comments last, once its cards are done.
         if (key != null) runCatching {
             val sealed = api.vaultComments(vault.id).filter { VaultCrypto.isEncrypted(it.body) }

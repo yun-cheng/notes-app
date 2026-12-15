@@ -102,8 +102,7 @@ private struct WindowHost: View {
             #if os(iOS)
             .overlay {
                 if scenePhase != .active && !model.openVaults.isEmpty {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
+                    Theme.bg
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
                 }
@@ -138,10 +137,14 @@ private struct WindowHost: View {
                     #endif
                     UNUserNotificationCenter.current().delegate = ReminderDelegate.shared
                     ReminderDelegate.shared.open = { [weak model] id in
-                        model?.activeWindow?.openEntry = id
+                        guard let model else { return }
+                        if let lockedVid = model.index.lockedCards[id], model.vault(lockedVid)?.hidden == true { return }
+                        model.activeWindow?.openEntry = id
                     }
                     ReminderDelegate.shared.openVault = { [weak model] vaultId in
-                        model?.activeWindow?.page = .journal(StreamFilter(vaultId: vaultId))
+                        guard let model else { return }
+                        if let v = model.vault(vaultId), v.hidden && model.lockedVaults.contains(vaultId) { return }
+                        model.activeWindow?.page = .journal(StreamFilter(vaultId: vaultId))
                     }
                     // From launch too: an app that opens already active never sees the phase change to it below.
                     VaultActivity.watch(model)

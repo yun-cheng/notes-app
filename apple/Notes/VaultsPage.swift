@@ -369,16 +369,21 @@ struct FolderPage: View {
     var body: some View {
         let folder = id.flatMap { id in model.chatFolders.first { $0.id == id } }
         let words = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let locked = model.lockedVaults
         let spaces = model.shownVaults.filter { inAtOpen.contains($0.id) } + model.shownVaults.filter { !inAtOpen.contains($0.id) }
-        let found = words.isEmpty ? spaces : spaces.filter { $0.name.lowercased().contains(words) }
+        let found = words.isEmpty ? spaces : spaces.filter { v in
+            v.resolveLockedDisplay(locked: locked.contains(v.id)).name.lowercased().contains(words)
+        }
         Form {
             Section { TextField("Folder name (e.g. Work, Family)…", text: $name) }
             Section("Spaces in it (\(picked.count))") {
                 ListSearch(prompt: "Search spaces", text: $query)
                 if !words.isEmpty && found.isEmpty { Text("No space is called that.").foregroundStyle(Theme.muted) }
                 ForEach(found) { v in
+                    let isLocked = locked.contains(v.id)
+                    let label = v.resolveLockedDisplay(locked: isLocked).name
                     Toggle(isOn: Binding(get: { picked.contains(v.id) }, set: { on in if on { picked.insert(v.id) } else { picked.remove(v.id) } })) {
-                        Text(v.name + ((v.members ?? 1) > 1 ? " (\(v.members!) members)" : ""))
+                        Text(label + (!isLocked && (v.members ?? 1) > 1 ? " (\(v.members!) members)" : ""))
                     }
                 }
             }
@@ -446,6 +451,7 @@ struct RecoveryKeySheet: View {
 /// members' own PINs, hidden), AI access, and who's in it.
 struct VaultDetail: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     let id: String
     @State private var name = ""
     @State private var editingName = false
@@ -471,8 +477,13 @@ struct VaultDetail: View {
     var body: some View {
         if let vault = model.vault(id) {
             if model.lockedVaults.contains(vault.id) {
-                UnlockView(vault: vault)
-                    .navigationTitle(vault.resolveLockedDisplay(locked: true).name)
+                if vault.hidden {
+                    Theme.bg.ignoresSafeArea()
+                        .task(id: vault.id) { dismiss() }
+                } else {
+                    UnlockView(vault: vault)
+                        .navigationTitle(vault.resolveLockedDisplay(locked: true).name)
+                }
             } else {
                 let owner = vault.isOwner
                 let admin = vault.isAdmin
@@ -609,6 +620,10 @@ struct VaultDetail: View {
                         }
                         step("Decrypting…") {
                             try await VaultEncryption(model: model).decrypt(vault, stopPin: keepPin.isEmpty ? nil : keepPin)
+                            if keepPin.isEmpty, let userId = model.account?.id {
+                                DeviceUnlock.turnOff(userId, vault.id)
+                                deviceOn = false
+                            }
                             model.say(keepPin.isEmpty ? "Space is no longer encrypted or locked" : "Space is no longer encrypted")
                         }
                     }
@@ -863,7 +878,7 @@ struct VaultDetail: View {
     @ViewBuilder
     private func lock(_ vault: Vault) -> some View {
         let owner = vault.isOwner
-        let isDefault = owner && vault.isDefault(of: model.accountId)
+        let isDefault = owner && (vault.isDefault(of: model.accountId) || vault.isReports(of: model.accountId))
         if vault.isEncrypted {
             Text(vault.isMemberCopy
                 ? "End-to-end encrypted. Your PIN holds your copy of its key."
@@ -1020,13 +1035,14 @@ struct VaultDetail: View {
             model.say("That PIN isn't right.")
             return
         }
-        step("Encrypting…", onSuccess: onSuccess) {
+        step("Encrypting…") {
             let ok = await Task.detached { VaultPin.verify(entered, against: stored) }.value
             guard ok else {
                 model.say("That PIN isn't right.")
                 return
             }
             recoveryKey = try await VaultEncryption(model: model).encrypt(vault, pin: entered)
+            onSuccess()
         }
     }
 

@@ -337,19 +337,28 @@ extension ServerAPI {
         public var id: String
         public var payload: String
         public var updated_at: Int64
+        public var seq: Int64?
 
-        public init(id: String, payload: String, updated_at: Int64) {
+        public init(id: String, payload: String, updated_at: Int64, seq: Int64? = nil) {
             self.id = id
             self.payload = payload
             self.updated_at = updated_at
+            self.seq = seq
         }
     }
 
-    /// Uploads plaintext payloads for an encrypted vault before turning encryption off (`POST /vaults/:id/decrypt-cards`).
+    /// Uploads plaintext payloads for an encrypted vault before turning encryption off (`POST /vaults/:id/decrypt-cards`),
+    /// chunked at 200 records per request to match the server limit.
     public func decryptVaultCards(_ id: String, records: [DecryptedCardPayload]) async throws {
         struct Body: Encodable { let records: [DecryptedCardPayload] }
         struct Res: Decodable { let updated: Int? }
-        _ = try await json(Res.self, Self.vault(id) + "/decrypt-cards", method: "POST", body: Body(records: records))
+        guard !records.isEmpty else { return }
+        var start = 0
+        while start < records.count {
+            let end = min(start + 200, records.count)
+            _ = try await json(Res.self, Self.vault(id) + "/decrypt-cards", method: "POST", body: Body(records: Array(records[start..<end])))
+            start = end
+        }
     }
     /// Deletes a space for everyone in it (owner only), and optionally its photos and files from the owner's Google Drive.
     @discardableResult

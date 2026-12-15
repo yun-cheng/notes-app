@@ -67,3 +67,14 @@ suspend fun AppModel.unlockHidden(pin: String): PinResult {
     for (v in vaults) if (v.hidden && v.id !in openVaults && unlock(v, pin, false)) opened++
     return if (opened > 0) { pinFailures = 0; PinResult.Ok } else pinFailed()
 }
+
+/** Recovers a hidden encrypted space owned by this account using its recovery key and sets a new PIN. */
+suspend fun AppModel.recoverHidden(recoveryKey: String, newPin: String): Boolean {
+    val enc = VaultEncryption(this)
+    for (v in vaults) {
+        if (v.hidden && v.isEncrypted && !v.isMemberCopy && v.id !in openVaults) {
+            if (enc.recover(v, recoveryKey, newPin)) return true
+        }
+    }
+    return false
+}

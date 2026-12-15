@@ -117,12 +117,24 @@ data class LockedDisplay(
             "discreet", "disguise", "locked" -> style
             else -> "discreet"
         }
-        val cleanName = name?.trim()?.take(80)?.ifEmpty { null }
-        val cleanIcon = icon?.trim()?.take(16)?.ifEmpty { null }
-        val cleanPreview = preview?.trim()?.take(120)?.ifEmpty { null }
+        val cleanName = cleanField(name, 60)
+        val cleanIcon = cleanField(icon, 16)
+        val cleanPreview = cleanField(preview, 80)
         if (cleanStyle == "discreet") return null
         if (cleanStyle == "locked") return LockedDisplay(style = "locked")
         return LockedDisplay(style = "disguise", name = cleanName, icon = cleanIcon, preview = cleanPreview)
+    }
+
+    companion object {
+        private val CONTROL_CHARS = Regex("[\\u0000-\\u001F\\u007F]+")
+        internal fun cleanField(raw: String?, max: Int): String? {
+            if (raw == null) return null
+            val trimmed = CONTROL_CHARS.replace(raw, " ").trim()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.length <= max) return trimmed
+            val end = if (Character.isHighSurrogate(trimmed[max - 1])) max - 1 else max
+            return trimmed.substring(0, end).trimEnd().ifEmpty { null }
+        }
     }
 }
 
@@ -132,6 +144,14 @@ data class ResolvedLockedDisplay(
     val icon: String?,
     val preview: String,
     val showLockIcon: Boolean,
+)
+
+/** A decrypted card payload uploaded to `/vaults/:id/decrypt-cards` before clearing `vaults.encryption`. */
+data class DecryptedCardPayload(
+    val id: String,
+    val payload: String,
+    val updatedAt: Long,
+    val seq: Long,
 )
 
 /** In a 2-member shared space, the other member's display identity (or anonymous alias) for sidebar/header avatars. */
@@ -196,13 +216,15 @@ data class Vault(
     /** Resolves how this space should appear when locked vs unlocked. Never leaks a hidden space's real name. */
     fun resolveLockedDisplay(isLocked: Boolean): ResolvedLockedDisplay {
         if (!isLocked) return ResolvedLockedDisplay("discreet", name, chat?.icon, "", false)
-        val cfg = locked_display
+        // Hidden spaces stay completely neutral when locked — never show a padlock or custom disguise.
+        if (hidden) return ResolvedLockedDisplay("discreet", "Notes", null, "", false)
+        val cfg = locked_display?.normalized()
         val style = cfg?.style ?: "discreet"
         if (style == "disguise") {
             return ResolvedLockedDisplay(
                 style = "disguise",
-                name = cfg?.name?.takeIf { it.isNotBlank() } ?: if (hidden) "Notes" else name,
-                icon = cfg?.icon?.takeIf { it.isNotBlank() },
+                name = cfg?.name ?: name,
+                icon = cfg?.icon ?: chat?.icon,
                 preview = cfg?.preview ?: "",
                 showLockIcon = false,
             )
@@ -210,7 +232,7 @@ data class Vault(
         if (style == "locked") {
             return ResolvedLockedDisplay(
                 style = "locked",
-                name = if (hidden) "Notes" else name,
+                name = name,
                 icon = null,
                 preview = "Locked",
                 showLockIcon = true,
@@ -218,8 +240,8 @@ data class Vault(
         }
         return ResolvedLockedDisplay(
             style = "discreet",
-            name = if (hidden) "Notes" else name,
-            icon = if (hidden) null else chat?.icon,
+            name = name,
+            icon = chat?.icon,
             preview = "",
             showLockIcon = false,
         )

@@ -337,7 +337,7 @@ public actor Repository {
             .filter { !$0.sealed }
             .map { card in
                 let text = try JSON.string(JSONValue.object(card.payload))
-                return ServerAPI.DecryptedCardPayload(id: card.id, payload: text, updated_at: max(card.updatedAt, t))
+                return ServerAPI.DecryptedCardPayload(id: card.id, payload: text, updated_at: max(card.updatedAt, t), seq: card.seq)
             }
     }
 

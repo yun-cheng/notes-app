@@ -90,9 +90,9 @@ private enum class UnlockStep { Pin, Key, NewPin }
 private data class UnlockSaid(val id: Int, val text: String, val alert: Boolean = false)
 
 /**
- * A vault locked by a PIN, shown as a chat stream + writing box matching the web's `LockedVault`:
- * one entry says it's locked and to type its PIN below; the PIN goes in the usual composer dock as dots,
- * whose `+` is a lock menu (Use fingerprint, Forgot PIN?, or Use my PIN while recovering) with no mic.
+ * A vault locked by a PIN, shown as a quiet journal stream + writing box matching the web's `LockedVault`:
+ * starts with an empty stream (no padlock or "locked" banner so the space blends in); the PIN goes in the
+ * usual composer dock as dots, whose `+` menu offers Fingerprint / Forgot PIN? / Use my PIN while recovering.
  */
 @Composable
 fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
@@ -589,26 +589,88 @@ private fun NewSpacePage(back: () -> Unit) {
     recoveryKey?.let { RecoveryKeySheet(it) { recoveryKey = null; back() } }
 }
 
-/** A hidden space, out of the app until its PIN is typed here; back to the list once it's open. */
+/** A hidden space, out of the app until its PIN (or recovery key) is typed here; back to the list once it's open. */
 @Composable
 fun HiddenSpacePage(back: () -> Unit) {
     val model = LocalModel.current
     var pin by remember { mutableStateOf("") }
+    var recovering by remember { mutableStateOf(false) }
+    var recoveryKey by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val hasEncryptedHidden = model.vaults.any { it.hidden && it.isEncrypted && !it.isMemberCopy && it.id !in model.openVaults }
+    val weakWarning = if (recovering) VaultPin.foundWithin(newPin) else null
     fun open() {
+        if (busy || pin.isEmpty()) return
         val entered = pin
         pin = ""
+        busy = true
+        message = null
         model.scope.launch {
-            message = model.unlockHidden(entered).problem
-            if (message == null) back()
+            try {
+                message = model.unlockHidden(entered).problem
+                if (message == null) back()
+            } finally {
+                busy = false
+            }
+        }
+    }
+    fun recover() {
+        if (busy || recoveryKey.isBlank() || newPin.length < VaultPin.MIN_LENGTH) return
+        val key = recoveryKey.trim()
+        val nextPin = newPin
+        busy = true
+        message = null
+        model.scope.launch {
+            try {
+                val ok = model.recoverHidden(key, nextPin)
+                if (ok) {
+                    model.say("Recovered hidden space with your new PIN")
+                    back()
+                } else {
+                    message = "That recovery key didn't match a hidden encrypted space."
+                }
+            } catch (e: Exception) {
+                message = vaultProblem(e)
+            } finally {
+                busy = false
+            }
         }
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Open a hidden space", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            FormSection(footer = "A hidden space stays out of the app until its PIN is entered here.") {
-                PinField(pin, { pin = it }, onDone = ::open)
-                FormButton("Unlock", enabled = pin.isNotEmpty(), onClick = ::open)
+            if (!recovering) {
+                FormSection(footer = "A hidden space stays out of the app until its PIN is entered here.") {
+                    PinField(pin, { pin = it }, onDone = ::open)
+                    FormButton(if (busy) "Unlocking…" else "Unlock", enabled = !busy && pin.isNotEmpty(), onClick = ::open)
+                    if (hasEncryptedHidden) {
+                        FormDivider()
+                        FormButton("Forgot PIN? Use recovery key", enabled = !busy) {
+                            recovering = true
+                            message = null
+                        }
+                    }
+                }
+            } else {
+                FormSection(footer = "Enter the recovery key you saved when encrypting the hidden space, and choose a new PIN.") {
+                    FormField(recoveryKey, { recoveryKey = it }, "Recovery key")
+                    PinField(newPin, { newPin = it }, "New PIN", onDone = ::recover)
+                    if (weakWarning != null) Text(weakWarning, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp)
+                    FormButton(
+                        if (busy) "Recovering…" else "Recover and unlock",
+                        enabled = !busy && recoveryKey.isNotBlank() && newPin.length >= VaultPin.MIN_LENGTH,
+                        onClick = ::recover,
+                    )
+                    FormDivider()
+                    FormButton("Use my PIN instead", enabled = !busy) {
+                        recovering = false
+                        recoveryKey = ""
+                        newPin = ""
+                        message = null
+                    }
+                }
             }
             message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = Theme.alert) }
         }
@@ -646,11 +708,19 @@ private fun FolderPage(id: String?, back: () -> Unit) {
             ListSearch(query) { query = it }
             FormSection("Spaces in it (${picked.size})") {
                 val words = query.trim().lowercase()
-                val spaces = model.shownVaults.sortedByDescending { it.id in inAtOpen }.filter { words.isEmpty() || it.name.lowercase().contains(words) }
+                val locked = model.lockedVaults
+                val spaces = model.shownVaults
+                    .sortedByDescending { it.id in inAtOpen }
+                    .filter { v ->
+                        val label = v.resolveLockedDisplay(v.id in locked).name
+                        words.isEmpty() || label.lowercase().contains(words)
+                    }
                 if (spaces.isEmpty()) FormText("No space is called that.")
                 spaces.forEachIndexed { i, v ->
                     if (i > 0) FormDivider()
-                    SwitchRow(v.name + if ((v.members ?: 1) > 1) " (${v.members} members)" else "", v.id in picked) { on -> picked = if (on) picked + v.id else picked - v.id }
+                    val isLocked = v.id in locked
+                    val label = v.resolveLockedDisplay(isLocked).name
+                    SwitchRow(label + if (!isLocked && (v.members ?: 1) > 1) " (${v.members} members)" else "", v.id in picked) { on -> picked = if (on) picked + v.id else picked - v.id }
                 }
             }
             FormSection {
@@ -958,19 +1028,39 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
                 if (vault.isPrivate) {
                     SwitchRow("Hide this space until it is unlocked", vault.hidden) { on -> change(VaultChanges(hidden = on), if (on) "Hidden" else "No longer hidden") }
-                    val style = vault.locked_display?.style ?: "discreet"
-                    val styleOptions = listOf(
-                        "discreet" to "Discreet (normal look)",
-                        "disguise" to "Disguised (custom cover)",
-                        "locked" to "Show as locked (padlock)",
-                    )
-                    ChoiceRow("When locked", styleOptions.firstOrNull { it.first == style }?.second ?: "Discreet (normal look)") { close ->
-                        for ((k, l) in styleOptions) MenuCheck(l, style == k) {
-                            close()
-                            when (k) {
-                                "discreet" -> change(VaultChanges(clearLockedDisplay = true), "Locked appearance set to discreet")
-                                "locked" -> change(VaultChanges(locked_display = dev.notesapp.core.LockedDisplay(style = "locked")), "Locked appearance set to show as locked")
-                                "disguise" -> change(
+                    if (!vault.hidden) {
+                        val style = vault.locked_display?.style ?: "discreet"
+                        val styleOptions = listOf(
+                            "discreet" to "Discreet (normal look)",
+                            "disguise" to "Disguised (custom cover)",
+                            "locked" to "Show as locked (padlock)",
+                        )
+                        ChoiceRow("When locked", styleOptions.firstOrNull { it.first == style }?.second ?: "Discreet (normal look)") { close ->
+                            for ((k, l) in styleOptions) MenuCheck(l, style == k) {
+                                close()
+                                when (k) {
+                                    "discreet" -> change(VaultChanges(clearLockedDisplay = true), "Locked appearance set to discreet")
+                                    "locked" -> change(VaultChanges(locked_display = dev.notesapp.core.LockedDisplay(style = "locked")), "Locked appearance set to show as locked")
+                                    "disguise" -> change(
+                                        VaultChanges(
+                                            locked_display = dev.notesapp.core.LockedDisplay(
+                                                style = "disguise",
+                                                name = disguiseName.trim().ifEmpty { null },
+                                                icon = disguiseIcon.trim().ifEmpty { null },
+                                                preview = disguisePreview.trim().ifEmpty { null },
+                                            ),
+                                        ),
+                                        "Locked appearance set to disguised",
+                                    )
+                                }
+                            }
+                        }
+                        if (style == "disguise") {
+                            FormField(disguiseName, { disguiseName = it.take(60) }, "Disguised name (e.g. Groceries)")
+                            FormField(disguiseIcon, { disguiseIcon = it.take(16) }, "Disguised icon / emoji (e.g. 🛒)")
+                            FormField(disguisePreview, { disguisePreview = it.take(80) }, "Disguised preview (optional)")
+                            FormButton("Save disguise", enabled = busy == null) {
+                                change(
                                     VaultChanges(
                                         locked_display = dev.notesapp.core.LockedDisplay(
                                             style = "disguise",
@@ -979,27 +1069,9 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                                             preview = disguisePreview.trim().ifEmpty { null },
                                         ),
                                     ),
-                                    "Locked appearance set to disguised",
+                                    "Disguise saved",
                                 )
                             }
-                        }
-                    }
-                    if (style == "disguise") {
-                        FormField(disguiseName, { disguiseName = it.take(80) }, "Disguised name (e.g. Groceries)")
-                        FormField(disguiseIcon, { disguiseIcon = it.take(16) }, "Disguised icon / emoji (e.g. 🛒)")
-                        FormField(disguisePreview, { disguisePreview = it.take(120) }, "Disguised preview (optional)")
-                        FormButton("Save disguise", enabled = busy == null) {
-                            change(
-                                VaultChanges(
-                                    locked_display = dev.notesapp.core.LockedDisplay(
-                                        style = "disguise",
-                                        name = disguiseName.trim().ifEmpty { null },
-                                        icon = disguiseIcon.trim().ifEmpty { null },
-                                        preview = disguisePreview.trim().ifEmpty { null },
-                                    ),
-                                ),
-                                "Disguise saved",
-                            )
                         }
                     }
                     if (DeviceUnlock.available(context)) {

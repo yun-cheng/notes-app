@@ -356,8 +356,7 @@ final class WindowState: Identifiable {
         if !hiddenLocked.isEmpty {
             let fallback = defaultPage(for: model)
             tabStrip.prune(matching: { page in
-                guard let vid = page.spaceVaultId else { return false }
-                return hiddenLocked.contains(vid)
+                hiddenLocked.contains(where: { page.referencesVault($0) })
             }, fallback: fallback)
             persistTabsIfNeeded()
         }
@@ -404,16 +403,21 @@ final class WindowState: Identifiable {
         let hiddenIds = Set(model.vaults.filter(\.hidden).map(\.id))
         var snapshot = PersistedTabStrip(from: tabStrip)
         if !hiddenIds.isEmpty {
-            let kept = snapshot.values.filter { page in
-                guard let vid = page.spaceVaultId else { return true }
-                return !hiddenIds.contains(vid)
+            var kept: [Page] = []
+            var adjustedActive = 0
+            for (idx, page) in snapshot.values.enumerated() {
+                let isHidden = hiddenIds.contains(where: { page.referencesVault($0) })
+                if !isHidden {
+                    if idx <= snapshot.activeIndex { adjustedActive = kept.count }
+                    kept.append(page)
+                }
             }
             if kept.isEmpty {
                 UserDefaults.standard.removeObject(forKey: Self.storageKey(for: model.accountId))
                 return
             }
             snapshot.values = kept
-            snapshot.activeIndex = min(snapshot.activeIndex, kept.count - 1)
+            snapshot.activeIndex = min(adjustedActive, kept.count - 1)
         }
         if let data = try? JSONEncoder().encode(snapshot) {
             UserDefaults.standard.set(data, forKey: Self.storageKey(for: model.accountId))
@@ -441,7 +445,7 @@ final class WindowState: Identifiable {
     }
 
     private func isPageValid(_ page: Page, in model: AppModel) -> Bool {
-        if let vid = page.spaceVaultId {
+        if let vid = page.filter?.vaultId ?? page.spaceVaultId {
             guard let v = model.vault(vid) else { return false }
             if v.hidden && model.lockedVaults.contains(v.id) { return false }
         }
@@ -504,19 +508,24 @@ extension Page {
 
     @MainActor
     func tabMeta(in model: AppModel) -> TabMeta {
+        func displayName(_ v: Vault) -> (name: String, locked: Bool, showLockIcon: Bool) {
+            let locked = model.lockedVaults.contains(v.id)
+            let d = v.resolveLockedDisplay(locked: locked)
+            return (d.name, locked, d.showLockIcon)
+        }
         switch self {
         case .journal(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                let locked = model.lockedVaults.contains(vid)
+                let meta = displayName(v)
                 let baseIcon: String = {
-                    if locked { return "lock.fill" }
-                    if f.archived { return "archivebox" }
-                    if f.board != nil { return "rectangle.split.3x1" }
+                    if meta.locked && meta.showLockIcon { return "lock.fill" }
+                    if f.archived && !meta.locked { return "archivebox" }
+                    if f.board != nil && !meta.locked { return "rectangle.split.3x1" }
                     if v.isQuickNotes(of: model.accountId) { return "note.text" }
-                    if v.isChatSpace { return "bubble.left.and.bubble.right" }
+                    if !meta.locked && v.isChatSpace { return "bubble.left.and.bubble.right" }
                     return "folder"
                 }()
-                let title = f.archived ? "\(v.name) · Archive" : v.name
+                let title = (f.archived && !meta.locked) ? "\(meta.name) · Archive" : meta.name
                 return TabMeta(title: title, icon: baseIcon, unread: f.archived ? 0 : model.unreadCount(for: v))
             }
             if f.archived { return TabMeta(title: "Archive", icon: "archivebox", unread: 0) }
@@ -530,47 +539,58 @@ extension Page {
             return TabMeta(title: "Journal", icon: "doc.text", unread: 0)
         case .trash(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                return TabMeta(title: "\(v.name) · Trash", icon: "trash", unread: 0)
+                let meta = displayName(v)
+                return TabMeta(title: meta.locked ? meta.name : "\(meta.name) · Trash", icon: meta.showLockIcon ? "lock.fill" : "trash", unread: 0)
             }
             return TabMeta(title: "Trash", icon: "trash", unread: 0)
         case .history(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                return TabMeta(title: "\(v.name) · History", icon: "clock.arrow.circlepath", unread: 0)
+                let meta = displayName(v)
+                return TabMeta(title: meta.locked ? meta.name : "\(meta.name) · History", icon: meta.showLockIcon ? "lock.fill" : "clock.arrow.circlepath", unread: 0)
             }
             return TabMeta(title: "History", icon: "clock.arrow.circlepath", unread: 0)
         case .calendar(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                return TabMeta(title: v.name, icon: "calendar", unread: model.unreadCount(for: v))
+                let meta = displayName(v)
+                return TabMeta(title: meta.name, icon: meta.showLockIcon ? "lock.fill" : "calendar", unread: model.unreadCount(for: v))
             }
             return TabMeta(title: "Calendar", icon: "calendar", unread: 0)
         case .timeline(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                return TabMeta(title: v.name, icon: "align.horizontal.left", unread: model.unreadCount(for: v))
+                let meta = displayName(v)
+                return TabMeta(title: meta.name, icon: meta.showLockIcon ? "lock.fill" : "align.horizontal.left", unread: model.unreadCount(for: v))
             }
             return TabMeta(title: "Timeline", icon: "align.horizontal.left", unread: 0)
         case .map(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                return TabMeta(title: v.name, icon: "map", unread: model.unreadCount(for: v))
+                let meta = displayName(v)
+                return TabMeta(title: meta.name, icon: meta.showLockIcon ? "lock.fill" : "map", unread: model.unreadCount(for: v))
             }
             return TabMeta(title: "Map", icon: "map", unread: 0)
         case .photos(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                return TabMeta(title: v.name, icon: "photo", unread: model.unreadCount(for: v))
+                let meta = displayName(v)
+                return TabMeta(title: meta.name, icon: meta.showLockIcon ? "lock.fill" : "photo", unread: model.unreadCount(for: v))
             }
             return TabMeta(title: "Photos", icon: "photo", unread: 0)
         case .links(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                return TabMeta(title: v.name, icon: "link", unread: model.unreadCount(for: v))
+                let meta = displayName(v)
+                return TabMeta(title: meta.name, icon: meta.showLockIcon ? "lock.fill" : "link", unread: model.unreadCount(for: v))
             }
             return TabMeta(title: "Links", icon: "link", unread: 0)
         case .files(let f):
             if let vid = f.vaultId, !f.across, let v = model.vault(vid) {
-                return TabMeta(title: v.name, icon: "doc", unread: model.unreadCount(for: v))
+                let meta = displayName(v)
+                return TabMeta(title: meta.name, icon: meta.showLockIcon ? "lock.fill" : "doc", unread: model.unreadCount(for: v))
             }
             return TabMeta(title: "Files", icon: "doc", unread: 0)
         case .spaceSettings(let id):
-            let name = model.vault(id)?.name ?? "Space"
-            return TabMeta(title: "\(name) · Settings", icon: "slider.horizontal.3", unread: 0)
+            if let v = model.vault(id) {
+                let meta = displayName(v)
+                return TabMeta(title: meta.locked ? meta.name : "\(meta.name) · Settings", icon: meta.showLockIcon ? "lock.fill" : "slider.horizontal.3", unread: 0)
+            }
+            return TabMeta(title: "Space · Settings", icon: "slider.horizontal.3", unread: 0)
         case .tags:
             return TabMeta(title: "All tags", icon: "tag", unread: 0)
         case .vaults:

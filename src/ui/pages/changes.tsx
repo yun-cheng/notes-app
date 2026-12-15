@@ -104,7 +104,7 @@ export function ChangesPage() {
       !hidden.has(change.after.vaultId) &&
       !(change.before && hidden.has(change.before.vaultId)) &&
       (!filtered || matchesChange(change, filter, today)) &&
-      (!words || [change.after, change.before].some((c) => c && holdsWords(`${c.title} ${cardText(index, c)}`, words)));
+      (!words || (!change.sealed && [change.after, change.before].some((c) => c && holdsWords(`${c.title} ${cardText(index, c)}`, words))));
     const log = (rows ?? []).map((row) => row.change);
     // What this device did is in its log, with undo. The server's copy of it would say it twice.
     const elsewhere = (synced.changes ?? []).filter((change) => !inLog(change, log));

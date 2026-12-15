@@ -12,12 +12,14 @@ export interface RevertSettingsDeps {
   repo: CardRepository;
   engine: SyncEngine;
   vaults: readonly Vault[];
+  locked?: ReadonlySet<string>;
   accountId: string;
 }
 
 /** Sets a revertible setting back to its previous value through the normal client path, then syncs. */
-export async function revertSettingsChange(c: SettingsChange, { repo, engine, vaults, accountId }: RevertSettingsDeps): Promise<void> {
+export async function revertSettingsChange(c: SettingsChange, { repo, engine, vaults, locked, accountId }: RevertSettingsDeps): Promise<void> {
   const vault = c.vault_id ? vaults.find((v) => v.id === c.vault_id) : undefined;
+  if (vault && locked?.has(vault.id)) throw new Error('locked');
   if (c.field === 'notify_default') {
     await updateNotifyDefault(c.before as NotifyMode);
     setNotifyDefaultLocal(accountId, c.before as NotifyMode);

@@ -248,6 +248,21 @@ export class CardRepository {
     });
   }
 
+  /** Decodes every readable card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
+  decryptedVaultPayloads(vaultId: string): Promise<{ id: string; payload: string; updated_at: number }[]> {
+    return this.enqueue(async () => {
+      const out: { id: string; payload: string; updated_at: number }[] = [];
+      for (const record of await this.store.listCards()) {
+        if (record.vault_id !== vaultId) continue;
+        const card = await this.decode(record);
+        if (isSealed(card)) continue;
+        const { id, vaultId: _own, updatedAt, deleted: _del, seq: _seq, ...payload } = card;
+        out.push({ id, payload: JSON.stringify(payload), updated_at: Math.max(updatedAt, this.now()) });
+      }
+      return out;
+    });
+  }
+
   /** Stores every readable card in a vault again, after its encryption was turned on or off. */
   recodeVault(vaultId: string): Promise<number> {
     return this.enqueue(async () => {
@@ -655,8 +670,8 @@ export class CardRepository {
     return Promise.all((await this.store.listCards()).filter((r) => wanted.has(r.vault_id)).map((r) => this.decode(r)));
   }
 
-  /** Merges a backup, keeping whichever version of each card is newest. Cards from other vaults move into this account's. */
-  importBackup(backup: Backup): Promise<ImportResult> {
+  /** Merges a backup, keeping whichever version of each card is newest. Cards targeting locked spaces are skipped safely. */
+  importBackup(backup: Backup, locked: ReadonlySet<string> = new Set()): Promise<ImportResult> {
     return this.enqueue(async () => {
       const vault = await this.defaultVault();
       const known = new Set((await this.store.listVaults()).map((v) => v.id));
@@ -667,6 +682,10 @@ export class CardRepository {
       const records: CardRecord[] = [];
       for (const card of incoming) {
         const current = existing.get(card.id);
+        if (locked.has(card.vaultId) || (current && locked.has(current.vault_id))) {
+          result.skipped++;
+          continue;
+        }
         if (current && current.updated_at >= card.updatedAt) {
           result.skipped++;
           continue;

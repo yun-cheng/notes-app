@@ -95,6 +95,7 @@ describe('vaultSeen', () => {
     const tgVisited = vault('tg-visited', { chat: { telegram: { chat: '222' } } });
     const personal = vault('personal');
     const locked = vault('locked', { members: 2, lock: 'pin' });
+    const withheld = vault('withheld', { members: 2, lock: 'none', withheld: true });
 
     const cards: Card[] = [
       note('s1', 'shared', 100, 'sam'),
@@ -111,7 +112,7 @@ describe('vaultSeen', () => {
     const counts = unreadBySpace({
       index,
       sharedInto: new Map(),
-      vaults: [shared, tgFresh, tgVisited, personal, locked],
+      vaults: [shared, tgFresh, tgVisited, personal, locked, withheld],
       locked: new Set(['locked']),
       accountId: 'me',
       seen: {
@@ -119,6 +120,7 @@ describe('vaultSeen', () => {
         'tg-visited': { at: 200 },
         personal: { at: 100, unread: true },
         locked: { at: 0, unread: true },
+        withheld: { at: 0, unread: true },
       },
     });
 
@@ -126,7 +128,8 @@ describe('vaultSeen', () => {
     expect(counts.has('tg-fresh')).toBe(false); // unvisited Telegram import stays calm
     expect(counts.get('tg-visited')).toBe(1); // tv2 arrived after 200
     expect(counts.get('personal')).toBe(1); // manually marked unread
-    expect(counts.has('locked')).toBe(false); // locked space excluded
+    expect(counts.get('locked')).toBe(1); // locked space keeps unread badge without leaking content
+    expect(counts.has('withheld')).toBe(false); // withheld space excluded
   });
 
   it('syncs read watermarks and manual unread across devices via Drafts', async () => {

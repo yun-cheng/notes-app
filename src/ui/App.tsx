@@ -1,11 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useBubbleWordsCopy } from './bubbleWords';
 import { useNoBrowserMenu } from './browserMenu';
-import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
+import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { registerSW } from 'virtual:pwa-register';
 import { AuthGate, useAccount } from '../auth/AuthContext';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { missingFromFilter } from '../domain/stream';
-import { useCardsSelect, useSyncStatus } from '../state/CardsContext';
+import { useCards, useCardsSelect, useSyncStatus } from '../state/CardsContext';
+import { LockedVault } from './LockedVault';
 import { useQuickNotes } from './quickNotes';
 import { useAutoArchive } from './autoArchive';
 import { useNotionAutoSync } from './useNotionAutoSync';
@@ -118,6 +120,9 @@ function Layout() {
   useDriveAutoBackup();
   useTabTitle();
   const toast = useToast();
+  const { locks } = useCards();
+  const locksRef = useRef(locks);
+  locksRef.current = locks;
   const [commands, setCommands] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
   const sidebarHidden = useSidebarHidden();
@@ -131,6 +136,12 @@ function Layout() {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
         setCommands((open) => !open);
+        return;
+      }
+      // Cmd+Shift+L / Ctrl+Shift+L locks all unlocked private spaces immediately from anywhere.
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && key === 'l') {
+        e.preventDefault();
+        locksRef.current.lockAll();
         return;
       }
       // Hides or shows a computer's sidebar, from anywhere, typing included, as other apps do.
@@ -246,18 +257,43 @@ function Layout() {
 function PageOrNotHere() {
   const filter = useJournalFilter();
   const filterPath = useFilterPath();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { vaults, locked } = useCards();
   const missing = useCardsSelect((v) =>
     missingFromFilter(filter, {
       vault: (id) => v.vaults.some((x) => x.id === id),
       card: (id) => v.index.byId.has(id) || v.index.lockedCards.has(id),
     }),
   );
-  if (!missing) return <Outlet />;
-  return (
-    <Page title="Not found" viewOnly={false}>
-      <NotHere thing={missing} away={{ to: filterPath({ ...filter, vaultId: undefined, tagId: undefined }), label: 'Show without it' }} />
-    </Page>
-  );
+  const activeVault = filter.vaultId ? vaults.find((x) => x.id === filter.vaultId) : undefined;
+  const activeLocked = !!activeVault && locked.has(activeVault.id);
+  // If a hidden space locks while open, leave it immediately so its name and URL don't linger on screen.
+  useEffect(() => {
+    if (activeLocked && activeVault?.hidden) {
+      void navigate('/journal', { replace: true });
+    }
+  }, [activeLocked, activeVault?.hidden, navigate]);
+
+  if (missing) {
+    return (
+      <Page title="Not found" viewOnly={false}>
+        <NotHere thing={missing} away={{ to: filterPath({ ...filter, vaultId: undefined, tagId: undefined }), label: 'Show without it' }} />
+      </Page>
+    );
+  }
+  // Gate all non-Journal space layouts (Calendar, Timeline, Photos, Map, Links, Files, Trash, History) behind the quiet unlock view.
+  const isJournalRoute = location.pathname === '/journal' || location.pathname.startsWith('/journal/') || location.pathname === '/archive';
+  if (activeLocked && activeVault && !isJournalRoute) {
+    if (activeVault.hidden) return null;
+    const display = resolveLockedDisplay(activeVault, true);
+    return (
+      <Page className="page--space" title={display.name} viewOnly={false}>
+        <LockedVault vault={activeVault} />
+      </Page>
+    );
+  }
+  return <Outlet />;
 }
 
 /** Keeps the pages opened, for a report to say what came before it. */

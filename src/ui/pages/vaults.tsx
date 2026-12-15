@@ -7,6 +7,7 @@ import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
 import { isBuiltInVault, isDefaultVault } from '../../domain/locks';
+import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplayStyle } from '../../domain/lockedDisplay';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
 import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
 import { useTelegramStatus } from '../../telegram/status';
@@ -24,7 +25,7 @@ import { Page, Section } from '../components';
 import { NotHere } from '../NotHere';
 import { Icon } from '../Icon';
 import { KeyCode } from '../KeyCode';
-import { LockPanel } from '../LockPanel';
+import { LockedVault } from '../LockedVault';
 import { useToast } from '../Toast';
 import { PinInput, PinStrength } from '../PinInput';
 import { RecoveryKeyDialog } from '../RecoveryKeyDialog';
@@ -71,8 +72,8 @@ function CreateVaultForm() {
     if (pin && pin.length < MIN_PIN_LENGTH) return setError(pinError);
     setError(null);
     try {
-      const hashed = pin ? await hashPin(pin) : null;
       const sealed = pin && encrypt ? await createVaultKey(pin) : null;
+      const hashed = pin && !sealed ? await hashPin(pin) : null;
       const created = await repo.createVaultLocal(accountId, { name: name.trim(), pin: hashed, encryption: sealed?.encryption ?? null });
       trackEvent('space_created');
       if (sealed) trackEvent('space_encrypted');
@@ -113,13 +114,19 @@ function CreateVaultForm() {
 
 function UnlockHiddenForm() {
   const { vaults, locked, locks } = useCards();
+  const crypt = useVaultEncryption();
   const leave = useLeave('/vaults/spaces');
   const [pin, setPin] = useState('');
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryKey, setRecoveryKey] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hasEncryptedHidden = vaults.some((v) => v.hidden && locked.has(v.id) && !!v.encryption && !isMemberCopy(v.encryption));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!pin) return;
+    if (!pin || busy) return;
     setError(null);
     const result = await locks.tryUnlockAny(vaults.filter((v) => v.hidden && locked.has(v.id)), pin);
     setPin('');
@@ -128,14 +135,76 @@ function UnlockHiddenForm() {
     if (result !== 'wrong' && result !== 'throttled') leave();
   };
 
+  const recoverHidden = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!recoveryKey.trim() || busy) return;
+    if (newPin.length < MIN_PIN_LENGTH) return setError(pinError);
+    setBusy(true);
+    setError(null);
+    try {
+      const candidates = vaults.filter((v) => v.hidden && locked.has(v.id) && !!v.encryption && !isMemberCopy(v.encryption));
+      for (const candidate of candidates) {
+        if (await crypt.recover(candidate, recoveryKey.trim(), newPin)) {
+          leave();
+          return;
+        }
+      }
+      setError("That recovery key isn't right.");
+    } catch {
+      setError("Couldn't set a new PIN. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (recovering) {
+    return (
+      <form className="vault-form" onSubmit={(e) => void recoverHidden(e)}>
+        <input
+          className="text-input"
+          value={recoveryKey}
+          autoComplete="off"
+          placeholder="XXXX-XXXX-…"
+          aria-label="Recovery key"
+          onChange={(e) => setRecoveryKey(e.target.value)}
+        />
+        <PinInput value={newPin} placeholder="New PIN" aria-label="New PIN" onChange={(e) => setNewPin(e.target.value)} />
+        <PinStrength pin={newPin} />
+        <div className="button-row">
+          <button type="submit" className="btn btn--primary" disabled={!recoveryKey.trim() || !newPin || busy}>
+            Unlock and set PIN
+          </button>
+          <button
+            type="button"
+            className="btn btn--quiet"
+            onClick={() => {
+              setRecovering(false);
+              setError(null);
+            }}
+          >
+            Back
+          </button>
+        </div>
+        {error && <p className="lock-panel__error">{error}</p>}
+      </form>
+    );
+  }
+
   return (
-    <form className="lock-panel__row" onSubmit={(e) => void submit(e)}>
-      <PinInput value={pin} placeholder="PIN" aria-label="PIN for a hidden space" onChange={(e) => setPin(e.target.value)} />
-      <button type="submit" className="btn" disabled={!pin}>
-        Unlock
-      </button>
+    <div className="vault-form">
+      <form className="lock-panel__row" onSubmit={(e) => void submit(e)}>
+        <PinInput value={pin} placeholder="PIN" aria-label="PIN for a hidden space" onChange={(e) => setPin(e.target.value)} />
+        <button type="submit" className="btn" disabled={!pin}>
+          Unlock
+        </button>
+      </form>
+      {hasEncryptedHidden && (
+        <button type="button" className="btn btn--quiet" onClick={() => setRecovering(true)}>
+          Forgot PIN?
+        </button>
+      )}
       {error && <p className="lock-panel__error">{error}</p>}
-    </form>
+    </div>
   );
 }
 
@@ -274,9 +343,13 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const [currentPin, setCurrentPin] = useState('');
   const [encryptNew, setEncryptNew] = useState(true);
   const [stopping, setStopping] = useState(false);
+  const [stopPin, setStopPin] = useState('');
   const [editingPin, setEditingPin] = useState(false);
   const [encryptingNow, setEncryptingNow] = useState(false);
   const [encryptError, setEncryptError] = useState<string | null>(null);
+  const [disguiseName, setDisguiseName] = useState(vault.locked_display?.name ?? '');
+  const [disguiseIcon, setDisguiseIcon] = useState(vault.locked_display?.icon ?? '');
+  const [disguisePreview, setDisguisePreview] = useState(vault.locked_display?.preview ?? '');
 
   /** Runs a step that may take a while, reporting any failure. */
   const step = async (label: string, work: () => Promise<void>): Promise<boolean> => {
@@ -295,13 +368,18 @@ function VaultSettings({ vault }: { vault: Vault }) {
   useEffect(() => {
     setEditingPin(false);
     setEncryptingNow(false);
+    setStopping(false);
+    setStopPin('');
     setPin('');
     setCurrentPin('');
     setError(null);
     setEncryptError(null);
+    setDisguiseName(vault.locked_display?.name ?? '');
+    setDisguiseIcon(vault.locked_display?.icon ?? '');
+    setDisguisePreview(vault.locked_display?.preview ?? '');
     void biometricAvailable().then(setCanUseFingerprint);
     void repo.getMeta(biometricKey(vault.id)).then((value) => setFingerprintOn(typeof value === 'string'));
-  }, [repo, vault.id]);
+  }, [repo, vault.id, vault.locked_display]);
 
   const submitPin = async (e: FormEvent) => {
     e.preventDefault();
@@ -346,13 +424,22 @@ function VaultSettings({ vault }: { vault: Vault }) {
     if (ok) setEncryptingNow(false);
   };
 
-  /** Keeps the PIN, storing the cards readable again so the server can work on them. */
-  const stopEncrypting = () =>
-    step('Decrypting…', async () => {
-      await crypt.decrypt(vault, { keepPin: true });
+  /** Keeps the space locked by PIN, storing the cards readable again so the server can work on them. */
+  const stopEncrypting = () => {
+    const needsNewPin = !vault.pin;
+    if (needsNewPin && stopPin.length < MIN_PIN_LENGTH) {
+      setError(pinError);
+      return;
+    }
+    setError(null);
+    const chosenPin = stopPin;
+    return step('Decrypting…', async () => {
+      await crypt.decrypt(vault, { keepPin: true, pin: needsNewPin ? chosenPin : undefined });
       setStopping(false);
+      setStopPin('');
       toast('Space is no longer encrypted');
     });
+  };
 
   const removePin = async () => {
     if (encrypted && !confirm(`Remove the PIN from ${vault.name}? Its cards, photos and files will be decrypted and stored readable again.`)) return;
@@ -442,16 +529,28 @@ function VaultSettings({ vault }: { vault: Vault }) {
           {stopping ? (
             <>
               <p className="prose-note">
-                Its cards, photos and files will be stored readable again, on the server and in Google Drive too. The PIN still locks it in the app, and voice transcripts, link previews and sharing start working in it.
+                Its cards, photos and files will be stored readable again, on the server and in Google Drive too. A PIN still locks it in the app, and voice transcripts, link previews and sharing start working in it.
               </p>
               <div className="lock-panel__row">
-                <button type="button" className="btn btn--primary" disabled={!!busy} onClick={() => void stopEncrypting()}>
+                {!vault.pin && (
+                  <PinInput value={stopPin} placeholder="PIN to keep locking it" aria-label="PIN to keep locking this space" onChange={(e) => setStopPin(e.target.value)} />
+                )}
+                <button type="button" className="btn btn--primary" disabled={!!busy || (!vault.pin && stopPin.length < MIN_PIN_LENGTH)} onClick={() => void stopEncrypting()}>
                   Stop encrypting
                 </button>
-                <button type="button" className="btn" disabled={!!busy} onClick={() => setStopping(false)}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setStopping(false);
+                    setStopPin('');
+                  }}
+                >
                   Cancel
                 </button>
               </div>
+              {error && <p className="lock-panel__error">{error}</p>}
             </>
           ) : (
             <button type="button" className="btn" disabled={!!busy} onClick={() => setStopping(true)}>
@@ -527,6 +626,87 @@ function VaultSettings({ vault }: { vault: Vault }) {
             <input type="checkbox" checked={vault.hidden} onChange={(e) => void change({ hidden: e.target.checked }, e.target.checked ? 'Space hidden until unlocked' : 'Space shown in the list')} />
             <span>Hide this space until it is unlocked</span>
           </label>
+          <div className="vault-gap">
+            <label className="field-row">
+              <span className="field-row__label">When locked</span>
+              <select
+                aria-label="When locked"
+                value={vault.locked_display?.style ?? 'discreet'}
+                onChange={(e) => {
+                  const style = e.target.value as LockedDisplayStyle;
+                  if (style === 'discreet') {
+                    void change({ locked_display: null }, 'Locked appearance set to discreet');
+                  } else if (style === 'locked') {
+                    void change({ locked_display: { style: 'locked' } }, 'Locked appearance set to show as locked');
+                  } else {
+                    const next = parseLockedDisplay({
+                      style: 'disguise',
+                      name: disguiseName.trim() || undefined,
+                      icon: disguiseIcon.trim() || undefined,
+                      preview: disguisePreview.trim() || undefined,
+                    });
+                    void change({ locked_display: next ?? { style: 'disguise' } }, 'Locked appearance set to disguised');
+                  }
+                }}
+              >
+                <option value="discreet">Discreet (normal look, no preview)</option>
+                <option value="disguise">Disguised (custom name, icon &amp; preview)</option>
+                <option value="locked">Show as locked (padlock)</option>
+              </select>
+            </label>
+            <p className="prose-note">
+              {(vault.locked_display?.style ?? 'discreet') === 'disguise'
+                ? 'While locked, this space shows your chosen cover name, icon, and preview in the sidebar, header, and notifications.'
+                : (vault.locked_display?.style ?? 'discreet') === 'locked'
+                  ? 'Shows a padlock icon and “Locked” in the sidebar while locked.'
+                  : 'Looks like an ordinary space in the sidebar while locked, with no padlock or message preview.'}
+            </p>
+            {vault.locked_display?.style === 'disguise' && (
+              <form
+                className="vault-form vault-gap"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const next = parseLockedDisplay({
+                    style: 'disguise',
+                    name: disguiseName.trim() || undefined,
+                    icon: disguiseIcon.trim() || undefined,
+                    preview: disguisePreview.trim() || undefined,
+                  });
+                  if (next !== undefined) void change({ locked_display: next }, 'Disguise saved');
+                }}
+              >
+                <input
+                  className="text-input"
+                  value={disguiseName}
+                  maxLength={80}
+                  placeholder="Disguised name (e.g. Groceries)"
+                  aria-label="Disguised name"
+                  onChange={(e) => setDisguiseName(e.target.value)}
+                />
+                <input
+                  className="text-input"
+                  value={disguiseIcon}
+                  maxLength={16}
+                  placeholder="Disguised icon / emoji (e.g. 🛒)"
+                  aria-label="Disguised icon"
+                  onChange={(e) => setDisguiseIcon(e.target.value)}
+                />
+                <input
+                  className="text-input"
+                  value={disguisePreview}
+                  maxLength={120}
+                  placeholder="Disguised preview text (optional)"
+                  aria-label="Disguised preview"
+                  onChange={(e) => setDisguisePreview(e.target.value)}
+                />
+                <div>
+                  <button type="submit" className="btn">
+                    Save disguise
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
           {canUseFingerprint && (
             <label className="check-row">
               <input type="checkbox" checked={fingerprintOn} onChange={(e) => void toggleFingerprint(e.target.checked)} />
@@ -1246,11 +1426,17 @@ function DeleteSpaceSection({ vault }: { vault: Vault }) {
 export function VaultPage() {
   const { id } = useParams();
   const { vaults, locked, locks } = useCards();
+  const navigate = useNavigate();
   const vault = vaults.find((v) => v.id === id);
   // Opened from the space (its ⋯, or the members under its title), an arrow back to it, on a computer too; from
   // Settings' Spaces and folders, a phone's usual back.
   const fromSpace = !!(useLocation().state as { fromSpace?: boolean } | null)?.fromSpace;
   const spaceBack = useSpaceBack({ vaultId: id });
+  const isLockedHidden = !!vault && locked.has(vault.id) && vault.hidden;
+
+  useEffect(() => {
+    if (isLockedHidden) void navigate('/journal', { replace: true });
+  }, [isLockedHidden, navigate]);
 
   if (!vault) {
     return (
@@ -1260,9 +1446,11 @@ export function VaultPage() {
     );
   }
   if (locked.has(vault.id)) {
+    if (vault.hidden) return null;
+    const display = resolveLockedDisplay(vault, true);
     return (
-      <Page title="Locked" viewOnly={false}>
-        <LockPanel vaultId={vault.id} />
+      <Page className="page--space" title={display.name} viewOnly={false}>
+        <LockedVault vault={vault} />
       </Page>
     );
   }

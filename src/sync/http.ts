@@ -186,6 +186,10 @@ export const createVault = (input: VaultChanges) => request<Vault>('/vaults', { 
 export const updateVault = (id: string, changes: VaultChanges) =>
   request<Vault>(`/vaults/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) });
 
+/** Crash-safe E2EE decryption: uploads decrypted card batches while `vaults.encryption` stays intact on the server. */
+export const decryptVaultCards = (id: string, records: { id: string; payload: string; updated_at: number }[]) =>
+  request<{ ok: boolean; count: number }>(`/vaults/${encodeURIComponent(id)}/decrypt-cards`, { method: 'POST', body: JSON.stringify({ records }) });
+
 export const fetchVersions = async (cardId: string) =>
   (await request<VersionsResponse>(`/cards/${encodeURIComponent(cardId)}/versions`)).versions;
 

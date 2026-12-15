@@ -6,6 +6,8 @@ import {
 } from '../calls/captions';
 import type { CallParticipant } from '../calls/protocol';
 import { formatCallTimer } from '../domain/calls';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
+import { useCards } from '../state/CardsContext';
 import { useCalls } from '../state/CallContext';
 import { useFeature } from '../state/features';
 import { Icon } from './Icon';
@@ -369,6 +371,7 @@ function useElapsedSeconds(since: number | undefined): number {
 
 export default function CallOverlay() {
   const meetingsOn = useFeature('meetings');
+  const { vaults, locked } = useCards();
   const {
     incomingCall,
     currentCall,
@@ -537,21 +540,31 @@ export default function CallOverlay() {
 
   // Incoming call ring card (floating top-right).
   if (incomingCall && !currentCall) {
+    const incomingVault = vaults.find((v) => v.id === incomingCall.vaultId);
+    const incomingLocked = !!incomingVault && locked.has(incomingVault.id);
+    const incomingSpaceName = incomingVault
+      ? incomingLocked
+        ? incomingVault.hidden
+          ? 'Private space'
+          : resolveLockedDisplay(incomingVault, true).name || 'Private space'
+        : incomingVault.name
+      : incomingCall.vaultName;
+    const callerLabel = incomingLocked && incomingVault?.hidden ? 'Private call' : incomingCall.creatorName;
     const label = incomingCall.mode === 'group'
       ? `Group ${incomingCall.kind} call`
       : incomingCall.kind === 'video'
         ? 'Incoming video call'
         : 'Incoming voice call';
     return (
-      <div className="call-incoming" role="alertdialog" aria-label={`${incomingCall.creatorName} is calling`}>
+      <div className="call-incoming" role="alertdialog" aria-label={`${callerLabel} is calling`}>
         <div className="call-incoming__who">
           <div className="call-incoming__avatar-pulse">
-            <AvatarCircle name={incomingCall.creatorName} picture={incomingCall.creatorPicture} size={48} />
+            <AvatarCircle name={callerLabel} picture={incomingLocked && incomingVault?.hidden ? undefined : incomingCall.creatorPicture} size={48} />
           </div>
           <div className="call-incoming__meta">
-            <div className="call-incoming__name">{incomingCall.creatorName}</div>
+            <div className="call-incoming__name">{callerLabel}</div>
             <div className="call-incoming__sub">
-              {label} · {incomingCall.vaultName}
+              {label} · {incomingSpaceName}
             </div>
           </div>
         </div>
@@ -567,29 +580,41 @@ export default function CallOverlay() {
             <Icon name="phoneOff" size={18} />
             <span>Decline</span>
           </button>
-          <button
-            type="button"
-            className="call-btn call-btn--accept"
-            disabled={busy}
-            aria-label="Accept with audio"
-            title="Answer with voice"
-            onClick={() => void joinCall(incomingCall.id, false)}
-          >
-            <Icon name="phone" size={18} />
-            <span>{incomingCall.kind === 'video' ? 'Voice' : 'Accept'}</span>
-          </button>
-          {incomingCall.kind === 'video' && (
-            <button
-              type="button"
+          {incomingLocked ? (
+            <a
               className="call-btn call-btn--accept"
-              disabled={busy}
-              aria-label="Accept with video"
-              title="Answer with video"
-              onClick={() => void joinCall(incomingCall.id, true)}
+              href={incomingVault?.hidden ? '/vaults/hidden' : `/journal?vault=${encodeURIComponent(incomingCall.vaultId)}`}
             >
-              <Icon name="video" size={18} />
-              <span>Video</span>
-            </button>
+              <Icon name="lock" size={18} />
+              <span>Unlock to answer</span>
+            </a>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="call-btn call-btn--accept"
+                disabled={busy}
+                aria-label="Accept with audio"
+                title="Answer with voice"
+                onClick={() => void joinCall(incomingCall.id, false)}
+              >
+                <Icon name="phone" size={18} />
+                <span>{incomingCall.kind === 'video' ? 'Voice' : 'Accept'}</span>
+              </button>
+              {incomingCall.kind === 'video' && (
+                <button
+                  type="button"
+                  className="call-btn call-btn--accept"
+                  disabled={busy}
+                  aria-label="Accept with video"
+                  title="Answer with video"
+                  onClick={() => void joinCall(incomingCall.id, true)}
+                >
+                  <Icon name="video" size={18} />
+                  <span>Video</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

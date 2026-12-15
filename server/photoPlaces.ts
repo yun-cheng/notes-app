@@ -59,8 +59,13 @@ export function photoPlaceRoutes(app: Hono<AppEnv>, now: () => number) {
     const vaultId = typeof body?.vault === 'string' ? body.vault : '';
     const data = typeof body?.data === 'string' ? body.data : '';
     if (!/^[\w-]{8,80}$/.test(id) || !data || data.length > MAX_PLACE) return c.json({ error: 'Invalid place' }, 400);
-    const can = await c.env.DB.prepare(`SELECT 1 AS yes FROM (${EDITABLE_VAULTS}) WHERE vault_id = ?`).bind(userId, vaultId).first();
-    if (!can) return c.json({ error: 'Space not found' }, 404);
+    const vault = await c.env.DB.prepare(
+      `SELECT v.encryption FROM vaults v JOIN (${EDITABLE_VAULTS}) e ON e.vault_id = v.id WHERE v.id = ?`,
+    )
+      .bind(userId, vaultId)
+      .first<{ encryption: string | null }>();
+    if (!vault) return c.json({ error: 'Space not found' }, 404);
+    if (vault.encryption && !data.startsWith('e1:')) return c.json({ error: 'Encrypted spaces only accept sealed photo places' }, 403);
     const theirs = await c.env.DB.prepare(`SELECT user_id FROM photo_places WHERE photo_id = ?`).bind(id).first<{ user_id: string }>();
     if (theirs && theirs.user_id !== userId) return c.json({ error: 'Not yours' }, 403);
     const attachment = await c.env.DB.prepare(`SELECT added_by, vault_id IN (${EDITABLE_VAULTS}) AS editable FROM attachments WHERE id = ?`)

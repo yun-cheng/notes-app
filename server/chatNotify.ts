@@ -1,5 +1,6 @@
 import { extractMentionHandles, mentionHandle } from '../src/domain/aliases';
 import { displayTitle, plainText } from '../src/domain/content';
+import { parseLockedDisplay } from '../src/domain/lockedDisplay';
 import { effectiveNotify, parseNotifyMode, parseVaultNotify, shouldNotifyVault } from '../src/domain/notifications';
 import { parsePayload } from '../src/domain/payload';
 import { extractCardTranslationPieces, matchesSkipLang, parseSkipLangsDraft, parseTranslateDraft, TRANSLATE_PREFS_KEY, translatedSnippet, validSentTranslation } from '../src/domain/translatePieces';
@@ -35,6 +36,8 @@ interface RecipientRow extends PushTarget {
   notify_default: string | null;
   last_notified_at: number | null;
   pinned: number;
+  is_hidden: number;
+  locked_display: string | null;
   translate_draft: string | null;
   translate_prefs: string | null;
 }
@@ -97,10 +100,13 @@ async function dispatchVaultPush(
   const { results } = await db
     .prepare(
       `SELECT s.id AS sub_id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, m.notify, u.notify_default, m.last_notified_at,
-              (m.pin_hash IS NOT NULL) AS pinned,
+              (m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) AS pinned,
+              (CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END) AS is_hidden,
+              (CASE WHEN m.role = 'owner' THEN v.locked_display ELSE m.locked_display END) AS locked_display,
               td.body AS translate_draft,
               tp.body AS translate_prefs
        FROM vault_access a
+       JOIN vaults v ON v.id = a.vault_id
        JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
        JOIN users u ON u.id = a.user_id
        JOIN push_subscriptions s ON s.user_id = a.user_id
@@ -144,21 +150,29 @@ async function dispatchVaultPush(
     const notify = effectiveNotify(jsonColumn(subs[0].notify, parseVaultNotify), parseNotifyMode(subs[0].notify_default));
     const lastNotifiedAt = subs[0].last_notified_at ?? null;
     const isReplyToMe = msg.repliedToUserIds.has(userId);
-    const title = msg.isComment
-      ? `${msg.senderName} commented in ${msg.vault.name}`
-      : isReplyToMe
-        ? `${msg.senderName} replied in ${msg.vault.name}`
-        : `${msg.senderName} in ${msg.vault.name}`;
-
     const hidden = msg.vault.encrypted || msg.vault.pinned || !!subs[0].pinned;
+    const isSecret = hidden && !!subs[0].is_hidden;
+    const ld = hidden ? jsonColumn(subs[0].locked_display, parseLockedDisplay) : null;
+    const shownSpace = ld?.style === 'disguise' && ld.name ? ld.name : msg.vault.name;
+    // Never reveal a hidden space's name or sender on the lockscreen.
+    const title = isSecret
+      ? (msg.isComment ? 'New comment' : 'New message')
+      : msg.isComment
+        ? `${msg.senderName} commented in ${shownSpace}`
+        : isReplyToMe
+          ? `${msg.senderName} replied in ${shownSpace}`
+          : `${msg.senderName} in ${shownSpace}`;
+
     const baseBody = hidden
       ? msg.vault.encrypted
         ? (msg.isComment ? 'New encrypted comment' : 'New encrypted message')
         : (msg.isComment ? 'New private comment' : 'New private message')
       : msg.snippet;
 
+    // Reply/@mention headers are inside E2EE ciphertext, so treat E2EE messages under 'replies' mode as eligible rather than silently dropping them.
+    const effectiveReply = isReplyToMe || (msg.vault.encrypted && !msg.isComment);
     const eligibleSubs = subs.filter(
-      (sub) => !gone.has(sub.sub_id) && shouldNotifyVault(notify, { isReplyToMe, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' }),
+      (sub) => !gone.has(sub.sub_id) && shouldNotifyVault(notify, { isReplyToMe: effectiveReply, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' }),
     );
     if (!eligibleSubs.length) continue;
 

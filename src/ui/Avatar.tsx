@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { accountInitial, isDemoAccount } from '../auth/account';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { senderColor } from '../domain/senderColor';
 import type { Vault } from '../domain/types';
 import type { Account } from '../sync/protocol';
@@ -85,14 +86,20 @@ export function SpaceAvatar({
   avatarUrl,
   size = 30,
   online = false,
+  locked = false,
 }: {
-  vault: Pick<Vault, 'id' | 'name' | 'chat' | 'peer' | 'members'>;
+  vault: Pick<Vault, 'id' | 'name' | 'chat' | 'peer' | 'members' | 'hidden' | 'locked_display'>;
   fallbackIcon: IconName;
   avatarUrl?: string | null;
   size?: number;
   online?: boolean;
+  locked?: boolean;
 }) {
-  const customIcon = vault.chat?.icon;
+  const lockedDisplay = locked ? resolveLockedDisplay(vault, true) : null;
+  if (lockedDisplay?.showLockIcon) {
+    return <Icon name="lock" />;
+  }
+  const customIcon = lockedDisplay ? lockedDisplay.icon : vault.chat?.icon;
   if (customIcon) {
     const emoji = (
       <span className="avatar avatar--emoji avatar--space" aria-hidden="true" style={{ width: size, height: size, fontSize: Math.round(size * 0.6) }}>
@@ -107,6 +114,9 @@ export function SpaceAvatar({
     ) : (
       emoji
     );
+  }
+  if (lockedDisplay?.style === 'disguise') {
+    return <Icon name={fallbackIcon} />;
   }
   if (vault.peer) {
     return <PersonAvatar id={vault.peer.id} name={vault.peer.name} picture={vault.peer.picture} size={size} online={online} />;

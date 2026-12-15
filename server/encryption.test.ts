@@ -14,9 +14,10 @@ async function encryptedVault() {
 }
 
 describe('encrypted vaults', () => {
-  it('keeps the wrapped key with the vault, untouched', async () => {
+  it('keeps the wrapped key with the vault, untouched, without storing a weaker PBKDF2 PIN hash', async () => {
     const { vault, me, ann } = await encryptedVault();
     expect(vault.encryption).toEqual(encryption);
+    expect(vault.pin).toBeNull();
     expect((await me(ann.cookie)).vaults.find((v) => v.id === vault.id)?.encryption).toEqual(encryption);
   });
   it('only takes ciphertext', async () => {
@@ -33,7 +34,7 @@ describe('encrypted vaults', () => {
   });
   it('can stop encrypting and stay locked by its PIN, taking readable cards again', async () => {
     const { vault, send, json, push, ann } = await encryptedVault();
-    const locked = await json<Vault>(send(ann.cookie, 'PATCH', `/api/vaults/${vault.id}`, { encryption: null }));
+    const locked = await json<Vault>(send(ann.cookie, 'PATCH', `/api/vaults/${vault.id}`, { pin, encryption: null }));
     expect(locked).toMatchObject({ lock: 'pin', pin, encryption: null });
     const [plain] = await push(ann.cookie, [rec(vault.id, 'p', { payload: '{"title":"readable"}' })]);
     expect(plain.status).toBe('ok');
@@ -93,5 +94,48 @@ describe('encrypted vaults', () => {
     await push(ann.cookie, [rec(vault.id, 's', { payload: 'e1:abc' })]);
     expect((await send(ann.cookie, 'POST', '/api/cards/s/links', {})).status).toBe(404);
     expect((await send(ann.cookie, 'POST', '/api/cards/s/shares', { email: 'ben@example.com', role: 'view' })).status).toBe(404);
+  });
+  it('rejects ciphertext into unencrypted vaults and supports crash-safe decrypt-cards before clearing encryption', async () => {
+    const t = await people();
+    const { send, push, json, ann } = t;
+    const openId = (await t.me(ann.cookie)).vaults[0].id;
+    const [rejected] = await push(ann.cookie, [rec(openId, 'bad', { payload: 'e1:orphan' })]);
+    expect(rejected.status).toBe('forbidden');
+
+    const vault = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Secret', encryption }));
+    const [sealed] = await push(ann.cookie, [rec(vault.id, 'c1', { payload: 'e1:sealed-body' })]);
+    expect(sealed.status).toBe('ok');
+    const decRes = await send(ann.cookie, 'POST', `/api/vaults/${vault.id}/decrypt-cards`, {
+      records: [{ id: 'c1', updated_at: 2_000_000, payload: '{"title":"Plain"}' }],
+    });
+    expect(decRes.status).toBe(200);
+    const decBody = (await decRes.json()) as { ok: boolean; count: number };
+    expect(decBody).toEqual({ ok: true, count: 1 });
+    expect((await t.me(ann.cookie)).vaults.find((v) => v.id === vault.id)?.encryption).toBeTruthy();
+    await send(ann.cookie, 'POST', `/api/vaults/${vault.id}/members`, { email: 'ben@example.com', role: 'editor' });
+    expect((await send(t.ben.cookie, 'POST', `/api/vaults/${vault.id}/decrypt-cards`, { records: [] })).status).toBe(404);
+  });
+  it('stores locked_display disguise settings only while locked, rejects plaintext drafts in E2EE vaults, and protects reports-*', async () => {
+    const t = await people();
+    const { send, json, ann } = t;
+    const vault = await json<Vault>(
+      send(ann.cookie, 'POST', '/api/vaults', {
+        name: 'Private',
+        encryption,
+        hidden: false,
+        locked_display: { style: 'disguise', name: 'Groceries', icon: '🛒', preview: 'Milk, eggs' },
+      }),
+    );
+    expect(vault.locked_display).toEqual({ style: 'disguise', name: 'Groceries', icon: '🛒', preview: 'Milk, eggs' });
+    expect((await send(ann.cookie, 'PUT', '/api/drafts', { drafts: [{ kind: 'journal', key: `vault=${vault.id}`, value: { text: 'secret' } }] })).status).toBe(403);
+    const opened = await json<Vault>(send(ann.cookie, 'PATCH', `/api/vaults/${vault.id}`, { pin: null, encryption: null }));
+    expect(opened.locked_display).toBeUndefined();
+    await t.db.batch([
+      t.db.prepare(`INSERT INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Reports', 1)`).bind(`reports-${ann.user.id}`, ann.user.id),
+      t.db.prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(`reports-${ann.user.id}`, ann.user.id),
+    ]);
+    expect((await send(ann.cookie, 'PATCH', `/api/vaults/reports-${ann.user.id}`, { pin })).status).toBe(400);
+    const badEnc = { ...encryption, kdf: { ...encryption.kdf, memory: 10_000_000 } };
+    expect((await send(ann.cookie, 'POST', '/api/vaults', { name: 'Bomb', encryption: badEnc })).status).toBe(400);
   });
 });

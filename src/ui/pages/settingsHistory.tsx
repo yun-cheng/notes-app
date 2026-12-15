@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { formatClock, relativeDay, toDateKey } from '../../domain/dates';
 import { describeSettingsChange, REVERTIBLE, type SettingsChange } from '../../domain/settingsChanges';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { useCards, useToday } from '../../state/CardsContext';
 import { fetchSettingsHistory } from '../../sync/http';
 import { Empty } from '../components';
@@ -14,7 +15,7 @@ import { useToast } from '../Toast';
  * each needs its own steps. Read from the server, so it needs a connection.
  */
 export function SettingsHistory({ vaultId }: { vaultId?: string }) {
-  const { repo, engine, vaults, accountId } = useCards();
+  const { repo, engine, vaults, locked, accountId } = useCards();
   const today = useToday();
   const toast = useToast();
   const [changes, setChanges] = useState<SettingsChange[] | null>(null);
@@ -34,8 +35,12 @@ export function SettingsHistory({ vaultId }: { vaultId?: string }) {
 
   /** Sets the setting again as it was before `c`, the way the app sets it, then reads the history again. */
   const changeBack = async (c: SettingsChange) => {
+    if (c.vault_id && locked.has(c.vault_id)) {
+      toast('Unlock this space first to change its settings.');
+      return;
+    }
     try {
-      await revertSettingsChange(c, { repo, engine, vaults, accountId });
+      await revertSettingsChange(c, { repo, engine, vaults, locked, accountId });
       toast('Changed back');
       setRound((n) => n + 1);
     } catch {
@@ -45,11 +50,16 @@ export function SettingsHistory({ vaultId }: { vaultId?: string }) {
 
   if (failed) return <Empty>Settings history needs a connection. Try again once online.</Empty>;
   if (!changes) return <Empty>Loading settings history…</Empty>;
-  if (!changes.length) return <Empty>No settings have been changed {vaultId ? 'in this space ' : ''}yet.</Empty>;
+  const visible = changes.filter((c) => {
+    if (!c.vault_id) return true;
+    const v = vaults.find((x) => x.id === c.vault_id);
+    return !(v?.hidden && locked.has(v.id));
+  });
+  if (!visible.length) return <Empty>No settings have been changed {vaultId ? 'in this space ' : ''}yet.</Empty>;
 
   // By day, as the History's changes are.
   const days: { day: string; list: SettingsChange[] }[] = [];
-  for (const c of changes) {
+  for (const c of visible) {
     const day = toDateKey(new Date(c.at));
     if (days.at(-1)?.day !== day) days.push({ day, list: [] });
     days.at(-1)!.list.push(c);
@@ -63,6 +73,9 @@ export function SettingsHistory({ vaultId }: { vaultId?: string }) {
             {list.map((c) => {
               const { what, from, to } = describeSettingsChange(c);
               const who = c.actor_id === accountId ? 'You' : (c.actor_name ?? 'Someone');
+              const targetVault = c.vault_id ? vaults.find((x) => x.id === c.vault_id) : undefined;
+              const isLockedVault = !!c.vault_id && locked.has(c.vault_id);
+              const spaceLabel = targetVault ? resolveLockedDisplay(targetVault, isLockedVault).name : c.vault_name;
               return (
                 <li key={c.id} className="settings-change">
                   <div className="settings-change__body">
@@ -81,10 +94,10 @@ export function SettingsHistory({ vaultId }: { vaultId?: string }) {
                     <span className="settings-change__meta">
                       {who}
                       {c.via ? `, via ${c.via}` : ''}
-                      {!vaultId && c.vault_name ? ` · ${c.vault_name}` : ''} · {formatClock(c.at)}
+                      {!vaultId && spaceLabel ? ` · ${spaceLabel}` : ''} · {formatClock(c.at)}
                     </span>
                   </div>
-                  {REVERTIBLE.has(c.field) && (
+                  {REVERTIBLE.has(c.field) && !isLockedVault && (
                     <button type="button" className="btn btn--quiet" onClick={() => void changeBack(c)}>
                       Change back
                     </button>

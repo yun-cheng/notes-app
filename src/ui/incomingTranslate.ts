@@ -1,3 +1,4 @@
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { displayTitle } from '../domain/content';
 import { effectiveNotify, shouldNotifyVault, type NotifyMode } from '../domain/notifications';
 import { extractCardTranslationPieces, matchesSkipLang, translatedSnippet } from '../domain/translatePieces';
@@ -118,13 +119,14 @@ export async function handleIncomingTelegramCard(
   const translateBatch = deps.translateBatch ?? translateEntriesBatch;
   const getTranslation = deps.getTranslation ?? translationOf;
 
-  // 1. Eagerly translate on arrival whenever space translation is enabled.
+  const isPrivate = encrypted || vault.lock === 'pin';
+  // 1. Eagerly translate on arrival whenever space translation is enabled (never send private/E2EE text to server AI).
   let translateWork: Promise<unknown> | null = null;
-  if (config.enabled && pieces && (!encrypted || translatesOnDevice())) {
+  if (config.enabled && pieces && (!isPrivate || translatesOnDevice())) {
     translateWork = translateBatch([{ cardId: card.id, pieces }], {
       to: config.to,
-      server: !encrypted,
-      keep: !encrypted,
+      server: !isPrivate,
+      keep: !isPrivate,
       vaultId: vault.id,
       skipLangs,
     }).catch(() => null);
@@ -151,7 +153,7 @@ export async function handleIncomingTelegramCard(
     return;
   }
 
-  const hidden = encrypted || vault.lock === 'pin';
+  const hidden = isPrivate;
   let body: string;
   if (hidden) {
     body = encrypted ? 'New encrypted message' : 'New private message';
@@ -177,8 +179,10 @@ export async function handleIncomingTelegramCard(
     }
   }
 
-  const senderName = card.author?.name?.trim();
-  const title = senderName && senderName !== vault.name ? `${senderName} in ${vault.name}` : vault.name;
+  const display = resolveLockedDisplay(vault, isPrivate);
+  const spaceTitle = vault.hidden ? 'Private space' : display.name || 'Space';
+  const senderName = vault.hidden || display.style === 'disguise' ? '' : card.author?.name?.trim();
+  const title = senderName && senderName !== spaceTitle ? `${senderName} in ${spaceTitle}` : spaceTitle;
   const url = `/journal?vault=${encodeURIComponent(vault.id)}`;
   const tag = `chat:${vault.id}`;
 

@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import { Link, NavLink } from 'react-router';
 import { isDemoAccount } from '../auth/account';
 import { useAccount } from '../auth/AuthContext';
+import { useCards } from '../state/CardsContext';
 import { Avatar } from './Avatar';
 import { useReportsSummary } from '../state/reports';
 import { reportUnder } from './reportHere';
@@ -17,6 +18,8 @@ const MENU_WIDTH = 232;
  */
 function AccountMenu({ close, style }: { close: () => void; style: CSSProperties | undefined }) {
   const { account, others, switchTo, addAccount, signOut } = useAccount();
+  const { vaults, locked, locks } = useCards();
+  const hasUnlockedPrivate = vaults.some((v) => v.lock === 'pin' && !locked.has(v.id));
   const run = (action: () => void) => () => {
     close();
     action();
@@ -47,6 +50,12 @@ function AccountMenu({ close, style }: { close: () => void; style: CSSProperties
         </button>
       ))}
       <hr />
+      {hasUnlockedPrivate && (
+        <button type="button" className="account-menu__item" onClick={run(() => locks.lockAll())}>
+          <Icon name="lock" />
+          Lock private spaces
+        </button>
+      )}
       <button type="button" className="account-menu__item" onClick={run(addAccount)}>
         <Icon name="plus" />
         Add another account
@@ -114,6 +123,8 @@ export function SidebarAccount() {
  */
 export function AccountSwitcher() {
   const { account, others, switchTo, addAccount } = useAccount();
+  const { vaults, locked, locks } = useCards();
+  const hasUnlockedPrivate = vaults.some((v) => v.lock === 'pin' && !locked.has(v.id));
   return (
     <div className="account-switcher">
       <div className="account-menu__me">
@@ -139,6 +150,12 @@ export function AccountSwitcher() {
           </span>
         </button>
       ))}
+      {hasUnlockedPrivate && (
+        <button type="button" className="account-menu__item" onClick={() => locks.lockAll()}>
+          <Icon name="lock" />
+          Lock private spaces
+        </button>
+      )}
       <button type="button" className="account-menu__item" onClick={addAccount}>
         <Icon name="plus" />
         Add another account

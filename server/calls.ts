@@ -17,8 +17,9 @@ import type {
   PublicCallSession,
 } from '../src/calls/protocol';
 import type { Account } from '../src/sync/protocol';
+import { parseLockedDisplay } from '../src/domain/lockedDisplay';
 import { pushSender } from './chatNotify';
-import type { AppEnv, Bindings, Database } from './db';
+import { jsonColumn, type AppEnv, type Bindings, type Database } from './db';
 import { wakeUsers } from './live';
 import { isPieceWav, TRANSCRIBE_MODEL } from './transcribe';
 import { TRANSLATE_MODEL, translatePieces, type AiBinding } from './translate';
@@ -144,13 +145,13 @@ function normalizedLangTag(code: string): string {
 async function callVaultMeta(
   db: Database,
   callId: string,
-): Promise<{ vaultId: string; vaultName: string; encrypted: boolean; state: CallSessionState } | null> {
+): Promise<{ vaultId: string; vaultName: string; encrypted: boolean; locked: boolean; state: CallSessionState } | null> {
   const row = await db
-    .prepare(`SELECT c.vault_id, c.state, v.name AS vault_name, v.encryption FROM calls c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`)
+    .prepare(`SELECT c.vault_id, c.state, v.name AS vault_name, v.encryption, v.lock FROM calls c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`)
     .bind(callId)
-    .first<{ vault_id: string; state: CallSessionState; vault_name: string; encryption: string | null }>();
+    .first<{ vault_id: string; state: CallSessionState; vault_name: string; encryption: string | null; lock: string }>();
   if (!row) return null;
-  return { vaultId: row.vault_id, vaultName: row.vault_name, encrypted: !!row.encryption, state: row.state };
+  return { vaultId: row.vault_id, vaultName: row.vault_name, encrypted: !!row.encryption, locked: row.lock === 'pin', state: row.state };
 }
 
 /** Filters common Whisper silence hallucinations so background hum doesn't spam fake captions. */
@@ -553,15 +554,26 @@ async function notifyNativeCallPushes(
   const hasFcm = !!(env.FCM_PROJECT_ID && env.FCM_ACCESS_TOKEN);
   if (!hasApns && !hasFcm) return;
 
+  const callerRow = await db
+    .prepare(`SELECT alias FROM vault_members WHERE vault_id = ? AND user_id = ?`)
+    .bind(session.vaultId, caller.id)
+    .first<{ alias: string | null }>();
+  const callerDisplayName = callerRow?.alias || caller.name;
+
   const { results } = await db
     .prepare(
-      `SELECT d.id, d.platform, d.token
+      `SELECT d.id, d.platform, d.token,
+              (v.encryption IS NOT NULL OR v.lock = 'pin' OR m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) AS is_private,
+              (CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END) AS is_hidden,
+              (CASE WHEN m.role = 'owner' THEN v.locked_display ELSE m.locked_display END) AS locked_display
        FROM vault_access a
+       JOIN vaults v ON v.id = a.vault_id
+       JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
        JOIN device_push_tokens d ON d.user_id = a.user_id
        WHERE a.vault_id = ? AND a.user_id != ?`,
     )
     .bind(session.vaultId, caller.id)
-    .all<{ id: string; platform: 'ios_voip' | 'android_fcm'; token: string }>();
+    .all<{ id: string; platform: 'ios_voip' | 'android_fcm'; token: string; is_private: number; is_hidden: number; locked_display: string | null }>();
   if (!results.length) return;
 
   const stale: string[] = [];
@@ -572,6 +584,10 @@ async function notifyNativeCallPushes(
   const apnsHost = env.APNS_SANDBOX === 'true' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com';
 
   for (const row of results) {
+    const ld = row.is_private ? jsonColumn(row.locked_display, parseLockedDisplay) : null;
+    const isHidden = !!row.is_private && !!row.is_hidden;
+    const shownVaultName = isHidden ? 'Private space' : ld?.style === 'disguise' && ld.name ? ld.name : session.vaultName;
+    const shownCaller = isHidden ? 'Someone' : callerDisplayName;
     if (row.platform === 'ios_voip' && apnsJwt) {
       const res = await webFetch(`${apnsHost}/3/device/${encodeURIComponent(row.token)}`, {
         method: 'POST',
@@ -586,8 +602,8 @@ async function notifyNativeCallPushes(
         body: JSON.stringify({
           callId: session.id,
           vaultId: session.vaultId,
-          vaultName: session.vaultName,
-          callerName: caller.name,
+          vaultName: shownVaultName,
+          callerName: shownCaller,
           kind: session.kind,
           mode: session.mode,
         }),
@@ -615,8 +631,8 @@ async function notifyNativeCallPushes(
               type: 'incoming_call',
               callId: session.id,
               vaultId: session.vaultId,
-              vaultName: session.vaultName,
-              callerName: caller.name,
+              vaultName: shownVaultName,
+              callerName: shownCaller,
               kind: session.kind,
               mode: session.mode,
             },
@@ -649,25 +665,43 @@ async function notifyIncomingCallPush(
   );
   const send = pushSender(env, now, override);
   if (!send) return;
+  const callerRow = await db
+    .prepare(`SELECT alias FROM vault_members WHERE vault_id = ? AND user_id = ?`)
+    .bind(session.vaultId, caller.id)
+    .first<{ alias: string | null }>();
+  const callerDisplayName = callerRow?.alias || caller.name;
+
   const { results } = await db
     .prepare(
-      `SELECT s.id AS sub_id, s.endpoint, s.p256dh, s.auth
+      `SELECT s.id AS sub_id, s.endpoint, s.p256dh, s.auth,
+              (v.encryption IS NOT NULL OR v.lock = 'pin' OR m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) AS is_private,
+              (CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END) AS is_hidden,
+              (CASE WHEN m.role = 'owner' THEN v.locked_display ELSE m.locked_display END) AS locked_display
        FROM vault_access a
+       JOIN vaults v ON v.id = a.vault_id
+       JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
        JOIN push_subscriptions s ON s.user_id = a.user_id
        WHERE a.vault_id = ? AND a.user_id != ?`,
     )
     .bind(session.vaultId, caller.id)
-    .all<{ sub_id: string; endpoint: string; p256dh: string; auth: string }>();
+    .all<{ sub_id: string; endpoint: string; p256dh: string; auth: string; is_private: number; is_hidden: number; locked_display: string | null }>();
   if (!results.length) return;
   const label = session.kind === 'video' ? 'video call' : 'voice call';
-  const payload = {
-    title: `${caller.name} is calling`,
-    body: session.mode === 'group' ? `Group ${label} in ${session.vaultName}` : `Incoming ${label} in ${session.vaultName}`,
-    url: `/journal?vault=${encodeURIComponent(session.vaultId)}&call=${encodeURIComponent(session.id)}`,
-    tag: `call:${session.id}`,
-  };
   const gone: string[] = [];
   for (const sub of results) {
+    const ld = sub.is_private ? jsonColumn(sub.locked_display, parseLockedDisplay) : null;
+    const isHidden = !!sub.is_private && !!sub.is_hidden;
+    const shownVaultName = isHidden ? null : ld?.style === 'disguise' && ld.name ? ld.name : session.vaultName;
+    const payload = {
+      title: isHidden ? 'Incoming call' : `${callerDisplayName} is calling`,
+      body: shownVaultName
+        ? session.mode === 'group'
+          ? `Group ${label} in ${shownVaultName}`
+          : `Incoming ${label} in ${shownVaultName}`
+        : `Incoming ${label}`,
+      url: `/journal?vault=${encodeURIComponent(session.vaultId)}&call=${encodeURIComponent(session.id)}`,
+      tag: `call:${session.id}`,
+    };
     const res = await send(sub, payload).catch(() => 'error' as const);
     if (res === 'gone') gone.push(sub.sub_id);
   }
@@ -1090,7 +1124,7 @@ export function callPublicRoutes(
     const meta = await callVaultMeta(c.env.DB, callRow.id);
     if (!meta) return c.json({ error: 'Call not found' }, 404);
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
-    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     const langHint = c.req.query('lang')?.trim() || undefined;
     const res = await transcribeCallAudio(ai, bytes, langHint);
@@ -1117,7 +1151,7 @@ export function callPublicRoutes(
     const meta = await callVaultMeta(c.env.DB, callRow.id);
     if (!meta) return c.json({ error: 'Call not found' }, 404);
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
-    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     const res = await translateCallText(ai, body.text, body.to, typeof body.from === 'string' ? body.from : undefined);
     return c.json(res.body, res.status as 200);
   });
@@ -1316,6 +1350,10 @@ export function callRoutes(
       return c.json({ error: 'Call not found' }, 404);
     }
     if (current.state === 'ended') return c.json({ error: 'Call has ended' }, 409);
+    const meta = await callVaultMeta(c.env.DB, callId);
+    if (meta && (meta.encrypted || meta.locked)) {
+      return c.json({ error: 'Guest call links aren’t allowed in private spaces' }, 403);
+    }
 
     if (!current.inviteToken) {
       const token = makeInviteToken();
@@ -1626,7 +1664,7 @@ export function callRoutes(
     const meta = await callVaultMeta(c.env.DB, callId);
     if (!meta) return c.json({ error: 'Call not found' }, 404);
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
-    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     const langHint = c.req.query('lang')?.trim() || undefined;
     const res = await transcribeCallAudio(ai, bytes, langHint);
@@ -1651,7 +1689,7 @@ export function callRoutes(
     const meta = await callVaultMeta(c.env.DB, callId);
     if (!meta) return c.json({ error: 'Call not found' }, 404);
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
-    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     const res = await translateCallText(ai, body.text, body.to, typeof body.from === 'string' ? body.from : undefined);
     return c.json(res.body, res.status as 200);
   });
@@ -1666,7 +1704,7 @@ export function callRoutes(
     if (!meta || !(await userHasVaultAccess(c.env.DB, user.id, meta.vaultId))) {
       return c.json({ error: 'Call not found' }, 404);
     }
-    if (meta.encrypted) return c.json({ error: 'Encrypted space calls aren’t sent to server AI' }, 403);
+    if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     const body = await c.req.json<{ lines?: unknown; language?: unknown }>().catch(() => null);
     if (!Array.isArray(body?.lines) || body.lines.length === 0) {
       return c.json({ error: 'Provide at least one transcript line' }, 400);

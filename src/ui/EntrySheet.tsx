@@ -14,7 +14,7 @@ import { Backlinks, Empty, TagChips, TagPicker, TitleField, useDeleteCard, Vault
 import { NotHere } from './NotHere';
 import { Editor } from './editor/Editor';
 import { Icon } from './Icon';
-import { LockPanel } from './LockPanel';
+import { LockedVault } from './LockedVault';
 import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
 import { StyleMenu } from './EntryStyle';
@@ -34,12 +34,13 @@ import { useToast } from './Toast';
 /** A note or todo, in a sheet over the page it was opened from. */
 export function EntrySheet() {
   const { id } = useParams();
-  const { index } = useCards();
+  const { index, vaults } = useCards();
   const navigate = useNavigate();
   const location = useLocation();
   const state = location.state as SheetState | null;
   const card = id ? index.byId.get(id) : undefined;
   const lockedIn = id ? index.lockedCards.get(id) : undefined;
+  const lockedVault = lockedIn ? vaults.find((v) => v.id === lockedIn) : undefined;
 
   const close = () => {
     if (state?.background) void navigate(-1);
@@ -65,7 +66,7 @@ export function EntrySheet() {
 
   const entry = card && !card.deleted && (card.type === 'note' || card.type === 'todo') ? card : undefined;
   let body;
-  if (lockedIn) body = <LockPanel vaultId={lockedIn} />;
+  if (lockedVault) body = <LockedVault vault={lockedVault} compact />;
   else if (!card) body = <NotHere thing="entry" />;
   else if (card.deleted) body = <Empty>This is in the Trash.</Empty>;
   else if (!entry) body = <Empty>That isn't a note or a todo.</Empty>;

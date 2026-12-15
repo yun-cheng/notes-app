@@ -346,16 +346,22 @@ extension ServerAPI {
     public struct StartAiSessionBody: Encodable, Sendable {
         public var access: Vault.AIAccess
         public var minutes: Int
-        public init(access: Vault.AIAccess, minutes: Int) {
+        /// Adds `minutes` to the time left of a running session (at most an hour from now) instead of starting over.
+        public var extend: Bool?
+        public init(access: Vault.AIAccess, minutes: Int, extend: Bool? = nil) {
             self.access = access
             self.minutes = minutes
+            self.extend = extend
         }
     }
 
-    public func startAiSession(_ id: String, access: Vault.AIAccess, minutes: Int) async throws -> Vault {
-        try await json(Vault.self, "\(Self.vault(id))/ai-session", method: "POST", body: StartAiSessionBody(access: access, minutes: minutes))
+    /// Opens a timed AI session on an owner's non-encrypted space for `minutes` (5, 15, or 30), or with `extend` adds
+    /// them to the time left of the running one.
+    public func startAiSession(_ id: String, access: Vault.AIAccess, minutes: Int, extend: Bool = false) async throws -> Vault {
+        try await json(Vault.self, "\(Self.vault(id))/ai-session", method: "POST", body: StartAiSessionBody(access: access, minutes: minutes, extend: extend ? true : nil))
     }
 
+    /// Ends a space's timed AI session now.
     public func revokeAiSession(_ id: String) async throws -> Vault {
         try await json(Vault.self, "\(Self.vault(id))/ai-session", method: "DELETE")
     }

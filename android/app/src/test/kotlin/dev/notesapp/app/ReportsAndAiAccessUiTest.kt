@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -57,7 +60,8 @@ class ReportsAndAiAccessUiTest {
         }
 
         composeRule.onNodeWithText("AI access").performScrollTo().assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Read").performClick()
+        // The menu's "Read", not the temporary session's level of the same name below it.
+        composeRule.onNode(hasText("Read") and SemanticsMatcher.keyNotDefined(SemanticsProperties.Role)).performClick()
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
             model.vault("notes-u-demo")?.ai_access == "read" &&

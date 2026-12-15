@@ -378,8 +378,9 @@ public enum SettingsChanges {
         case "photo_ocr":
             return Description(what: "Photo search & OCR", from: onOff(b), to: onOff(a))
         case "ai_session":
-            if let obj = a?.objectValue, let access = obj["access"]?.stringValue, let mins = obj["minutes"]?.intValue {
-                return Description(what: "Allowed temporary AI access", to: "\(aiLabels[access] ?? access) for \(mins) min")
+            if let obj = a?.objectValue, let access = obj["access"]?.stringValue {
+                let mins = obj["minutes"]?.intValue.map { "\($0)" } ?? "5"
+                return Description(what: "Opened temporary AI access (\(aiLabels[access] ?? access), \(mins) min)")
             }
             return Description(what: "Revoked temporary AI access")
         case "private":

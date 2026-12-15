@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
+import dev.notesapp.core.AI_ACCESS_LABELS
+import dev.notesapp.core.ApiError
 import dev.notesapp.core.Account
 import dev.notesapp.core.Aliases
 import dev.notesapp.core.Board
@@ -39,6 +41,7 @@ import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TelegramMediaOut
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultSeen
+import dev.notesapp.core.aiSession
 import dev.notesapp.core.bool
 import dev.notesapp.core.complete
 import dev.notesapp.core.parseJson
@@ -1867,20 +1870,48 @@ class AppModel(private val context: Context, val site: String) {
     /** Vaults with a PIN that this device hasn't opened. Their cards never reach a screen. */
     val lockedVaults: Set<String> get() = vaults.filter { it.isPrivate && it.id !in openVaults }.map { it.id }.toSet()
 
-    /** Opens a timed server-enforced AI / MCP access window for an owned non-encrypted space. */
-    suspend fun startAiSession(vaultId: String, access: String, minutes: Int): Vault {
-        val updated = api.startAiSession(vaultId, access, minutes)
-        repo.replaceVaultLocal(updated)
-        refresh()
-        return updated
+    /**
+     * Opens a timed AI session on an owned space (`access`), adds `minutes` to the running one (`extend`), or ends it
+     * (null `access`), and says how it went. Whether it went through.
+     */
+    suspend fun setAiSession(vaultId: String, access: String?, minutes: Int = 5, extend: Boolean = false): Boolean {
+        val server = try {
+            if (access == null) api.revokeAiSession(vaultId) else api.startAiSession(vaultId, access, minutes, extend)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            say(if (e is ApiError.Offline) "Connect to the internet to change this." else "Couldn’t change temporary AI access.")
+            return false
+        }
+        keepAiSession(server)
+        say(
+            when {
+                access == null -> "Temporary AI access revoked"
+                extend -> "Added $minutes min to temporary AI access"
+                else -> "Temporary AI access (${AI_ACCESS_LABELS[access]}) opened for $minutes min"
+            },
+        )
+        return true
     }
 
-    /** Immediately revokes any active temporary AI / MCP access window for a space. */
-    suspend fun revokeAiSession(vaultId: String): Vault {
-        val updated = api.revokeAiSession(vaultId)
-        repo.replaceVaultLocal(updated)
-        refresh()
-        return updated
+    /**
+     * Keeps only the timed AI session from the server's answer, on disk and on screen, then syncs. Under the refresh
+     * lock, so a refresh that read the vaults before can't put the old session back.
+     */
+    private suspend fun keepAiSession(server: Vault) {
+        repo.setAiSessionLocal(server)
+        refreshLock.withLock {
+            vaults = vaults.map { if (it.id == server.id) it.copy(ai_temp_access = server.ai_temp_access, ai_access_until = server.ai_access_until) else it }
+        }
+        sync?.schedule(scope, 0)
+    }
+
+    /** Locks a space by hand ("Lock now"), also ending its owner's timed AI session, best effort. */
+    fun lockNow(vaultId: String) {
+        if (vault(vaultId)?.aiSession() != null) {
+            scope.launch { runCatching { api.revokeAiSession(vaultId) }.onSuccess { keepAiSession(it) } }
+        }
+        lock(vaultId)
     }
 
     // While every card is read, an entry the journal shows from the preview still opens.
@@ -2637,7 +2668,7 @@ class AppModel(private val context: Context, val site: String) {
 
     private val visionRowsSer = kotlinx.serialization.builtins.ListSerializer(PhotoVisionRow.serializer())
 
-    /** Shows `rows`, leaving out spaces where photo search & OCR is disabled or encrypted, each embedding decoded once, off the main thread. The rows kept. */
+    /** Shows `rows` of spaces that allow photo OCR, each embedding decoded once, off the main thread. The rows kept. */
     private suspend fun applyPhotoVision(rows: Collection<PhotoVisionRow>): List<PhotoVisionRow> {
         val from = repo
         val hidden = vaults.filter { !it.allowsPhotoOcr }.mapTo(HashSet()) { it.id }
@@ -2713,8 +2744,8 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     suspend fun scanPhotoVision(photoId: String, vaultId: String, data: ByteArray, force: Boolean = false): String? {
-        val target = vault(vaultId)
-        if (target != null && !target.allowsPhotoOcr) {
+        val target = vault(vaultId) ?: return "Space not found."
+        if (!target.allowsPhotoOcr) {
             return if (target.isEncrypted) "Photos in encrypted spaces aren't scanned." else "Photo search & OCR is turned off for this space."
         }
         if (!force && photoId in photoVision) return null
@@ -2733,7 +2764,7 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     fun enqueuePhotoVision(photoId: String, vaultId: String, data: ByteArray) {
-        if (!Settings.photoSearch || vault(vaultId)?.allowsPhotoOcr == false || photoId in photoVision) return
+        if (!Settings.photoSearch || vault(vaultId)?.allowsPhotoOcr != true || photoId in photoVision) return
         scope.launch { scanPhotoVision(photoId, vaultId, data, force = false) }
     }
 
@@ -2817,7 +2848,7 @@ class AppModel(private val context: Context, val site: String) {
 
     /**
      * Photos like what's searched for, whose words go to the server: only with Search inside photos on, and never while a
-     * space with photo OCR disabled (or encrypted) is open among those searched (`vaultId`, or all).
+     * space that doesn't allow photo OCR is open among those searched (`vaultId`, or all).
      */
     suspend fun searchSemanticPhotos(query: String, vaultId: String? = null): Set<String> {
         val locked = lockedVaults

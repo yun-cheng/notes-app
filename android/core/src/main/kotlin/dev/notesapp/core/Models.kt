@@ -188,11 +188,11 @@ data class Vault(
     val withheld: Boolean? = null,
     /** Explicit per-vault override, or null when following the owner's default AI access. */
     val ai_access_override: String? = null,
-    /** Active temporary MCP/AI access grant (`read` or `write`) while `ai_access_until > now`. */
+    /** The owner's timed AI access (`read` or `write`) until `ai_access_until`; sent only to the owner. */
     val ai_temp_access: String? = null,
-    /** Epoch ms when `ai_temp_access` expires, or null when inactive. */
+    /** Epoch ms when `ai_temp_access` ends, or null when there's no session. */
     val ai_access_until: Long? = null,
-    /** Owner-controlled toggle for server-side Gemma 4 translation (always false for E2EE). Missing defaults to true. */
+    /** Owner-controlled toggle for server-side Cloud translation (always false for E2EE). Missing defaults to true. */
     val cloud_translate: Boolean? = null,
     /** Owner-controlled toggle for server-side photo OCR & object search (always false for E2EE). Missing defaults to true. */
     val photo_ocr: Boolean? = null,
@@ -226,16 +226,6 @@ data class Vault(
     }
     val allowsCloudTranslate: Boolean get() = !isEncrypted && cloud_translate != false
     val allowsPhotoOcr: Boolean get() = !isEncrypted && photo_ocr != false
-
-    /** Returns the active timed MCP/AI session, or null if none or expired. */
-    fun activeAiSession(nowMs: Long = System.currentTimeMillis()): ActiveAiSession? {
-        if (isEncrypted) return null
-        val access = ai_temp_access?.takeIf { it == "read" || it == "write" } ?: return null
-        val until = ai_access_until ?: return null
-        val remainingMs = until - nowMs
-        if (remainingMs <= 0L) return null
-        return ActiveAiSession(access = access, until = until, remainingMs = remainingMs)
-    }
     fun isDiary(userId: String) = id == "diary-$userId"
     fun isDefault(userId: String) = id == "vault-$userId"
     fun isReports(userId: String) = id == "reports-$userId"

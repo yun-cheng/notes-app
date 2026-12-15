@@ -76,7 +76,6 @@ class VaultEncryptionUiTest {
             }
         }
 
-        // Select End-to-End Encrypted tier in PrivacyTierPicker, enter PIN, and confirm.
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Make private").performScrollTo().performClick()
         composeRule.onNodeWithText("End-to-End Encrypted").performScrollTo().performClick()

@@ -1229,7 +1229,7 @@ private fun PhotoInfoSheet(
 
                 // Recognized contents & OCR (photo_vision)
                 val photoVault = model.vault(liveCard.vaultId)
-                val ocrBlocked = photoVault?.allowsPhotoOcr == false
+                val ocrBlocked = photoVault?.allowsPhotoOcr != true
                 val recognized = if (ocrBlocked) null else model.photoVision[media.id]
                 val scanTargetId = when (media) {
                     is Doc.Media.Photo -> PhotoMeta.displayPhotoId(media.id, liveFacts)

@@ -148,10 +148,11 @@ public enum VaultOps {
             out.cloud_translate = false
             out.photo_ocr = false
         } else {
+            // Once encryption stops they stay off, unless the same change turns them on.
             if let ct = changes.cloud_translate { out.cloud_translate = ct }
-            else if vault.isEncrypted { out.cloud_translate = true }
+            else if vault.isEncrypted { out.cloud_translate = false }
             if let po = changes.photo_ocr { out.photo_ocr = po }
-            else if vault.isEncrypted { out.photo_ocr = true }
+            else if vault.isEncrypted { out.photo_ocr = false }
         }
         if hasActiveEnc || becamePrivate {
             out.ai_temp_access = nil

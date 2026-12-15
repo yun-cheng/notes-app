@@ -305,11 +305,10 @@ object SettingsChanges {
             "cloud_translate" -> Description("Cloud translation", onOff(b), onOff(a))
             "photo_ocr" -> Description("Photo search & OCR", onOff(b), onOff(a))
             "ai_session" -> {
-                val afterObj = a.obj
-                val access = afterObj?.get("access")?.str
-                val mins = afterObj?.get("minutes")?.long?.toInt()
-                if (access != null && mins != null) {
-                    Description("Allowed temporary AI access", to = "${aiLabels[access] ?: access} for $mins min")
+                val access = a.obj?.get("access")?.str
+                if (access != null) {
+                    val mins = a.obj?.get("minutes")?.long ?: 5L
+                    Description("Opened temporary AI access (${aiLabels[access] ?: access}, $mins min)")
                 } else {
                     Description("Revoked temporary AI access")
                 }

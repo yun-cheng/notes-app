@@ -714,6 +714,48 @@ private struct SettingsWritingPage: View {
 
 // MARK: - Privacy and security
 
+/// Settings → AI apps: the timed AI sessions on spaces this account owns, by their real names, each with Revoke.
+/// Locked spaces stay out, hidden or not, as in the list of spaces below.
+private struct ActiveAiSessions: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let locked = model.lockedVaults
+        let candidates = model.vaults.filter { !locked.contains($0.id) && $0.aiSession() != nil }
+        if !candidates.isEmpty {
+            AiSessionClock(untils: candidates.compactMap(\.ai_access_until)) { nowMs in
+                let sessions = candidates.compactMap { v -> (Vault, AiSession)? in
+                    v.aiSession(nowMs: nowMs).map { (v, $0) }
+                }
+                if !sessions.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Active temporary AI sessions")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.muted)
+                        ForEach(sessions, id: \.0.id) { vault, session in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(vault.name)
+                                    Text("\(session.access.label) · \(session.timeWords)")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.accent)
+                                        .monospacedDigit()
+                                }
+                                Spacer()
+                                Button("Revoke", role: .destructive) {
+                                    Task { await model.setAiSession(vault.id, access: nil) }
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+}
+
 private struct SettingsPrivacyPage: View {
     @Environment(AppModel.self) private var model
     @State private var apps: [ConnectedApp]?
@@ -798,49 +840,9 @@ private struct SettingsPrivacyPage: View {
                     ForEach(Vault.AIAccess.allCases, id: \.self) { a in Text(a.label).tag(a) }
                 }
                 .disabled(savingAiDefault)
-                Text("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Screen-locked spaces default to off and support timed AI sessions; end-to-end encrypted spaces are always off.")
+                Text("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Screen-Locked spaces default to off; end-to-end encrypted spaces are always off.")
                     .font(.caption).foregroundStyle(Theme.muted)
-                let candidateSessions = model.vaults.filter { $0.isOwner && !$0.isEncrypted && $0.ai_access_until != nil && !($0.hidden && model.lockedVaults.contains($0.id)) }
-                if !candidateSessions.isEmpty {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let nowMs = Int64(context.date.timeIntervalSince1970 * 1000)
-                        let activeSessions = candidateSessions.compactMap { v -> (Vault, ActiveAiSession)? in
-                            v.activeAiSession(nowMs: nowMs).map { (v, $0) }
-                        }
-                        if !activeSessions.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Active temporary AI sessions")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Theme.muted)
-                                ForEach(activeSessions, id: \.0.id) { vault, session in
-                                    let shownName = vault.resolveLockedDisplay(locked: model.lockedVaults.contains(vault.id)).name
-                                    let accessWord = session.access == .write ? "Read and write" : "Read"
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(shownName)
-                                            Text("\(accessWord) · \(PrivacyTiers.formatCountdown(session.remainingMs)) left")
-                                                .font(.caption)
-                                                .foregroundStyle(Theme.accent)
-                                        }
-                                        Spacer()
-                                        Button("Revoke", role: .destructive) {
-                                            Task {
-                                                do {
-                                                    try await model.revokeAiSession(vaultId: vault.id)
-                                                    model.say("Temporary AI access revoked")
-                                                } catch {
-                                                    model.say("Couldn't revoke temporary AI session.")
-                                                }
-                                            }
-                                        }
-                                        .buttonStyle(.borderless)
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-                }
+                ActiveAiSessions()
                 Toggle("Let AI apps change settings", isOn: Binding(
                     get: { settingsAllowed == true },
                     set: { on in Task { await toggleAiSettings(on) } }

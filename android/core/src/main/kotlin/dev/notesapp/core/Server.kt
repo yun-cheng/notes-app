@@ -525,10 +525,16 @@ class ServerApi(
     /** Deletes a space for everyone in it, by its owner, and its photos and files from Drive too if asked. */
     suspend fun deleteVault(id: String, fromDrive: Boolean = false) =
         json(DeleteVaultResult.serializer(), vault(id) + if (fromDrive) "?files=1" else "", "DELETE")
-    /** Opens a timed temporary MCP/AI session on an owner's non-encrypted space (5, 15, or 30 minutes). */
-    suspend fun startAiSession(id: String, access: String, minutes: Int): Vault =
-        json(Vault.serializer(), vault(id) + "/ai-session", "POST", jobj("access" to j(access), "minutes" to j(minutes)))
-    /** Immediately revokes any active timed temporary MCP/AI session on an owner's space. */
+    /**
+     * Opens a timed AI session on an owner's non-encrypted space for `minutes` (5, 15, or 30), or with `extend` adds
+     * them to the time left of an active one (at most an hour from now).
+     */
+    suspend fun startAiSession(id: String, access: String, minutes: Int, extend: Boolean = false): Vault =
+        json(
+            Vault.serializer(), vault(id) + "/ai-session", "POST",
+            jobj("access" to j(access), "minutes" to j(minutes), "extend" to (if (extend) j(true) else null)),
+        )
+    /** Ends a space's timed AI session now. */
     suspend fun revokeAiSession(id: String): Vault =
         json(Vault.serializer(), vault(id) + "/ai-session", "DELETE")
     /** What happened in a shared space, as lines for its chat (`SpaceEvents`). */

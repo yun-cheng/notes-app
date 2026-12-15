@@ -17,6 +17,7 @@ import dev.notesapp.core.arr
 import dev.notesapp.core.bool
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
+import dev.notesapp.core.isNull
 import dev.notesapp.core.json
 import dev.notesapp.core.long
 import dev.notesapp.core.obj
@@ -383,7 +384,14 @@ class FakeNotesHttpServer : AutoCloseable {
                         val cur = vaults[idx]
                         val access = o?.get("access").str ?: "read"
                         val minutes = (o?.get("minutes").long ?: 5L).toInt()
-                        val until = System.currentTimeMillis() + minutes * 60_000L
+                        val now = System.currentTimeMillis()
+                        val running = cur.ai_access_until?.takeIf { it > now }
+                        // As the server: `extend` adds to the time left of a running session, at most an hour from now.
+                        val until = if (o?.get("extend").bool == true && running != null) {
+                            minOf(running + minutes * 60_000L, now + 60 * 60_000L)
+                        } else {
+                            now + minutes * 60_000L
+                        }
                         val updated = cur.copy(ai_temp_access = access, ai_access_until = until)
                         vaults[idx] = updated
                         Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))
@@ -410,11 +418,25 @@ class FakeNotesHttpServer : AutoCloseable {
                         val cur = vaults[idx]
                         val clearPin = o?.get("clearPin").bool == true
                         val clearEnc = o?.get("clearEncryption").bool == true
-                        val nextEncryption = if (clearEnc) null else (o?.get("encryption") ?: cur.encryption)
+                        val encReq = o?.get("encryption")
+                        val nextEncryption = when {
+                            clearEnc -> null
+                            encReq != null -> encReq.takeUnless { it.isNull }
+                            else -> cur.encryption
+                        }
+                        val nextLock = if (clearPin) "none" else (if (o?.containsKey("pin") == true || nextEncryption != null) "pin" else cur.lock)
+                        val stoppedEncrypting = cur.encryption != null && nextEncryption == null
+                        // As the server: encrypting or locking a space ends its timed AI session.
+                        val endsSession = nextEncryption != null || (cur.lock != "pin" && nextLock == "pin")
+                        // Encrypting turns the cloud features off; they stay off once it stops, unless turned on with it.
+                        fun cloudFeature(key: String, current: Boolean?) = when {
+                            nextEncryption != null -> false
+                            else -> o?.get(key).bool ?: if (stoppedEncrypting) false else current
+                        }
                         val aiAccessReq = o?.get("ai_access").str
                         val updated = cur.copy(
                             name = o?.get("name").str ?: cur.name,
-                            lock = if (clearPin) "none" else (if (o?.containsKey("pin") == true || o?.containsKey("encryption") == true) "pin" else cur.lock),
+                            lock = nextLock,
                             pin = if (clearPin) null else (o?.get("pin") ?: cur.pin),
                             encryption = nextEncryption,
                             hidden = o?.get("hidden").bool ?: cur.hidden,
@@ -428,8 +450,10 @@ class FakeNotesHttpServer : AutoCloseable {
                                 "default" -> null
                                 else -> aiAccessReq
                             },
-                            cloud_translate = if (nextEncryption != null) false else (o?.get("cloud_translate").bool ?: cur.cloud_translate),
-                            photo_ocr = if (nextEncryption != null) false else (o?.get("photo_ocr").bool ?: cur.photo_ocr),
+                            cloud_translate = cloudFeature("cloud_translate", cur.cloud_translate),
+                            photo_ocr = cloudFeature("photo_ocr", cur.photo_ocr),
+                            ai_temp_access = if (endsSession) null else cur.ai_temp_access,
+                            ai_access_until = if (endsSession) null else cur.ai_access_until,
                         )
                         vaults[idx] = updated
                         Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))

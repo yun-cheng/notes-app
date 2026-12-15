@@ -1768,7 +1768,7 @@ struct PhotoInfoPanel: View {
 
                 // Recognized contents & OCR (photo_vision)
                 let photoVault = model.vault(liveCard.vaultId)
-                let ocrBlocked = photoVault?.allowsPhotoOcr == false
+                let ocrBlocked = photoVault?.allowsPhotoOcr != true
                 let recognized = ocrBlocked ? nil : model.photoVision[media.id]
                 let scanTargetId: String = {
                     switch media {

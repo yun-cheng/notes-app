@@ -282,11 +282,11 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var peer: Peer? = nil
     /// How this account wants this private space presented while locked.
     public var locked_display: LockedDisplay? = nil
-    /// Temporary timed AI / MCP grant (`read` or `write`) active until `ai_access_until`.
+    /// The owner's timed AI access (`read` or `write`) until `ai_access_until`; sent only to the owner.
     public var ai_temp_access: AIAccess? = nil
-    /// Epoch ms when `ai_temp_access` expires (server-enforced).
+    /// Epoch ms when `ai_temp_access` ends (server-enforced), or nil when there's no session.
     public var ai_access_until: Int64? = nil
-    /// Whether server cloud translation (Gemma 4) is allowed for this space (default true unless encrypted).
+    /// Whether server Cloud translation is allowed for this space (default true unless encrypted).
     public var cloud_translate: Bool? = nil
     /// Whether server photo OCR & semantic search are allowed for this space (default true unless encrypted).
     public var photo_ocr: Bool? = nil
@@ -334,11 +334,6 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
     public var allowsCloudTranslate: Bool { !isEncrypted && cloud_translate != false }
     public var allowsPhotoOcr: Bool { !isEncrypted && photo_ocr != false }
-    public func activeAiSession(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> ActiveAiSession? {
-        guard !isEncrypted, let access = ai_temp_access, access == .read || access == .write,
-              let until = ai_access_until, until > nowMs else { return nil }
-        return ActiveAiSession(access: access, until: until, remainingMs: until - nowMs)
-    }
     public var isOwner: Bool { (role ?? .owner) == .owner }
     public var isAdmin: Bool { let r = role ?? .owner; return r == .owner || r == .admin }
     public var canPost: Bool {

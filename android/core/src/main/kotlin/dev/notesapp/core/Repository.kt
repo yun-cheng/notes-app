@@ -439,10 +439,15 @@ class Repository(
         updated
     }
 
-    /** Stores a fresh server-authoritative vault record immediately (e.g. after starting/revoking a timed AI session). */
-    suspend fun replaceVaultLocal(vault: Vault) = locked {
-        store.putVaults(listOf(vault))
-        keyring.setVaults(store.listVaults())
+    /**
+     * Copies only a timed AI session (`ai_temp_access`, `ai_access_until`) from the server's answer onto the stored
+     * vault, keeping its other fields and any edits still waiting to sync. The vault as stored now, or null if gone.
+     */
+    suspend fun setAiSessionLocal(server: Vault): Vault? = locked {
+        val current = store.listVaults().firstOrNull { it.id == server.id } ?: return@locked null
+        val merged = current.copy(ai_temp_access = server.ai_temp_access, ai_access_until = server.ai_access_until)
+        store.putVaults(listOf(merged))
+        merged
     }
 
     /** Updates default AI access locally and queues it for sync. */

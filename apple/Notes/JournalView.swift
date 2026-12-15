@@ -1229,7 +1229,7 @@ struct JournalView: View {
             }
             if let vault = openReadableVault, vault.isPrivate {
                 Button {
-                    model.lock(vault.id)
+                    model.lockNow(vault.id)
                     model.say("Space locked")
                 } label: {
                     Label("Lock space", systemImage: "lock")

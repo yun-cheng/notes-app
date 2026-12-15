@@ -391,7 +391,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 AiSessionBadge(openReadableVault)
             }
             if (openReadableVault != null && openReadableVault.isPrivate) {
-                IconButton(onClick = { model.lock(openReadableVault.id) }) {
+                IconButton(onClick = { model.lockNow(openReadableVault.id) }) {
                     Icon(Icons.Outlined.Lock, "Lock space", tint = Theme.text)
                 }
             }

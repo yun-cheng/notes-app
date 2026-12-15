@@ -144,13 +144,13 @@ object VaultOps {
         val cloudTranslate = when {
             hasActiveEncryption -> false
             changes.cloud_translate != null -> changes.cloud_translate
-            stoppedEncrypting -> true
+            stoppedEncrypting -> false
             else -> vault.cloud_translate ?: true
         }
         val photoOcr = when {
             hasActiveEncryption -> false
             changes.photo_ocr != null -> changes.photo_ocr
-            stoppedEncrypting -> true
+            stoppedEncrypting -> false
             else -> vault.photo_ocr ?: true
         }
         val clearTempAi = hasActiveEncryption || becamePrivate

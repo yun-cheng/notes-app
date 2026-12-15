@@ -105,6 +105,9 @@ import dev.notesapp.core.FolderTab
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.StreamLabels
+import dev.notesapp.core.aiSession
+import dev.notesapp.core.canOpenTempAi
+import dev.notesapp.core.tempAiChoices
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.format.DateTimeFormatter
@@ -1007,32 +1010,23 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
         val lockItems = if (vault.isPrivate && vault.id !in model.lockedVaults) {
             listOf(
                 FilterPickItem("lock-now", "Lock now", Icons.Outlined.Lock, headingId = "settings", headingTitle = "Settings", checked = false) {
-                    model.lock(vault.id)
+                    model.lockNow(vault.id)
                 },
             )
         } else emptyList()
-        val aiSessionItems = if (vault.isOwner && !vault.isEncrypted && model.isFeatureEnabled(FeatureFlags.AI_MCP)) {
-            val active = vault.activeAiSession() != null
+        val session = vault.aiSession()
+        val aiSessionItems = if (model.isFeatureEnabled(FeatureFlags.AI_MCP) && (session != null || vault.canOpenTempAi)) {
+            val access = vault.tempAiChoices.first()
             listOf(
                 FilterPickItem(
                     id = "ai-temp-session",
-                    label = if (active) "Revoke temporary AI" else "Allow AI for 5 min",
+                    label = if (session != null) "Revoke temporary AI" else "Allow AI for 5 min",
                     icon = Icons.Outlined.Schedule,
                     headingId = "settings",
                     headingTitle = "Settings",
-                    checked = active,
+                    checked = session != null,
                 ) {
-                    model.scope.launch {
-                        if (active) {
-                            runCatching { model.revokeAiSession(vault.id) }
-                                .onSuccess { model.say("Temporary AI access revoked") }
-                                .onFailure { model.say("Couldn't revoke temporary AI session.") }
-                        } else {
-                            runCatching { model.startAiSession(vault.id, "read", 5) }
-                                .onSuccess { model.say("AI allowed for 5 min") }
-                                .onFailure { model.say("Couldn't start temporary AI session.") }
-                        }
-                    }
+                    model.scope.launch { model.setAiSession(vault.id, if (session != null) null else access) }
                 },
             )
         } else emptyList()

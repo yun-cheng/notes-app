@@ -76,7 +76,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.notesapp.core.AI_ACCESS_LABELS
 import dev.notesapp.core.AI_SESSION_DURATIONS
+import dev.notesapp.core.AI_SESSION_EXTENSIONS
+import dev.notesapp.core.AiSession
+import dev.notesapp.core.ENCRYPTED_SHARED_LOSS
 import dev.notesapp.core.ApiError
 import dev.notesapp.core.Doc
 import dev.notesapp.core.HIDDEN_SPACE_LOSES
@@ -89,7 +93,11 @@ import dev.notesapp.core.VaultKeys
 import dev.notesapp.core.VaultMember
 import dev.notesapp.core.VaultPeople
 import dev.notesapp.core.VaultPin
+import dev.notesapp.core.aiSession
+import dev.notesapp.core.canOpenTempAi
 import dev.notesapp.core.formatAiCountdown
+import dev.notesapp.core.nextAiSessionTick
+import dev.notesapp.core.tempAiChoices
 import dev.notesapp.core.get
 import dev.notesapp.core.isNull
 import dev.notesapp.core.str
@@ -545,22 +553,32 @@ fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Bo
     }
 }
 
-/** Ticks once a second while `active` is true so temporary AI session countdowns stay live. */
+/**
+ * The time now, for countdowns of timed AI sessions ending at `untils`: read again each second while one is active,
+ * once more when the last one stops ending, and never after ([nextAiSessionTick]).
+ */
 @Composable
-fun rememberLiveNowMs(active: Boolean): Long {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(active) {
-        if (!active) return@LaunchedEffect
-        now = System.currentTimeMillis()
+fun rememberAiSessionNow(untils: List<Long>): Long {
+    var now by remember(untils) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(untils) {
         while (true) {
-            delay(1000L)
+            delay(nextAiSessionTick(untils, System.currentTimeMillis()) ?: break)
             now = System.currentTimeMillis()
         }
     }
     return now
 }
 
-/** Visual 3-tier (or 2-tier) privacy picker showing what each tier keeps and what you'll lose. */
+/** A titled list of what a choice keeps or loses, one `bullet` line each. */
+@Composable
+fun LossList(title: String, lines: List<String>, modifier: Modifier = Modifier, bullet: String = "✕", titleColor: Color = Theme.alert) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = titleColor)
+        for (line in lines) Text("$bullet $line", fontSize = 12.sp, color = Theme.muted)
+    }
+}
+
+/** The privacy levels to pick from, the picked one showing what it keeps and what you'll lose. */
 @Composable
 fun PrivacyTierPicker(
     selected: PrivacyTier,
@@ -602,41 +620,33 @@ fun PrivacyTierPicker(
                     Text(tier.label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
                 }
                 Text(tier.tagline, fontSize = 13.sp, color = Theme.muted)
-                if (picked) {
-                    if (tier.keeps.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 2.dp)) {
-                            Text("What you keep", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
-                            for (line in tier.keeps) {
-                                Text("✓ $line", fontSize = 12.sp, color = Theme.muted)
-                            }
-                        }
-                    }
-                    if (tier.loses.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 2.dp)) {
-                            Text("What you'll lose", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.alert)
-                            for (line in tier.loses) {
-                                Text("✕ $line", fontSize = 12.sp, color = Theme.muted)
-                            }
-                        }
-                    }
+                if (picked && tier.keeps.isNotEmpty()) {
+                    LossList("What you keep", tier.keeps, Modifier.padding(top = 2.dp), bullet = "✓", titleColor = Theme.text)
+                }
+                if (picked && tier.loses.isNotEmpty()) {
+                    LossList("What you'll lose", tier.loses, Modifier.padding(top = 2.dp))
                 }
             }
         }
     }
 }
 
-/** Live countdown pill shown in a space's top bar while a temporary AI / MCP session is active. */
+/** How a timed AI session's time reads: the countdown while active, "Ending…" once its time is up. */
+private fun AiSession.timeWords() = if (ending) "Ending…" else "${formatAiCountdown(remainingMs)} left"
+
+/** Countdown pill in a space's top bar while its owner's timed AI session runs, with a menu to add time or revoke. */
 @Composable
 fun AiSessionBadge(vault: Vault) {
     val model = LocalModel.current
-    if (!vault.isOwner || vault.isEncrypted) return
-    val hasUntil = vault.ai_access_until != null
-    val now = rememberLiveNowMs(hasUntil)
-    val session = vault.activeAiSession(now) ?: return
+    val now = rememberAiSessionNow(listOfNotNull(vault.ai_access_until))
+    val session = vault.aiSession(now) ?: return
     var menuOpen by remember(vault.id) { mutableStateOf(false) }
     var busy by remember(vault.id) { mutableStateOf(false) }
-    val remaining = formatAiCountdown(session.remainingMs)
-    val accessLabel = if (session.access == "write") "Read & write" else "Read"
+    fun change(access: String?, minutes: Int = 5) {
+        menuOpen = false
+        busy = true
+        model.scope.launch { model.setAiSession(vault.id, access, minutes, extend = access != null); busy = false }
+    }
     Box {
         Row(
             Modifier
@@ -649,142 +659,112 @@ fun AiSessionBadge(vault: Vault) {
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(Icons.Outlined.Schedule, "Temporary AI session", Modifier.size(14.dp), tint = Theme.accent)
-            Text("AI $remaining", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+            Text(
+                if (session.ending) "AI ending…" else "AI ${formatAiCountdown(session.remainingMs)}",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Theme.accent,
+            )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             DropdownMenuItem(
-                text = { Text("Temporary AI: $accessLabel ($remaining left)", color = Theme.muted, fontSize = 12.sp) },
+                text = { Text("Temporary AI access (${AI_ACCESS_LABELS[session.access]}) · ${session.timeWords()}", color = Theme.muted, fontSize = 12.sp) },
                 enabled = false,
                 onClick = {},
             )
-            DropdownMenuItem(
-                text = { Text("Reset to 5 min") },
-                onClick = {
-                    menuOpen = false
-                    busy = true
-                    model.scope.launch {
-                        runCatching { model.startAiSession(vault.id, session.access, 5) }
-                            .onSuccess { model.say("Temporary AI reset to 5 min") }
-                            .onFailure { model.say("Couldn't update temporary AI session.") }
-                        busy = false
-                    }
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Extend to 15 min") },
-                onClick = {
-                    menuOpen = false
-                    busy = true
-                    model.scope.launch {
-                        runCatching { model.startAiSession(vault.id, session.access, 15) }
-                            .onSuccess { model.say("Temporary AI extended to 15 min") }
-                            .onFailure { model.say("Couldn't update temporary AI session.") }
-                        busy = false
-                    }
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Revoke now", color = Theme.alert) },
-                onClick = {
-                    menuOpen = false
-                    busy = true
-                    model.scope.launch {
-                        runCatching { model.revokeAiSession(vault.id) }
-                            .onSuccess { model.say("Temporary AI access revoked") }
-                            .onFailure { model.say("Couldn't revoke temporary AI session.") }
-                        busy = false
-                    }
-                },
-            )
+            if (!session.ending) {
+                for (mins in AI_SESSION_EXTENSIONS) {
+                    DropdownMenuItem(text = { Text("+$mins min") }, onClick = { change(session.access, mins) })
+                }
+            }
+            DropdownMenuItem(text = { Text("Revoke now", color = Theme.alert) }, onClick = { change(null) })
         }
     }
 }
 
-/** Inline controls in space settings to open or revoke a timed AI / MCP session. */
+/**
+ * Space settings: start a timed AI session where it adds access, or add time to or revoke the running one (shown
+ * whatever the space's own AI access).
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiTemporarySessionControls(vault: Vault) {
     val model = LocalModel.current
-    val hasUntil = vault.ai_access_until != null
-    val now = rememberLiveNowMs(hasUntil)
-    val session = vault.activeAiSession(now)
-    var access by remember(vault.id) { mutableStateOf("read") }
+    val now = rememberAiSessionNow(listOfNotNull(vault.ai_access_until))
+    val session = vault.aiSession(now)
+    if (session == null && !vault.canOpenTempAi) return
+    val choices = vault.tempAiChoices
+    var chosen by remember(vault.id) { mutableStateOf("read") }
+    val access = if (chosen in choices) chosen else choices.first()
     var busy by remember(vault.id) { mutableStateOf(false) }
+    fun change(access: String?, minutes: Int = 5, extend: Boolean = false) {
+        busy = true
+        model.scope.launch { model.setAiSession(vault.id, access, minutes, extend); busy = false }
+    }
 
+    FormDivider()
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Temporary AI access", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
         if (session != null) {
-            val remaining = formatAiCountdown(session.remainingMs)
-            val accessLabel = if (session.access == "write") "Read and write" else "Read"
             Text(
-                "Active: $accessLabel · $remaining remaining. Automatically turns off when time is up.",
+                "Active: ${AI_ACCESS_LABELS[session.access]} · ${session.timeWords()}. Turns off by itself when time is up.",
                 fontSize = 13.sp,
                 color = Theme.accent,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        busy = true
-                        model.scope.launch {
-                            runCatching { model.startAiSession(vault.id, session.access, 5) }
-                                .onSuccess { model.say("Temporary AI reset to 5 min") }
-                                .onFailure { model.say("Couldn't update temporary AI session.") }
-                            busy = false
-                        }
-                    },
-                ) { Text("Reset 5 min") }
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        busy = true
-                        model.scope.launch {
-                            runCatching { model.revokeAiSession(vault.id) }
-                                .onSuccess { model.say("Temporary AI access revoked") }
-                                .onFailure { model.say("Couldn't revoke temporary AI session.") }
-                            busy = false
-                        }
-                    },
-                ) { Text("Revoke now", color = Theme.alert) }
+                if (!session.ending) {
+                    for (mins in AI_SESSION_EXTENSIONS) {
+                        TextButton(enabled = !busy, onClick = { change(session.access, mins, extend = true) }) { Text("+$mins min") }
+                    }
+                }
+                TextButton(enabled = !busy, onClick = { change(null) }) { Text("Revoke now", color = Theme.alert) }
             }
         } else {
             Text(
-                "Open this space to AI apps for a few minutes without leaving permanent access on.",
+                "Open this space to your AI app for a few minutes without leaving permanent access on.",
                 fontSize = 13.sp,
                 color = Theme.muted,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((k, label) in listOf("read" to "Read only", "write" to "Read & write")) {
+                for (k in choices) {
                     val picked = access == k
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (picked) Theme.accent.copy(alpha = 0.14f) else Theme.sunken)
                             .border(1.dp, if (picked) Theme.accent else Theme.line, RoundedCornerShape(8.dp))
-                            .clickable(enabled = !busy) { access = k }
+                            .selectable(selected = picked, enabled = !busy, role = Role.RadioButton) { chosen = k }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        Text(label, fontSize = 13.sp, fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal, color = if (picked) Theme.accent else Theme.text)
+                        Text(
+                            AI_ACCESS_LABELS[k] ?: k,
+                            fontSize = 13.sp,
+                            fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (picked) Theme.accent else Theme.text,
+                        )
                     }
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (mins in AI_SESSION_DURATIONS) {
-                    TextButton(
-                        enabled = !busy,
-                        onClick = {
-                            busy = true
-                            model.scope.launch {
-                                runCatching { model.startAiSession(vault.id, access, mins) }
-                                    .onSuccess { model.say("AI allowed for $mins min") }
-                                    .onFailure { model.say("Couldn't start temporary AI session.") }
-                                busy = false
-                            }
-                        },
-                    ) { Text("Allow $mins min") }
+                    TextButton(enabled = !busy, onClick = { change(access, mins) }) { Text("Allow $mins min") }
                 }
             }
         }
+    }
+}
+
+/** One time only, in an owned Screen-Locked space's settings: says its cloud features now stay on (`privacyTiersNoteSeen`). */
+@Composable
+private fun PrivacyTiersNote() {
+    if (Settings.privacyTiersNoteSeen) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "Cloud translation and Photo search now stay on in Screen-Locked spaces. You can turn them off below.",
+            fontSize = 13.sp,
+            color = Theme.text,
+        )
+        TextButton(onClick = { Settings.privacyTiersNoteSeenNow() }) { Text("Got it") }
     }
 }
 
@@ -803,12 +783,11 @@ private fun NewSpacePage(back: () -> Unit) {
     fun create() {
         val trimmedName = name.trim()
         val newPin = if (needsPin) pin else ""
-        if (trimmedName.isEmpty()) return
-        if (needsPin && newPin.length < VaultPin.MIN_LENGTH) { message = "A PIN needs at least ${VaultPin.MIN_LENGTH} characters."; return }
+        if (trimmedName.isEmpty() || (needsPin && newPin.length < VaultPin.MIN_LENGTH)) return
         working = true
         model.scope.launch {
             try {
-                val made = if (needsPin && encrypt) withContext(Dispatchers.Default) { VaultKeys.create(newPin) } else null
+                val made = if (encrypt) withContext(Dispatchers.Default) { VaultKeys.create(newPin) } else null
                 val hashed = if (!needsPin || made != null) null else hashPin(newPin)
                 val changes = VaultChanges(name = trimmedName, pin = hashed, encryption = made?.encryption)
                 val vault = model.repo.createVaultLocal(model.accountId, changes)
@@ -1251,12 +1230,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                             onConfirm = ::submitPinForm,
                         )
                     } else {
-                        val lockStatus = when {
-                            !vault.isPrivate -> PrivacyTier.Standard.label
-                            vault.isEncrypted -> PrivacyTier.Encrypted.label
-                            else -> PrivacyTier.Locked.label
-                        }
-                        FormRow(if (vault.isPrivate) "Privacy level" else "Space lock", lockStatus) {
+                        FormRow("Privacy level", vault.privacyTier.label) {
                             TextButton(enabled = busy == null, onClick = { editingPin = true }) {
                                 Text(
                                     when {
@@ -1284,12 +1258,12 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                                 }
                             }
                         }
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("What you'll lose by encrypting", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.alert)
-                            for (line in PrivacyTier.Encrypted.loses) {
-                                Text("✕ $line", fontSize = 12.sp, color = Theme.muted)
-                            }
-                        }
+                        val shared = (vault.members ?: 1) > 1
+                        LossList(
+                            "What you'll lose by encrypting",
+                            PrivacyTier.Encrypted.loses.filter { shared || it != ENCRYPTED_SHARED_LOSS },
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
                         PinField(currentPin, { currentPin = it }, "Current PIN, to encrypt with", onDone = ::submitEncrypt)
                         FormActions("Encrypt", enabled = currentPin.isNotEmpty() && busy == null, onCancel = { currentPin = ""; encryptingNow = false }, onConfirm = ::submitEncrypt)
                     } else {
@@ -1302,12 +1276,13 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
                 if (vault.isPrivate) {
                     SwitchRow("Hide this space until it is unlocked", vault.hidden) { on -> change(VaultChanges(hidden = on), if (on) "Hidden" else "No longer hidden") }
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("What you'll lose by hiding", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                        for (line in HIDDEN_SPACE_LOSES) {
-                            Text("• $line", fontSize = 12.sp, color = Theme.muted)
-                        }
-                    }
+                    LossList(
+                        "What you'll lose by hiding",
+                        HIDDEN_SPACE_LOSES,
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        bullet = "•",
+                        titleColor = Theme.muted,
+                    )
                     if (!vault.hidden) {
                         val style = vault.locked_display?.style ?: "discreet"
                         val styleOptions = listOf(
@@ -1352,7 +1327,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         }
                         FormText("Anyone with a fingerprint enrolled on it can then open this space, and family members often have theirs enrolled.")
                     }
-                    if (vault.id !in model.lockedVaults) FormButton("Lock now") { model.lock(vault.id) }
+                    if (vault.id !in model.lockedVaults) FormButton("Lock now") { model.lockNow(vault.id) }
                     when {
                         vault.isMemberCopy -> FormText("Your PIN holds your copy of its key, so it can be changed but not removed. To give the space up, leave it.")
                         !owner && vault.needsMemberPins -> FormText("Its owner asks everyone in it to keep a PIN on it, so yours can be changed but not removed.")
@@ -1362,7 +1337,8 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
                 if (showCloudToggles) {
                     if (showLockControls) FormDivider()
-                    SwitchRow("Cloud translation (Gemma 4)", vault.allowsCloudTranslate) { on ->
+                    if (vault.isPrivate) PrivacyTiersNote()
+                    SwitchRow("Cloud translation", vault.allowsCloudTranslate) { on ->
                         change(
                             VaultChanges(cloud_translate = on),
                             if (on) "Cloud translation turned on" else "Cloud translation turned off",
@@ -1379,24 +1355,22 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
                 if (showAiAccess) {
                     if (showLockControls || showCloudToggles) FormDivider()
-                    val aiAccessLabels = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
                     if (vault.isPrivate) {
-                        val shown = if (vault.ai_access == "off") "Off (default)" else (aiAccessLabels[vault.ai_access] ?: "Off (default)")
+                        val shown = if (vault.ai_access == "off") "Off (default)" else (AI_ACCESS_LABELS[vault.ai_access] ?: "Off (default)")
                         ChoiceRow("AI access", shown) { close ->
                             MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                            for ((access, accessLabel) in aiAccessLabels) if (access != "off") MenuCheck(accessLabel, vault.ai_access == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
+                            for ((access, accessLabel) in AI_ACCESS_LABELS) if (access != "off") MenuCheck(accessLabel, vault.ai_access == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
                         }
-                        FormText("Screen-locked spaces default to off. Use a temporary session below if you only want AI to read this space for a few minutes.")
+                        FormText("Screen-Locked spaces default to off and don't follow your account default.")
                     } else {
                         val current = vault.aiAccessSetting
-                        val defaultLabel = if (vault.ai_access_override == null) "Default (${aiAccessLabels[vault.ai_access] ?: "Off"})" else "Default"
-                        val shown = if (current == "default") defaultLabel else (aiAccessLabels[current] ?: "Off")
+                        val defaultLabel = if (vault.ai_access_override == null) "Default (${AI_ACCESS_LABELS[vault.ai_access] ?: "Off"})" else "Default"
+                        val shown = if (current == "default") defaultLabel else (AI_ACCESS_LABELS[current] ?: "Off")
                         ChoiceRow("AI access", shown) { close ->
                             MenuCheck(defaultLabel, current == "default") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                            for ((access, accessLabel) in aiAccessLabels) MenuCheck(accessLabel, current == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
+                            for ((access, accessLabel) in AI_ACCESS_LABELS) MenuCheck(accessLabel, current == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
                         }
                     }
-                    FormDivider()
                     AiTemporarySessionControls(vault)
                 }
             }

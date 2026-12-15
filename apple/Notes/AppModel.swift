@@ -1602,32 +1602,50 @@ final class AppModel {
         Set(vaults.filter { $0.isPrivate && !openVaults.contains($0.id) }.map(\.id))
     }
 
-    /// Opens a timed server-enforced AI / MCP access window for an owned non-encrypted space.
+    /// Opens a timed AI session on an owned space (`access`), adds `minutes` to the running one (`extend`), or ends it
+    /// (nil `access`), and says how it went. Whether it went through.
     @discardableResult
-    func startAiSession(vaultId: String, access: Vault.AIAccess, minutes: Int) async throws -> Vault {
-        let updated = try await api.startAiSession(vaultId, access: access, minutes: minutes)
-        try await repo.replaceVaultLocal(updated)
-        refreshes += 1
-        if let idx = vaults.firstIndex(where: { $0.id == updated.id }) {
-            vaults[idx] = updated
-        } else {
-            await refresh()
+    func setAiSession(_ vaultId: String, access: Vault.AIAccess?, minutes: Int = 5, extend: Bool = false) async -> Bool {
+        let server: Vault
+        do {
+            if let access {
+                server = try await api.startAiSession(vaultId, access: access, minutes: minutes, extend: extend)
+            } else {
+                server = try await api.revokeAiSession(vaultId)
+            }
+        } catch {
+            say((error as? APIError) == .offline ? "Connect to the internet to change this." : "Couldn’t change temporary AI access.")
+            return false
         }
-        return updated
+        await keepAiSession(server)
+        if let access {
+            say(extend ? "Added \(minutes) min to temporary AI access" : "Temporary AI access (\(access.label)) opened for \(minutes) min")
+        } else {
+            say("Temporary AI access revoked")
+        }
+        return true
     }
 
-    /// Immediately revokes any active temporary AI / MCP access window for a space.
-    @discardableResult
-    func revokeAiSession(vaultId: String) async throws -> Vault {
-        let updated = try await api.revokeAiSession(vaultId)
-        try await repo.replaceVaultLocal(updated)
+    /// Keeps only the timed AI session from the server's answer, on disk and on screen, then syncs. A refresh already
+    /// reading the vaults is dropped (`refreshes`), and the repository's change note starts a fresh one.
+    private func keepAiSession(_ server: Vault) async {
+        _ = try? await repo.setAiSessionLocal(server)
         refreshes += 1
-        if let idx = vaults.firstIndex(where: { $0.id == updated.id }) {
-            vaults[idx] = updated
-        } else {
-            await refresh()
+        if let idx = vaults.firstIndex(where: { $0.id == server.id }) {
+            vaults[idx].ai_temp_access = server.ai_temp_access
+            vaults[idx].ai_access_until = server.ai_access_until
         }
-        return updated
+        sync?.schedule(after: 0)
+    }
+
+    /// Locks a space by hand ("Lock now"), also ending its owner's timed AI session, best effort.
+    func lockNow(_ vaultId: String) {
+        if vault(vaultId)?.aiSession() != nil {
+            Task {
+                if let server = try? await api.revokeAiSession(vaultId) { await keepAiSession(server) }
+            }
+        }
+        lock(vaultId)
     }
 
     func card(_ id: String) -> Card? { index.byId[id] }
@@ -2658,7 +2676,7 @@ extension AppModel {
 
     // MARK: Photo vision
 
-    /// Shows `rows`, leaving out spaces where photo search & OCR is disabled or encrypted, each embedding decoded once, off the main actor. The rows kept.
+    /// Shows `rows` of spaces that allow photo OCR, each embedding decoded once, off the main actor. The rows kept.
     @discardableResult
     private func applyPhotoVision(_ rows: [PhotoVisionRow]) async -> [PhotoVisionRow] {
         let from = repo
@@ -2827,7 +2845,7 @@ extension AppModel {
     }
 
     /// Embeds a query on the server (cached in memory) and returns matching photo IDs by Int8 cosine similarity. Only with
-    /// Search inside photos on, and never while a space with photo OCR disabled (or encrypted) is open among those searched (`vaultId`, or all).
+    /// Search inside photos on, and never while a space that doesn't allow photo OCR is open among those searched (`vaultId`, or all).
     func searchSemanticPhotos(_ query: String, vaultId: String? = nil) async -> Set<String> {
         let among = vaults.contains { (vaultId == nil || $0.id == vaultId) && !$0.allowsPhotoOcr && !lockedVaults.contains($0.id) }
         guard DisplayPrefs.shared.photoSearch, !among else { return [] }

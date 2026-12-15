@@ -515,11 +515,16 @@ public actor Repository {
         return updated
     }
 
-    /// Replaces a vault's stored snapshot locally with an authoritative server response (e.g. timed AI session).
-    public func replaceVaultLocal(_ vault: Vault) throws {
-        try store.putVaults([vault])
-        keyring.setVaults(try store.listVaults())
+    /// Copies only a timed AI session (`ai_temp_access`, `ai_access_until`) from the server's answer onto the stored
+    /// vault, keeping its other fields and any edits still waiting to sync. The vault as stored now, or nil if gone.
+    @discardableResult
+    public func setAiSessionLocal(_ server: Vault) throws -> Vault? {
+        guard var current = try store.listVaults().first(where: { $0.id == server.id }) else { return nil }
+        current.ai_temp_access = server.ai_temp_access
+        current.ai_access_until = server.ai_access_until
+        try store.putVaults([current])
         changeHandler?()
+        return current
     }
 
     /// Updates default AI access locally and queues it for sync.

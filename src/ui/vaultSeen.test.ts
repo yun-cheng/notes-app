@@ -95,6 +95,8 @@ describe('vaultSeen', () => {
     const tgVisited = vault('tg-visited', { chat: { telegram: { chat: '222' } } });
     const personal = vault('personal');
     const locked = vault('locked', { members: 2, lock: 'pin' });
+    const hiddenLocked = vault('hidden-locked', { members: 2, lock: 'pin', hidden: true });
+    const withheld = vault('withheld', { members: 2, lock: 'none', withheld: true });
 
     const cards: Card[] = [
       note('s1', 'shared', 100, 'sam'),
@@ -105,20 +107,23 @@ describe('vaultSeen', () => {
       note('tv2', 'tg-visited', 300, 'tg:2'),
       note('p1', 'personal', 100, 'me'),
       note('l1', 'locked', 100, 'sam'),
+      note('hl1', 'hidden-locked', 250, 'sam'),
     ];
-    const index = buildIndex(cards, new Set(['locked']));
+    const index = buildIndex(cards, new Set(['locked', 'hidden-locked']));
 
     const counts = unreadBySpace({
       index,
       sharedInto: new Map(),
-      vaults: [shared, tgFresh, tgVisited, personal, locked],
-      locked: new Set(['locked']),
+      vaults: [shared, tgFresh, tgVisited, personal, locked, hiddenLocked, withheld],
+      locked: new Set(['locked', 'hidden-locked']),
       accountId: 'me',
       seen: {
         shared: { at: 150 },
         'tg-visited': { at: 200 },
         personal: { at: 100, unread: true },
         locked: { at: 0, unread: true },
+        'hidden-locked': { at: 0, unread: true },
+        withheld: { at: 0, unread: true },
       },
     });
 
@@ -126,7 +131,9 @@ describe('vaultSeen', () => {
     expect(counts.has('tg-fresh')).toBe(false); // unvisited Telegram import stays calm
     expect(counts.get('tg-visited')).toBe(1); // tv2 arrived after 200
     expect(counts.get('personal')).toBe(1); // manually marked unread
-    expect(counts.has('locked')).toBe(false); // locked space excluded
+    expect(counts.get('locked')).toBe(1); // visible locked space keeps unread badge without leaking content
+    expect(counts.has('hidden-locked')).toBe(false); // locked hidden space never leaks into unread badge or tab title
+    expect(counts.has('withheld')).toBe(false); // withheld space excluded
   });
 
   it('syncs read watermarks and manual unread across devices via Drafts', async () => {

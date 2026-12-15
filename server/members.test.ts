@@ -85,7 +85,7 @@ describe('sharing a vault', () => {
   });
 
   it('lets someone into an encrypted vault only once its owner seals its key to the one they asked with', async () => {
-    const { ann, ben, send, json, me, ids, push } = await people();
+    const { ann, ben, db, send, json, me, ids, push } = await people();
     const diary = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Diary', pin, encryption }));
     await push(ann.cookie, [rec(diary.id, 'd1', { payload: 'e1:c2VhbGVk' })]);
     await send(ann.cookie, 'POST', `/api/vaults/${diary.id}/members`, { email: 'ben@example.com', role: 'editor' });
@@ -126,12 +126,39 @@ describe('sharing a vault', () => {
     await send(ben.cookie, 'PATCH', `/api/vaults/${diary.id}`, { pin: null });
     expect(await bens()).toMatchObject({ withheld: true, encryption: { member: null } });
 
-    // Stopping the encryption drops every member's copy.
-    await send(ben.cookie, 'PATCH', `/api/vaults/${diary.id}`, { pin, encryption: { version: 1, member: asked } });
+    // Stopping the encryption drops every member's copy, hidden flag, and locked_display once cards are decrypted.
+    await send(ben.cookie, 'PATCH', `/api/vaults/${diary.id}`, {
+      pin,
+      hidden: true,
+      locked_display: { style: 'disguise', name: 'Cover' },
+      encryption: { version: 1, member: asked },
+    });
     await send(ann.cookie, 'PUT', `/api/vaults/${diary.id}/members/${ben.user.id}/key`, { public: asked.public, grant: 'Z3JhbnQ=' });
+    expect((await send(ann.cookie, 'POST', `/api/vaults/${diary.id}/decrypt-cards`, {
+      records: [
+        { id: 'd1', payload: '{"type":"note","title":"D1","tags":[]}', updated_at: 2_000 },
+        { id: 'b1', payload: '{"type":"note","title":"B1","tags":[]}', updated_at: 2_000 },
+      ],
+    })).status).toBe(200);
     await send(ann.cookie, 'PATCH', `/api/vaults/${diary.id}`, { encryption: null });
-    expect(await bens()).toMatchObject({ withheld: false, lock: 'pin', encryption: null });
+    expect(await bens()).toMatchObject({ withheld: false, lock: 'none', encryption: null, hidden: false });
+    const benRow = await db.prepare(`SELECT hidden, locked_display FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(diary.id, ben.user.id).first<{ hidden: number; locked_display: string | null }>();
+    expect(benRow).toEqual({ hidden: 0, locked_display: null });
     expect((await json<{ members: { key?: unknown }[] }>(send(ann.cookie, 'GET', `/api/vaults/${diary.id}/members`))).members[1].key).toBeUndefined();
+  });
+
+  it('admits an anonymous member into an encrypted space using their alias_id', async () => {
+    const { ann, ben, db, send, json, me } = await people();
+    const diary = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Anon E2EE', encryption }));
+    await send(ann.cookie, 'POST', `/api/vaults/${diary.id}/members`, { email: 'ben@example.com', role: 'editor' });
+    await db.prepare(`UPDATE vault_members SET alias = ?, alias_id = ? WHERE vault_id = ? AND user_id = ?`).bind('Fox', 'anon-fox-1', diary.id, ben.user.id).run();
+    const asked = { kdf: encryption.kdf, wrapped: 'cHJpdmF0ZQ==', public: 'cHVibGlj' };
+    await send(ben.cookie, 'PATCH', `/api/vaults/${diary.id}`, { encryption: { version: 1, member: asked } });
+    const listed = await json<{ members: { user_id: string; name?: string; key?: { public: string } }[] }>(send(ann.cookie, 'GET', `/api/vaults/${diary.id}/members`));
+    const anonBen = listed.members.find((m) => m.user_id === 'anon-fox-1')!;
+    expect(anonBen).toBeTruthy();
+    expect((await send(ann.cookie, 'PUT', `/api/vaults/${diary.id}/members/${anonBen.user_id}/key`, { public: asked.public, grant: 'Z3JhbnQ=' })).status).toBe(200);
+    expect((await me(ben.cookie)).vaults.find((v) => v.id === diary.id)).toMatchObject({ withheld: false, lock: 'pin' });
   });
 
   it('blocks a withheld admin from managing members, invites, settings, and space history while still letting them see members or leave', async () => {

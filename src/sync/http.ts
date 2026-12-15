@@ -9,7 +9,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -87,6 +87,22 @@ export async function fetchWebPicture(url: string): Promise<Blob> {
   throw new Error(error ?? "That picture couldn't be brought in.");
 }
 
+async function parseLimitUsage(res: Response): Promise<TranslateUsage | undefined> {
+  try {
+    const body = (await res.json()) as { usage?: TranslateUsage };
+    return body?.usage && typeof body.usage.used === 'number' && typeof body.usage.limit === 'number' ? body.usage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Fetches the current account's daily server translation usage & limit (`GET /api/translate/usage`). */
+export async function fetchTranslateUsage(): Promise<TranslateUsage> {
+  const res = await rawRequest('/translate/usage');
+  if (!res.ok) throw new Error(`Loading translation usage failed with status ${res.status}`);
+  return (await res.json()) as TranslateUsage;
+}
+
 /**
  * What an entry's bubble shows, translated by the server into `to`, or into `otherwise` when it's in `to` already.
  * The server turns down an entry in an encrypted vault.
@@ -97,14 +113,14 @@ export async function translateOnServer(
   to: string,
   otherwise?: string,
   vaultId?: string,
-): Promise<ServerTranslation | { kind: 'limit' }> {
+): Promise<ServerTranslation | { kind: 'limit'; usage?: TranslateUsage }> {
   const res = await rawRequest('/translate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ cardId, pieces, to, otherwise, ...(vaultId ? { vaultId } : {}) }),
   });
   // This account's translations for today are used up.
-  if (res.status === 429) return { kind: 'limit' };
+  if (res.status === 429) return { kind: 'limit', usage: await parseLimitUsage(res) };
   if (!res.ok) throw new Error(`Translating failed with status ${res.status}`);
   return (await res.json()) as ServerTranslation;
 }
@@ -114,7 +130,7 @@ export async function translateBatchOnServer(
   to: string,
   vaultId?: string,
   skipLangs?: readonly string[],
-): Promise<ServerBatchTranslation | { kind: 'limit' }> {
+): Promise<ServerBatchTranslation | { kind: 'limit'; usage?: TranslateUsage }> {
   const res = await rawRequest('/translate/batch', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -125,15 +141,18 @@ export async function translateBatchOnServer(
       ...(skipLangs?.length ? { skipLangs } : {}),
     }),
   });
-  if (res.status === 429) return { kind: 'limit' };
+  if (res.status === 429) return { kind: 'limit', usage: await parseLimitUsage(res) };
   if (!res.ok) throw new Error(`Batch translating failed with status ${res.status}`);
   return (await res.json()) as ServerBatchTranslation;
 }
 
 /** Translates unsaved composer text ("translate as you send"). Nothing is persisted on the server. */
-export async function translateTextOnServer(pieces: string[], to: string): Promise<ServerTranslation | { kind: 'limit' }> {
+export async function translateTextOnServer(
+  pieces: string[],
+  to: string,
+): Promise<ServerTranslation | { kind: 'limit'; usage?: TranslateUsage }> {
   const res = await rawRequest('/translate/text', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pieces, to }) });
-  if (res.status === 429) return { kind: 'limit' };
+  if (res.status === 429) return { kind: 'limit', usage: await parseLimitUsage(res) };
   if (!res.ok) throw new Error(`Translating text failed with status ${res.status}`);
   return (await res.json()) as ServerTranslation;
 }
@@ -185,6 +204,13 @@ export const createVault = (input: VaultChanges) => request<Vault>('/vaults', { 
 
 export const updateVault = (id: string, changes: VaultChanges) =>
   request<Vault>(`/vaults/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) });
+
+/** Crash-safe E2EE decryption: uploads decrypted card batches while `vaults.encryption` stays intact on the server. */
+export const decryptVaultCards = (id: string, records: { id: string; payload: string; updated_at: number; seq?: number }[]) =>
+  request<{ ok: boolean; count: number; records?: { id: string; seq: number; updated_at: number }[] }>(
+    `/vaults/${encodeURIComponent(id)}/decrypt-cards`,
+    { method: 'POST', body: JSON.stringify({ records }) },
+  );
 
 export const fetchVersions = async (cardId: string) =>
   (await request<VersionsResponse>(`/cards/${encodeURIComponent(cardId)}/versions`)).versions;

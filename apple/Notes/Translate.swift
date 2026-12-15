@@ -37,10 +37,11 @@ final class Translations {
     func translate(_ card: Card, model: AppModel) {
         let pieces = Self.pieces(card, index: model.index)
         states[card.id] = .working
-        let encrypted = model.vault(card.vaultId)?.isEncrypted == true
+        let vault = model.vault(card.vaultId)
+        let stayOnDevice = vault?.isEncrypted == true || vault?.isPrivate == true
         let mine = Self.deviceLanguage
         Task {
-            if !encrypted {
+            if !stayOnDevice {
                 switch await model.api.translate(cardId: card.id, pieces: pieces, to: mine, otherwise: mine == "en" ? nil : "en") {
                 case .done(let from, let to, let out):
                     states[card.id] = .done(Kept(source: pieces.joined(separator: "\n"), pieces: out, from: from, to: to))
@@ -62,6 +63,11 @@ final class Translations {
         guard case .done(var k) = states[id] else { return }
         k.shown = shown
         states[id] = .done(k)
+    }
+
+    /// Drops cached translations from memory when a private space locks or the account signs out.
+    func forget() {
+        states.removeAll()
     }
 }
 

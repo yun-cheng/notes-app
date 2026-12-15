@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { mediaItems } from '../../domain/content';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { relativeDay, toDateKey } from '../../domain/dates';
 import { onEveryPage } from '../../domain/library';
 import { sortVaults } from '../../domain/locks';
@@ -115,8 +116,8 @@ export function SearchPage() {
   const matchedSpaces = useMemo(() => {
     if (!trimmed) return [];
     const q = trimmed.toLowerCase();
-    return visibleSpaces.filter((v) => v.name.toLowerCase().includes(q)).slice(0, 5);
-  }, [visibleSpaces, trimmed]);
+    return visibleSpaces.filter((v) => resolveLockedDisplay(v, locked.has(v.id)).name.toLowerCase().includes(q)).slice(0, 5);
+  }, [visibleSpaces, trimmed, locked]);
 
   const rawHits = useMemo(() => {
     if (!trimmed) return [];
@@ -192,16 +193,20 @@ export function SearchPage() {
   const showingSpaces = matchedSpaces.length > 0 && kind === 'all';
   const spacePills = (list: Vault[]) => (
     <div className="search-pills">
-      {list.map((v) => (
-        <Link
-          key={v.id}
-          className="chip search-pill-link"
-          to={locked.has(v.id) ? journalPath({ vaultId: v.id }) : spacePath(v, 'written')}
-        >
-          <Icon name={locked.has(v.id) ? 'lock' : 'notes'} size={14} />
-          {v.name}
-        </Link>
-      ))}
+      {list.map((v) => {
+        const isLocked = locked.has(v.id);
+        const display = resolveLockedDisplay(v, isLocked);
+        return (
+          <Link
+            key={v.id}
+            className="chip search-pill-link"
+            to={isLocked ? journalPath({ vaultId: v.id }) : spacePath(v, 'written')}
+          >
+            <Icon name={isLocked && display.showLockIcon ? 'lock' : 'notes'} size={14} />
+            {display.name}
+          </Link>
+        );
+      })}
     </div>
   );
 

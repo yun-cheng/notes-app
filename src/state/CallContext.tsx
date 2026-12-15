@@ -472,14 +472,29 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (gen !== sessionGenRef.current) return;
 
       const selfParticipant = session.participants.find((p) => p.peerId === myPeer);
+      const callVault = (() => {
+        try {
+          return latest().vaults.find((v) => v.id === session.vaultId);
+        } catch {
+          return undefined;
+        }
+      })();
+      const isPrivateCall = !!callVault?.encryption || callVault?.lock === 'pin';
       const captionsEngine = new CallCaptionsEngine({
         myPeerId: myPeer,
         myName: selfParticipant?.name ?? 'You',
         sendCaption: async (payload) => {
+          if (isPrivateCall) return;
           await postCallSignal(accountId, session.id, { fromPeer: myPeer, kind: 'caption', payload });
         },
-        transcribeChunk: (wav, lang) => transcribeCallChunk(accountId, session.id, wav, lang),
-        translateText: (text, to, from) => translateCallCaption(accountId, session.id, { text, to, from }),
+        transcribeChunk: (wav, lang) =>
+          isPrivateCall
+            ? Promise.reject(new Error('Server transcription is disabled for private spaces'))
+            : transcribeCallChunk(accountId, session.id, wav, lang),
+        translateText: (text, to, from) =>
+          isPrivateCall
+            ? Promise.reject(new Error('Server translation is disabled for private spaces'))
+            : translateCallCaption(accountId, session.id, { text, to, from }),
         onChange: (entries) => {
           if (gen === sessionGenRef.current) setCaptions(entries);
         },
@@ -995,7 +1010,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const para = (text: string): JSONNode => ({ type: 'paragraph', content: [{ type: 'text', text }] });
         const heading = (text: string): JSONNode => ({ type: 'heading', attrs: { level: 3 }, content: [{ type: 'text', text }] });
 
-        if (withAiSummary) {
+        if (withAiSummary && !vault.encryption && vault.lock !== 'pin') {
           try {
             const summary = await summarizeCallTranscript(accountId, call.id, {
               lines: finals.map((c) => ({ speaker: c.speaker, text: c.translated || c.text })),

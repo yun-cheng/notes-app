@@ -2112,7 +2112,8 @@ final class TelegramLiveService {
     func syncLocalSend(cardIds: [String], model: AppModel) {
         guard isConnected, !cardIds.isEmpty else { return }
         let cards = cardIds.compactMap { model.index.byId[$0] }.filter { card in
-            isUnsentTelegramCandidate(card)
+            !model.lockedVaults.contains(card.vaultId)
+                && isUnsentTelegramCandidate(card)
                 && unsentReasons[card.id] == nil
                 && linkedChat(forVault: card.vaultId)?.unlinked == false
         }
@@ -2548,6 +2549,7 @@ final class TelegramLiveService {
 
     func syncLocalEdit(before: Card?, after: Card, model: AppModel) {
         guard isConnected,
+              !model.lockedVaults.contains(after.vaultId),
               after.call == nil, !after.isService, !after.template, !after.deleted,
               let tg = after.telegram,
               let msgId = Int32(exactly: tg.id),

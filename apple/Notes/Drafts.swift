@@ -89,6 +89,11 @@ final class Drafts {
         switchAccount(id: "", api: nil)
     }
 
+    /// Drops in-memory private/encrypted drafts when a private space locks.
+    func clearMemory() {
+        memory.removeAll()
+    }
+
     private func write(_ kept: Kept) {
         let key = storeKey
         cached = (key, kept)

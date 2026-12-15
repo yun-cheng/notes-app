@@ -145,7 +145,7 @@ object VaultKeys {
         val memory = kdf["memory"].long ?: return null
         val iterations = kdf["iterations"].long ?: return null
         val parallelism = kdf["parallelism"].long ?: return null
-        if (memory !in 8..1_048_576 || iterations !in 1..64 || parallelism !in 1..16) return null
+        if (memory !in 8..262_144 || iterations !in 1..16 || parallelism !in 1..4 || memory * iterations > 524_288L) return null
         return Argon2id.hash(Normalizer.normalize(pin, Normalizer.Form.NFC).toByteArray(), salt, memoryKiB = memory.toInt(), iterations = iterations.toInt(), parallelism = parallelism.toInt(), length = 32)
     }
 
@@ -264,7 +264,7 @@ object VaultKeys {
         return next.with("grant", j(grant(vaultKey, next["public"].str!!, vaultId)))
     }
 
-    private fun code(bytes: ByteArray) = (0 until 8 step 2).joinToString(" ") { i -> "%04d".format((((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)) % 10_000) }
+    private fun code(bytes: ByteArray) = (0 until 8 step 2).joinToString(" ") { i -> String.format(java.util.Locale.US, "%04d", (((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)) % 10_000) }
 
     fun keyCode(publicKey: String) = code(MessageDigest.getInstance("SHA-256").digest(unb64(publicKey) ?: ByteArray(0)))
 

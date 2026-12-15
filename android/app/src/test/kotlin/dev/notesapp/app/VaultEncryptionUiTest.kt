@@ -108,14 +108,15 @@ class VaultEncryptionUiTest {
             v?.isEncrypted == true && rec != null && VaultCrypto.isEncrypted(rec.payload) && !("Gold map" in rec.payload)
         }
 
-        // Lock space now and switch to its journal stream -> card must be hidden behind UnlockView.
+        // Lock space now and switch to its journal stream -> card must be hidden behind quiet UnlockView.
         composeRule.onNodeWithText("Lock now").performScrollTo().performClick()
         composeRule.runOnUiThread { model.page = Page.Journal(StreamFilter(vaultId = vault.id)) }
-        composeRule.onNodeWithText("Treasure is locked. Type its PIN below to open it.").assertIsDisplayed()
+        composeRule.onNodeWithText("Treasure is locked. Type its PIN below to open it.").assertDoesNotExist()
+        composeRule.onNode(hasSetTextAction()).assertIsDisplayed()
         composeRule.onNodeWithText("Gold map").assertDoesNotExist()
 
         // Use Forgot PIN? -> recovery key -> new PIN ("9753") to regain access.
-        composeRule.onNodeWithContentDescription("Unlock options").performClick()
+        composeRule.onNodeWithContentDescription("More options").performClick()
         composeRule.onNodeWithText("Forgot PIN?").performClick()
         composeRule.onNode(hasSetTextAction()).performTextInput(recoveryKey)
         composeRule.onNodeWithContentDescription("Next").performClick()

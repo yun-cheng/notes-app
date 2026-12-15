@@ -84,6 +84,8 @@ private struct WindowHost: View {
     @State private var window: WindowState
     #if os(macOS)
     @Environment(\.controlActiveState) private var activeState
+    #else
+    @Environment(\.scenePhase) private var scenePhase
     #endif
 
     init(model: AppModel, request: WindowRequest) {
@@ -97,6 +99,15 @@ private struct WindowHost: View {
             .environment(window)
             .focusedSceneValue(\.windowState, window)
             .preferredColorScheme(DisplayPrefs.shared.colorScheme)
+            #if os(iOS)
+            .overlay {
+                if scenePhase != .active && !model.openVaults.isEmpty {
+                    Theme.bg
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+            }
+            #endif
             .onAppear {
                 window.attach(to: model)
                 model.markWindowActive(window)
@@ -126,10 +137,14 @@ private struct WindowHost: View {
                     #endif
                     UNUserNotificationCenter.current().delegate = ReminderDelegate.shared
                     ReminderDelegate.shared.open = { [weak model] id in
-                        model?.activeWindow?.openEntry = id
+                        guard let model else { return }
+                        if let lockedVid = model.index.lockedCards[id], model.vault(lockedVid)?.hidden == true { return }
+                        model.activeWindow?.openEntry = id
                     }
                     ReminderDelegate.shared.openVault = { [weak model] vaultId in
-                        model?.activeWindow?.page = .journal(StreamFilter(vaultId: vaultId))
+                        guard let model else { return }
+                        if let v = model.vault(vaultId), v.hidden && model.lockedVaults.contains(vaultId) { return }
+                        model.activeWindow?.page = .journal(StreamFilter(vaultId: vaultId))
                     }
                     // From launch too: an app that opens already active never sees the phase change to it below.
                     VaultActivity.watch(model)
@@ -264,6 +279,13 @@ private struct NotesCommands: Commands {
             Button("Search…") { target?.showPalette = true }
                 .keyboardShortcut("k")
                 .disabled(model.phase != .signedIn)
+
+            Button("Lock Private Spaces") {
+                model.lockAll()
+                model.say("Private spaces locked")
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .disabled(model.phase != .signedIn || model.openVaults.isEmpty)
         }
         CommandGroup(after: .sidebar) {
             Button((target?.sidebarHidden ?? DisplayPrefs.shared.sidebarHidden) ? "Show Sidebar" : "Hide Sidebar") {

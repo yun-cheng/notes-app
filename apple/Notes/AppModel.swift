@@ -591,7 +591,13 @@ final class AppModel {
             if v.isWithheld {
                 out[v.id] = VaultPreview(lastAt: 0, preview: v.isEncrypted ? "Waiting to be let in" : "Set a PIN to view", timeLabel: "")
             } else if lockedVaults.contains(v.id) {
-                out[v.id] = VaultPreview(lastAt: 0, preview: "Locked", timeLabel: "")
+                let lastAt = index.lockedLastAt[v.id] ?? 0
+                let display = v.resolveLockedDisplay(locked: true)
+                out[v.id] = VaultPreview(
+                    lastAt: lastAt,
+                    preview: display.preview ?? "",
+                    timeLabel: lastAt > 0 ? Self.formatChatTime(lastAt, now: now, nowMs: nowMs) : ""
+                )
             } else if let last = latestByVault[v.id] {
                 let text: String
                 if last.type == .note && last.serviceKind == .pinned && last.author?.id == accountId {
@@ -1225,7 +1231,11 @@ final class AppModel {
         visionProgress = VisionScanProgress()
         syncAllWindows()
         // Its todos remind no more; the next account's are scheduled once it opens.
-        Reminders.reschedule(index)
+        DeviceUnlock.clearAccount(leaving.id)
+        Drafts.shared.clearMemory()
+        Translations.shared.forget()
+        VoicePlayback.shared.stop()
+        Reminders.reschedule(index, vaults: [], locked: [])
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
         Task {
@@ -1373,7 +1383,7 @@ final class AppModel {
         }
         Transcriber.shared.apply(model: self)
         if !sameLock || index.todos != prevTodos {
-            Reminders.reschedule(index)
+            Reminders.reschedule(index, vaults: sorted, locked: locked)
         }
         autoArchiveIfDue()
     }
@@ -1382,17 +1392,31 @@ final class AppModel {
         let now = Date()
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
+        let locked = lockedVaults
         let activeVaultIds: Set<String> = {
             guard liveActive else { return [] }
             openWindows.removeAll { $0.value == nil }
             var ids: Set<String> = []
             for entry in openWindows {
-                if let w = entry.value, case .journal(let f) = w.page, let vid = f.vaultId {
+                if let w = entry.value, case .journal(let f) = w.page, let vid = f.vaultId, !locked.contains(vid) {
                     ids.insert(vid)
                 }
             }
             return ids
         }()
+        func privateMessageBody(for vault: Vault, count: Int) -> String {
+            let d = vault.resolveLockedDisplay(locked: true)
+            if vault.hidden || (!d.isDisguised && !d.showLockIcon) {
+                return count > 1 ? "\(count) new messages" : "New message"
+            }
+            if d.isDisguised {
+                return d.preview ?? (count > 1 ? "\(count) new messages" : "New message")
+            }
+            if count > 1 {
+                return vault.isEncrypted ? "\(count) new encrypted messages" : "\(count) new private messages"
+            }
+            return vault.isEncrypted ? "New encrypted message" : "New private message"
+        }
         // Coalesce per vault if several messages arrive in one sync batch.
         var byVault: [String: [(sender: String?, body: String, isReplyToMe: Bool)]] = [:]
         for card in arrived {
@@ -1401,13 +1425,21 @@ final class AppModel {
             guard !activeVaultIds.contains(vault.id) else { continue }
             if card.sealed {
                 guard nowMs - card.updatedAt <= 10 * 60_000 else { continue }
-                byVault[vault.id, default: []].append((nil, "New encrypted message", false))
+                // Treat sealed E2EE arrivals as eligible even under "replies" mode since reply metadata is encrypted.
+                byVault[vault.id, default: []].append((nil, privateMessageBody(for: vault, count: 1), true))
                 continue
             }
             guard card.isEntry, !card.archived, !card.template else { continue }
             guard nowMs - card.createdAt <= 10 * 60_000 else { continue }
-            guard let author = card.author, author.id != accountId else { continue }
-            let isReplyToMe = card.replyTo.flatMap { r in index.byId[r.id]?.author?.id == accountId } ?? false
+            guard let author = card.author, !Presence.isOwnAuthor(author.id, accountId: accountId, vault: vault) else { continue }
+            let isReplyToMe = card.replyTo.flatMap { r in
+                index.byId[r.id]?.author.map { Presence.isOwnAuthor($0.id, accountId: accountId, vault: vault) }
+            } ?? false
+            // Never leak plaintext of private/locked or E2EE spaces into Notification Center.
+            if vault.isPrivate || vault.isEncrypted {
+                byVault[vault.id, default: []].append((nil, privateMessageBody(for: vault, count: 1), isReplyToMe))
+                continue
+            }
             let trimmedTitle = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let plain = Doc.plainText(card.content).trimmingCharacters(in: .whitespacesAndNewlines)
             let snippet = !trimmedTitle.isEmpty ? trimmedTitle : !plain.isEmpty ? plain : (card.type == .todo ? "New todo" : "New message")
@@ -1420,8 +1452,17 @@ final class AppModel {
             let allowed = (vault.notify ?? VaultNotify()).shouldNotify(isReplyToMe: anyReply, lastNotifiedAt: lastChatNotifiedAt[vaultId], at: now, defaultMode: notifyDefault)
             guard allowed else { continue }
             let chosen = items.last(where: { $0.isReplyToMe }) ?? items.last!
-            let text = items.count > 1 ? "\(items.count) new messages" : chosen.body
-            Reminders.notifyMessage(vault: vault, sender: items.count > 1 ? nil : chosen.sender, body: text, isReply: anyReply)
+            let isRedacted = vault.isPrivate || vault.isEncrypted
+            let text = isRedacted
+                ? privateMessageBody(for: vault, count: items.count)
+                : (items.count > 1 ? "\(items.count) new messages" : chosen.body)
+            Reminders.notifyMessage(
+                vault: vault,
+                locked: locked.contains(vault.id),
+                sender: (items.count > 1 || isRedacted) ? nil : chosen.sender,
+                body: text,
+                isReply: !isRedacted && anyReply
+            )
             lastChatNotifiedAt[vaultId] = nowMs
         }
     }
@@ -1451,28 +1492,8 @@ final class AppModel {
         Task { _ = await VaultEncryption(model: self).finishEncrypting(vaultId) }
     }
 
-    /// Locks one private vault again and forgets its key.
-    func lock(_ vaultId: String) {
-        openVaults.remove(vaultId)
-        repo.keyring.forget(vaultId)
-        spaceMembersByVault.removeValue(forKey: vaultId)
-        spaceEventsByVault.removeValue(forKey: vaultId)
-        presence.clearVault(vaultId)
-        Attachments.shared.forgetThumbnails()
-        Attachments.shared.forgetTempFiles()
-        people.onVaultLocked(vaultId)
-        forgetPhotoCardIndex()
-        decodePhotoPlaces()
-        Task { await refresh() }
-    }
-
-    /// Locks every private vault again and forgets their keys.
-    func lockAll() {
-        idleLock?.cancel()
-        idleLock = nil
-        let lockedIds = Set(vaults.filter(\.isPrivate).map(\.id))
-        openVaults = []
-        repo.keyring.forgetAll()
+    private func clearPrivateUiState(lockedIds: Set<String>, singleVaultId: String? = nil) {
+        guard !lockedIds.isEmpty else { return }
         for vid in lockedIds {
             spaceMembersByVault.removeValue(forKey: vid)
             spaceEventsByVault.removeValue(forKey: vid)
@@ -1480,9 +1501,46 @@ final class AppModel {
         }
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
-        people.onLockAll()
+        Drafts.shared.clearMemory()
+        Translations.shared.forget()
+        if let vid = VoicePlayback.shared.item?.vaultId, lockedIds.contains(vid) { VoicePlayback.shared.stop() }
+        setCopyOffer(nil)
+        searchTask?.cancel()
+        searchedVersion = -1
+        readySearch = nil
+        lastSearch = nil
+        forgetPhotoText()
+        if let singleVaultId {
+            people.onVaultLocked(singleVaultId)
+        } else {
+            people.onLockAll()
+        }
         forgetPhotoCardIndex()
         decodePhotoPlaces()
+        openWindows.removeAll { $0.value == nil }
+        for entry in openWindows {
+            entry.value?.scrubLockedVaults(lockedIds, model: self)
+        }
+    }
+
+    /// Locks one private vault again and forgets its key and transient decrypted state.
+    func lock(_ vaultId: String) {
+        guard openVaults.contains(vaultId) || repo.keyring.key(vaultId) != nil else { return }
+        openVaults.remove(vaultId)
+        repo.keyring.forget(vaultId)
+        clearPrivateUiState(lockedIds: [vaultId], singleVaultId: vaultId)
+        Task { await refresh() }
+    }
+
+    /// Locks every private vault again and forgets their keys and transient decrypted state.
+    func lockAll() {
+        idleLock?.cancel()
+        idleLock = nil
+        let hadOpen = openVaults
+        openVaults = []
+        repo.keyring.forgetAll()
+        guard !hadOpen.isEmpty else { return }
+        clearPrivateUiState(lockedIds: hadOpen)
         Task { await refresh() }
     }
 
@@ -1732,8 +1790,9 @@ final class AppModel {
     }
 
     func undo() {
+        let locked = lockedVaults
         perform { repo in
-            guard try await repo.undo() > 0 else {
+            guard try await repo.undo(locked: locked) > 0 else {
                 await MainActor.run { self.say("Nothing to undo") }
                 return
             }
@@ -1743,8 +1802,9 @@ final class AppModel {
     }
 
     func redo() {
+        let locked = lockedVaults
         perform { repo in
-            let n = try await repo.redo()
+            let n = try await repo.redo(locked: locked)
             await MainActor.run { if n == 0 { self.say("Nothing to redo") } }
         }
     }

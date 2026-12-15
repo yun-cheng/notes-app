@@ -87,38 +87,100 @@ enum DeviceUnlock {
         SecItemDelete(query(userId, vaultId) as CFDictionary)
     }
 
-    /// Asks for the face or finger, and gives what's kept: the vault's key, or the mark. Nil if it wasn't given.
-    static func read(_ vault: Vault, userId: String) async -> Data? {
+    /// Removes saved biometric vault-unlock items for a single signed-out account without affecting other signed-in accounts.
+    static func clearAccount(_ userId: String) {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        #if os(iOS)
+        q[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
+              let items = result as? [[String: Any]] else { return }
+        let prefix = "\(userId):"
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String, account.hasPrefix(prefix) else { continue }
+            var del: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+            ]
+            #if os(iOS)
+            del[kSecUseDataProtectionKeychain as String] = true
+            #endif
+            SecItemDelete(del as CFDictionary)
+        }
+    }
+
+    enum ReadResult {
+        case secret(Data)
+        case cancelled
+        case failed
+    }
+
+    /// Asks for the face or finger, and gives what's kept: the vault's key, or the mark.
+    static func readDetailed(_ vault: Vault, userId: String) async -> ReadResult {
         var q = query(userId, vault.id)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
-        // The face or finger is checked here, and the Keychain takes that check rather than asking again: on a device
-        // the item's own lock needs it too, and the simulator's Keychain, which doesn't, still has to ask.
         let context = LAContext()
-        guard (try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Open \(vault.name)")) == true else { return nil }
+        let label = vault.hidden ? "this space" : vault.resolveLockedDisplay(locked: true).name
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Open \(label)")
+            guard ok else { return .failed }
+        } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+            return .cancelled
+        } catch {
+            return .failed
+        }
         q[kSecUseAuthenticationContext as String] = context
         let found = q
-        return await Task.detached {
+        let data: Data? = await Task.detached {
             var item: CFTypeRef?
             guard SecItemCopyMatching(found as CFDictionary, &item) == errSecSuccess else { return nil }
             return item as? Data
         }.value
+        return data.map(ReadResult.secret) ?? .failed
+    }
+
+    static func read(_ vault: Vault, userId: String) async -> Data? {
+        if case .secret(let d) = await readDetailed(vault, userId: userId) { return d }
+        return nil
     }
 }
 
+enum DeviceUnlockOutcome { case opened, cancelled, failed }
+
 extension AppModel {
     /// Opens a private vault with Face ID or Touch ID. An encrypted one gets its key back from the Keychain.
-    func unlockWithDevice(_ vault: Vault) async -> Bool {
-        guard let userId = account?.id, let secret = await DeviceUnlock.read(vault, userId: userId) else { return false }
-        if vault.isEncrypted {
-            // A mark kept before the vault was encrypted holds no key: the PIN has to open it now.
-            guard secret.count == 32 else {
-                DeviceUnlock.turnOff(userId, vault.id)
-                return false
+    func unlockWithDeviceDetailed(_ vault: Vault) async -> DeviceUnlockOutcome {
+        guard let userId = account?.id else { return .failed }
+        switch await DeviceUnlock.readDetailed(vault, userId: userId) {
+        case .cancelled:
+            return .cancelled
+        case .failed:
+            return .failed
+        case .secret(let secret):
+            if vault.isEncrypted {
+                // A mark kept before the vault was encrypted holds no key: the PIN has to open it now.
+                guard secret.count == 32 else {
+                    DeviceUnlock.turnOff(userId, vault.id)
+                    return .failed
+                }
+                repo.keyring.set(vault.id, key: SymmetricKey(data: secret))
             }
-            repo.keyring.set(vault.id, key: SymmetricKey(data: secret))
+            pinFailures = 0
+            await open(vault.id)
+            if vault.isEncrypted { Task { _ = await VaultEncryption(model: self).finishEncrypting(vault.id) } }
+            return .opened
         }
-        await open(vault.id)
-        return true
+    }
+
+    func unlockWithDevice(_ vault: Vault) async -> Bool {
+        await unlockWithDeviceDetailed(vault) == .opened
     }
 }

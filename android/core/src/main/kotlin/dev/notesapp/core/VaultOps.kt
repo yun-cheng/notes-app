@@ -34,11 +34,12 @@ object VaultOps {
 
     /** Builds a local `Vault` for an offline creation, matching the server's defaults. */
     fun newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Long, defaultAi: String = "off"): Vault {
-        val pin: JsonElement? = if (changes.clearPin) null else changes.pin?.takeUnless { it.isNull }
-        val hasPin = pin != null
         val rawEnc: JsonElement? = if (changes.clearEncryption) null else changes.encryption?.takeUnless { it.isNull }
         val isMemberEnc = rawEnc.obj?.containsKey("member") == true
-        val encryption: JsonElement? = if (hasPin && rawEnc != null && !isMemberEnc) rawEnc else null
+        val encryption: JsonElement? = if (rawEnc != null && !isMemberEnc) rawEnc else null
+        // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
+        val pin: JsonElement? = if (encryption != null || changes.clearPin) null else changes.pin?.takeUnless { it.isNull }
+        val hasLock = pin != null || encryption != null
         val override: String? = when {
             encryption != null -> null
             changes.ai_access != null && changes.ai_access != "default" -> changes.ai_access
@@ -47,42 +48,61 @@ object VaultOps {
         val aiAccess = when {
             encryption != null -> "off"
             override != null -> override
-            hasPin -> "off"
+            hasLock -> "off"
             else -> defaultAi
         }
         val name = spaceName(changes.name)
+        val lockedDisplay = if (hasLock && !changes.clearLockedDisplay) changes.locked_display?.normalized() else null
         return Vault(
             id = id,
             name = name,
             owner_id = ownerId,
-            lock = if (hasPin) "pin" else "none",
+            lock = if (hasLock) "pin" else "none",
             ai_access = aiAccess,
             created_at = now,
             pin = pin,
-            hidden = hasPin && (changes.hidden == true),
+            hidden = hasLock && (changes.hidden == true),
+            locked_display = lockedDisplay,
             role = "owner",
             members = 1,
             encryption = encryption,
-            members_need_pin = hasPin && encryption == null && (changes.members_need_pin == true),
+            members_need_pin = pin != null && encryption == null && (changes.members_need_pin == true),
             ai_access_override = override,
         )
     }
 
     /** Applies `changes` locally to an existing `Vault`. */
     fun apply(changes: VaultChanges, vault: Vault, defaultAi: String = "off"): Vault {
-        val pin: JsonElement? = when {
+        val isAdmin = !vault.isWithheld && vault.isAdmin
+        val rawPin: JsonElement? = when {
             changes.clearPin -> null
             changes.pin != null -> changes.pin.takeUnless { it.isNull }
             else -> vault.pin
         }
-        val hasPin = pin != null
-        val hidden = hasPin && (changes.hidden ?: vault.hidden)
+        var encryption: JsonElement? = when {
+            changes.clearEncryption -> null
+            changes.encryption != null -> changes.encryption.takeUnless { it.isNull }
+            else -> vault.encryption
+        }
+        if (!vault.isOwner && changes.clearPin && !changes.clearEncryption && changes.encryption == null && vault.isMemberCopy) {
+            encryption = jobj("version" to j(1), "member" to kotlinx.serialization.json.JsonNull)
+        }
+        val isEmptyMemberEnc = encryption != null && encryption.obj?.containsKey("member") == true && encryption.obj?.get("member").isNull
+        val hasActiveEncryption = encryption != null && !isEmptyMemberEnc
+        val pin: JsonElement? = if (hasActiveEncryption) null else rawPin
+        val hasLock = pin != null || hasActiveEncryption
+        val hidden = hasLock && (changes.hidden ?: vault.hidden)
+        val lockedDisplay = if (!hasLock) null else when {
+            changes.clearLockedDisplay -> null
+            changes.locked_display != null -> changes.locked_display.normalized()
+            else -> vault.locked_display
+        }
         val notify = when {
             changes.clearNotify -> null
             changes.notify != null -> changes.notify
             else -> vault.notify
         }
-        val chat = if (vault.isAdmin) when {
+        val chat = if (isAdmin) when {
             changes.clearChat -> null
             changes.chat != null -> changes.chat
             else -> vault.chat
@@ -92,39 +112,37 @@ object VaultOps {
             changes.pinned_at != null -> changes.pinned_at
             else -> vault.pinned_at
         }
-        val name = if (vault.isAdmin) changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name else vault.name
-        val encryption: JsonElement? = when {
-            changes.clearEncryption -> null
-            changes.encryption != null -> changes.encryption.takeUnless { it.isNull }
-            !hasPin -> null
-            else -> vault.encryption
-        }
+        val name = if (isAdmin) changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name else vault.name
         if (!vault.isOwner) {
-            return vault.copy(name = name, lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = encryption, notify = notify, chat = chat, pinned_at = pinnedAt)
+            val withheld = if (isEmptyMemberEnc) true else vault.withheld
+            val memberGrant = encryption?.obj?.get("member")?.obj?.get("grant")
+            val memberHasGrant = memberGrant != null && !memberGrant.isNull
+            val effectiveLock = if (withheld == true && !memberHasGrant) "none" else if (hasLock) "pin" else "none"
+            return vault.copy(name = name, lock = effectiveLock, pin = pin, hidden = hidden, locked_display = lockedDisplay, encryption = encryption, withheld = withheld, notify = notify, chat = chat, pinned_at = pinnedAt)
         }
-        val hasEnc = encryption != null
         val membersNeedPin = when {
-            changes.members_need_pin != null -> hasPin && !hasEnc && changes.members_need_pin
-            !hasPin || hasEnc -> false
+            changes.members_need_pin != null -> pin != null && !hasActiveEncryption && changes.members_need_pin
+            pin == null || hasActiveEncryption -> false
             else -> vault.members_need_pin
         }
         val override: String? = when {
-            hasEnc -> null
+            hasActiveEncryption -> null
             changes.ai_access != null -> if (changes.ai_access == "default") null else changes.ai_access
-            hasPin && !vault.isPrivate -> null
+            hasLock && !vault.isPrivate -> null
             else -> vault.ai_access_override
         }
         val aiAccess = when {
-            hasEnc -> "off"
+            hasActiveEncryption -> "off"
             override != null -> override
-            hasPin -> "off"
+            hasLock -> "off"
             else -> defaultAi
         }
         return vault.copy(
             name = name,
-            lock = if (hasPin) "pin" else "none",
+            lock = if (hasLock) "pin" else "none",
             pin = pin,
             hidden = hidden,
+            locked_display = lockedDisplay,
             encryption = encryption,
             members_need_pin = membersNeedPin,
             ai_access = aiAccess,

@@ -579,14 +579,17 @@ function FeaturesSettings() {
 }
 
 function PrivacySettings() {
+  const { vaults } = useCards();
   const privateSpacesOn = useFeature('private_spaces');
   const aiMcpOn = useFeature('ai_mcp');
+  const hasPrivate = vaults.some((v) => v.lock === 'pin' || !!v.encryption);
+  const hasHidden = vaults.some((v) => v.hidden);
   return (
     <>
       <ChatPrivacySection />
-      {privateSpacesOn && <PrivacyDeviceSection />}
+      {(privateSpacesOn || hasPrivate) && <PrivacyDeviceSection />}
       <DiagnosticsSection />
-      {privateSpacesOn && (
+      {(privateSpacesOn || hasHidden) && (
         <Section title="Hidden spaces">
           <p className="prose-note">A hidden space stays out of the app until its PIN is entered.</p>
           <div className="button-row">
@@ -750,8 +753,8 @@ function DataSettings() {
     e.target.value = '';
     if (!file) return;
     try {
-      const r = await repo.importBackup(parseBackup(await file.text()));
-      toast(`Restored: ${r.added} added, ${r.updated} updated, ${r.skipped} already current`);
+      const r = await repo.importBackup(parseBackup(await file.text()), locked);
+      toast(`Restored: ${r.added} added, ${r.updated} updated, ${r.skipped} skipped${locked.size ? ' (locked spaces skipped)' : ''}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'That backup could not be restored.');
     }

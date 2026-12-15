@@ -628,14 +628,15 @@ export function useDeleteCard() {
 
 /** Makes an empty note and opens it in a sheet over the current page, ready to type. */
 export function useNewNote() {
-  const { repo, vaults, accountId } = useCards();
+  const { repo, vaults, locked, accountId } = useCards();
   const navigate = useNavigate();
   const location = useLocation();
   const viewOnly = useViewOnly();
   const toast = useToast();
-  // In the space being looked at, else in Quick notes.
+  // In the space being looked at if unlocked and writable, else in Quick notes.
   const [params] = useSearchParams();
-  const here = vaults.find((v) => v.id === params.get('vault'))?.id;
+  const current = vaults.find((v) => v.id === params.get('vault'));
+  const here = current && canWriteIn(current, locked) ? current.id : undefined;
   const quick = quickNotesVault(vaults, accountId)?.id;
   return async (tags: string[] = [], vaultId?: string) => {
     if (viewOnly) return toast(VIEW_ONLY_NOTE);

@@ -93,8 +93,11 @@ struct JournalBox: View {
         #endif
     }
 
-    /// A draft bound for an encrypted vault stays on this device, in memory only.
-    private var encrypted: Bool { model.vault(targetVault)?.isEncrypted == true }
+    /// A draft bound for a private or encrypted vault stays on this device, in memory only.
+    private var keepDraftLocal: Bool {
+        let v = model.vault(targetVault)
+        return v?.isEncrypted == true || v?.isPrivate == true
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -343,7 +346,7 @@ struct JournalBox: View {
                     ignoringImageUrl = nil
                 } else {
                     text = found.restored
-                    Drafts.shared.set("journal", draftKey, Drafts.doc(found.restored), onlyHere: encrypted)
+                    Drafts.shared.set("journal", draftKey, Drafts.doc(found.restored), onlyHere: keepDraftLocal)
                     addImageUrl(found.url, fallback: new)
                     return
                 }
@@ -361,7 +364,7 @@ struct JournalBox: View {
                     pastedBox = BoxPaste(clip: clip, style: style, styles: styles, textSnapshot: new)
                 }
             }
-            Drafts.shared.set("journal", draftKey, Drafts.doc(new), onlyHere: encrypted)
+            Drafts.shared.set("journal", draftKey, Drafts.doc(new), onlyHere: keepDraftLocal)
             let hasText = !TodoLines.isBlank(new)
             if let vid = filter.vaultId, let v = model.vault(vid), !model.lockedVaults.contains(vid), !v.isWithheld {
                 if (v.members ?? 1) > 1 && v.canPost {
@@ -993,7 +996,16 @@ struct BatchBar: View {
                             ForEach(targets) { v in
                                 Button(v.name) {
                                     let ids = manageable.map(\.id)
-                                    model.performEach(ids, say: "Moved \(ids.count) to \(v.name)") { repo, id, group in try await repo.move(id, toVault: v.id, group: group) }
+                                    let needsReseal = manageable.contains { (model.vault($0.vaultId)?.isEncrypted == true) != v.isEncrypted }
+                                    model.perform { repo in
+                                        let group = "batch-\(UUID().uuidString)"
+                                        for id in ids { try await repo.move(id, toVault: v.id, group: group) }
+                                        await model.say("Moved \(ids.count) to \(v.name)")
+                                        if needsReseal {
+                                            await model.refresh()
+                                            _ = try? await VaultEncryption(model: model).reseal(v.id, seal: v.isEncrypted)
+                                        }
+                                    }
                                 }
                             }
                         }

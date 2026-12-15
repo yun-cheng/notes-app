@@ -266,6 +266,11 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             add(PaletteCommand("go-settings", "Go to", "Settings", icon = Icons.Outlined.Settings, keywords = "backup import account theme") {
                 model.page = Page.Settings
             })
+            if (model.openVaults.isNotEmpty()) {
+                add(PaletteCommand("lock-all", "Privacy", "Lock private spaces", icon = Icons.Outlined.Lock, keywords = "pin vault hide secure") {
+                    model.lockAll()
+                })
+            }
             add(PaletteCommand("undo", "Edit", "Undo", hint = "Ctrl+Z", icon = Icons.AutoMirrored.Outlined.Undo, keywords = "revert take back") {
                 model.undo()
             })
@@ -280,7 +285,8 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             })
             for (v in model.shownVaults) {
                 val locked = v.id in model.lockedVaults
-                add(PaletteCommand("space-${v.id}", "Spaces", v.name, icon = if (locked) Icons.Outlined.Lock else Icons.Outlined.Folder, keywords = "space vault") {
+                val display = v.resolveLockedDisplay(locked)
+                add(PaletteCommand("space-${v.id}", "Spaces", display.name, icon = if (locked && display.showLockIcon) Icons.Outlined.Lock else Icons.Outlined.Folder, keywords = "space vault") {
                     model.page = Page.forSpace(v, locked)
                 })
             }

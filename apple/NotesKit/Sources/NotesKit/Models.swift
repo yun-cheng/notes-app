@@ -192,6 +192,86 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    /// How a private space appears in the sidebar and headers while locked.
+    public struct LockedDisplay: Codable, Sendable, Hashable {
+        public enum Mode: String, Codable, Sendable, CaseIterable { case discreet, disguise, locked }
+        public var mode: Mode
+        public var name: String?
+        public var icon: String?
+        public var preview: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case mode = "style"
+            case name
+            case icon
+            case preview
+        }
+
+        private static func cleanField(_ raw: String?, max: Int) -> String? {
+            guard let raw else { return nil }
+            let scalars = raw.unicodeScalars.map { s -> UnicodeScalar in
+                (s.value < 0x20 || s.value == 0x7F) ? " " : s
+            }
+            let cleaned = String(String.UnicodeScalarView(scalars))
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            guard !cleaned.isEmpty else { return nil }
+            var out = ""
+            for ch in cleaned {
+                if out.utf16.count + String(ch).utf16.count > max { break }
+                out.append(ch)
+            }
+            let trimmed = out.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        public init(mode: Mode = .discreet, name: String? = nil, icon: String? = nil, preview: String? = nil) {
+            self.mode = mode
+            self.name = Self.cleanField(name, max: 60)
+            self.icon = Self.cleanField(icon, max: 16)
+            self.preview = Self.cleanField(preview, max: 80)
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let rawStyle = try c.decodeIfPresent(String.self, forKey: .mode)
+            let parsedMode = rawStyle.flatMap(Mode.init(rawValue:)) ?? .discreet
+            let rawName = try c.decodeIfPresent(String.self, forKey: .name)
+            let rawIcon = try c.decodeIfPresent(String.self, forKey: .icon)
+            let rawPreview = try c.decodeIfPresent(String.self, forKey: .preview)
+            self.init(
+                mode: parsedMode,
+                name: parsedMode == .disguise ? rawName : nil,
+                icon: parsedMode == .disguise ? rawIcon : nil,
+                preview: parsedMode == .disguise ? rawPreview : nil
+            )
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(mode, forKey: .mode)
+            if mode == .disguise {
+                try c.encodeIfPresent(name, forKey: .name)
+                try c.encodeIfPresent(icon, forKey: .icon)
+                try c.encodeIfPresent(preview, forKey: .preview)
+            }
+        }
+
+        public var normalized: LockedDisplay? {
+            let n = LockedDisplay(mode: mode, name: mode == .disguise ? name : nil, icon: mode == .disguise ? icon : nil, preview: mode == .disguise ? preview : nil)
+            return n.mode == .discreet ? nil : n
+        }
+    }
+
+    public struct ResolvedLockedDisplay: Sendable, Hashable {
+        public var name: String
+        public var icon: String?
+        public var preview: String?
+        public var showLockIcon: Bool
+        public var isDisguised: Bool
+    }
+
     /// Epoch ms when this account pinned this vault to the top of its vault list, or nil if unpinned.
     public var pinned_at: Int64? = nil
     /// Friendly alias if this account joined this space anonymously.
@@ -200,6 +280,33 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var my_alias_id: String? = nil
     /// In a 2-member shared space, the other member's display identity (or anonymous alias).
     public var peer: Peer? = nil
+    /// How this account wants this private space presented while locked.
+    public var locked_display: LockedDisplay? = nil
+
+    public func resolveLockedDisplay(locked: Bool) -> ResolvedLockedDisplay {
+        guard locked else {
+            return ResolvedLockedDisplay(name: name, icon: chat?.icon, preview: nil, showLockIcon: false, isDisguised: false)
+        }
+        // Hidden spaces stay completely neutral when locked — never show a padlock or custom disguise.
+        if hidden {
+            return ResolvedLockedDisplay(name: "Notes", icon: nil, preview: nil, showLockIcon: false, isDisguised: false)
+        }
+        let d = locked_display?.normalized
+        switch d?.mode ?? .discreet {
+        case .disguise:
+            return ResolvedLockedDisplay(
+                name: d?.name?.nilIfEmpty ?? name,
+                icon: d?.icon?.nilIfEmpty ?? chat?.icon,
+                preview: d?.preview?.nilIfEmpty,
+                showLockIcon: false,
+                isDisguised: true
+            )
+        case .locked:
+            return ResolvedLockedDisplay(name: name, icon: nil, preview: "Locked", showLockIcon: true, isDisguised: false)
+        case .discreet:
+            return ResolvedLockedDisplay(name: name, icon: chat?.icon, preview: nil, showLockIcon: false, isDisguised: false)
+        }
+    }
 
     public var aiAccessSetting: AIAccessSetting {
         switch ai_access_override {

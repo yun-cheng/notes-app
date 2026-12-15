@@ -533,7 +533,7 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
     var lead by remember { mutableIntStateOf(Reminders.lead(context)) }
     var openVaultId by remember { mutableStateOf<String?>(null) }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index) }
+        if (granted) { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults) }
         else model.say("Notifications are off for this app. Turn them on in Android's settings.")
     }
 
@@ -554,24 +554,24 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                     if (remindersOn) {
                         TextButton(onClick = { Reminders.test(context); model.say("Sent a test reminder") }) { Text("Send a test") }
                         OutlinedButton(onClick = {
-                            Reminders.set(context, on = false); remindersOn = false; BackgroundSync.plan(context); Reminders.reschedule(context, model.index)
+                            Reminders.set(context, on = false); remindersOn = false; BackgroundSync.plan(context); Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults)
                             model.say("Reminders are off on this device")
                         }) { Text("Turn off") }
                     } else Button(onClick = {
                         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index); model.say("Reminders are on on this device") }
+                        } else { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults); model.say("Reminders are on on this device") }
                     }) { Text("Turn on reminders") }
                 }
                 val leads = listOf(0 to "At the due time", 5 to "5 minutes before", 10 to "10 minutes before", 15 to "15 minutes before", 30 to "30 minutes before", 60 to "1 hour before", 120 to "2 hours before")
                 ChoiceRow("Todos with a time", leads.firstOrNull { it.first == lead }?.second ?: leads.first().second) { close ->
-                    for ((m, l) in leads) MenuCheck(l, lead == m) { lead = m; Reminders.set(context, lead = m); Reminders.reschedule(context, model.index); close() }
+                    for ((m, l) in leads) MenuCheck(l, lead == m) { lead = m; Reminders.set(context, lead = m); Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults); close() }
                 }
                 FormRow("Todos with only a date", TimeKey.format(remindAt), Modifier.clickable {
                     showTimeKeyPicker(context, remindAt) { hhmm ->
                         remindAt = hhmm
                         Reminders.set(context, at = remindAt)
-                        Reminders.reschedule(context, model.index)
+                        Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults)
                     }
                 })
             }
@@ -589,9 +589,11 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                 } else {
                     shared.forEachIndexed { idx, v ->
                         if (idx > 0) FormDivider()
+                        val isLocked = v.id in model.lockedVaults
+                        val label = v.resolveLockedDisplay(isLocked).name
                         val prefix = if (v.notify?.mode != null) "Its own: " else "Default: "
                         val desc = prefix + (v.notify ?: VaultNotify()).describe(defaultMode = model.notifyDefault)
-                        OpenRow(v.name, Icons.Outlined.ChatBubbleOutline, desc) { openVaultId = v.id }
+                        OpenRow(label, Icons.Outlined.ChatBubbleOutline, desc) { openVaultId = v.id }
                     }
                 }
             }
@@ -731,7 +733,7 @@ private fun SettingsWritingPage(back: () -> Unit) {
         return
     }
 
-    val own = model.vaults.filter { Settings.placeChoices[it.id] != null }
+    val own = model.shownVaults.filter { Settings.placeChoices[it.id] != null }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Writing", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
@@ -765,7 +767,8 @@ private fun SettingsWritingPage(back: () -> Unit) {
                 }
                 for (v in own) {
                     FormDivider()
-                    OpenRow(v.name, Icons.Outlined.LocationOn, if (Settings.placeChoices[v.id] == "on") "On (this space's own)" else "Off (this space's own)") {
+                    val label = v.resolveLockedDisplay(v.id in model.lockedVaults).name
+                    OpenRow(label, Icons.Outlined.LocationOn, if (Settings.placeChoices[v.id] == "on") "On (this space's own)" else "Off (this space's own)") {
                         openVaultId = v.id
                     }
                 }
@@ -828,7 +831,10 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
         TopBar("Privacy and security", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             ChatPrivacySection()
-            if (model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)) {
+            val privateSpacesOn = model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)
+            val hasPrivate = model.vaults.any { it.isPrivate || it.isEncrypted }
+            val hasHidden = model.vaults.any { it.hidden }
+            if (privateSpacesOn || hasPrivate) {
                 FormSection("Private spaces", "How long a private space stays open on this device with nothing done. It always locks when you leave the app or the screen turns off.") {
                     val options = listOf("1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
                     ChoiceRow("Lock after", options.firstOrNull { it.first == Settings.lockAfter }?.second ?: "5 minutes") { close ->
@@ -849,7 +855,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                     if (!on) model.telemetry.clearPending()
                 }
             }
-            if (model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)) {
+            if (privateSpacesOn || hasHidden) {
                 FormSection("Hidden spaces", "A hidden space stays out of the app until its PIN is entered.") {
                     OpenRow("Open a hidden space", Icons.Outlined.Lock) { openHidden = true }
                 }
@@ -1210,7 +1216,7 @@ private fun SettingsDataPage(back: () -> Unit) {
                 val bytes = withContext(Dispatchers.IO) { readUriBounded(uri, 100 * 1024 * 1024) }
                     ?: throw IllegalArgumentException("Couldn't open that file.")
                 val text = bytes.decodeToString()
-                val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text))
+                val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text), model.lockedVaults)
                 model.say("Restored: $added added, $updated updated, $skipped already newer")
             } catch (e: Exception) {
                 model.say(e.message ?: "That isn't a backup this app can read.")

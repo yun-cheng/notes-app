@@ -473,9 +473,11 @@ private struct SettingsNotificationsPage: View {
                     Text("No shared spaces yet. Their messages and replies notify you here once you have some.").foregroundStyle(Theme.muted)
                 } else {
                     ForEach(shared) { vault in
+                        let isLocked = model.lockedVaults.contains(vault.id)
+                        let label = vault.resolveLockedDisplay(locked: isLocked).name
                         let prefix = vault.notify?.mode != nil ? "Its own: " : "Default: "
                         let desc = prefix + (vault.notify ?? VaultNotify()).describe(defaultMode: model.notifyDefault)
-                        OpenRow(title: vault.name, icon: "bubble.left", detail: desc) { openVaultId = vault.id }
+                        OpenRow(title: label, icon: "bubble.left", detail: desc) { openVaultId = vault.id }
                     }
                 }
             } header: {
@@ -647,7 +649,7 @@ private struct SettingsWritingPage: View {
 
     var body: some View {
         let prefs = DisplayPrefs.shared
-        let own = model.vaults.filter { prefs.placeChoices[$0.id] != nil }
+        let own = model.shownVaults.filter { prefs.placeChoices[$0.id] != nil }
         Form {
             Section {
                 Picker("Copy as", selection: $copyStyle) {
@@ -688,7 +690,8 @@ private struct SettingsWritingPage: View {
                 }
                 if !own.isEmpty {
                     ForEach(own) { v in
-                        OpenRow(title: v.name, icon: "location", detail: prefs.placeChoices[v.id] == "on" ? "On (this space's own)" : "Off (this space's own)") {
+                        let label = v.resolveLockedDisplay(locked: model.lockedVaults.contains(v.id)).name
+                        OpenRow(title: label, icon: "location", detail: prefs.placeChoices[v.id] == "on" ? "On (this space's own)" : "Off (this space's own)") {
                             openVaultId = v.id
                         }
                     }
@@ -759,7 +762,7 @@ private struct SettingsPrivacyPage: View {
             } header: {
                 Text("Anonymous usage and crash reports")
             }
-            if model.isFeatureEnabled(FeatureFlags.privateSpaces) {
+            if model.isFeatureEnabled(FeatureFlags.privateSpaces) || model.vaults.contains(where: { $0.isPrivate || $0.isEncrypted || $0.hidden }) {
                 Section {
                     Picker("Lock after", selection: Binding(
                         get: { prefs.lockAfter },
@@ -1257,7 +1260,7 @@ private struct SettingsDataPage: View {
         do {
             let cards = try Backup.parse(try Data(contentsOf: url))
             Task {
-                let r = try await model.repo.importBackup(cards)
+                let r = try await model.repo.importBackup(cards, locked: model.lockedVaults)
                 model.say("Restored: \(r.added) added, \(r.updated) updated, \(r.skipped) already newer")
             }
         } catch {

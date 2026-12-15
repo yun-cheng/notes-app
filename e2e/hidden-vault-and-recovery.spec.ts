@@ -97,24 +97,25 @@ test('compound: hidden encrypted space vanishes when locked, opens via /vaults/h
     await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`).click();
     await expect(page.locator('.bubble__lines', { hasText: secretNote })).toBeVisible({ timeout: 15_000 });
 
-    // 5. Hard-reload space settings (/vault/:id, which renders LockPanel with "Forgot PIN?"), then recover with the recovery key to PIN 8484.
-    await page.goto(`/vault/${encodeURIComponent(vaultId!)}`);
+    // 5. Hard-reload into /vaults/hidden (hidden spaces redirect away when locked so their URL/name never lingers),
+    //    then recover with the recovery key to PIN 8484.
+    await page.goto('/vaults/hidden');
     await page.getByRole('button', { name: 'Forgot PIN?' }).click();
     await page.getByLabel('Recovery key').fill(recoveryKey);
     await page.getByLabel('New PIN').fill(newPin);
-    await page.locator('.lock-panel button[type="submit"]').click();
+    await page.getByRole('button', { name: 'Unlock and set PIN' }).click();
 
-    // Space settings unlocks immediately with the recovered key; open the space via sidebar and confirm secretNote still decrypts!
-    await expect(page.getByRole('button', { name: 'Lock now' })).toBeVisible({ timeout: 15_000 });
+    // Unlocks immediately with the recovered key; open the space via sidebar and confirm secretNote still decrypts!
+    await page.waitForURL((u) => u.pathname === '/vaults/spaces', { timeout: 15_000 });
     await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`).click();
     await expect(page.locator('.bubble__lines', { hasText: secretNote })).toBeVisible({ timeout: 15_000 });
 
-    // 6. Reload again and verify the NEW PIN (8484) unlocks the space cleanly.
-    await page.goto(`/journal?vault=${encodeURIComponent(vaultId!)}`);
-    const pinInput = page.locator('.pin-input');
-    await expect(pinInput).toBeVisible();
-    await pinInput.fill(newPin);
-    await pinInput.press('Enter');
+    // 6. Lock again, reload, and verify the NEW PIN (8484) unlocks the hidden space cleanly via /vaults/hidden.
+    await page.goto('/vaults/hidden');
+    await page.getByLabel('PIN for a hidden space').fill(newPin);
+    await page.getByLabel('PIN for a hidden space').press('Enter');
+    await page.waitForURL((u) => u.pathname === '/vaults/spaces', { timeout: 15_000 });
+    await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`).click();
     await expect(page.locator('.bubble__lines', { hasText: secretNote })).toBeVisible({ timeout: 15_000 });
   } finally {
     if (vaultId) {

@@ -84,7 +84,7 @@ public enum VaultSeen {
     }
 
     /// Counts unread entries from other members in shared spaces and visited Telegram chats (keeping fresh archive
-    /// imports calm), plus any unlocked space manually marked as unread (showing at least 1).
+    /// imports calm), plus any visible (non-withheld, non-locked-hidden) space manually marked as unread.
     public static func unreadCounts(
         index: CardIndex,
         sharedInto: SharedInto,
@@ -96,11 +96,20 @@ public enum VaultSeen {
         var sharedIds = Set<String>()
         var telegramIds = Set<String>()
         var readableIds = Set<String>()
+        var lockedSharedIds = Set<String>()
         var ownAliasByVault: [String: String] = [:]
         for v in vaults {
-            if locked.contains(v.id) || v.isWithheld { continue }
+            if v.isWithheld { continue }
+            // Hidden spaces that are locked must never inflate unread counts or badges.
+            if v.hidden && locked.contains(v.id) { continue }
             readableIds.insert(v.id)
             if let aliasId = v.my_alias_id, !aliasId.isEmpty { ownAliasByVault[v.id] = aliasId }
+            if locked.contains(v.id) {
+                if (v.members ?? 1) > 1 || (v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?? 0) > 0) {
+                    lockedSharedIds.insert(v.id)
+                }
+                continue
+            }
             if (v.members ?? 1) > 1 {
                 sharedIds.insert(v.id)
             } else if v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?? 0) > 0 {
@@ -126,6 +135,19 @@ public enum VaultSeen {
                     }
                 }
             }
+        }
+        for vaultId in lockedSharedIds {
+            guard let items = index.lockedActivity[vaultId], !items.isEmpty else { continue }
+            let lastSeen = seen[vaultId]?.at ?? 0
+            let ownAlias = ownAliasByVault[vaultId]
+            var n = 0
+            for item in items {
+                if let authorId = item.authorId {
+                    if authorId == accountId || (ownAlias != nil && authorId == ownAlias) { continue }
+                }
+                if item.at > lastSeen { n += 1 }
+            }
+            if n > 0 { counts[vaultId] = n }
         }
         for vaultId in readableIds {
             if seen[vaultId]?.isUnread == true && counts[vaultId] == nil {

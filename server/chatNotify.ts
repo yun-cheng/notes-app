@@ -1,5 +1,6 @@
 import { extractMentionHandles, mentionHandle } from '../src/domain/aliases';
 import { displayTitle, plainText } from '../src/domain/content';
+import { parseLockedDisplay } from '../src/domain/lockedDisplay';
 import { effectiveNotify, parseNotifyMode, parseVaultNotify, shouldNotifyVault } from '../src/domain/notifications';
 import { parsePayload } from '../src/domain/payload';
 import { extractCardTranslationPieces, matchesSkipLang, parseSkipLangsDraft, parseTranslateDraft, TRANSLATE_PREFS_KEY, translatedSnippet, validSentTranslation } from '../src/domain/translatePieces';
@@ -11,6 +12,7 @@ import {
   dbLang,
   sameLanguage,
   translateIncomingSnippet,
+  translateSigningSecret,
   type AiBinding,
   type IncomingTranslation,
 } from './translate';
@@ -35,6 +37,8 @@ interface RecipientRow extends PushTarget {
   notify_default: string | null;
   last_notified_at: number | null;
   pinned: number;
+  is_hidden: number;
+  locked_display: string | null;
   translate_draft: string | null;
   translate_prefs: string | null;
 }
@@ -43,7 +47,7 @@ interface RecipientRow extends PushTarget {
 const VAULT_INFO = `v.id, v.name, v.encryption, v.lock, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members`;
 type VaultInfoRow = { id: string; name: string; encryption: string | null; lock: string; members: number };
 
-type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'> & { AI?: Bindings['AI'] };
+type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT' | 'GOOGLE_CLIENT_SECRET'> & { AI?: Bindings['AI'] };
 
 /** How pushes are sent: the one given (tests), else Web Push with the server's keys, or none without them. */
 export function pushSender(env: PushEnv, now: number, override?: SendPush): SendPush | null {
@@ -97,10 +101,13 @@ async function dispatchVaultPush(
   const { results } = await db
     .prepare(
       `SELECT s.id AS sub_id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, m.notify, u.notify_default, m.last_notified_at,
-              (m.pin_hash IS NOT NULL) AS pinned,
+              (m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) AS pinned,
+              (CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END) AS is_hidden,
+              (CASE WHEN m.role = 'owner' THEN v.locked_display ELSE m.locked_display END) AS locked_display,
               td.body AS translate_draft,
               tp.body AS translate_prefs
        FROM vault_access a
+       JOIN vaults v ON v.id = a.vault_id
        JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
        JOIN users u ON u.id = a.user_id
        JOIN push_subscriptions s ON s.user_id = a.user_id
@@ -132,8 +139,10 @@ async function dispatchVaultPush(
     userId: string;
     eligibleSubs: RecipientRow[];
     title: string;
-    hidden: boolean;
+    isPrivate: boolean;
     baseBody: string;
+    url: string;
+    tag: string;
     trPref: { enabled: boolean; to: string } | null;
     skipLangs: string[];
   }[] = [];
@@ -144,33 +153,51 @@ async function dispatchVaultPush(
     const notify = effectiveNotify(jsonColumn(subs[0].notify, parseVaultNotify), parseNotifyMode(subs[0].notify_default));
     const lastNotifiedAt = subs[0].last_notified_at ?? null;
     const isReplyToMe = msg.repliedToUserIds.has(userId);
-    const title = msg.isComment
-      ? `${msg.senderName} commented in ${msg.vault.name}`
-      : isReplyToMe
-        ? `${msg.senderName} replied in ${msg.vault.name}`
-        : `${msg.senderName} in ${msg.vault.name}`;
+    const isPrivate = msg.vault.encrypted || msg.vault.pinned || !!subs[0].pinned;
+    const isHidden = isPrivate && !!subs[0].is_hidden;
+    const ld = isPrivate ? jsonColumn(subs[0].locked_display, parseLockedDisplay) : null;
+    const shownSpace = ld?.style === 'disguise' && ld.name ? ld.name : msg.vault.name;
+    // Never reveal a hidden space's name/sender/vaultId or a disguised space's sender on the lockscreen.
+    const title = isHidden
+      ? 'Notes'
+      : ld?.style === 'disguise'
+        ? shownSpace
+        : msg.isComment
+          ? `${msg.senderName} commented in ${shownSpace}`
+          : isReplyToMe
+            ? `${msg.senderName} replied in ${shownSpace}`
+            : `${msg.senderName} in ${shownSpace}`;
 
-    const hidden = msg.vault.encrypted || msg.vault.pinned || !!subs[0].pinned;
-    const baseBody = hidden
-      ? msg.vault.encrypted
-        ? (msg.isComment ? 'New encrypted comment' : 'New encrypted message')
-        : (msg.isComment ? 'New private comment' : 'New private message')
+    const baseBody = isPrivate
+      ? isHidden
+        ? (msg.isComment ? 'New comment' : 'New message')
+        : ld?.style === 'disguise'
+          ? (ld.preview || (msg.isComment ? 'New comment' : 'New message'))
+          : ld?.style === 'locked'
+            ? msg.vault.encrypted
+              ? (msg.isComment ? 'New encrypted comment' : 'New encrypted message')
+              : (msg.isComment ? 'New private comment' : 'New private message')
+            : (msg.isComment ? 'New comment' : 'New message')
       : msg.snippet;
 
+    // Reply/@mention headers are inside E2EE ciphertext, so treat E2EE messages under 'replies' mode as eligible rather than silently dropping them.
+    const effectiveReply = isReplyToMe || (msg.vault.encrypted && !msg.isComment);
     const eligibleSubs = subs.filter(
-      (sub) => !gone.has(sub.sub_id) && shouldNotifyVault(notify, { isReplyToMe, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' }),
+      (sub) => !gone.has(sub.sub_id) && shouldNotifyVault(notify, { isReplyToMe: effectiveReply, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' }),
     );
     if (!eligibleSubs.length) continue;
 
-    const trPref = hidden ? null : parseTranslateDraft(subs[0].translate_draft);
+    const trPref = isPrivate ? null : parseTranslateDraft(subs[0].translate_draft);
     const skipLangs = trPref ? parseSkipLangsDraft(subs[0].translate_prefs) : [];
-    if (msg.isComment && !hidden && trPref?.enabled && msg.rawText && msg.ai) {
+    if (msg.isComment && !isPrivate && trPref?.enabled && msg.rawText && msg.ai) {
       const storedTo = dbLang(trPref.to);
       const bucket = commentUsersByLang.get(storedTo) ?? { to: trPref.to, userIds: [] };
       bucket.userIds.push(userId);
       commentUsersByLang.set(storedTo, bucket);
     }
-    prepared.push({ userId, eligibleSubs, title, hidden, baseBody, trPref, skipLangs });
+    const url = isHidden ? '/vaults/hidden' : `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
+    const tag = isHidden ? 'chat:private' : `chat:${msg.vault.id}`;
+    prepared.push({ userId, eligibleSubs, title, isPrivate, baseBody, url, tag, trPref, skipLangs });
   }
 
   for (const [storedTo, { to, userIds }] of commentUsersByLang) {
@@ -178,11 +205,9 @@ async function dispatchVaultPush(
     commentTranslations.set(storedTo, tr);
   }
 
-  const url = `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
-  const tag = `chat:${msg.vault.id}`;
-  for (const { userId, eligibleSubs, title, hidden, baseBody, trPref, skipLangs } of prepared) {
-    let body = !hidden && !trPref?.enabled && msg.sentSnippet ? msg.sentSnippet : baseBody;
-    if (!hidden && trPref?.enabled) {
+  for (const { userId, eligibleSubs, title, isPrivate, baseBody, url, tag, trPref, skipLangs } of prepared) {
+    let body = !isPrivate && !trPref?.enabled && msg.sentSnippet ? msg.sentSnippet : baseBody;
+    if (!isPrivate && trPref?.enabled) {
       const storedTo = dbLang(trPref.to);
       if (!msg.isComment && msg.cardId && msg.translations) {
         const hit = msg.translations.get(`${msg.cardId}:${storedTo}`);
@@ -293,6 +318,7 @@ export async function notifyNewMessages(
           sender.id,
           fresh.filter((w) => sharedVaults.has(w.record.vault_id)),
           now,
+          translateSigningSecret(env),
         ).catch(() => new Map<string, IncomingTranslation>())
       : undefined);
 

@@ -432,8 +432,12 @@ fun CallOverlayHost() {
     val runWithPerms = rememberCallPermissionRunner()
 
     calls.incomingCall?.let { incoming ->
+        val incomingVault = model.vault(incoming.vaultId)
+        val incomingLocked = incomingVault != null && incomingVault.id in model.lockedVaults
         IncomingCallBanner(
             incoming = incoming,
+            vault = incomingVault,
+            locked = incomingLocked,
             onDecline = { calls.declineCall(incoming.id) },
             onAnswerAudio = { runWithPerms(false) { calls.joinCall(incoming.id, withVideo = false) } },
             onAnswerVideo = { runWithPerms(true) { calls.joinCall(incoming.id, withVideo = true) } },
@@ -457,9 +461,17 @@ fun CallOverlayHost() {
     val pubCall = calls.guestCall
     if (memberCall == null && pubCall == null) return
 
+    val memberVault = memberCall?.let { model.vault(it.vaultId) }
+    val memberLocked = memberVault != null && memberVault.id in model.lockedVaults
+    val memberDisplay = memberVault?.resolveLockedDisplay(memberLocked)
+    val safeVaultName = when {
+        memberCall == null -> ""
+        memberLocked && memberDisplay != null -> memberDisplay.name
+        else -> memberCall.vaultName
+    }
     val title = when {
-        memberCall?.dropIn == true -> "${memberCall.roomName ?: "Voice Room"} · ${memberCall.vaultName}"
-        memberCall != null -> memberCall.vaultName.ifBlank { memberCall.creatorName }
+        memberCall?.dropIn == true -> "${if (memberLocked) "Call" else (memberCall.roomName ?: "Voice Room")} · $safeVaultName"
+        memberCall != null -> safeVaultName.ifBlank { if (memberLocked) "Call" else memberCall.creatorName }
         else -> pubCall?.hostName?.let { "$it’s call" }.orEmpty()
     }
     val answeredAt = memberCall?.answeredAt ?: pubCall?.answeredAt
@@ -1754,10 +1766,18 @@ internal fun CallVideoSurface(
 @Composable
 private fun IncomingCallBanner(
     incoming: CallSession,
+    vault: dev.notesapp.core.Vault?,
+    locked: Boolean,
     onDecline: () -> Unit,
     onAnswerAudio: () -> Unit,
     onAnswerVideo: () -> Unit,
 ) {
+    val display = vault?.resolveLockedDisplay(locked)
+    val hideIdentity = locked && (vault?.hidden == true || display?.style == "disguise")
+    val safeVaultName = if (locked && display != null) display.name else incoming.vaultName
+    val safeCallerName = if (hideIdentity) safeVaultName.ifBlank { "Notes" } else incoming.creatorName.ifBlank { safeVaultName }
+    val safePicture = if (hideIdentity) null else incoming.creatorPicture
+    val subtitle = if (hideIdentity) "Incoming ${incoming.kind} call" else "Incoming ${incoming.kind} call · $safeVaultName"
     Box(Modifier.fillMaxSize().padding(top = statusBarTop() + 8.dp, start = 12.dp, end = 12.dp), contentAlignment = Alignment.TopCenter) {
         Row(
             Modifier
@@ -1770,10 +1790,10 @@ private fun IncomingCallBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            PersonAvatar(incoming.createdBy.ifEmpty { incoming.id }, incoming.creatorName, incoming.creatorPicture, 40.dp)
+            PersonAvatar(if (hideIdentity) incoming.id else incoming.createdBy.ifEmpty { incoming.id }, safeCallerName, safePicture, 40.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    incoming.creatorName.ifBlank { incoming.vaultName },
+                    safeCallerName,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
                     color = Theme.text,
@@ -1781,7 +1801,7 @@ private fun IncomingCallBanner(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "Incoming ${incoming.kind} call · ${incoming.vaultName}",
+                    subtitle,
                     fontSize = 12.5.sp,
                     color = Theme.muted,
                     maxLines = 1,

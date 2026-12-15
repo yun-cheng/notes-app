@@ -118,17 +118,31 @@ struct IncomingCallBanner: View {
     @Environment(AppModel.self) private var model
     let call: CallSession
 
+    private var lockedVaultDisplay: (hideIdentity: Bool, vaultName: String) {
+        let vault = model.vault(call.vaultId)
+        let isLocked = model.lockedVaults.contains(call.vaultId)
+        guard isLocked, let vault else { return (false, call.vaultName) }
+        let d = vault.resolveLockedDisplay(locked: true)
+        return (vault.hidden || d.isDisguised, d.name)
+    }
+
     private var subtitle: String {
         let mode = call.mode == .group ? "group " : ""
         let kind = call.kind == .video ? "video" : "voice"
-        return "Incoming \(mode)\(kind) call · \(call.vaultName)"
+        let info = lockedVaultDisplay
+        if info.hideIdentity {
+            return "Incoming \(mode)\(kind) call"
+        }
+        return "Incoming \(mode)\(kind) call · \(info.vaultName)"
     }
 
     var body: some View {
+        let info = lockedVaultDisplay
+        let callerTitle = info.hideIdentity ? info.vaultName : call.creatorName
         HStack(spacing: 12) {
-            PersonAvatar(id: call.createdBy, name: call.creatorName, picture: call.creatorPicture, size: 40)
+            PersonAvatar(id: info.hideIdentity ? call.id : call.createdBy, name: callerTitle, picture: info.hideIdentity ? nil : call.creatorPicture, size: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(call.creatorName)
+                Text(callerTitle)
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)

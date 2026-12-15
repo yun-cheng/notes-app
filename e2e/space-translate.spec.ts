@@ -30,7 +30,11 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
         pieces: item.pieces.map((p) => (p.trim() ? `[${body.to}] ${p}` : '')),
       };
     });
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ results }) });
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ results, usage: { used: batchCalls.length, limit: 200, day: '2026-12-15' } }),
+    });
   });
 
   try {
@@ -91,11 +95,21 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     const englishBubble = page.locator('.bubble', { hasText: `Already English ${stamp}` });
     await expect(englishBubble.locator('.bubble__bilingual')).toHaveCount(0);
 
-    // 2b. Secondary options (Translate all, Translate on send, Do not auto-translate) live inside the compact More (⋯) menu.
+    // 2a. Replying to a translated message shows the translated text in both the composer reply bar and the bubble quote header.
+    await firstBubble.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+    await expect(page.locator('.composer__reply-preview')).toContainText(`[en] おはよう ${stamp}`);
+    await post(`Already English reply ${stamp}`);
+    const replyBubble = page.locator('.bubble', { hasText: `Already English reply ${stamp}` });
+    await expect(replyBubble.locator('.bubble__reply-text')).toContainText(`[en] おはよう ${stamp}`);
+
+    // 2b. Secondary options (Translate all, Translate on send, Do not auto-translate, and daily usage meter) live inside the compact More (⋯) menu.
     await bar.getByRole('button', { name: 'More translation options' }).click();
     const moreDialog = page.getByRole('dialog', { name: 'More translation options' });
     await expect(moreDialog).toBeVisible();
     await expect(moreDialog.getByRole('button', { name: 'Translate all messages' })).toBeVisible();
+    await expect(moreDialog).toContainText('Daily server limit');
+    await expect(moreDialog).toContainText('/ 200');
     await moreDialog.getByRole('button', { name: /Do not auto-translate/ }).click();
     await moreDialog.getByLabel(/Japanese/).check();
     await page.keyboard.press('Escape');
@@ -115,22 +129,23 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     // 2c. Sidebar last-message preview for this space reflects the translated text when space translation is active.
     const sidebarRow = page.locator('.nav-chat__row', { hasText: spaceName });
     if (await sidebarRow.isVisible()) {
-      // Latest message is English ("Already English") until we switch to French below; verify after switching to French too.
-      await expect(sidebarRow.locator('.nav-chat__preview')).toContainText(`Already English ${stamp}`);
+      // Latest message is English ("Already English reply") until we switch to French below; verify after switching to French too.
+      await expect(sidebarRow.locator('.nav-chat__preview')).toContainText(`Already English reply ${stamp}`);
     }
 
     // 3. Switch to Translated (replace) mode: inline text becomes translated and bilingual block hides.
     await bar.getByRole('button', { name: 'Translated' }).click();
     await expect(bar.getByRole('button', { name: 'Translated' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.bubble__bilingual')).toHaveCount(0);
-    await expect(page.locator('.bubble', { hasText: `[en] おはよう ${stamp}` })).toBeVisible();
+    await expect(page.locator('.bubble', { hasText: `[en] おはよう ${stamp}` }).first()).toBeVisible();
 
     // 4. Switch target language to French (fr): automatically re-translates into French (and updates sidebar preview).
     await bar.getByLabel('Translate space to').selectOption('fr');
-    await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` })).toBeVisible();
+    await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` }).first()).toBeVisible();
     await expect(page.locator('.bubble', { hasText: `[fr] Already English ${stamp}` })).toBeVisible();
+    await expect(replyBubble.locator('.bubble__reply-text')).toContainText(`[fr] おはよう ${stamp}`);
     if (await sidebarRow.isVisible()) {
-      await expect(sidebarRow.locator('.nav-chat__preview')).toContainText(`[fr] Already English ${stamp}`);
+      await expect(sidebarRow.locator('.nav-chat__preview')).toContainText(`[fr] Already English reply ${stamp}`);
     }
     expect(batchCalls.some((c) => c.to === 'fr')).toBe(true);
 
@@ -142,14 +157,15 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     await expect(reloadedBar).toBeVisible();
     await expect(reloadedBar.getByLabel('Translate space to')).toHaveValue('fr');
     await expect(reloadedBar.getByRole('button', { name: 'Translated' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` })).toBeVisible();
+    await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` }).first()).toBeVisible();
     await page.waitForTimeout(300);
     expect(batchCalls.length).toBe(callsBeforeReload);
 
-    // 6. Turn off space translation: bar disappears and originals return immediately.
+    // 6. Turn off space translation: bar disappears and originals return immediately (including quoted reply).
     await reloadedBar.getByRole('button', { name: 'Turn off space translation' }).click();
     await expect(reloadedBar).toHaveCount(0);
-    await expect(page.locator('.bubble', { hasText: `おはよう ${stamp}` })).toBeVisible();
+    await expect(page.locator('.bubble', { hasText: `おはよう ${stamp}` }).first()).toBeVisible();
+    await expect(page.locator('.bubble__reply-text')).toContainText(`おはよう ${stamp}`);
     await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` })).toHaveCount(0);
 
     // 7. Turrit-style "Translate on send": stub /api/translate/text and turn on via composer `+` menu.

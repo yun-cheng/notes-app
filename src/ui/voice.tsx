@@ -139,6 +139,14 @@ const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.del
  */
 export const recordedHere = new Map<string, Float32Array | null>();
 
+/** Clears in-memory recorded audio buffers and transient transcription results when private spaces lock. */
+export function forgetVoiceMemory() {
+  if (!recordedHere.size && !jobs.size) return;
+  recordedHere.clear();
+  jobs.clear();
+  listeners.forEach((l) => l());
+}
+
 const PROBLEM: Record<Exclude<TranscribeResult, { text: string }>['error'], string> = {
   encrypted: 'Voice in an encrypted space reaches the server only encrypted, so it isn’t transcribed.',
   limit: 'That’s an hour of voice transcribed today, as much as a day has. Try again tomorrow.',

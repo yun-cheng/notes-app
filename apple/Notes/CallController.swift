@@ -184,9 +184,19 @@ final class CallController {
             }
             activeIncomingCallKitId = ring.id
             ringtone.start(.incoming)
+            let vault = model.vault(ring.vaultId)
+            let isLocked = model.lockedVaults.contains(ring.vaultId)
+            let callerLabel: String
+            if vault?.hidden == true {
+                callerLabel = "Incoming call"
+            } else if let vault, isLocked || vault.isPrivate || vault.isEncrypted {
+                callerLabel = vault.resolveLockedDisplay(locked: true).name
+            } else {
+                callerLabel = ring.creatorName.isEmpty ? ring.vaultName : ring.creatorName
+            }
             callKit.reportIncomingCall(
                 callId: ring.id,
-                callerName: ring.creatorName.isEmpty ? ring.vaultName : ring.creatorName,
+                callerName: callerLabel,
                 hasVideo: ring.kind == .video
             )
         } else {
@@ -1048,6 +1058,7 @@ final class CallController {
         model: AppModel
     ) {
         guard !toLang.isEmpty else { return }
+        if let vid = currentCall?.vaultId, let v = model.vault(vid), v.isPrivate || v.isEncrypted { return }
         if let fromLang, !fromLang.isEmpty, Self.normLang(fromLang) == Self.normLang(toLang) { return }
         let memberCallId = currentCall?.id
         let guestTok = currentGuestCall?.token

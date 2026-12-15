@@ -2,6 +2,7 @@ import type { AnyEncryption } from '../crypto/vaultKeys';
 import type { CallInfo } from './calls';
 import type { VaultChatSettings, VaultRole } from './chatSettings';
 export type { CallInfo, CallKind, CallOutcome } from './calls';
+import type { LockedDisplay } from './lockedDisplay';
 import type { VaultNotify } from './notifications';
 import type { VaultPin } from './pin';
 
@@ -142,6 +143,10 @@ export interface SentTranslation {
   pieces: string[];
   /** Snapshot of the original source text (`origPieces.join('\n')`) so edits automatically invalidate stale translations. */
   source: string;
+  /** Where this translation was produced (`server` = Gemma 4 Workers AI, `device` = browser on-device fallback). */
+  via?: 'server' | 'device';
+  /** Server HMAC proof returned by `/api/translate/text` so sync push can verify Gemma 4 provenance before caching in D1. */
+  sig?: string;
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */
@@ -269,6 +274,8 @@ export interface Vault {
   pin: VaultPin | null;
   /** Left out of the app entirely until unlocked. */
   hidden: boolean;
+  /** How this account chooses to show this private space while locked (discreet, disguised name/icon/preview, or classic lock). */
+  locked_display?: LockedDisplay | null;
   /** This account's role in the vault, from the server. Missing for a vault made before sign-in. */
   role?: VaultRole;
   /** How many people can see it, including the owner. */

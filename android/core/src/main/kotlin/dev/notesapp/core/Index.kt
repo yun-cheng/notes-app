@@ -95,15 +95,30 @@ fun tagNamed(name: String, tags: List<Card>, vaultId: String?, sharedInto: Share
 fun tagsForAll(tags: List<Card>, vaultIds: List<String>, sharedInto: SharedInto) = tags.filter { t -> vaultIds.all { t.offeredIn(it, sharedInto) } }
 
 data class Backlink(val from: Card, val kind: Kind) { enum class Kind { link, tag } }
+data class LockedActivityItem(val at: Long, val authorId: String?)
+private data class LockedCardStamp(
+    val vaultId: String,
+    val updatedAt: Long,
+    val createdAt: Long,
+    val deleted: Boolean,
+    val archived: Boolean,
+    val template: Boolean,
+    val sealed: Boolean,
+    val authorId: String?,
+)
 
 /**
- * Everything derived on the device and never synced. Cards in locked vaults go no further than this.
+ * Everything derived on the device and never synced. Cards in locked vaults stay out of `byId`, `live`, `todos`,
+ * `trash`, search, and backlinks; only non-content timestamps/authors are kept in `lockedLastAt`/`lockedActivity`.
  *
  * `partial`: only some of the cards, as the journal's preview at launch (`AppModel.preview`): a link to one not among
  * them is named as the link was written, not taken for one this account can't see.
  */
 class CardIndex private constructor(
     val lockedCards: MutableMap<String, String>,
+    private val lockedStamps: Map<String, LockedCardStamp>,
+    val lockedLastAt: Map<String, Long>,
+    val lockedActivity: Map<String, List<LockedActivityItem>>,
     val byId: Map<String, Card>,
     val live: List<Card>,
     val tags: List<Card>,
@@ -116,7 +131,7 @@ class CardIndex private constructor(
     private val partial: Boolean,
 ) {
     private constructor(built: Built, partial: Boolean) : this(
-        built.lockedCards, built.byId, built.live, built.tags, built.tagGroups, built.pinnedTags,
+        built.lockedCards, built.lockedStamps, built.lockedLastAt, built.lockedActivity, built.byId, built.live, built.tags, built.tagGroups, built.pinnedTags,
         built.todos, built.trash, built.backlinks, built.stackOf, partial,
     )
 
@@ -136,7 +151,7 @@ class CardIndex private constructor(
         for (card in nextCards) {
             val nowLocked = card.vaultId in locked || card.sealed
             if (nowLocked) {
-                if (lockedCards[card.id] == card.vaultId) {
+                if (lockedStamps[card.id] == stampOf(card)) {
                     seenLocked++
                     continue
                 }
@@ -257,6 +272,9 @@ class CardIndex private constructor(
 
         return CardIndex(
             lockedCards = lockedCards,
+            lockedStamps = lockedStamps,
+            lockedLastAt = lockedLastAt,
+            lockedActivity = lockedActivity,
             byId = nextById,
             live = nextLive,
             tags = nextTags,
@@ -291,6 +309,9 @@ class CardIndex private constructor(
 
     private class Built(
         val lockedCards: MutableMap<String, String>,
+        val lockedStamps: Map<String, LockedCardStamp>,
+        val lockedLastAt: Map<String, Long>,
+        val lockedActivity: Map<String, List<LockedActivityItem>>,
         val byId: Map<String, Card>,
         val live: List<Card>,
         val tags: List<Card>,
@@ -307,6 +328,17 @@ class CardIndex private constructor(
         const val LOCKED_TITLE = "Locked"
         const val UNSHARED_TITLE = "Not shared"
 
+        private fun stampOf(c: Card) = LockedCardStamp(
+            vaultId = c.vaultId,
+            updatedAt = c.updatedAt,
+            createdAt = if (c.sealed) 0L else c.createdAt,
+            deleted = c.deleted,
+            archived = if (c.sealed) false else c.archived,
+            template = if (c.sealed) false else c.template,
+            sealed = c.sealed,
+            authorId = if (c.sealed) null else c.author?.id,
+        )
+
         private fun linkedIds(card: Card): List<String> {
             val pages = card.turnPages
             if (pages.isEmpty()) return Doc.linkedCardIds(card.content)
@@ -318,6 +350,9 @@ class CardIndex private constructor(
 
         private fun build(all: List<Card>, locked: Set<String>): Built {
             val lockedCards = HashMap<String, String>()
+            val lockedStamps = HashMap<String, LockedCardStamp>()
+            val lockedLastAt = HashMap<String, Long>()
+            val lockedActivity = HashMap<String, MutableList<LockedActivityItem>>()
             val byId = HashMap<String, Card>(all.size * 2)
             val live = ArrayList<Card>(all.size)
             val trash = ArrayList<Card>()
@@ -326,6 +361,22 @@ class CardIndex private constructor(
             for (c in all) {
                 if (c.vaultId in locked || c.sealed) {
                     lockedCards[c.id] = c.vaultId
+                    lockedStamps[c.id] = stampOf(c)
+                    if (!c.deleted) {
+                        if (c.sealed) {
+                            val at = c.updatedAt
+                            if (at > 0L) {
+                                if (at > (lockedLastAt[c.vaultId] ?: 0L)) lockedLastAt[c.vaultId] = at
+                                lockedActivity.getOrPut(c.vaultId) { ArrayList() }.add(LockedActivityItem(at, null))
+                            }
+                        } else if (!c.isBlank && c.isEntry && !c.archived && !c.template) {
+                            val at = if (c.createdAt > 0L) c.createdAt else c.updatedAt
+                            if (at > 0L) {
+                                if (at > (lockedLastAt[c.vaultId] ?: 0L)) lockedLastAt[c.vaultId] = at
+                                lockedActivity.getOrPut(c.vaultId) { ArrayList() }.add(LockedActivityItem(at, c.author?.id))
+                            }
+                        }
+                    }
                     continue
                 }
                 byId[c.id] = c
@@ -356,6 +407,9 @@ class CardIndex private constructor(
             val tags = tagCards.filterNot { it.isGroup }
             return Built(
                 lockedCards = lockedCards,
+                lockedStamps = lockedStamps,
+                lockedLastAt = lockedLastAt,
+                lockedActivity = lockedActivity,
                 byId = byId,
                 live = live,
                 tags = tags,

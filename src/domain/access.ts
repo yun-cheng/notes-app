@@ -47,7 +47,7 @@ function reach(card: Card, vaults: Vault[], shared: ReadonlyMap<string, SharedCa
         : vault.chat?.onlyAdminsPost && role === 'editor'
           ? `In ${vault.name} (only admins can post)`
           : `In ${vault.name}, shared with you as ${roleWord}`;
-    return { edit: write, comment: true, manage: write, share: write, pin, sharedBy: null, note };
+    return { edit: write, comment: true, manage: write, share: write && !vault.encryption, pin, sharedBy: null, note };
   }
   const share = shared.get(card.id);
   if (!share) return NONE;

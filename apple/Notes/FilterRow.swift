@@ -245,7 +245,7 @@ struct FilterRow<Lead: View, End: View>: View {
 
     private var spaceChip: some View {
         let picked = filter.vaultId.flatMap { model.vault($0) }
-        let label = picked?.name ?? "Space"
+        let label = picked.map { $0.resolveLockedDisplay(locked: model.lockedVaults.contains($0.id)).name } ?? "Space"
         return PickMenuChip(
             title: "Space",
             label: label,
@@ -337,8 +337,10 @@ struct FilterRow<Lead: View, End: View>: View {
             FilterPickItem(id: "any", label: "Any space", checked: filter.vaultId == nil) { filter.vaultId = nil }
         ]
         for v in vaults {
-            let icon = locked.contains(v.id) ? "lock" : (v.members ?? 1) > 1 ? "bubble.left.and.bubble.right" : v.isQuickNotes(of: model.accountId) ? "note.text" : "tray"
-            out.append(FilterPickItem(id: v.id, label: v.name, icon: icon, checked: filter.vaultId == v.id) {
+            let isLocked = locked.contains(v.id)
+            let display = v.resolveLockedDisplay(locked: isLocked)
+            let icon = (isLocked && display.showLockIcon) ? "lock" : (v.members ?? 1) > 1 ? "bubble.left.and.bubble.right" : v.isQuickNotes(of: model.accountId) ? "note.text" : "tray"
+            out.append(FilterPickItem(id: v.id, label: display.name, icon: icon, checked: filter.vaultId == v.id) {
                 filter.vaultId = v.id
             })
         }
@@ -1244,7 +1246,7 @@ struct SpaceMenuButton: View {
     @State private var open = false
 
     var body: some View {
-        if let vault = model.vault(vaultId), !vault.isWithheld {
+        if let vault = model.vault(vaultId), !vault.isWithheld, !model.lockedVaults.contains(vault.id) {
             Button { open = true } label: {
                 Label("More in \(vault.name)", systemImage: "ellipsis.circle")
             }
@@ -1299,6 +1301,12 @@ struct SpaceMenuButton: View {
                 if here != .settings { window.page = .spaceSettings(vault.id) }
             },
         ])
+        if vault.isPrivate {
+            items.append(FilterPickItem(id: "lock-now", label: "Lock now", icon: "lock", headingId: "settings", headingTitle: "Settings", checked: false) {
+                model.lock(vault.id)
+                model.say("Space locked")
+            })
+        }
         return items
     }
 }

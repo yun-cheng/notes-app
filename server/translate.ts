@@ -9,9 +9,16 @@ import {
   translatedSnippet,
   validSentTranslation,
 } from '../src/domain/translatePieces';
-import type { ServerBatchTranslation, ServerBatchTranslationItem, ServerTranslation, SyncedTranslation, TranslationsResponse } from '../src/sync/protocol';
+import type {
+  ServerBatchTranslation,
+  ServerBatchTranslationItem,
+  ServerTranslation,
+  SyncedTranslation,
+  TranslateUsage,
+  TranslationsResponse,
+} from '../src/sync/protocol';
 import { allows, cardAccess, inEncryptedVault, SHARED_WITH } from './access';
-import type { AppEnv, Database } from './db';
+import type { AppEnv, Bindings, Database } from './db';
 import type { Written } from './versions';
 
 /** Cloudflare's Workers AI, as a Worker reaches it through its `AI` binding: no key, the account's own. */
@@ -324,11 +331,42 @@ export async function translateBatchPieces(
 /** UTC's date for a moment, the day a translation counts towards. */
 export const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10);
 
+/** Emits a metadata-only structured telemetry log for translation traffic & cache hit ratio (zero message content). */
+function logTranslateTelemetry(entry: {
+  op: 'single' | 'batch' | 'text' | 'incoming';
+  to: string;
+  items: number;
+  cacheHits: number;
+  aiCalls: number;
+  ms: number;
+}): void {
+  console.log(
+    JSON.stringify({
+      telemetry: 'translate',
+      op: entry.op,
+      to: entry.to,
+      items: entry.items,
+      cacheHits: entry.cacheHits,
+      aiCalls: entry.aiCalls,
+      ms: Math.max(0, Math.round(entry.ms)),
+    }),
+  );
+}
+
+/** Reads an account's server translation count for `day`. */
+async function getTranslationCount(db: Database, userId: string, day: string): Promise<number> {
+  const row = await db
+    .prepare(`SELECT count FROM translation_counts WHERE user_id = ? AND day = ?`)
+    .bind(userId, day)
+    .first<{ count: number }>();
+  return row?.count ?? 0;
+}
+
 /**
- * Counts one more translation for an account today, unless it has had `DAILY_TRANSLATIONS` already: false then.
+ * Counts one more translation for an account today, unless it has had `DAILY_TRANSLATIONS` already (`null` then).
  * One statement, so two at once can't both take the last one.
  */
-async function countTranslation(db: Database, userId: string, day: string): Promise<boolean> {
+async function countTranslation(db: Database, userId: string, day: string): Promise<number | null> {
   const row = await db
     .prepare(
       `INSERT INTO translation_counts (user_id, day, count) VALUES (?, ?, 1)
@@ -337,7 +375,47 @@ async function countTranslation(db: Database, userId: string, day: string): Prom
     )
     .bind(userId, day, DAILY_TRANSLATIONS)
     .first<{ count: number }>();
-  return !!row;
+  return row ? row.count : null;
+}
+
+const usagePayload = (used: number, day: string): TranslateUsage => ({ used, limit: DAILY_TRANSLATIONS, day });
+
+const encText = new TextEncoder();
+
+/** Canonical non-empty text join used to sign & verify `/api/translate/text` Gemma 4 outputs across doc/bubble piece shapes. */
+const canonicalSentText = (pieces: readonly string[]): string =>
+  pieces
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .join('\n');
+
+export function translateSigningSecret(env: Pick<Bindings, 'VAPID_PRIVATE_KEY' | 'GOOGLE_CLIENT_SECRET'>): string {
+  return env.VAPID_PRIVATE_KEY || env.GOOGLE_CLIENT_SECRET || '';
+}
+
+async function signSentTranslation(
+  secret: string,
+  payload: { userId: string; to: string; from: string; sourcePieces: readonly string[]; translatedPieces: readonly string[] },
+): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', encText.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const msg = `v1\0${payload.userId}\0${dbLang(payload.to)}\0${payload.from}\0${canonicalSentText(payload.sourcePieces)}\0${canonicalSentText(payload.translatedPieces)}`;
+  const raw = new Uint8Array(await crypto.subtle.sign('HMAC', key, encText.encode(msg)));
+  let bin = '';
+  for (const b of raw) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function verifySentTranslationSig(
+  secret: string,
+  sig: string | undefined,
+  payload: { userId: string; to: string; from: string; sourcePieces: readonly string[]; translatedPieces: readonly string[] },
+): Promise<boolean> {
+  if (!sig) return false;
+  const expected = await signSentTranslation(secret, payload);
+  if (sig.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
 }
 
 /**
@@ -347,6 +425,13 @@ async function countTranslation(db: Database, userId: string, day: string): Prom
  * repeat lookups across devices (or shared-space members) return instantly with zero AI calls or quota spent.
  */
 export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
+  /** Reports this account's daily server translation usage & limit (UTC day). */
+  app.get('/translate/usage', async (c) => {
+    const day = utcDay(now());
+    const used = await getTranslationCount(c.env.DB, c.get('user').id, day);
+    return c.json<TranslateUsage>(usagePayload(used, day));
+  });
+
   /** Lists durable saved translations readable by this account (for a single space or incrementally via `since`). */
   app.get('/translations', async (c) => {
     const userId = c.get('user').id;
@@ -475,25 +560,36 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const ai = c.env.AI;
     if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
     const at = now();
-    if (!(await countTranslation(c.env.DB, c.get('user').id, utcDay(at)))) {
-      return c.json({ error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has` }, 429);
+    const day = utcDay(at);
+    const used = await countTranslation(c.env.DB, c.get('user').id, day);
+    if (used === null) {
+      return c.json(
+        { error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has`, usage: usagePayload(DAILY_TRANSLATIONS, day) },
+        429,
+      );
     }
+    const usage = usagePayload(used, day);
 
     let into = to;
+    const t0 = Date.now();
+    let aiCalls = 1;
     let done = await translatePieces(ai, text, into);
     if (done && sameLanguage(done.from, into)) {
       if (!otherwise || sameLanguage(otherwise, into)) {
         if (done.from !== 'und') {
           await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: [] }], at);
         }
-        return c.json<ServerTranslation>({ kind: 'same', from: done.from });
+        logTranslateTelemetry({ op: 'single', to: dbLang(into), items: 1, cacheHits: 0, aiCalls, ms: Date.now() - t0 });
+        return c.json<ServerTranslation>({ kind: 'same', from: done.from, usage });
       }
       into = otherwise;
+      aiCalls++;
       done = await translatePieces(ai, text, into);
     }
+    logTranslateTelemetry({ op: 'single', to: dbLang(into), items: 1, cacheHits: 0, aiCalls, ms: Date.now() - t0 });
     if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
     await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: done.pieces }], at);
-    return c.json<ServerTranslation>({ kind: 'done', from: done.from, to: into, pieces: done.pieces });
+    return c.json<ServerTranslation>({ kind: 'done', from: done.from, to: into, pieces: done.pieces, usage });
   });
 
   /**
@@ -615,15 +711,25 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       }
     }
 
+    const cacheHits = allowed.length - missing.length;
+    let usage: TranslateUsage | undefined;
     if (missing.length) {
       const ai = c.env.AI;
       if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
       const at = now();
-      if (!(await countTranslation(c.env.DB, userId, utcDay(at)))) {
-        return c.json({ error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has` }, 429);
+      const day = utcDay(at);
+      const used = await countTranslation(c.env.DB, userId, day);
+      if (used === null) {
+        return c.json(
+          { error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has`, usage: usagePayload(DAILY_TRANSLATIONS, day) },
+          429,
+        );
       }
+      usage = usagePayload(used, day);
 
+      const t0 = Date.now();
       const done = await translateBatchPieces(ai, missing, to, skipLangs);
+      logTranslateTelemetry({ op: 'batch', to: storedTo, items: allowed.length, cacheHits, aiCalls: 1, ms: Date.now() - t0 });
       if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
 
       const sourceById = new Map(missing.map((m) => [m.cardId, m.pieces.join('\n')]));
@@ -643,7 +749,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const results: ServerBatchTranslationItem[] = valid.map((item) => resolved.get(item.cardId) ?? { cardId: item.cardId, kind: 'skipped' });
-    return c.json<ServerBatchTranslation>({ results });
+    return c.json<ServerBatchTranslation>({ results, ...(usage ? { usage } : {}) });
   });
 
   /**
@@ -666,15 +772,33 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       return c.json({ error: 'Invalid translation' }, 400);
     }
     if ((pieces as string[]).join('').length > MAX_CHARS) return c.json({ error: 'Too long to translate here' }, 413);
-    if (!(await countTranslation(c.env.DB, c.get('user').id, utcDay(now())))) {
-      return c.json({ error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has` }, 429);
+    const day = utcDay(now());
+    const used = await countTranslation(c.env.DB, c.get('user').id, day);
+    if (used === null) {
+      return c.json(
+        { error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has`, usage: usagePayload(DAILY_TRANSLATIONS, day) },
+        429,
+      );
     }
+    const usage = usagePayload(used, day);
 
     const text = pieces as string[];
+    const t0 = Date.now();
     const done = await translatePieces(ai, text, to);
+    logTranslateTelemetry({ op: 'text', to: dbLang(to), items: 1, cacheHits: 0, aiCalls: 1, ms: Date.now() - t0 });
     if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
-    if (sameLanguage(done.from, to)) return c.json<ServerTranslation>({ kind: 'same', from: done.from });
-    return c.json<ServerTranslation>({ kind: 'done', from: done.from, to, pieces: done.pieces });
+    if (sameLanguage(done.from, to)) return c.json<ServerTranslation>({ kind: 'same', from: done.from, usage });
+    const secret = translateSigningSecret(c.env);
+    const sig = secret
+      ? await signSentTranslation(secret, {
+          userId: c.get('user').id,
+          to,
+          from: done.from,
+          sourcePieces: text,
+          translatedPieces: done.pieces,
+        })
+      : undefined;
+    return c.json<ServerTranslation>({ kind: 'done', from: done.from, to, pieces: done.pieces, usage, ...(sig ? { sig } : {}) });
   });
 }
 
@@ -700,6 +824,7 @@ export async function autoTranslateIncomingCards(
   senderId: string,
   written: readonly Written[],
   now: number,
+  signingSecret = '',
 ): Promise<Map<string, IncomingTranslation>> {
   const out = new Map<string, IncomingTranslation>();
   const fresh = written
@@ -732,8 +857,21 @@ export async function autoTranslateIncomingCards(
     list.push({ cardId: w.record.id, pieces });
     cardsByVault.set(w.record.vault_id, list);
 
+    // Only persist Gemma 4 (`via === 'server'`) sentTranslations into D1 `card_translations` so shared
+    // server translations are always Gemma 4; when a server secret is configured, require a valid HMAC `sig`.
     const sentTr = validSentTranslation(card.sentTranslation, pieces, MAX_CHARS);
-    if (sentTr) {
+    const trustedSent =
+      sentTr &&
+      sentTr.via === 'server' &&
+      (!signingSecret ||
+        (await verifySentTranslationSig(signingSecret, sentTr.sig, {
+          userId: senderId,
+          to: sentTr.to,
+          from: sentTr.from,
+          sourcePieces: pieces,
+          translatedPieces: sentTr.pieces,
+        })));
+    if (sentTr && trustedSent) {
       const storedTo = dbLang(sentTr.to);
       sentToPersist.push({ cardId: w.record.id, to: storedTo, source: sentTr.source, from: sentTr.from, pieces: sentTr.pieces });
       out.set(`${w.record.id}:${storedTo}`, {
@@ -755,7 +893,8 @@ export async function autoTranslateIncomingCards(
       `SELECT d.user_id, d.key AS vault_id, d.body, p.body AS prefs_body
        FROM drafts d
        JOIN vault_access a ON a.vault_id = d.key AND a.user_id = d.user_id
-       JOIN vaults v ON v.id = d.key AND v.encryption IS NULL
+       JOIN vault_members m ON m.vault_id = d.key AND m.user_id = d.user_id
+       JOIN vaults v ON v.id = d.key AND v.encryption IS NULL AND v.lock != 'pin' AND m.pin_hash IS NULL
        LEFT JOIN drafts p ON p.user_id = d.user_id AND p.kind = 'translate' AND p.key = ?
        WHERE d.kind = 'translate' AND d.body IS NOT NULL AND d.user_id != ? AND d.key IN (SELECT value FROM json_each(?))`,
     )
@@ -822,7 +961,7 @@ export async function autoTranslateIncomingCards(
     // Claim quota from any subscriber who still has daily budget left.
     let billed = false;
     for (const u of users) {
-      if (await countTranslation(db, u.userId, day)) {
+      if ((await countTranslation(db, u.userId, day)) !== null) {
         billed = true;
         break;
       }
@@ -835,7 +974,9 @@ export async function autoTranslateIncomingCards(
       ? users[0].skipLangs.filter((code) => users.every((u) => matchesSkipLang(code, u.skipLangs)))
       : [];
 
+    const t0 = Date.now();
     const done = await translateBatchPieces(ai, missing, to, commonSkip).catch(() => null);
+    logTranslateTelemetry({ op: 'incoming', to: storedTo, items: items.length, cacheHits: items.length - missing.length, aiCalls: 1, ms: Date.now() - t0 });
     if (!done) continue;
 
     const sourceById = new Map(missing.map((m) => [m.cardId, m.pieces.join('\n')]));
@@ -874,7 +1015,7 @@ export async function translateIncomingSnippet(
   const day = utcDay(now);
   let billed = false;
   for (const uid of userIds) {
-    if (await countTranslation(db, uid, day)) {
+    if ((await countTranslation(db, uid, day)) !== null) {
       billed = true;
       break;
     }

@@ -117,12 +117,24 @@ struct SpaceAvatar: View {
     let fallbackIcon: String
     var telegramAvatarData: Data? = nil
     var size: CGFloat = 26
+    var locked: Bool = false
     var online: Bool = false
 
     var body: some View {
+        let display = vault.resolveLockedDisplay(locked: locked)
         Group {
-            if let emoji = vault.chat?.icon, !emoji.isEmpty {
+            if locked && display.showLockIcon {
+                Image(systemName: "lock")
+                    .font(.system(size: max(13, size * 0.54)))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: size, height: size)
+            } else if let emoji = display.icon, !emoji.isEmpty {
                 emojiBadge(emoji)
+            } else if locked && display.isDisguised {
+                Image(systemName: fallbackIcon)
+                    .font(.system(size: max(13, size * 0.54)))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: size, height: size)
             } else if let tgData = telegramAvatarData,
                       let img = AvatarImageCache.image(forData: tgData, key: "tg-vault:\(vault.id)") {
                 Image(platform: img)

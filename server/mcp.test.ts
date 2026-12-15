@@ -529,7 +529,7 @@ describe('MCP server', () => {
   });
   it('keeps private vaults off by default, lets non-encrypted ones opt in explicitly, and never opens encrypted ones', async () => {
     const { tool, call, patch, secret, ann } = await world('off');
-    const encryption = { version: 1, kdf: { alg: 'argon2id' }, wrapped: 'w', recovery: 'r' };
+    const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'w', recovery: 'r' };
     const sealed = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Vault E2EE', pin, encryption }) }, ann.cookie)).json()) as { id: string };
     // Even with account default set to write, both PIN-locked vaults stay off by default.
     await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access: 'write' }) }, ann.cookie);
@@ -891,7 +891,7 @@ describe('MCP server', () => {
 
   it('lists saved links and searches indexed photos without leaking closed or encrypted vaults', async () => {
     const { tool, push, db, call, ann, secret } = await world();
-    const encryption = { version: 1, kdf: { alg: 'argon2id' }, wrapped: 'w', recovery: 'r' };
+    const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'w', recovery: 'r' };
     const sealed = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Sealed', pin, encryption }) }, ann.cookie)).json()) as { id: string };
 
     await push(ann.cookie, [
@@ -1022,7 +1022,7 @@ describe('MCP server', () => {
 
   it('lists and reads MCP resources while strictly enforcing AI access boundaries', async () => {
     const { rpc, ann, secret, call } = await world('write', Date.parse('2026-11-12T12:00:00Z'));
-    const encryption = { version: 1, kdf: { alg: 'argon2id' }, wrapped: 'w', recovery: 'r' };
+    const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'w', recovery: 'r' };
     const sealed = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Sealed', pin, encryption }) }, ann.cookie)).json()) as { id: string };
 
     const listed = await rpc('resources/list');

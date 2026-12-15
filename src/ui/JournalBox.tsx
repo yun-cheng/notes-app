@@ -44,7 +44,7 @@ import { usePhotoInput } from './editor/photoInput';
 import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuItem } from './editor/suggest';
 import { rememberRecentEmoji, searchEmojiEntries } from './emojiData';
 import { Icon } from './Icon';
-import { LockPanel } from './LockPanel';
+import { LockedVault } from './LockedVault';
 import { useToast } from './Toast';
 import { useKeptHere } from './useKeptHere';
 import { useUndo } from './useUndo';
@@ -55,8 +55,8 @@ import { tagsFor } from '../domain/tagScope';
 import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
 import { sendTelegramTyping } from '../telegram/presence';
-import { SEND_LANG_AUTO, useSpaceSendTarget, useSpaceTranslateContext } from './spaceTranslate';
-import { hasTranslatableText, languageName, languageOptionLabel, TRANSLATE_LANGUAGES, translateDraftText } from './translate';
+import { SEND_LANG_AUTO, useSpaceSendTarget, useSpaceTranslateContext, useTranslatedSnippet } from './spaceTranslate';
+import { hasTranslatableText, languageName, languageOptionLabel, refreshTranslateUsage, TRANSLATE_LANGUAGES, translateDraftText, useTranslateUsage } from './translate';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -179,10 +179,24 @@ export function JournalBox({
     from: string;
     text: string;
     pieces: string[];
+    via?: 'server' | 'device';
+    sig?: string;
   } | null>(null);
   const spaceTranslate = useSpaceTranslateContext();
+  const translateUsage = useTranslateUsage();
   const activeSendTarget = useSpaceSendTarget(replyTo?.card.id);
   const effectiveSendTo = activeSendTarget.code;
+  useEffect(() => {
+    if (spaceTranslate?.sendEnabled) void refreshTranslateUsage();
+  }, [spaceTranslate?.sendEnabled]);
+  const replyPreviewText = useTranslatedSnippet({
+    card: replyTo && !replyTo.quote ? replyTo.card : undefined,
+    customId: replyTo?.quote ? `${replyTo.card.id}:composer-quote` : undefined,
+    customText: replyTo?.quote,
+    vaultId: replyTo?.card.vaultId,
+    createdAt: replyTo?.card.createdAt ?? 0,
+    fallback: replyTo ? (replyTo.quote || displayTitle(replyTo.card)) : '',
+  });
   const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; waiting?: boolean } | null>(null);
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -297,11 +311,14 @@ export function JournalBox({
     const { filter: f, today: day, vaults: vs } = latest.current;
     const entries = entriesFromDoc(doc, day);
     if (!entries.length) return drafts.set('journal', draftKey, null);
-    // One bound for an encrypted vault stays out of storage: the device keeps those entries only encrypted.
+    // Drafts bound for a private or encrypted vault stay in memory only and never persist to storage or sync.
     const diaryOf = diaryVault(vs, accountId)?.id;
     const home = f.vaultId ?? quickNotesVault(vs, accountId)?.id;
-    const encrypted = entries.some((e) => vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home))?.encryption);
-    drafts.set('journal', draftKey, doc, encrypted);
+    const isPrivate = entries.some((e) => {
+      const target = vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home));
+      return !!target?.encryption || target?.lock === 'pin';
+    });
+    drafts.set('journal', draftKey, doc, isPrivate);
   };
   const [draft] = useState(() => {
     const kept = drafts.get('journal', draftKey) as JSONNode | undefined;
@@ -349,8 +366,11 @@ export function JournalBox({
     return entries.map((e) => (e.diary && diaryOf ? diaryOf : home)).filter((id): id is string => !!id);
   };
 
-  const isEncryptedTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) =>
-    targetVaultIds(entries, f, vs).some((id) => !!vs.find((v) => v.id === id)?.encryption);
+  const isPrivateTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) =>
+    targetVaultIds(entries, f, vs).some((id) => {
+      const v = vs.find((x) => x.id === id);
+      return !!v?.encryption || v?.lock === 'pin';
+    });
 
   const bubblePiecesOf = (e: Entry) => {
     const parts = previewParts(e.content, linkTitleOf(), { hidden: 'mask' });
@@ -368,11 +388,11 @@ export function JournalBox({
     const origEntries = f.template ? read : splitPureMediaEntries(read, () => crypto.randomUUID());
     const pieces = extractEntriesPieces(origEntries);
     if (!hasTranslatableText(pieces)) return;
-    const encrypted = isEncryptedTarget(origEntries, f, latest.current.vaults);
+    const isPrivate = isPrivateTarget(origEntries, f, latest.current.vaults);
     const targetTo = latest.current.effectiveSendTo;
     setTranslatingDraft(true);
     try {
-      const res = await translateDraftText(pieces, { to: targetTo, server: !encrypted });
+      const res = await translateDraftText(pieces, { to: targetTo, server: !isPrivate });
       if (editor.isDestroyed) return;
       if (res.kind === 'done' && res.pieces) {
         if (JSON.stringify(editor.getJSON()) !== beforeJson) return;
@@ -383,6 +403,8 @@ export function JournalBox({
           from: res.from ?? 'und',
           text: previewText,
           pieces: res.pieces,
+          via: res.via,
+          sig: res.sig,
         });
       } else if (res.kind === 'same') {
         setDraftPreview(null);
@@ -390,7 +412,7 @@ export function JournalBox({
       } else if (res.kind === 'limit') {
         toast("That's all the translating for today. More tomorrow.");
       } else if (res.kind === 'unavailable') {
-        toast('Encrypted spaces translate on-device only (supported in Chrome).');
+        toast('Private spaces translate on-device only (supported in Chrome).');
       } else {
         toast("Couldn't translate right now.");
       }
@@ -430,7 +452,7 @@ export function JournalBox({
 
     submittingRef.current = true;
     try {
-      const encrypted = isEncryptedTarget(entries, f, vs);
+      const encrypted = isPrivateTarget(entries, f, vs);
       const targetTo = latest.current.effectiveSendTo;
       const docJsonStr = JSON.stringify(docJsonObj);
       const previewHit =
@@ -446,6 +468,8 @@ export function JournalBox({
         if (hasTranslatableText(pieces)) {
           let translatedPieces: string[] | null = previewHit ? previewHit.pieces : null;
           let detectedFrom: string = previewHit ? previewHit.from : 'und';
+          let translatedVia: 'server' | 'device' | undefined = previewHit?.via;
+          let translatedSig: string | undefined = previewHit?.sig;
           if (!translatedPieces) {
             setSaving(true);
             let res;
@@ -458,6 +482,8 @@ export function JournalBox({
             if (res.kind === 'done' && res.pieces) {
               translatedPieces = res.pieces;
               detectedFrom = res.from ?? 'und';
+              translatedVia = res.via;
+              translatedSig = res.sig;
             } else if (res.kind !== 'same') {
               const msg =
                 res.kind === 'limit'
@@ -488,6 +514,8 @@ export function JournalBox({
                   to: targetTo,
                   pieces: trBubble,
                   source: origBubble.join('\n'),
+                  ...(translatedVia ? { via: translatedVia } : {}),
+                  ...(translatedSig ? { sig: translatedSig } : {}),
                 },
               };
             });
@@ -869,17 +897,19 @@ export function JournalBox({
   const todo = !!editor?.isActive('taskList');
   return (
     <>
-      {unlock && locked.has(unlock) && (
-        <div className="composer__unlock">
-          <p>{vaults.find((v) => v.id === unlock)?.name ?? 'That space'} is locked. Unlock it, then save again.</p>
-          <LockPanel vaultId={unlock} />
-        </div>
-      )}
+      {unlock && locked.has(unlock) && (() => {
+        const lockedVault = vaults.find((v) => v.id === unlock);
+        return lockedVault ? (
+          <div className="composer__unlock">
+            <LockedVault vault={lockedVault} compact />
+          </div>
+        ) : null;
+      })()}
       {replyTo && (
         <div className="composer__reply">
           <div className="composer__reply-body">
             <span className="composer__reply-label">Replying to {replyTo.card.author?.name || 'entry'}</span>
-            <span className="composer__reply-preview">{replyTo.quote ? `“${replyTo.quote}”` : displayTitle(replyTo.card)}</span>
+            <span className="composer__reply-preview">{replyTo.quote ? `“${replyPreviewText}”` : replyPreviewText}</span>
           </div>
           <button type="button" className="composer__reply-close" aria-label="Cancel reply" onClick={() => onClearReply?.()}>
             <Icon name="close" size={14} />
@@ -962,6 +992,14 @@ export function JournalBox({
             >
               {translatingDraft ? 'Translating…' : 'Preview'}
             </button>
+            {translateUsage && (
+              <span
+                className={`composer__translate-quota${translateUsage.used >= translateUsage.limit ? ' is-limit' : translateUsage.used / translateUsage.limit >= 0.8 ? ' is-warn' : ''}`}
+                title={`${translateUsage.used} of ${translateUsage.limit} daily server translations used today · resets daily (UTC)`}
+              >
+                {translateUsage.used}/{translateUsage.limit}
+              </span>
+            )}
             <button
               type="button"
               className="composer__translate-close"

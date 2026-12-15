@@ -32,7 +32,8 @@ export function TrashedAttachments({ vaultId }: { vaultId?: string }) {
   useEffect(() => void attachments.sweep(true), [attachments]);
 
   // A video's still goes where the video goes, and a photo's original/motion clip where the photo goes, so none is listed on its own.
-  const shown = (trash ?? []).filter((a) => (!vaultId || a.vault_id === vaultId) && !isPoster(a.id) && !isOriginal(a.id) && !isMotion(a.id));
+  // Attachments in locked spaces stay hidden until their space is unlocked.
+  const shown = (trash ?? []).filter((a) => !locked.has(a.vault_id) && (!vaultId || a.vault_id === vaultId) && !isPoster(a.id) && !isOriginal(a.id) && !isMotion(a.id));
   if (!shown.length) return null;
   const photos = shown.filter((a) => !isFile(a));
   const writable = (a: StoredAttachment) => {

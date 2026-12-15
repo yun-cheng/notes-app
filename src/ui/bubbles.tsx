@@ -46,7 +46,7 @@ import { useCardDrag, type DragParts } from './pages/board';
 import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
 import { deviceLanguage, googleTranslateUrl, hasTranslatableText, languageName, openOutside, sameLanguageCode, seedLocalTranslation, showTranslation, translateEntry, translatesOnDevice, useTranslation, type Translation } from './translate';
-import { useSpaceTranslateContext } from './spaceTranslate';
+import { useSpaceTranslateContext, useTranslatedSnippet } from './spaceTranslate';
 import { useStartFromTemplate } from './useTemplates';
 import { eventLine, isEventLine } from '../domain/spaceEvents';
 import { bigEmojiOf } from '../domain/bigEmoji';
@@ -137,13 +137,24 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   const live = useCardsSelect((v) => (reply ? v.index.byId.get(reply.id) : undefined));
   const myAliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
   const { accountId } = useServices();
-  if (!reply) return null;
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   const liveEntry = live && live.type !== 'tag' && !live.deleted ? live : undefined;
+  const rawFallback = reply?.quote ? reply.quote : liveEntry ? displayTitle(liveEntry) : reply?.preview || 'Original message';
+  const translated = useTranslatedSnippet({
+    card: reply && !reply.quote ? liveEntry : undefined,
+    customId: reply?.quote ? `${card.id}:quote` : reply && !liveEntry && reply.preview ? `${card.id}:reply` : undefined,
+    customText: reply?.quote ?? (!liveEntry ? reply?.preview : undefined),
+    vaultId: card.vaultId,
+    createdAt: card.createdAt,
+    fallback: rawFallback,
+    elRef: btnRef,
+  });
+  if (!reply) return null;
   const who = liveEntry?.author?.name || reply.authorName;
   // In the color of who wrote it, as their name is; one's own, and an entry with no author, in the app's.
   const by = liveEntry?.author?.id;
   const color = by && !isOwnAuthor(by, accountId, myAliasId ? { my_alias_id: myAliasId } : undefined) ? ` sender--${senderColor(by)}` : '';
-  const snippet = reply.quote ? `“${reply.quote}”` : liveEntry ? displayTitle(liveEntry) : reply.preview || 'Original message';
+  const snippet = reply.quote ? `“${translated}”` : translated;
   const onClick = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
     e.stopPropagation();
     e.preventDefault();
@@ -151,7 +162,7 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
     else if (liveEntry) void navigate(cardPath(liveEntry), { state: sheetState(location, liveEntry) });
   };
   return (
-    <button type="button" className={`bubble__reply${color}`} onClick={onClick} title="Jump to original entry">
+    <button ref={btnRef} type="button" className={`bubble__reply${color}`} onClick={onClick} title="Jump to original entry">
       {who && <span className="bubble__reply-author">{who}</span>}
       <span className="bubble__reply-text">{snippet}</span>
     </button>

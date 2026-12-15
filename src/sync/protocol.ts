@@ -221,11 +221,20 @@ export interface RecentVersionsResponse {
   next: string | null;
 }
 
+/** Current user's server translation usage for today (UTC). Saved/cached hits don't count toward `limit`. */
+export interface TranslateUsage {
+  used: number;
+  limit: number;
+  day: string;
+}
+
 /**
  * An entry's words translated by the server, for a browser that can't on the device: the language they were in,
  * and the pieces in order. `same` when they're in that language already and there's nothing else to turn them into.
  */
-export type ServerTranslation = { kind: 'done'; from: string; to: string; pieces: string[] } | { kind: 'same'; from: string };
+export type ServerTranslation =
+  | { kind: 'done'; from: string; to: string; pieces: string[]; usage?: TranslateUsage; sig?: string }
+  | { kind: 'same'; from: string; usage?: TranslateUsage };
 
 /** One entry's result inside a whole-space batch translation (`POST /api/translate/batch`). */
 export type ServerBatchTranslationItem =
@@ -235,6 +244,7 @@ export type ServerBatchTranslationItem =
 
 export interface ServerBatchTranslation {
   results: ServerBatchTranslationItem[];
+  usage?: TranslateUsage;
 }
 
 /** A durable translation stored in D1 and synced across devices (and shared-space members). */
@@ -472,6 +482,12 @@ export interface AdminAnalyticsDailyPoint {
   actions: number;
 }
 
+export interface AdminTranslateDailyPoint {
+  day: string;
+  calls: number;
+  users: number;
+}
+
 /** Owner-only aggregate health, usage, MCP, product analytics, and error summary (`GET /api/admin/health`). Metadata only, zero user content. */
 export interface AdminAlertStateRow {
   alertKey: string;
@@ -519,6 +535,18 @@ export interface AdminHealthResponse {
     byTool: AdminMcpToolStat[];
     byClient: AdminMcpClientStat[];
     daily: AdminMcpDailyPoint[];
+  };
+  translations: {
+    model: string;
+    dailyLimit: number;
+    todayCalls: number;
+    todayUsers: number;
+    cappedUsersToday: number;
+    windowCalls: number;
+    windowUsers: number;
+    storedEntries: number;
+    daily: AdminTranslateDailyPoint[];
+    byTargetLang: { lang: string; count: number }[];
   };
   analytics: {
     pageViews: number;

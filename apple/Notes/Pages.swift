@@ -470,7 +470,10 @@ struct SearchResults: View {
         let scope = window.folderScope(in: model)
         let vaultNames = Dictionary(uniqueKeysWithValues: model.vaults.map { ($0.id, $0.name) })
         let hits = q.isEmpty ? [] : model.searchHits(q).filter { window.inFolder($0.card, in: model) }
-        let matchedSpaces = q.isEmpty ? [] : model.shownVaults.filter { (scope?.ids.contains($0.id) ?? true) && $0.name.localizedCaseInsensitiveContains(q) }.prefix(5)
+        let matchedSpaces = q.isEmpty ? [] : model.shownVaults.filter { v in
+            let label = v.resolveLockedDisplay(locked: model.lockedVaults.contains(v.id)).name
+            return (scope?.ids.contains(v.id) ?? true) && label.localizedCaseInsensitiveContains(q)
+        }.prefix(5)
         List {
             if let scope {
                 HStack(spacing: 4) {
@@ -919,9 +922,10 @@ struct CommandPalette: View {
         }
         for vault in model.shownVaults {
             let isLocked = model.lockedVaults.contains(vault.id)
+            let display = vault.resolveLockedDisplay(locked: isLocked)
             list.append(Command(
-                id: "vault-\(vault.id)", group: "Filter", label: "Space: \(vault.name)",
-                icon: isLocked ? "lock" : "doc.text", keywords: "space vault private unlock", featured: false
+                id: "vault-\(vault.id)", group: "Filter", label: "Space: \(display.name)",
+                icon: (isLocked && display.showLockIcon) ? "lock" : "doc.text", keywords: "space vault", featured: false
             ) {
                 window.page = Page.forSpace(vault, locked: isLocked)
             })
@@ -978,8 +982,9 @@ struct CommandPalette: View {
     private func helpAndLockCommands() -> [Command] {
         var list: [Command] = []
         if model.vaults.contains(where: { $0.isPrivate && !model.lockedVaults.contains($0.id) }) {
-            list.append(Command(id: "lock-all", group: "Spaces", label: "Lock private spaces", icon: "lock", keywords: "close hide pin") {
+            list.append(Command(id: "lock-all", group: "Spaces", label: "Lock private spaces", icon: "lock", hint: "⇧⌘L", keywords: "close hide pin") {
                 model.lockAll()
+                model.say("Private spaces locked")
             })
         }
         #if os(macOS)
@@ -1059,7 +1064,9 @@ struct CommandPalette: View {
         let hits: [CardSearch.Hit] = kind == .all
             ? Array(allHits.prefix(25))
             : Array(taggedHits.lazy.filter { Self.matches($0.hit.card, kinds: $0.kinds, filter: kind) }.prefix(25).map(\.hit))
-        let matchedSpaces = (q.isEmpty || onlyCommands) ? [] : model.shownVaults.filter { $0.name.localizedCaseInsensitiveContains(q) }.prefix(5)
+        let matchedSpaces = (q.isEmpty || onlyCommands) ? [] : model.shownVaults.filter { v in
+            v.resolveLockedDisplay(locked: model.lockedVaults.contains(v.id)).name.localizedCaseInsensitiveContains(q)
+        }.prefix(5)
         let groupedCommands = (parsed.words.isEmpty && onlyCommands) ? Self.groupCommands(matching) : []
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -1255,8 +1262,10 @@ struct CommandPalette: View {
             Section("Spaces") {
                 FlowLayout(spacing: 6) {
                     ForEach(homeSpaces) { v in
-                        paletteChip(v.name, systemImage: model.lockedVaults.contains(v.id) ? "lock" : "tray") {
-                            window.page = Page.forSpace(v, locked: model.lockedVaults.contains(v.id))
+                        let isLocked = model.lockedVaults.contains(v.id)
+                        let display = v.resolveLockedDisplay(locked: isLocked)
+                        paletteChip(display.name, systemImage: (isLocked && display.showLockIcon) ? "lock" : "tray") {
+                            window.page = Page.forSpace(v, locked: isLocked)
                             dismiss()
                         }
                     }
@@ -1300,8 +1309,10 @@ private struct SearchSpacesSection: View {
     var body: some View {
         Section("Spaces") {
             ForEach(spaces) { v in
+                let isLocked = model.lockedVaults.contains(v.id)
+                let display = v.resolveLockedDisplay(locked: isLocked)
                 Button { open(v) } label: {
-                    Label(v.name, systemImage: model.lockedVaults.contains(v.id) ? "lock" : "doc.text")
+                    Label(display.name, systemImage: (isLocked && display.showLockIcon) ? "lock" : "doc.text")
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(Theme.surface)

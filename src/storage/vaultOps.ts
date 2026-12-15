@@ -1,5 +1,6 @@
 import type { ChatFolder } from '../domain/chatFolders';
 import { isVaultAdmin, type VaultChatSettings } from '../domain/chatSettings';
+import type { LockedDisplay } from '../domain/lockedDisplay';
 import type { VaultNotify } from '../domain/notifications';
 import type { VaultPin } from '../domain/pin';
 import type { AiAccess, AiAccessSetting, Vault } from '../domain/types';
@@ -9,6 +10,7 @@ export interface VaultChanges {
   name?: string;
   pin?: VaultPin | null;
   hidden?: boolean;
+  locked_display?: LockedDisplay | null;
   ai_access?: AiAccessSetting;
   encryption?: Vault['encryption'];
   members_need_pin?: boolean;
@@ -52,19 +54,23 @@ function aiAccessFor(encryption: Vault['encryption'], override: AiAccess | null,
 
 /** Builds the local Vault record for a vault created offline, matching the server's defaults. */
 export function newLocalVault(id: string, ownerId: string, changes: VaultChanges, now: number, defaultAi: AiAccess = 'off'): Vault {
-  const pin = changes.pin ?? null;
-  const encryption = pin && changes.encryption && !('member' in changes.encryption) ? changes.encryption : null;
+  const rawPin = changes.pin ?? null;
+  const encryption = changes.encryption && !('member' in changes.encryption) ? changes.encryption : null;
+  // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
+  const pin = encryption ? null : rawPin;
+  const hasLock = !!(pin || encryption);
   const override = !encryption && changes.ai_access && changes.ai_access !== 'default' ? changes.ai_access : null;
   return {
     id,
     name: spaceName(changes.name),
     owner_id: ownerId,
-    lock: pin ? 'pin' : 'none',
+    lock: hasLock ? 'pin' : 'none',
     ai_access: aiAccessFor(encryption, override, pin, defaultAi),
     ai_access_override: override,
     created_at: now,
     pin,
-    hidden: !!(pin && changes.hidden),
+    hidden: !!(hasLock && changes.hidden),
+    ...(hasLock && changes.locked_display ? { locked_display: changes.locked_display } : {}),
     role: 'owner',
     members: 1,
     encryption,
@@ -77,14 +83,17 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
 export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi: AiAccess = 'off'): Vault {
   const isOwner = (vault.role ?? 'owner') === 'owner';
   const isAdmin = !vault.withheld && isVaultAdmin(vault.role);
-  const pin = changes.pin === undefined ? vault.pin : changes.pin;
-  const hidden = !!pin && (changes.hidden === undefined ? vault.hidden : changes.hidden);
+  const rawPin = changes.pin === undefined ? vault.pin : changes.pin;
+  const encryption = changes.encryption === undefined ? (rawPin === null && changes.pin === null ? null : vault.encryption) : changes.encryption;
+  const pin = encryption ? null : rawPin;
+  const hasLock = !!(pin || encryption);
+  const hidden = hasLock && (changes.hidden === undefined ? vault.hidden : changes.hidden);
+  const locked_display = !hasLock ? null : changes.locked_display === undefined ? vault.locked_display : changes.locked_display;
   const notify = changes.notify === undefined ? vault.notify : changes.notify;
   const chat = isAdmin && changes.chat !== undefined ? changes.chat : vault.chat;
   const pinned_at = changes.pinned_at === undefined ? vault.pinned_at : changes.pinned_at;
   const name = isAdmin && changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
-  const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
-  if (!isOwner) return { ...vault, name, lock: pin ? 'pin' : 'none', pin, hidden, encryption, notify, chat, pinned_at };
+  if (!isOwner) return { ...vault, name, lock: hasLock ? 'pin' : 'none', pin, hidden, locked_display, encryption, notify, chat, pinned_at };
   const membersNeedPin =
     changes.members_need_pin === undefined ? (pin && !encryption ? vault.members_need_pin : false) : !!(pin && !encryption && changes.members_need_pin);
   let override = vault.ai_access_override ?? null;
@@ -92,15 +101,16 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
     override = null;
   } else if (changes.ai_access !== undefined) {
     override = changes.ai_access === 'default' ? null : changes.ai_access;
-  } else if (pin && vault.lock !== 'pin') {
+  } else if (hasLock && vault.lock !== 'pin') {
     override = null;
   }
   return {
     ...vault,
     name,
-    lock: pin ? 'pin' : 'none',
+    lock: hasLock ? 'pin' : 'none',
     pin,
     hidden,
+    locked_display,
     encryption,
     members_need_pin: membersNeedPin,
     ai_access: aiAccessFor(encryption ?? null, override, pin ?? null, defaultAi),

@@ -13,6 +13,7 @@ import {
 } from '../domain/chatFolders';
 import { quickNotesId } from '../domain/access';
 import { isChatSpace, isSavedMessages } from '../domain/chatSettings';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { sortVaults } from '../domain/locks';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
@@ -436,7 +437,7 @@ function spaceActivity(
   const args = [vaults, index, sharedInto, locked, accountId];
   if (lastActivity && args.every((a, i) => a === lastActivity!.args[i])) return lastActivity.activity;
   const shown = sortVaults([...vaults]).filter((vault) => !(vault.hidden && locked.has(vault.id)));
-  lastActivity = { args, activity: computeVaultActivity(shown, index.live, sharedInto, locked, accountId) };
+  lastActivity = { args, activity: computeVaultActivity(shown, index.live, sharedInto, locked, accountId, Date.now(), index.lockedLastAt) };
   return lastActivity.activity;
 }
 
@@ -809,18 +810,23 @@ const LAYOUTS: { id: Layout; label: string; icon: IconName; held?: boolean }[] =
  * are, and its own name across spaces.
  */
 export function useSpaceTitle(filter: StreamFilter, own: string): string {
-  const { vaults, accountId } = useCards();
+  const { vaults, locked, accountId } = useCards();
   const vault = filter.vaultId && !filter.across ? vaults.find((x) => x.id === filter.vaultId) : undefined;
+  const isLocked = !!vault && locked.has(vault.id);
   useEffect(() => {
-    if (own && vault) rememberSpace(accountId, vault.id);
-  }, [own, vault, accountId]);
-  return vault?.name ?? own;
+    if (own && vault && !(vault.hidden && isLocked)) rememberSpace(accountId, vault.id);
+  }, [own, vault, isLocked, accountId]);
+  if (!vault) return own;
+  return isLocked ? resolveLockedDisplay(vault, true).name || own : vault.name;
 }
 
-/** A space's ⋯ on the pages that are its own (`SpaceMenu`): none across spaces. */
+/** A space's ⋯ on the pages that are its own (`SpaceMenu`): none across spaces, and hidden while locked since none of its options work until unlocked. */
 export function SpaceMenuFor({ filter }: { filter: StreamFilter }) {
-  const vault = useCardsSelect((v) => (filter.vaultId && !filter.across ? v.vaults.find((x) => x.id === filter.vaultId) : undefined));
-  return vault && !vault.withheld ? <SpaceMenu vault={vault} /> : null;
+  const { vault, isLocked } = useCardsSelect((v) => {
+    const found = filter.vaultId && !filter.across ? v.vaults.find((x) => x.id === filter.vaultId) : undefined;
+    return { vault: found, isLocked: !!found && v.locked.has(found.id) };
+  });
+  return vault && !vault.withheld && !isLocked ? <SpaceMenu vault={vault} /> : null;
 }
 
 /**
@@ -868,7 +874,7 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
  */
 export function SpaceMenu({ vault }: { vault: Vault }) {
   const navigate = useNavigate();
-  const { locked } = useCards();
+  const { locked, locks } = useCards();
   const { config: translateCfg, update: updateTranslate } = useSpaceTranslateConfig(vault.id);
   const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
   const { pathname, state } = useLocation();
@@ -983,7 +989,22 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
         {row('trash', 'trash', 'Trash', trashPath({ vaultId: vault.id }))}
         {row('history', 'history', 'History', historyPath({ vaultId: vault.id }))}
       </span>
-      <span className="style-menu__group pick-menu__list">{row('settings', 'settings', 'Space settings', settingsPath)}</span>
+      <span className="style-menu__group pick-menu__list">
+        {vault.lock === 'pin' && !locked.has(vault.id) && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              close();
+              locks.lock(vault.id);
+            }}
+          >
+            <Icon name="lock" size={14} />
+            <span className="pick-menu__name">Lock now</span>
+          </button>
+        )}
+        {row('settings', 'settings', 'Space settings', settingsPath)}
+      </span>
     </>
   );
   return (
@@ -1223,7 +1244,7 @@ export const FilterPanel = memo(function FilterPanel({
   account?: { icon: ReactNode; panel: ReactNode };
 }) {
   const filter = useJournalFilter();
-  const { accountId, repo, engine } = useServices();
+  const { accountId, repo, engine, locks } = useServices();
   const { skipLangs } = useSkipLangs();
   const seen = useVaultSeen(accountId);
   const { archivedCount, trashCount, vaults, chatFolders, activity, locked, unread } = useCardsSelect(
@@ -1375,15 +1396,17 @@ export const FilterPanel = memo(function FilterPanel({
             <div key={validFolder} className={`folder-pane${swipe.from ? ` folder-pane--${swipe.from}` : ''}`}>
             {filteredVaults.map((v) => {
               const shared = (v.members ?? 1) > 1;
+              const isLocked = locked.has(v.id);
+              const display = resolveLockedDisplay(v, isLocked);
               const layoutIcon = v.chat?.defaultLayout ? LAYOUTS.find((l) => l.id === v.chat?.defaultLayout)?.icon : undefined;
-              const icon: IconName = locked.has(v.id) ? 'lock' : layoutIcon ?? (isChatSpace(v) ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault');
+              const icon: IconName = display.showLockIcon ? 'lock' : layoutIcon ?? (isChatSpace(v) ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault');
               const active = filter.vaultId === v.id;
               const badge = unread.get(v.id) ?? 0;
               const muted = shared && isMutedNow(effectiveNotify(v.notify, notifyDefault), now, tz);
               const pinned = !!v.pinned_at;
               const act: VaultActivity | undefined = activity.get(v.id);
               const narrowSheet = !!onPick && !!filter.across;
-              const to = locked.has(v.id)
+              const to = isLocked
                 ? journalPath({ vaultId: v.id, sort: filter.sort })
                 : narrowSheet
                   ? path({ ...filter, vaultId: v.id, across: undefined })
@@ -1401,21 +1424,22 @@ export const FilterPanel = memo(function FilterPanel({
                   >
                     <i className="nav-item__icon">
                       {(() => {
-                        const tg = v.chat?.telegram && !isSavedMessages(v) && !locked.has(v.id) ? tgPresenceMap.get(v.id) : undefined;
+                        const tg = v.chat?.telegram && !isSavedMessages(v) && !isLocked ? tgPresenceMap.get(v.id) : undefined;
                         return (
                           <SpaceAvatar
                             vault={v}
                             avatarUrl={tg?.avatarUrl}
                             fallbackIcon={icon}
                             size={30}
-                            online={(shared && !locked.has(v.id) && onlineSpaces.has(v.id)) || isTelegramOnline(tg)}
+                            online={(shared && !isLocked && onlineSpaces.has(v.id)) || isTelegramOnline(tg)}
+                            locked={isLocked}
                           />
                         );
                       })()}
                     </i>
                     <span className="nav-chat__body">
                       <span className="nav-chat__top">
-                        <span className={`nav-chat__name${badge > 0 ? ' has-unread' : ''}`}>{v.name}</span>
+                        <span className={`nav-chat__name${badge > 0 ? ' has-unread' : ''}`}>{display.name}</span>
                         {muted && (
                           <span className="nav-chat__muted" title="Muted">
                             <Icon name="bellOff" size={12} />
@@ -1430,7 +1454,7 @@ export const FilterPanel = memo(function FilterPanel({
                         {act?.timeLabel && <span className="nav-chat__time">{act.timeLabel}</span>}
                       </span>
                       <span className="nav-chat__bottom">
-                        <SidebarPreview vault={v} activity={act} locked={locked.has(v.id)} skipLangs={skipLangs} />
+                        <SidebarPreview vault={v} activity={act} locked={isLocked} skipLangs={skipLangs} />
                         {badge > 0 && <span className="nav-item__badge">{badge}</span>}
                       </span>
                     </span>
@@ -1443,15 +1467,13 @@ export const FilterPanel = memo(function FilterPanel({
             {spaceMenu && (
               <SpaceRowMenu
                 vault={spaceMenu.vault}
+                locked={locked.has(spaceMenu.vault.id)}
                 at={spaceMenu.at}
                 unread={(unread.get(spaceMenu.vault.id) ?? 0) > 0}
                 onPin={(on) => void repo.updateVaultLocal(spaceMenu.vault.id, { pinned_at: on ? Date.now() : null }).then(() => void engine.sync())}
                 onRead={() => markVaultSeen(accountId, spaceMenu.vault.id, Date.now())}
-                onUnread={
-                  !locked.has(spaceMenu.vault.id) && !spaceMenu.vault.withheld
-                    ? () => markVaultUnread(accountId, spaceMenu.vault.id)
-                    : undefined
-                }
+                onUnread={!spaceMenu.vault.withheld ? () => markVaultUnread(accountId, spaceMenu.vault.id) : undefined}
+                onLock={spaceMenu.vault.lock === 'pin' && !locked.has(spaceMenu.vault.id) ? () => locks.lock(spaceMenu.vault.id) : undefined}
                 onClose={() => setSpaceMenu(null)}
               />
             )}
@@ -1635,23 +1657,28 @@ function useHoldForMenu<T>(open: (what: T, at: Point) => void) {
 /** What a space's row offers in its menu: pinning it to the top, marking it read or unread, its settings. */
 function SpaceRowMenu({
   vault,
+  locked,
   at,
   unread,
   onPin,
   onRead,
   onUnread,
+  onLock,
   onClose,
 }: {
   vault: Vault;
+  locked: boolean;
   at: Point;
   unread: boolean;
   onPin: (on: boolean) => void;
   onRead: () => void;
   onUnread?: () => void;
+  onLock?: () => void;
   onClose: () => void;
 }) {
   const navigate = useNavigate();
   const pinned = !!vault.pinned_at;
+  const display = resolveLockedDisplay(vault, locked);
   const run = (act: () => void) => () => {
     onClose();
     act();
@@ -1659,7 +1686,7 @@ function SpaceRowMenu({
   // Over the page, not inside the sidebar, whose styles it would take on; events stop there before they reach the row.
   return createPortal(
     <Shield>
-    <ContextMenu at={at} label={vault.name} onClose={onClose}>
+    <ContextMenu at={at} label={display.name || 'Space'} onClose={onClose}>
       <div className="style-menu__group">
         <Item icon="pin" onClick={run(() => onPin(!pinned))}>
           {pinned ? 'Unpin' : 'Pin to top'}
@@ -1675,12 +1702,19 @@ function SpaceRowMenu({
             </Item>
           )
         )}
+        {onLock && (
+          <Item icon="lock" onClick={run(onLock)}>
+            Lock now
+          </Item>
+        )}
       </div>
-      <div className="style-menu__group">
-        <Item icon="settings" onClick={run(() => void navigate(`/vault/${encodeURIComponent(vault.id)}`))}>
-          Space settings
-        </Item>
-      </div>
+      {!locked && (
+        <div className="style-menu__group">
+          <Item icon="settings" onClick={run(() => void navigate(`/vault/${encodeURIComponent(vault.id)}`))}>
+            Space settings
+          </Item>
+        </div>
+      )}
     </ContextMenu>
     </Shield>,
     document.body,

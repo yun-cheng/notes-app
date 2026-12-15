@@ -153,7 +153,7 @@ describe('vaults', () => {
     expect((await patch(cookie, diary.id, { ai_access: 'default' })).vault).toMatchObject({ lock: 'pin', ai_access: 'off', ai_access_override: null });
 
     // An end-to-end encrypted vault refuses AI access.
-    const encryption = { version: 1, kdf: { alg: 'argon2id' }, wrapped: 'w', recovery: 'r' };
+    const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'w', recovery: 'r' };
     const { vault: sealed } = await create(cookie, { name: 'Sealed', pin, encryption });
     expect(sealed).toMatchObject({ lock: 'pin', ai_access: 'off', ai_access_override: null });
     expect((await patch(cookie, sealed.id, { ai_access: 'read' })).status).toBe(400);

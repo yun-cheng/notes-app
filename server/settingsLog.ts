@@ -84,12 +84,14 @@ export function settingsLogRoutes(app: Hono<AppEnv>) {
     const cols = `s.id, s.at, s.scope, s.vault_id, v.name AS vault_name, s.user_id, s.actor_id, u.name AS actor_name, s.via, s.field, s.before, s.after`;
     const from = `FROM settings_changes s LEFT JOIN vaults v ON v.id = s.vault_id LEFT JOIN users u ON u.id = s.actor_id`;
     const member = `SELECT 1 FROM vault_access m WHERE m.vault_id = s.vault_id AND m.user_id = ?`;
+    // Never leak hidden spaces' history in the global settings-history feed; only return them when explicitly queried by unlocked vaultId.
+    const notHidden = `NOT EXISTS (SELECT 1 FROM vault_members hm WHERE hm.vault_id = s.vault_id AND hm.user_id = ? AND ((hm.role = 'owner' AND v.hidden = 1) OR (hm.role != 'owner' AND hm.hidden = 1)))`;
     const { results } = vaultId
       ? await c.env.DB.prepare(`SELECT ${cols} ${from} WHERE s.vault_id = ? AND ((s.scope = 'space' AND EXISTS (${member})) OR (s.scope = 'member' AND s.user_id = ?)) ORDER BY s.at DESC LIMIT 300`)
           .bind(vaultId, me, me)
           .all<Record<string, unknown>>()
-      : await c.env.DB.prepare(`SELECT ${cols} ${from} WHERE (s.scope = 'space' AND EXISTS (${member})) OR (s.scope != 'space' AND s.user_id = ?) ORDER BY s.at DESC LIMIT 300`)
-          .bind(me, me)
+      : await c.env.DB.prepare(`SELECT ${cols} ${from} WHERE ((s.scope = 'space' AND EXISTS (${member})) OR (s.scope != 'space' AND s.user_id = ?)) AND (s.vault_id IS NULL OR ${notHidden}) ORDER BY s.at DESC LIMIT 300`)
+          .bind(me, me, me)
           .all<Record<string, unknown>>();
     const parse = (v: unknown) => (typeof v === 'string' ? (JSON.parse(v) as unknown) : null);
     return c.json({ changes: results.map((r) => ({ ...r, before: parse(r.before), after: parse(r.after) }) as SettingsChange) });

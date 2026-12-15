@@ -4,7 +4,7 @@ import type { Vault } from '../domain/types';
 import { deviceKeyName, useCards } from '../state/CardsContext';
 import { encryptingName, finishEncrypting } from '../state/encrypting';
 import { writeOutComments } from '../state/sealedComments';
-import { giveVaultKey, type VaultChanges, type VaultPeople } from '../sync/http';
+import { decryptVaultCards, giveVaultKey, type VaultChanges, type VaultPeople } from '../sync/http';
 
 export class NeedsPin extends Error {}
 
@@ -34,7 +34,8 @@ export function useVaultEncryption() {
     // Noted first, so the cards are still stored again if this stops partway (see `finishEncrypting`).
     await repo.setMeta(encryptingName(vault.id), true);
     try {
-      await save(vault, { pin: await hashPin(pin), encryption }, { sync: false });
+      // E2EE vaults unlock via Argon2id key unwrap and never upload a weaker PBKDF2 PIN hash alongside it.
+      await save(vault, { encryption }, { sync: false });
     } catch (err) {
       await repo.setMeta(encryptingName(vault.id), null);
       throw err;
@@ -52,10 +53,11 @@ export function useVaultEncryption() {
   };
 
   /**
-   * Stores the vault's cards readable again and drops its PIN, or, with `keepPin`, keeps it locked by the PIN alone.
-   * The vault must be open.
+   * Stores the vault's cards readable again and drops its PIN, or, with `keepPin`, keeps it locked by a PIN alone.
+   * Crash-safe: pushes decrypted plaintext card batches via `/vaults/:id/decrypt-cards` BEFORE clearing `encryption`
+   * on the server so a dropped connection can never leave cards permanently undecryptable. The vault must be open.
    */
-  const decrypt = async (vault: Vault, { keepPin = false } = {}) => {
+  const decrypt = async (vault: Vault, { keepPin = false, pin }: { keepPin?: boolean; pin?: string } = {}) => {
     // Its cards can only be stored readable again with its key open here; without it they'd stay sealed for good.
     if (!keyring.key(vault.id)) throw new NeedsPin('Lock the space and open it with its PIN first.');
     await engine.sync();
@@ -66,7 +68,13 @@ export function useVaultEncryption() {
     if (unknown)
       throw new SealedOutOfReach(`${unknown === 1 ? 'A photo or file' : `${unknown} photos or files`} in it hasn’t reached the server from another device yet. Try again once it has.`);
     const key = keyring.key(vault.id);
-    await save(vault, keepPin ? { encryption: null } : { pin: null, encryption: null }, { sync: false });
+    // Push decrypted plaintext batches to the server FIRST while `vaults.encryption` (and its recovery key) remain intact.
+    const plain = await repo.decryptedVaultPayloads(vault.id);
+    for (let i = 0; i < plain.length; i += 200) {
+      await decryptVaultCards(vault.id, plain.slice(i, i + 200));
+    }
+    const pinChange = keepPin ? (pin ? await hashPin(pin) : vault.pin) : null;
+    await save(vault, keepPin && pinChange ? { pin: pinChange, encryption: null } : { pin: null, encryption: null }, { sync: false });
     await repo.recodeVault(vault.id);
     await repo.setMeta(deviceKeyName(vault.id), null);
     await repo.setMeta(encryptingName(vault.id), null);
@@ -87,7 +95,7 @@ export function useVaultEncryption() {
     const encryption = isMemberCopy(vault.encryption)
       ? { version: 1 as const, member: await changeMemberPin(key, newPin, vault.id) }
       : await changePin(vault.encryption, key, newPin);
-    await save(vault, { pin: await hashPin(newPin), encryption });
+    await save(vault, { encryption });
   };
 
   /**
@@ -97,7 +105,7 @@ export function useVaultEncryption() {
    */
   const askForKey = async (vault: Vault, pin: string) => {
     const member = await requestVaultKey(pin);
-    return save(vault, { pin: await hashPin(pin), encryption: { version: 1, member } });
+    return save(vault, { encryption: { version: 1, member } });
   };
 
   /**
@@ -117,7 +125,7 @@ export function useVaultEncryption() {
     if (!vault.encryption || isMemberCopy(vault.encryption)) return false;
     const key = await unlockWithRecoveryKey(vault.encryption, recoveryKey);
     if (!key) return false;
-    await save(vault, { pin: await hashPin(newPin), encryption: await changePin(vault.encryption, key, newPin) });
+    await save(vault, { encryption: await changePin(vault.encryption, key, newPin) });
     keyring.set(vault.id, key);
     locks.unlockVerified(vault.id);
     return true;

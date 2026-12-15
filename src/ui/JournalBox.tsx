@@ -44,7 +44,7 @@ import { usePhotoInput } from './editor/photoInput';
 import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuItem } from './editor/suggest';
 import { rememberRecentEmoji, searchEmojiEntries } from './emojiData';
 import { Icon } from './Icon';
-import { LockPanel } from './LockPanel';
+import { LockedVault } from './LockedVault';
 import { useToast } from './Toast';
 import { useKeptHere } from './useKeptHere';
 import { useUndo } from './useUndo';
@@ -311,11 +311,14 @@ export function JournalBox({
     const { filter: f, today: day, vaults: vs } = latest.current;
     const entries = entriesFromDoc(doc, day);
     if (!entries.length) return drafts.set('journal', draftKey, null);
-    // One bound for an encrypted vault stays out of storage: the device keeps those entries only encrypted.
+    // Drafts bound for a private or encrypted vault stay in memory only and never persist to storage or sync.
     const diaryOf = diaryVault(vs, accountId)?.id;
     const home = f.vaultId ?? quickNotesVault(vs, accountId)?.id;
-    const encrypted = entries.some((e) => vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home))?.encryption);
-    drafts.set('journal', draftKey, doc, encrypted);
+    const isPrivate = entries.some((e) => {
+      const target = vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home));
+      return !!target?.encryption || target?.lock === 'pin';
+    });
+    drafts.set('journal', draftKey, doc, isPrivate);
   };
   const [draft] = useState(() => {
     const kept = drafts.get('journal', draftKey) as JSONNode | undefined;
@@ -891,12 +894,14 @@ export function JournalBox({
   const todo = !!editor?.isActive('taskList');
   return (
     <>
-      {unlock && locked.has(unlock) && (
-        <div className="composer__unlock">
-          <p>{vaults.find((v) => v.id === unlock)?.name ?? 'That space'} is locked. Unlock it, then save again.</p>
-          <LockPanel vaultId={unlock} />
-        </div>
-      )}
+      {unlock && locked.has(unlock) && (() => {
+        const lockedVault = vaults.find((v) => v.id === unlock);
+        return lockedVault ? (
+          <div className="composer__unlock">
+            <LockedVault vault={lockedVault} compact />
+          </div>
+        ) : null;
+      })()}
       {replyTo && (
         <div className="composer__reply">
           <div className="composer__reply-body">

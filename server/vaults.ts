@@ -1,6 +1,8 @@
 import { parseChatFolders } from '../src/domain/chatFolders';
 import type { VaultChatSettings, VaultRole } from '../src/domain/chatSettings';
 import { parseVaultChatSettings } from '../src/domain/chatSettings';
+import type { LockedDisplay } from '../src/domain/lockedDisplay';
+import { parseLockedDisplay } from '../src/domain/lockedDisplay';
 import type { VaultNotify } from '../src/domain/notifications';
 import { parseNotifyMode, parseVaultNotify } from '../src/domain/notifications';
 import type { VaultPin } from '../src/domain/pin';
@@ -18,13 +20,14 @@ import { accountChange, logSettings, vaultChanges, type Actor } from './settings
 import type { ChatFolder } from '../src/domain/chatFolders';
 import type { NotifyMode } from '../src/domain/notifications';
 
-interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify' | 'chat' | 'pinned_at' | 'my_alias' | 'my_alias_id'> {
+interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'locked_display' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify' | 'chat' | 'pinned_at' | 'my_alias' | 'my_alias_id'> {
   ai_access_override: AiAccess | null;
   encryption: string | null;
   member_key: string | null;
   key_grant: string | null;
   notify: string | null;
   chat_settings: string | null;
+  locked_display: string | null;
   pinned_at: number | null;
   my_alias: string | null;
   my_alias_id: string | null;
@@ -59,8 +62,8 @@ const COLUMNS = `v.id, v.name, v.owner_id,
   v.created_at, v.encryption, v.members_need_pin, v.chat_settings,
   ${ROLE_SQL('m')} AS role,
   m.encryption AS member_key, m.key_grant, m.notify, m.pinned_at, m.alias AS my_alias, m.alias_id AS my_alias_id,
-  CASE WHEN m.role = 'owner' THEN v.lock WHEN ${WITHHELD} THEN 'none' WHEN m.pin_hash IS NOT NULL THEN 'pin' ELSE 'none' END AS lock,
-  ${['pin_salt', 'pin_hash', 'pin_iterations', 'hidden'].map(mine).join(', ')},
+  CASE WHEN m.role = 'owner' THEN v.lock WHEN ${WITHHELD} THEN 'none' WHEN m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL THEN 'pin' ELSE 'none' END AS lock,
+  ${['pin_salt', 'pin_hash', 'pin_iterations', 'hidden', 'locked_display'].map(mine).join(', ')},
   ${WITHHELD} AS withheld,
   (CASE WHEN m.role = 'owner' AND v.encryption IS NOT NULL
     THEN (SELECT COUNT(*) FROM vault_members x WHERE x.vault_id = v.id AND x.encryption IS NOT NULL AND x.key_grant IS NULL) ELSE 0 END) AS waiting,
@@ -75,16 +78,20 @@ function encryptionFor(row: VaultRow): AnyEncryption | null {
 }
 
 function toVault(row: VaultRow): Vault {
-  const { pin_salt, pin_hash, pin_iterations, hidden, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, my_alias, my_alias_id, members_need_pin, withheld, waiting, ...rest } = row;
+  const { pin_salt, pin_hash, pin_iterations, hidden, locked_display: rawLockedDisplay, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, my_alias, my_alias_id, members_need_pin, withheld, waiting, ...rest } = row;
   // Someone the server sends nothing in it has nothing to lock, and nothing to hide.
-  const pin = pin_salt && pin_hash && pin_iterations ? { salt: pin_salt, hash: pin_hash, iterations: pin_iterations } : null;
+  const encryption = encryptionFor(row);
+  const pin = !encryption && pin_salt && pin_hash && pin_iterations ? { salt: pin_salt, hash: pin_hash, iterations: pin_iterations } : null;
+  const hasLock = !!(pin || encryption);
   const notify = jsonColumn(rawNotify, parseVaultNotify);
   const chat = jsonColumn(rawChat, parseVaultChatSettings);
+  const locked_display = hasLock && !withheld ? jsonColumn(rawLockedDisplay, parseLockedDisplay) : null;
   return {
     ...rest,
     pin,
-    hidden: !!pin && !!hidden && !withheld,
-    encryption: encryptionFor(row),
+    hidden: hasLock && !!hidden && !withheld,
+    ...(locked_display ? { locked_display } : {}),
+    encryption,
     members_need_pin: !!members_need_pin,
     withheld: !!withheld,
     ...(waiting ? { waiting } : {}),
@@ -101,6 +108,8 @@ export const defaultVaultId = (userId: string) => `vault-${userId}`;
 export const diaryVaultId = (userId: string) => `diary-${userId}`;
 /** Every account's Quick notes: a vault like any other, made at sign-in, for what's written outside any one (the web's `quickNotesId`). */
 export const quickNotesVaultId = (userId: string) => `notes-${userId}`;
+/** Built-in bug/feedback Reports space: receives server-pushed report cards, so it cannot be locked or encrypted. */
+export const reportsVaultId = (userId: string) => `reports-${userId}`;
 
 /** Attaches the other member's display identity (`peer`) on 2-member shared spaces for sidebar/header avatars. */
 async function attachPeers(db: Database, userId: string, vaults: Vault[]): Promise<Vault[]> {
@@ -189,6 +198,7 @@ export interface VaultInput {
   name: string;
   pin: VaultPin | null;
   hidden: boolean;
+  locked_display?: LockedDisplay | null;
   /** The wrapped vault key, if the vault is end-to-end encrypted, or a member's own copy. Opaque to the server. */
   encryption?: AnyEncryption | null;
   ai_access?: AiAccessSetting;
@@ -212,29 +222,34 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
       if (own) return own;
     }
   }
-  const { pin, name } = input;
+  const { name } = input;
   // A new vault is its maker's: only the owner's kind of encryption makes sense in it.
-  const encryption = pin && input.encryption && !('member' in input.encryption) ? JSON.stringify(input.encryption) : null;
+  // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
+  const encryption = input.encryption && !('member' in input.encryption) ? JSON.stringify(input.encryption) : null;
+  const pin = encryption ? null : input.pin;
+  const hasLock = !!(pin || encryption);
   const override = !encryption && input.ai_access && input.ai_access !== 'default' ? input.ai_access : null;
-  const aiAccess: AiAccess = encryption ? 'off' : override ?? (pin ? 'off' : await getAiDefaultAccess(db, userId));
+  const aiAccess: AiAccess = encryption ? 'off' : override ?? (hasLock ? 'off' : await getAiDefaultAccess(db, userId));
   const membersNeedPin = pin && !encryption && input.members_need_pin ? 1 : 0;
+  const lockedDisplay = hasLock && input.locked_display ? JSON.stringify(input.locked_display) : null;
   await db.batch([
     db
       .prepare(
-        `INSERT INTO vaults (id, owner_id, name, lock, ai_access, ai_access_override, created_at, pin_salt, pin_hash, pin_iterations, hidden, encryption, members_need_pin, chat_settings, only_admins_post) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO vaults (id, owner_id, name, lock, ai_access, ai_access_override, created_at, pin_salt, pin_hash, pin_iterations, hidden, locked_display, encryption, members_need_pin, chat_settings, only_admins_post) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
         userId,
         name,
-        pin ? 'pin' : 'none',
+        hasLock ? 'pin' : 'none',
         aiAccess,
         override,
         now,
         pin?.salt ?? null,
         pin?.hash ?? null,
         pin?.iterations ?? null,
-        pin && input.hidden ? 1 : 0,
+        hasLock && input.hidden ? 1 : 0,
+        lockedDisplay,
         encryption,
         membersNeedPin,
         input.chat ? JSON.stringify(input.chat) : null,
@@ -266,26 +281,35 @@ function grantKept(had: MemberKey | null, kept: Omit<MemberKey, 'grant'> | null,
  */
 async function updateOwnLock(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
   const isAdmin = current.role === 'admin' && !current.withheld;
-  const { pin: newPin, hidden: newHidden, encryption: newCopy, notify: newNotify, pinned_at: newPinnedAt, name: newName, chat: newChat, ...rest } = update;
+  const { pin: newPin, hidden: newHidden, locked_display: newLockedDisplay, encryption: newCopy, notify: newNotify, pinned_at: newPinnedAt, name: newName, chat: newChat, ...rest } = update;
   if (Object.values(rest).some((v) => v !== undefined)) return { error: 'not_owner' };
   if (!isAdmin && (newName !== undefined || newChat !== undefined)) return { error: 'not_owner' };
   const sealedVault = !!current.encryption;
   const offered = newCopy && 'member' in newCopy && newCopy.member ? newCopy.member : null;
-  if (newCopy !== undefined && (!sealedVault || !offered || !newPin)) return { error: 'not_owner' };
+  if (newCopy !== undefined && (!sealedVault || !offered)) return { error: 'not_owner' };
   if (sealedVault && newPin && !offered) return { error: 'needs_key' };
-  const pin = newPin === undefined ? current.pin : newPin;
-  const hidden = !!pin && (newHidden ?? current.hidden);
+  const rawPin = newPin === undefined ? current.pin : newPin;
   const had = (current.encryption && 'member' in current.encryption && current.encryption.member) || null;
-  // What they had stays while the PIN does.
-  const kept = offered ?? (pin ? had : null);
+  // In an E2EE vault, the member's lock is held by their Argon2id-wrapped keypair (no PBKDF2 hash stored).
+  const kept = offered ?? (newPin === null ? null : had);
+  const pin = sealedVault ? null : rawPin;
+  const hasLock = !!(pin || kept);
+  const hidden = hasLock && (newHidden ?? current.hidden);
+  const lockedDisplay = !hasLock
+    ? null
+    : newLockedDisplay === undefined
+      ? (current.locked_display ? JSON.stringify(current.locked_display) : null)
+      : newLockedDisplay
+        ? JSON.stringify(newLockedDisplay)
+        : null;
   const grant = grantKept(had, kept, offered);
   const copy = kept ? JSON.stringify({ kdf: kept.kdf, wrapped: kept.wrapped, public: kept.public }) : null;
   const notifyJson = newNotify === undefined ? (current.notify ? JSON.stringify(current.notify) : null) : newNotify ? JSON.stringify(newNotify) : null;
   const pinnedAt = newPinnedAt === undefined ? (current.pinned_at ?? null) : newPinnedAt;
   const stmts = [
     db
-      .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, encryption = ?, key_grant = ?, notify = ?, pinned_at = ? WHERE vault_id = ? AND user_id = ?`)
-      .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, copy, grant, notifyJson, pinnedAt, current.id, userId),
+      .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, locked_display = ?, encryption = ?, key_grant = ?, notify = ?, pinned_at = ? WHERE vault_id = ? AND user_id = ?`)
+      .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, lockedDisplay, copy, grant, notifyJson, pinnedAt, current.id, userId),
   ];
   if (isAdmin && (newName !== undefined || newChat !== undefined)) {
     const chat = newChat === undefined ? (current.chat ?? null) : keepTelegram(newChat, current.chat);
@@ -315,17 +339,27 @@ export async function updateVault(db: Database, userId: string, id: string, upda
 async function changeVault(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
   const id = current.id;
   if (current.owner_id !== userId) return updateOwnLock(db, userId, current, update);
-  if (update.pin && id === defaultVaultId(userId)) return { error: 'default_vault' };
+  if ((update.pin || update.encryption) && (id === defaultVaultId(userId) || id === reportsVaultId(userId))) return { error: 'default_vault' };
   if (update.encryption && 'member' in update.encryption) return { error: 'not_owner' };
 
-  const pin = update.pin === undefined ? current.pin : update.pin;
+  const rawPin = update.pin === undefined ? current.pin : update.pin;
   const encryption = update.encryption === undefined ? (current.encryption ?? null) : update.encryption;
   // Dropping the PIN of an encrypted vault must say the encryption goes too, after the device decrypted its cards.
-  if (!pin && encryption) return { error: 'encrypted_open' };
+  if (update.pin === null && encryption && update.encryption === undefined) return { error: 'encrypted_open' };
+  // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
+  const pin = encryption ? null : rawPin;
+  const hasLock = !!(pin || encryption);
   // End-to-end encrypted vaults are unreadable by the server and can never give AI access.
   if (encryption && update.ai_access && update.ai_access !== 'off' && update.ai_access !== 'default') return { error: 'private_ai' };
-  const hidden = !!pin && (update.hidden ?? current.hidden);
-  const becamePrivate = !current.pin && !!pin;
+  const hidden = hasLock && (update.hidden ?? current.hidden);
+  const lockedDisplay = !hasLock
+    ? null
+    : update.locked_display === undefined
+      ? (current.locked_display ? JSON.stringify(current.locked_display) : null)
+      : update.locked_display
+        ? JSON.stringify(update.locked_display)
+        : null;
+  const becamePrivate = current.lock !== 'pin' && hasLock;
   // Private (PIN-locked, non-encrypted) vaults default to off and do not inherit the account default,
   // but their owner may opt them into AI access explicitly. Turning a vault private resets AI access to off unless explicitly set.
   const aiOverride: AiAccess | null = encryption
@@ -337,23 +371,24 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       : update.ai_access === 'default'
         ? null
         : update.ai_access;
-  const aiAccess: AiAccess = encryption ? 'off' : pin ? (aiOverride ?? 'off') : (aiOverride ?? (await getAiDefaultAccess(db, userId)));
+  const aiAccess: AiAccess = encryption ? 'off' : hasLock ? (aiOverride ?? 'off') : (aiOverride ?? (await getAiDefaultAccess(db, userId)));
   // Asking members for a PIN of their own comes with the owner's; in an encrypted vault, each has one to hold their key.
   const needPin = !!pin && !encryption && (update.members_need_pin ?? current.members_need_pin ?? false);
   const chat = update.chat === undefined ? (current.chat ?? null) : keepTelegram(update.chat, current.chat);
   const save = db
     .prepare(
-      `UPDATE vaults SET name = ?, lock = ?, ai_access = ?, ai_access_override = ?, pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, encryption = ?, members_need_pin = ?, chat_settings = ?, only_admins_post = ? WHERE id = ?`,
+      `UPDATE vaults SET name = ?, lock = ?, ai_access = ?, ai_access_override = ?, pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, locked_display = ?, encryption = ?, members_need_pin = ?, chat_settings = ?, only_admins_post = ? WHERE id = ?`,
     )
     .bind(
       update.name ?? current.name,
-      pin ? 'pin' : 'none',
+      hasLock ? 'pin' : 'none',
       aiAccess,
       aiOverride,
       pin?.salt ?? null,
       pin?.hash ?? null,
       pin?.iterations ?? null,
       hidden ? 1 : 0,
+      lockedDisplay,
       encryption ? JSON.stringify(encryption) : null,
       needPin ? 1 : 0,
       chat ? JSON.stringify(chat) : null,
@@ -362,12 +397,17 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
     );
   // Nobody a card was shared with can read it once it's encrypted, and its shares could no longer be managed: end them.
   const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
-  // Drop any server-stored translations once a space turns encryption on, so plaintext never stays on the server.
+  // Drop server-stored translations, drafts, and public Drive links once a space turns encryption on, so plaintext never stays on the server.
   if (encryption && !current.encryption) {
-    ending.push(db.prepare(`DELETE FROM card_translations WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id));
+    ending.push(
+      db.prepare(`DELETE FROM card_translations WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
+      db.prepare(`DELETE FROM drafts WHERE kind = 'comment' AND key IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
+      db.prepare(`DELETE FROM drafts WHERE kind = 'journal' AND key LIKE ?`).bind(`%vault=${id}%`),
+      db.prepare(`UPDATE attachments SET drive_link = NULL WHERE vault_id = ?`).bind(id),
+    );
   }
   // Nor does what AI read in its photos stay once it's private, by a PIN or encrypted.
-  if ((pin && !current.pin) || (encryption && !current.encryption)) {
+  if (becamePrivate || (encryption && !current.encryption)) {
     ending.push(db.prepare(PHOTOS_CHANGED('vision', `SELECT id AS vault_id FROM vaults WHERE id = ?`)).bind(id), db.prepare(`DELETE FROM photo_vision WHERE vault_id = ?`).bind(id));
   }
   // Members' copies of a key that's gone are no use: readable again, they see it as before, by their own PIN if any.
@@ -398,6 +438,26 @@ function isPin(value: unknown): value is VaultPin {
   );
 }
 
+function isValidKdf(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const k = value as Record<string, unknown>;
+  return (
+    k.name === 'argon2id' &&
+    typeof k.salt === 'string' &&
+    k.salt.length >= 4 &&
+    k.salt.length <= 128 &&
+    Number.isSafeInteger(k.memory) &&
+    (k.memory as number) >= 8_192 &&
+    (k.memory as number) <= 262_144 &&
+    Number.isSafeInteger(k.iterations) &&
+    (k.iterations as number) >= 1 &&
+    (k.iterations as number) <= 16 &&
+    Number.isSafeInteger(k.parallelism) &&
+    (k.parallelism as number) >= 1 &&
+    (k.parallelism as number) <= 4
+  );
+}
+
 /**
  * The server can't check a wrapped key, only its shape and size: the owner's, or a member's own copy, which comes
  * with a public key and, from a member already let in who changes their PIN, the vault key sealed to it.
@@ -409,15 +469,13 @@ function isEncryption(value: unknown): boolean {
     const m = e.member;
     return (
       !!m &&
-      typeof m.kdf === 'object' &&
-      !!m.kdf &&
-      !Array.isArray(m.kdf) &&
+      isValidKdf(m.kdf) &&
       typeof m.wrapped === 'string' &&
       typeof m.public === 'string' &&
       (m.grant === null || m.grant === undefined || typeof m.grant === 'string')
     );
   }
-  return typeof e.kdf === 'object' && !!e.kdf && !Array.isArray(e.kdf) && typeof e.wrapped === 'string' && typeof e.recovery === 'string';
+  return isValidKdf(e.kdf) && typeof e.wrapped === 'string' && typeof e.recovery === 'string';
 }
 
 /** Reads the fields of a vault create or update, or returns null if any is invalid. */
@@ -447,6 +505,11 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
   if (body.hidden !== undefined) {
     if (typeof body.hidden !== 'boolean') return null;
     out.hidden = body.hidden;
+  }
+  if (body.locked_display !== undefined) {
+    const parsed = parseLockedDisplay(body.locked_display);
+    if (parsed === undefined) return null;
+    out.locked_display = parsed;
   }
   if (body.members_need_pin !== undefined) {
     if (typeof body.members_need_pin !== 'boolean') return null;
@@ -565,6 +628,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
         name: input.name,
         pin: input.pin ?? null,
         hidden: input.hidden ?? false,
+        locked_display: input.locked_display,
         encryption: input.encryption ?? null,
         ai_access: input.ai_access,
         members_need_pin: input.members_need_pin,
@@ -622,6 +686,41 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
       .bind(vault.id)
       .run();
     return c.json({ ok: true });
+  });
+
+  /**
+   * Crash-safe E2EE decryption helper: lets the owner upload decrypted plaintext card batches while `vaults.encryption`
+   * (and the recovery key) remain intact on the server. Only after all batches succeed does the client clear `encryption`.
+   */
+  app.post('/vaults/:id/decrypt-cards', async (c) => {
+    const userId = c.get('user').id;
+    const vault = await getVault(c.env.DB, userId, c.req.param('id'));
+    if (!vault || vault.owner_id !== userId || !vault.encryption) return c.json({ error: 'Space not found' }, 404);
+    const body = await c.req.json<{ records?: unknown }>().catch(() => null);
+    if (!Array.isArray(body?.records) || body.records.length > 200) return c.json({ error: 'Invalid records' }, 400);
+    const updates: { id: string; payload: string; updated_at: number }[] = [];
+    for (const raw of body.records) {
+      if (!raw || typeof raw !== 'object') return c.json({ error: 'Invalid record' }, 400);
+      const r = raw as { id?: unknown; payload?: unknown; updated_at?: unknown };
+      if (typeof r.id !== 'string' || typeof r.payload !== 'string' || r.payload.startsWith('e1:') || typeof r.updated_at !== 'number') {
+        return c.json({ error: 'Invalid decrypted record' }, 400);
+      }
+      updates.push({ id: r.id, payload: r.payload, updated_at: r.updated_at });
+    }
+    if (updates.length) {
+      const stmts = [c.env.DB.prepare(`UPDATE seq_counter SET value = value + ? WHERE id = 1`).bind(updates.length)];
+      updates.forEach((u, i) => {
+        const offset = updates.length - 1 - i;
+        const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${offset}`;
+        stmts.push(
+          c.env.DB
+            .prepare(`UPDATE cards SET payload = ?, updated_at = MAX(updated_at, ?), seq = ${seq} WHERE id = ? AND vault_id = ?`)
+            .bind(u.payload, u.updated_at, u.id, vault.id),
+        );
+      });
+      await c.env.DB.batch(stmts);
+    }
+    return c.json({ ok: true, count: updates.length });
   });
 
   /** Sets this account's default for being told of what's new in its shared spaces: every message, replies, or off. */

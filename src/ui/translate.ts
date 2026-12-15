@@ -501,13 +501,24 @@ export async function syncTranslationsFromServer(meta: {
   return total;
 }
 
-/** Forgets the saved translations of entries `drop` picks, like those now in an encrypted vault. */
-export function forgetTranslations(drop: (cardId: string) => boolean) {
-  const gone = [...translations].flatMap(([id, t]) => (t !== 'working' && t.saved && drop(id) ? [id] : []));
+/** Forgets translations of entries `drop` picks (e.g. encrypted or newly locked spaces). Pass `includeMemory = true` to also clear in-memory E2EE/private translations. */
+export function forgetTranslations(drop: (cardId: string) => boolean, includeMemory = false) {
+  const gone: string[] = [];
+  const savedGone: string[] = [];
+  for (const [id, t] of translations) {
+    if (!drop(id)) continue;
+    if (includeMemory || (t !== 'working' && t.saved)) {
+      gone.push(id);
+      if (t !== 'working' && t.saved) savedGone.push(id);
+    }
+  }
+  for (const id of [...sameLanguageCache.keys()]) {
+    if (drop(id)) sameLanguageCache.delete(id);
+  }
   if (!gone.length) return;
   for (const id of gone) translations.delete(id);
   changed();
-  void store?.deleteTranslations(gone).catch(() => undefined);
+  if (savedGone.length) void store?.deleteTranslations(savedGone).catch(() => undefined);
 }
 
 /** An entry's translation, kept on this device, or 'working' while it's being made. */

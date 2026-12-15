@@ -182,11 +182,12 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const mime = sealed ? SEALED : (c.req.header('content-type') ?? '').split(';')[0].trim().toLowerCase() || (file ? SEALED : '');
     if (!/^[\w-]{8,64}$/.test(id) || !(file ? MIME.test(mime) : IMAGE_TYPES[mime])) return c.json({ error: file ? 'Invalid file' : 'Invalid photo' }, 400);
     const vault = await c.env.DB.prepare(
-      `SELECT v.owner_id FROM vaults v JOIN vault_access m ON m.vault_id = v.id WHERE v.id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`,
+      `SELECT v.owner_id, v.encryption FROM vaults v JOIN vault_access m ON m.vault_id = v.id WHERE v.id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`,
     )
       .bind(vaultId, c.get('user').id)
-      .first<{ owner_id: string }>();
+      .first<{ owner_id: string; encryption: string | null }>();
     if (!vault) return c.json({ error: 'Space not found' }, 404);
+    if (vault.encryption && !sealed) return c.json({ error: 'Encrypted spaces only accept sealed attachments' }, 403);
     const existing = await c.env.DB.prepare(`SELECT vault_id FROM attachments WHERE id = ?`).bind(id).first<{ vault_id: string }>();
     if (existing) return existing.vault_id === vaultId ? c.json({ id }) : c.json({ error: 'Photo exists in another space' }, 409);
     const config = driveConfig(c, fetcher);
@@ -409,9 +410,14 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     }
   });
 
-  /** Stops sharing it: its Drive link opens it for no one but those its Drive lets in. */
+  /** Stops sharing it: its Drive link opens it for no one but those its Drive lets in. Allowed even after a space turns encrypted. */
   app.delete('/attachments/:id/link', async (c) => {
-    const row = await linkable(c);
+    const row = await c.env.DB.prepare(
+      `SELECT a.id, a.owner_id, a.drive_file_id FROM attachments a
+       WHERE a.id = ? AND a.vault_id IN (${EDITABLE_VAULTS})`,
+    )
+      .bind(c.req.param('id'), c.get('user').id)
+      .first<{ id: string; owner_id: string; drive_file_id: string }>();
     if (!row) return c.json({ error: 'Not found' }, 404);
     if (row.drive_file_id) {
       const config = driveConfig(c, fetcher);

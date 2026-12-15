@@ -14,8 +14,9 @@ import { Empty, Page } from '../components';
 import { NotHere } from '../NotHere';
 import { Diff } from '../Diff';
 import { ReadOnlyDoc } from '../editor/ReadOnlyDoc';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { Icon } from '../Icon';
-import { LockPanel } from '../LockPanel';
+import { LockedVault } from '../LockedVault';
 import { cardPath } from '../paths';
 import { useUndo } from '../useUndo';
 
@@ -54,14 +55,15 @@ function problem(err: unknown): string {
 
 export function HistoryPage() {
   const { id } = useParams();
-  const { index } = useCards();
+  const { index, vaults } = useCards();
   const card = id ? index.byId.get(id) : undefined;
   const lockedIn = id ? index.lockedCards.get(id) : undefined;
+  const lockedVault = lockedIn ? vaults.find((v) => v.id === lockedIn) : undefined;
 
-  if (lockedIn) {
+  if (lockedVault) {
     return (
-      <Page title="Locked" viewOnly={false}>
-        <LockPanel vaultId={lockedIn} />
+      <Page className="page--space" title={resolveLockedDisplay(lockedVault, true).name} viewOnly={false}>
+        <LockedVault vault={lockedVault} />
       </Page>
     );
   }

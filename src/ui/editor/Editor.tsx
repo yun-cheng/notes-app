@@ -290,7 +290,7 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
               insertCardLink(ed, range, option.id, option.title);
             } else {
               const id = repo.newId();
-              void repo.createNote({ id, title: option.title });
+              void repo.createNote({ id, title: option.title, vaultId: latest.current.vaultId });
               insertCardLink(ed, range, id, option.title);
             }
           },

@@ -1,5 +1,6 @@
 import { displayTitle, pinLine } from './content';
 import { isChatSpace, isOneOnOne, isSavedMessages } from './chatSettings';
+import { resolveLockedDisplay } from './lockedDisplay';
 import { sortVaults } from './locks';
 import type { Card, Vault } from './types';
 
@@ -99,6 +100,7 @@ export function computeVaultActivity(
   locked: ReadonlySet<string>,
   accountId: string,
   now = Date.now(),
+  lockedLastAt?: ReadonlyMap<string, number>,
 ): Map<string, VaultActivity> {
   const latestByVault = new Map<string, Card>();
   // Who else has written in each, up to two, to tell a chat with one person (`isOneOnOne`).
@@ -127,7 +129,9 @@ export function computeVaultActivity(
       continue;
     }
     if (locked.has(v.id)) {
-      out.set(v.id, { lastAt: 0, preview: 'Locked', timeLabel: '' });
+      const display = resolveLockedDisplay(v, true);
+      const lastAt = lockedLastAt?.get(v.id) ?? 0;
+      out.set(v.id, { lastAt, preview: display.preview, timeLabel: lastAt > 0 ? formatChatTime(lastAt, now) : '' });
       continue;
     }
     const last = latestByVault.get(v.id);

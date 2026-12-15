@@ -49,6 +49,37 @@ export function draftRoutes(app: Hono<AppEnv>, now: () => number) {
     if (bodies.some((b) => b !== null && new TextEncoder().encode(b).length > MAX_DRAFT_BYTES)) return c.json({ error: 'That draft is too long to keep' }, 413);
     const user = c.get('user').id;
     const db = c.env.DB;
+    // Never accept plaintext journal/comment drafts targeting an encrypted space.
+    const encryptedRows = await db
+      .prepare(`SELECT v.id FROM vaults v JOIN vault_members m ON m.vault_id = v.id WHERE m.user_id = ? AND v.encryption IS NOT NULL`)
+      .bind(user)
+      .all<{ id: string }>();
+    const encryptedVaults = new Set(encryptedRows.results.map((r) => r.id));
+    if (encryptedVaults.size) {
+      const commentCardIds = changes.filter((d, i) => d.kind === 'comment' && bodies[i] !== null).map((d) => d.key);
+      const encryptedCardIds = new Set<string>();
+      if (commentCardIds.length) {
+        const { results: cardRows } = await db
+          .prepare(`SELECT id, vault_id FROM cards WHERE id IN (${commentCardIds.map(() => '?').join(',')})`)
+          .bind(...commentCardIds)
+          .all<{ id: string; vault_id: string }>();
+        for (const r of cardRows) if (encryptedVaults.has(r.vault_id)) encryptedCardIds.add(r.id);
+      }
+      for (let i = 0; i < changes.length; i++) {
+        if (bodies[i] === null) continue;
+        const d = changes[i];
+        if (d.kind === 'comment' && encryptedCardIds.has(d.key)) {
+          return c.json({ error: 'Drafts in encrypted spaces stay on this device' }, 403);
+        }
+        if (d.kind === 'journal') {
+          const params = new URLSearchParams(d.key.includes('?') ? d.key.slice(d.key.indexOf('?') + 1) : d.key);
+          const v = params.get('vault');
+          if (v && encryptedVaults.has(v)) {
+            return c.json({ error: 'Drafts in encrypted spaces stay on this device' }, 403);
+          }
+        }
+      }
+    }
     const nonNull = changes.filter((_, i) => bodies[i] !== null);
     if (nonNull.length) {
       const unique = new Set(nonNull.map((d) => JSON.stringify([d.kind, d.key])));

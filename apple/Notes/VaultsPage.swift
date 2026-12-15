@@ -113,16 +113,23 @@ struct SpacesListPage: View {
 
     var body: some View {
         let words = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let shown = model.shownVaults.filter { words.isEmpty || $0.name.lowercased().contains(words) }
+        let locked = model.lockedVaults
+        let shown = model.shownVaults.filter { v in
+            let display = v.resolveLockedDisplay(locked: locked.contains(v.id))
+            return words.isEmpty || display.name.lowercased().contains(words)
+        }
         Form {
             Section { ListSearch(prompt: "Search spaces", text: $query) }
             Section {
                 if words.isEmpty { OpenRow(title: "New space", icon: "plus", accent: true) { route = .newSpace } }
                 ForEach(shown) { vault in
-                    OpenRow(title: vault.name, icon: vault.isPrivate ? "lock" : "doc.text", detail: state(vault)) { route = .space(vault.id) }
+                    let isLocked = locked.contains(vault.id)
+                    let display = vault.resolveLockedDisplay(locked: isLocked)
+                    let rowIcon = (isLocked && display.showLockIcon) ? "lock" : (!isLocked && vault.isPrivate) ? "lock" : "doc.text"
+                    OpenRow(title: display.name, icon: rowIcon, detail: state(vault)) { route = .space(vault.id) }
                 }
                 if !words.isEmpty && shown.isEmpty { Text("No space is called that.").foregroundStyle(Theme.muted) }
-                if words.isEmpty && model.isFeatureEnabled(FeatureFlags.privateSpaces) {
+                if words.isEmpty && (model.isFeatureEnabled(FeatureFlags.privateSpaces) || model.vaults.contains(where: \.hidden)) {
                     OpenRow(title: "Open a hidden space", icon: "lock", quiet: true) { route = .hidden }
                 }
             } footer: {
@@ -142,9 +149,12 @@ struct SpacesListPage: View {
 
     /// What the list says of a vault, as the web's: how many cards, or that it's locked or needs a PIN, whether it's
     /// encrypted, and who's waiting to be let in.
-    private func state(_ v: Vault) -> String {
+    private func state(_ v: Vault) -> String? {
+        if model.lockedVaults.contains(v.id) {
+            return v.resolveLockedDisplay(locked: true).preview
+        }
         let count = model.index.live.filter { $0.vaultId == v.id }.count
-        let first = v.isWithheld ? (v.isEncrypted && v.isMemberCopy ? "Waiting to be let in" : "Needs your PIN") : model.lockedVaults.contains(v.id) ? "Locked" : count == 1 ? "1 card" : "\(count) cards"
+        let first = v.isWithheld ? (v.isEncrypted && v.isMemberCopy ? "Waiting to be let in" : "Needs your PIN") : count == 1 ? "1 card" : "\(count) cards"
         var parts = [first]
         if v.isEncrypted { parts.append("Encrypted") }
         if let w = v.waiting, w > 0 { parts.append("\(w) waiting to be let in") }
@@ -235,8 +245,9 @@ struct NewSpacePage: View {
         Task {
             defer { working = false }
             do {
-                let hashed: JSONValue? = p.isEmpty ? nil : VaultPin.hash(p)
-                let made = (!p.isEmpty && encrypt) ? try await Task.detached { try VaultKeys.create(pin: p) }.value : nil
+                let willEncrypt = !p.isEmpty && encrypt
+                let hashed: JSONValue? = (!p.isEmpty && !willEncrypt) ? await Task.detached { VaultPin.hash(p) }.value : nil
+                let made = willEncrypt ? try await Task.detached { try VaultKeys.create(pin: p) }.value : nil
                 let changes = VaultChanges(
                     name: n,
                     pin: hashed.map { .some($0) },
@@ -265,16 +276,47 @@ struct HiddenSpacePage: View {
     @Environment(AppModel.self) private var model
     let done: () -> Void
     @State private var pin = ""
+    @State private var recovering = false
+    @State private var recoveryKey = ""
+    @State private var newPin = ""
+    @State private var working = false
     @State private var message: String?
 
     var body: some View {
         Form {
-            Section {
-                PinField("PIN", text: $pin, onSubmit: open)
-                Button("Unlock", action: open).disabled(pin.isEmpty)
-                if let message { Text(message).foregroundStyle(Theme.alert) }
-            } footer: {
-                Text("A hidden space stays out of the app until its PIN is entered here.")
+            if recovering {
+                Section {
+                    TextField("Recovery key", text: $recoveryKey)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.characters)
+                        #endif
+                    PinField("New PIN", text: $newPin, onSubmit: recover)
+                    Button("Recover and open", action: recover).disabled(recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newPin.count < VaultPin.minLength || working)
+                    Button("Use PIN instead") {
+                        recovering = false
+                        recoveryKey = ""
+                        newPin = ""
+                        message = nil
+                    }
+                    .foregroundStyle(Theme.muted)
+                    if let message { Text(message).foregroundStyle(Theme.alert) }
+                } footer: {
+                    Text("Enter the recovery key shown when this hidden space was encrypted, along with a new PIN.")
+                }
+            } else {
+                Section {
+                    PinField("PIN", text: $pin, onSubmit: open)
+                    Button("Unlock", action: open).disabled(pin.isEmpty || working)
+                    Button("Forgot PIN?") {
+                        recovering = true
+                        message = nil
+                    }
+                    .foregroundStyle(Theme.muted)
+                    if let message { Text(message).foregroundStyle(Theme.alert) }
+                } footer: {
+                    Text("A hidden space stays out of the app until its PIN is entered here.")
+                }
             }
         }
         .themedForm()
@@ -284,9 +326,30 @@ struct HiddenSpacePage: View {
     private func open() {
         let entered = pin
         pin = ""
+        working = true
         Task {
+            defer { working = false }
             message = await model.unlockHidden(pin: entered).problem
             if message == nil { done() }
+        }
+    }
+
+    private func recover() {
+        let key = recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextPin = newPin
+        guard !key.isEmpty, nextPin.count >= VaultPin.minLength else { return }
+        working = true
+        message = nil
+        Task {
+            defer { working = false }
+            let candidates = model.vaults.filter { $0.hidden && $0.isEncrypted && !$0.isMemberCopy && model.lockedVaults.contains($0.id) }
+            for vault in candidates {
+                if (try? await VaultEncryption(model: model).recover(vault, recoveryKey: key, newPin: nextPin)) == true {
+                    done()
+                    return
+                }
+            }
+            message = "That recovery key didn't match any locked hidden space."
         }
     }
 }
@@ -394,18 +457,22 @@ struct VaultDetail: View {
     @State private var busy: String?
     @State private var recoveryKey: String?
     @State private var confirmStop = false
+    @State private var stopPin = ""
     @State private var confirmRemove = false
     @State private var deviceOn = false
     @State private var roomDescription = ""
     @State private var customSpaceIcon = ""
     @State private var editingCustomIcon = false
     @State private var editingDesc = false
+    @State private var disguiseName = ""
+    @State private var disguiseIcon = ""
+    @State private var disguisePreview = ""
 
     var body: some View {
         if let vault = model.vault(id) {
             if model.lockedVaults.contains(vault.id) {
                 UnlockView(vault: vault)
-                    .navigationTitle(vault.name)
+                    .navigationTitle(vault.resolveLockedDisplay(locked: true).name)
             } else {
                 let owner = vault.isOwner
                 let admin = vault.isAdmin
@@ -531,10 +598,23 @@ struct VaultDetail: View {
                     if let v = model.vault(id) { resetDrafts(for: v) }
                 }
                 .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
-                .confirmationDialog("Stop encrypting \(vault.name)?", isPresented: $confirmStop) {
-                    Button("Stop encrypting") { step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault, keepPin: true); model.say("Space is no longer encrypted") } }
+                .alert("Stop encrypting \(vault.name)?", isPresented: $confirmStop) {
+                    SecureField("PIN to keep locking (optional)", text: $stopPin)
+                    Button("Stop encrypting") {
+                        let keepPin = stopPin.trimmingCharacters(in: .whitespacesAndNewlines)
+                        stopPin = ""
+                        if !keepPin.isEmpty && keepPin.count < VaultPin.minLength {
+                            model.say("A PIN needs at least \(VaultPin.minLength) characters.")
+                            return
+                        }
+                        step("Decrypting…") {
+                            try await VaultEncryption(model: model).decrypt(vault, stopPin: keepPin.isEmpty ? nil : keepPin)
+                            model.say(keepPin.isEmpty ? "Space is no longer encrypted or locked" : "Space is no longer encrypted")
+                        }
+                    }
+                    Button("Cancel", role: .cancel) { stopPin = "" }
                 } message: {
-                    Text("Its cards, photos and files will be stored readable again, still locked by its PIN.")
+                    Text("Its cards, photos and files will be decrypted and stored readable again. Enter a PIN if you still want to keep it locked with a PIN, or leave blank to remove the lock too.")
                 }
                 .confirmationDialog("Remove the PIN from \(vault.name)?", isPresented: $confirmRemove) {
                     Button("Remove PIN", role: .destructive) { removePin(vault) }
@@ -554,8 +634,12 @@ struct VaultDetail: View {
         encryptingNow = false
         pin = ""
         currentPin = ""
+        stopPin = ""
         name = vault.name
         roomDescription = vault.chat?.description ?? ""
+        disguiseName = vault.locked_display?.name ?? ""
+        disguiseIcon = vault.locked_display?.icon ?? ""
+        disguisePreview = vault.locked_display?.preview ?? ""
         deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
     }
 
@@ -844,6 +928,35 @@ struct VaultDetail: View {
         }
         if vault.isPrivate {
             Toggle("Hide this space until it is unlocked", isOn: Binding(get: { vault.hidden }, set: { on in change(vault, VaultChanges(hidden: on), done: on ? "Hidden" : "No longer hidden") }))
+            if !vault.hidden {
+                let currentMode = vault.locked_display?.mode ?? .discreet
+                Picker("When locked", selection: Binding(
+                    get: { currentMode },
+                    set: { next in
+                        let ld: Vault.LockedDisplay? = switch next {
+                        case .discreet: nil
+                        case .locked: Vault.LockedDisplay(mode: .locked)
+                        case .disguise: Vault.LockedDisplay(mode: .disguise, name: disguiseName, icon: disguiseIcon, preview: disguisePreview)
+                        }
+                        change(vault, VaultChanges(locked_display: .some(ld?.normalized)), done: "Locked appearance saved")
+                    }
+                )) {
+                    Text("Discreet (normal name, blank preview)").tag(Vault.LockedDisplay.Mode.discreet)
+                    Text("Disguised (custom name & icon)").tag(Vault.LockedDisplay.Mode.disguise)
+                    Text("Show as locked").tag(Vault.LockedDisplay.Mode.locked)
+                }
+                if currentMode == .disguise {
+                    TextField("Cover name (e.g. Receipts)", text: $disguiseName)
+                    TextField("Cover icon / emoji (optional)", text: $disguiseIcon)
+                    TextField("Cover preview text (optional)", text: $disguisePreview)
+                    Button("Save disguise") {
+                        let ld = Vault.LockedDisplay(mode: .disguise, name: disguiseName, icon: disguiseIcon, preview: disguisePreview)
+                        change(vault, VaultChanges(locked_display: .some(ld)), done: "Disguise saved")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(busy != nil)
+                }
+            }
             if DeviceUnlock.available, let userId = model.account?.id {
                 Toggle(isOn: Binding(get: { deviceOn }, set: { on in setDevice(vault, userId: userId, on: on) })) {
                     Text("Unlock with \(DeviceUnlock.name) on this device")
@@ -890,18 +1003,31 @@ struct VaultDetail: View {
         } else if !vault.isPrivate && vault.isOwner && encryptNew {
             step("Encrypting…", onSuccess: onSuccess) { recoveryKey = try await crypt.encrypt(vault, pin: next) }
         } else {
-            change(vault, VaultChanges(pin: .some(VaultPin.hash(next))), done: vault.isPrivate ? "PIN changed" : vault.isOwner ? "Space is private" : "Locked with your PIN", onSuccess: onSuccess)
+            let wasPrivate = vault.isPrivate
+            step("Saving…", onSuccess: onSuccess) {
+                let hashed = await Task.detached { VaultPin.hash(next) }.value
+                try await crypt.save(vault, VaultChanges(pin: .some(hashed)))
+                if !wasPrivate { await model.open(vault.id) }
+                model.say(wasPrivate ? "PIN changed" : vault.isOwner ? "Space is private" : "Locked with your PIN")
+            }
         }
     }
 
     private func encryptNow(_ vault: Vault, onSuccess: @escaping () -> Void = {}) {
         let entered = currentPin
         currentPin = ""
-        guard let stored = vault.pin, VaultPin.verify(entered, against: stored) else {
+        guard let stored = vault.pin else {
             model.say("That PIN isn't right.")
             return
         }
-        step("Encrypting…", onSuccess: onSuccess) { recoveryKey = try await VaultEncryption(model: model).encrypt(vault, pin: entered) }
+        step("Encrypting…", onSuccess: onSuccess) {
+            let ok = await Task.detached { VaultPin.verify(entered, against: stored) }.value
+            guard ok else {
+                model.say("That PIN isn't right.")
+                return
+            }
+            recoveryKey = try await VaultEncryption(model: model).encrypt(vault, pin: entered)
+        }
     }
 
     private func setDevice(_ vault: Vault, userId: String, on: Bool) {

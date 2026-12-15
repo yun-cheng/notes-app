@@ -192,6 +192,38 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    /// How a private space appears in the sidebar and headers while locked.
+    public struct LockedDisplay: Codable, Sendable, Hashable {
+        public enum Mode: String, Codable, Sendable, CaseIterable { case discreet, disguise, locked }
+        public var mode: Mode
+        public var name: String?
+        public var icon: String?
+        public var preview: String?
+
+        public init(mode: Mode = .discreet, name: String? = nil, icon: String? = nil, preview: String? = nil) {
+            self.mode = mode
+            let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.name = (cleanName?.isEmpty == false) ? String(cleanName!.prefix(80)) : nil
+            let cleanIcon = icon?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.icon = (cleanIcon?.isEmpty == false && cleanIcon!.count <= 16) ? cleanIcon : nil
+            let cleanPreview = preview?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.preview = (cleanPreview?.isEmpty == false) ? String(cleanPreview!.prefix(120)) : nil
+        }
+
+        public var normalized: LockedDisplay? {
+            let n = LockedDisplay(mode: mode, name: mode == .disguise ? name : nil, icon: mode == .disguise ? icon : nil, preview: mode == .disguise ? preview : nil)
+            return n.mode == .discreet ? nil : n
+        }
+    }
+
+    public struct ResolvedLockedDisplay: Sendable, Hashable {
+        public var name: String
+        public var icon: String?
+        public var preview: String?
+        public var showLockIcon: Bool
+        public var isDisguised: Bool
+    }
+
     /// Epoch ms when this account pinned this vault to the top of its vault list, or nil if unpinned.
     public var pinned_at: Int64? = nil
     /// Friendly alias if this account joined this space anonymously.
@@ -200,6 +232,29 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var my_alias_id: String? = nil
     /// In a 2-member shared space, the other member's display identity (or anonymous alias).
     public var peer: Peer? = nil
+    /// How this account wants this private space presented while locked.
+    public var locked_display: LockedDisplay? = nil
+
+    public func resolveLockedDisplay(locked: Bool) -> ResolvedLockedDisplay {
+        guard locked else {
+            return ResolvedLockedDisplay(name: name, icon: chat?.icon, preview: nil, showLockIcon: false, isDisguised: false)
+        }
+        let d = locked_display
+        switch d?.mode ?? .discreet {
+        case .disguise:
+            return ResolvedLockedDisplay(
+                name: d?.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? name,
+                icon: d?.icon?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? chat?.icon,
+                preview: d?.preview?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                showLockIcon: false,
+                isDisguised: true
+            )
+        case .locked:
+            return ResolvedLockedDisplay(name: name, icon: chat?.icon, preview: "Locked", showLockIcon: true, isDisguised: false)
+        case .discreet:
+            return ResolvedLockedDisplay(name: name, icon: chat?.icon, preview: nil, showLockIcon: false, isDisguised: false)
+        }
+    }
 
     public var aiAccessSetting: AIAccessSetting {
         switch ai_access_override {

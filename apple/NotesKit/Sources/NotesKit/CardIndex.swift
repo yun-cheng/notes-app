@@ -140,12 +140,28 @@ public struct Backlink: Sendable, Hashable {
     public var kind: Kind
 }
 
+/// Non-content activity metadata kept for locked spaces so sidebar timestamps and unread badges keep working without exposing content.
+public struct LockedActivityItem: Sendable, Hashable {
+    public var at: Int64
+    public var authorId: String?
+
+    public init(at: Int64, authorId: String?) {
+        self.at = at
+        self.authorId = authorId
+    }
+}
+
 /// Everything derived on the device and never synced, as the web app's `buildIndex`. Cards in locked vaults go no
 /// further than this, so no list, search or backlink can show them.
 public struct CardIndex: Sendable {
     public var byId: [String: Card] = [:]
     /// Card ID to vault ID, for cards in locked vaults. Nothing else about them is here.
     public var lockedCards: [String: String] = [:]
+    /// Most recent live activity timestamp per locked vault (envelope metadata only, never content).
+    public var lockedLastAt: [String: Int64] = [:]
+    /// Minimal timestamp/author entries per locked vault for unread badge counts (nil authorId when E2EE-sealed).
+    public var lockedActivity: [String: [LockedActivityItem]] = [:]
+    private var lockedStamps: [String: Int64] = [:]
     /// Cards shown in lists, search and export: not trashed, not blank. Most recently edited first.
     public var live: [Card] = []
     /// Tags that can be put on entries, by title. Groups aren't among them.
@@ -164,7 +180,25 @@ public struct CardIndex: Sendable {
     public init(_ all: [Card], locked: Set<String> = []) {
         var cards: [Card] = []
         for card in all {
-            if locked.contains(card.vaultId) || card.sealed { lockedCards[card.id] = card.vaultId } else { cards.append(card) }
+            if locked.contains(card.vaultId) || card.sealed {
+                lockedCards[card.id] = card.vaultId
+                lockedStamps[card.id] = card.deleted ? -card.updatedAt : card.updatedAt
+                if !card.deleted {
+                    if card.sealed {
+                        let at = card.updatedAt
+                        if at > (lockedLastAt[card.vaultId] ?? 0) { lockedLastAt[card.vaultId] = at }
+                        lockedActivity[card.vaultId, default: []].append(LockedActivityItem(at: at, authorId: nil))
+                    } else if card.isEntry && !card.isBlank {
+                        let at = card.createdAt > 0 ? card.createdAt : card.updatedAt
+                        if at > (lockedLastAt[card.vaultId] ?? 0) { lockedLastAt[card.vaultId] = at }
+                        if !card.archived && !card.template {
+                            lockedActivity[card.vaultId, default: []].append(LockedActivityItem(at: at, authorId: card.author?.id))
+                        }
+                    }
+                }
+            } else {
+                cards.append(card)
+            }
         }
         byId = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         live = cards.filter { !$0.deleted && !$0.isBlank }.sorted { $0.updatedAt > $1.updatedAt }
@@ -196,11 +230,12 @@ public struct CardIndex: Sendable {
         for card in all {
             let nowLocked = locked.contains(card.vaultId) || card.sealed
             if nowLocked {
-                if lockedCards[card.id] == card.vaultId {
+                let stamp = card.deleted ? -card.updatedAt : card.updatedAt
+                if lockedCards[card.id] == card.vaultId && lockedStamps[card.id] == stamp {
                     seenLocked += 1
                     continue
                 }
-                // Card newly locked or moved between locked vaults: rebuild cleanly so backlink visibility is exact.
+                // Card newly locked, updated while locked, or moved between locked vaults: rebuild cleanly.
                 return CardIndex(all, locked: locked)
             }
             if lockedCards[card.id] != nil {

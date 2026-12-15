@@ -740,6 +740,7 @@ struct VoiceRecordButton: View {
     }
 
     private func keep(_ url: URL) async {
+        defer { try? FileManager.default.removeItem(at: url) }
         guard let data = try? Data(contentsOf: url) else { return }
         let samples = Transcriber.samples(url) ?? []
         let duration = Double(samples.count) / Double(Voice.rate)
@@ -748,7 +749,8 @@ struct VoiceRecordButton: View {
                 data, name: Voice.name(at: Date(), ext: "m4a"), mime: "audio/mp4", vaultId: vaultId, model: model, duration: duration > 0 ? duration : nil,
                 extra: ["peaks": .array(Voice.peaks(samples).map(JSONValue.double))])
             add(node)
-            if let id = node["attrs"]?["id"]?.stringValue, model.vault(vaultId)?.isEncrypted != true {
+            let vault = model.vault(vaultId)
+            if let id = node["attrs"]?["id"]?.stringValue, vault?.isEncrypted != true, vault?.isPrivate != true {
                 Transcriber.shared.start(id: id, samples: samples, vaultId: vaultId, model: model)
             }
             await Attachments.shared.tellKept([node], vaultId: vaultId, model: model)

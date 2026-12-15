@@ -257,7 +257,17 @@ struct PhoneFrame: View {
                         Button { window.newNote(in: model) } label: { Label("New note", systemImage: "square.and.pencil") }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                        HStack(spacing: 4) {
+                            if !model.openVaults.isEmpty {
+                                Button {
+                                    model.lockAll()
+                                    model.say("Private spaces locked")
+                                } label: {
+                                    Label("Lock private spaces", systemImage: "lock")
+                                }
+                            }
+                            Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                        }
                     }
                 }
             }
@@ -360,7 +370,13 @@ struct PageView: View {
         }
     }
 
+    private var lockedPageVault: Vault? {
+        guard let vid = page.spaceVaultId, model.lockedVaults.contains(vid) else { return nil }
+        return model.vault(vid)
+    }
+
     var body: some View {
+        let isSpaceLocked = lockedPageVault != nil
         Group {
             if let tabId {
                 content.id(tabId)
@@ -370,7 +386,8 @@ struct PageView: View {
         }
         .toolbar {
             // As the web's by every page's title; the journal places its own, and a phone's header does there.
-            if phoneHeader == nil, page.filter == nil {
+            // Hide non-working status/edit chrome when the space itself is locked.
+            if phoneHeader == nil, page.filter == nil, !isSpaceLocked {
                 ToolbarItemGroup(placement: .primaryAction) { PageStatus(eye: Self.hasEye(page)) }
             }
         }
@@ -378,21 +395,29 @@ struct PageView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch page {
-        case .journal(let filter) where filter.mixesSpaces: HomeSpace(filter: filter)
-        case .journal(let filter): JournalView(filter: filter).id(filter)
-        case .trash(let filter): TrashPage(initialFilter: filter).id(filter)
-        case .history(let filter): HistoryPage(initialFilter: filter).id(filter)
-        case .calendar(let filter): CalendarPage(initialFilter: filter).id(filter)
-        case .timeline(let filter): TimelinePage(initialFilter: filter).id(filter)
-        case .map(let filter): MapPage(initialFilter: filter).id(filter)
-        case .photos(let filter): PhotosPage(initialFilter: filter).id(filter)
-        case .links(let filter): LinksPage(initialFilter: filter).id(filter)
-        case .files(let filter): FilesPage(initialFilter: filter).id(filter)
-        case .spaceSettings(let id): SpaceSettingsPage(vaultId: id).id(id)
-        case .tags: TagsPage()
-        case .vaults: VaultsPage()
-        case .settings: SettingsPage()
+        if let locked = lockedPageVault, case .journal = page {
+            JournalView(filter: page.filter ?? StreamFilter(vaultId: locked.id)).id(page.filter ?? StreamFilter(vaultId: locked.id))
+        } else if let locked = lockedPageVault {
+            UnlockView(vault: locked)
+                .pageBackground()
+                .inlineNavigationTitle(locked.resolveLockedDisplay(locked: true).name)
+        } else {
+            switch page {
+            case .journal(let filter) where filter.mixesSpaces: HomeSpace(filter: filter)
+            case .journal(let filter): JournalView(filter: filter).id(filter)
+            case .trash(let filter): TrashPage(initialFilter: filter).id(filter)
+            case .history(let filter): HistoryPage(initialFilter: filter).id(filter)
+            case .calendar(let filter): CalendarPage(initialFilter: filter).id(filter)
+            case .timeline(let filter): TimelinePage(initialFilter: filter).id(filter)
+            case .map(let filter): MapPage(initialFilter: filter).id(filter)
+            case .photos(let filter): PhotosPage(initialFilter: filter).id(filter)
+            case .links(let filter): LinksPage(initialFilter: filter).id(filter)
+            case .files(let filter): FilesPage(initialFilter: filter).id(filter)
+            case .spaceSettings(let id): SpaceSettingsPage(vaultId: id).id(id)
+            case .tags: TagsPage()
+            case .vaults: VaultsPage()
+            case .settings: SettingsPage()
+            }
         }
     }
 }
@@ -403,15 +428,21 @@ struct SpaceSettingsPage: View {
     let vaultId: String
 
     var body: some View {
-        let name = model.vault(vaultId)?.name ?? "Space"
+        let vault = model.vault(vaultId)
+        let isLocked = model.lockedVaults.contains(vaultId)
+        let name = vault?.resolveLockedDisplay(locked: isLocked).name ?? "Space"
         VaultDetail(id: vaultId)
-            .navigationTitle("\(name) · Settings")
+            .navigationTitle(isLocked ? name : "\(name) · Settings")
             .toolbar {
                 #if os(macOS)
-                ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
+                if !isLocked {
+                    ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
+                }
                 #endif
-                ToolbarItemGroup(placement: .primaryAction) {
-                    SpaceMenuButton(vaultId: vaultId, here: .settings)
+                if !isLocked {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        SpaceMenuButton(vaultId: vaultId, here: .settings)
+                    }
                 }
             }
     }
@@ -824,8 +855,9 @@ struct Sidebar: View {
     private func chatVaultRow(_ vault: Vault, preview: AppModel.VaultPreview?, selected: Bool, go action: @escaping () -> Void) -> some View {
         let shared = (vault.members ?? 1) > 1
         let isLocked = model.lockedVaults.contains(vault.id)
+        let display = vault.resolveLockedDisplay(locked: isLocked)
         let layoutIcon: String? = isLocked ? nil : vault.chat?.defaultLayout.flatMap { SpaceLayout(rawValue: $0)?.icon }
-        let icon = isLocked ? "lock" : (layoutIcon ?? (shared ? "bubble.left.and.bubble.right" : vault.isQuickNotes(of: model.accountId) ? "note.text" : "tray"))
+        let icon = (isLocked && display.showLockIcon) ? "lock" : (layoutIcon ?? (shared ? "bubble.left.and.bubble.right" : vault.isQuickNotes(of: model.accountId) ? "note.text" : "tray"))
         let badge = model.unreadCount(for: vault)
         let muted = shared && (vault.notify?.isMuted() ?? false)
         let pinned = (vault.pinned_at ?? 0) > 0
@@ -839,11 +871,11 @@ struct Sidebar: View {
         }
         return Button(action: action) {
             HStack(alignment: .top, spacing: 8) {
-                SpaceAvatar(vault: vault, fallbackIcon: icon, telegramAvatarData: tgAvatar, size: 24, online: isOnline)
+                SpaceAvatar(vault: vault, fallbackIcon: icon, telegramAvatarData: tgAvatar, size: 24, locked: isLocked, online: isOnline)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
-                        Text(vault.name)
+                        Text(display.name)
                             .font(.system(size: 13.5, weight: badge > 0 ? .semibold : .regular))
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
@@ -912,11 +944,20 @@ struct Sidebar: View {
                 } label: {
                     Label("Mark as read", systemImage: "checkmark.circle")
                 }
-            } else if !isLocked && !vault.isWithheld {
+            } else if !vault.isWithheld {
                 Button {
                     model.markVaultUnread(vault.id)
                 } label: {
                     Label("Mark as unread", systemImage: "bubble.left.fill")
+                }
+            }
+            if vault.isPrivate && !isLocked {
+                Divider()
+                Button {
+                    model.lock(vault.id)
+                    model.say("Space locked")
+                } label: {
+                    Label("Lock now", systemImage: "lock")
                 }
             }
         }

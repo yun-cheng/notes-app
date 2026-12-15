@@ -121,7 +121,13 @@ struct IncomingCallBanner: View {
     private var subtitle: String {
         let mode = call.mode == .group ? "group " : ""
         let kind = call.kind == .video ? "video" : "voice"
-        return "Incoming \(mode)\(kind) call · \(call.vaultName)"
+        let vault = model.vault(call.vaultId)
+        let isLocked = model.lockedVaults.contains(call.vaultId)
+        if vault?.hidden == true && isLocked {
+            return "Incoming \(mode)\(kind) call"
+        }
+        let name = vault?.resolveLockedDisplay(locked: isLocked).name ?? call.vaultName
+        return "Incoming \(mode)\(kind) call · \(name)"
     }
 
     var body: some View {

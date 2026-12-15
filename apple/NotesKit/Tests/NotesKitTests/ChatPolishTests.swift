@@ -114,18 +114,21 @@ import Testing
             makeCard(id: "c7", vaultId: "v-tg-saved", authorId: "other", authorName: "Other", createdAt: 2500),
             makeCard(id: "c8", vaultId: "v-locked", authorId: "sam", authorName: "Sam", createdAt: 2500),
         ]
-        let index = CardIndex(cards)
+        let index = CardIndex(cards, locked: ["v-locked"])
+        var withheld = makeVault(id: "v-withheld", name: "Pending", members: 2)
+        withheld.withheld = true
         let seen: [String: SeenEntry] = [
             "v-personal": SeenEntry(at: 0, unread: true),
             "v-shared": SeenEntry(at: 1500),
             "v-tg-vis": SeenEntry(at: 2000),
             "v-tg-saved": SeenEntry(at: 1000),
             "v-locked": SeenEntry(at: 0, unread: true),
+            "v-withheld": SeenEntry(at: 0, unread: true),
         ]
         let counts = VaultSeen.unreadCounts(
             index: index,
             sharedInto: [:],
-            vaults: [personal, shared, tgFresh, tgVisited, tgSaved, locked],
+            vaults: [personal, shared, tgFresh, tgVisited, tgSaved, locked, withheld],
             locked: ["v-locked"],
             accountId: "me",
             seen: seen
@@ -135,7 +138,8 @@ import Testing
         #expect(counts["v-tg-fresh"] == nil) // fresh archive import stays calm
         #expect(counts["v-tg-vis"] == 1)
         #expect(counts["v-tg-saved"] == nil)
-        #expect(counts["v-locked"] == nil)
+        #expect(counts["v-locked"] == 1)
+        #expect(counts["v-withheld"] == nil)
     }
 
     @Test func unreadDividerPlacementAndSkipping() {

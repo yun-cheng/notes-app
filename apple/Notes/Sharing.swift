@@ -269,7 +269,10 @@ struct CommentsSection: View {
             draft = Drafts.shared.get("comment", card.id)?.stringValue ?? ""
             run { try await $0.comments(card.id) }
         }
-        .onChange(of: draft) { _, t in Drafts.shared.set("comment", card.id, t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .string(t), onlyHere: sealed) }
+        .onChange(of: draft) { _, t in
+            let keepLocal = sealed || model.vault(card.vaultId)?.isPrivate == true
+            Drafts.shared.set("comment", card.id, t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .string(t), onlyHere: keepLocal)
+        }
     }
 
     private func text(_ comment: CardComment) -> String {

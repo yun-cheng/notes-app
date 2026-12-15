@@ -341,6 +341,28 @@ final class WindowState: Identifiable {
         persistTabsIfNeeded()
     }
 
+    /// Clears transient overlays and closes hidden space tabs when one or more private spaces lock.
+    func scrubLockedVaults(_ lockedIds: Set<String>, model: AppModel) {
+        guard !lockedIds.isEmpty else { return }
+        if let entryId = openEntry {
+            let vid = model.cards.first(where: { $0.id == entryId })?.vaultId
+            if vid == nil || lockedIds.contains(vid!) { openEntry = nil }
+        }
+        if let reply = replyingTo, lockedIds.contains(reply.card.vaultId) { replyingTo = nil }
+        viewer = nil
+        preview = nil
+        panel = nil
+        let hiddenLocked = Set(model.vaults.filter { $0.hidden && lockedIds.contains($0.id) }.map(\.id))
+        if !hiddenLocked.isEmpty {
+            let fallback = defaultPage(for: model)
+            tabStrip.prune(matching: { page in
+                guard let vid = page.spaceVaultId else { return false }
+                return hiddenLocked.contains(vid)
+            }, fallback: fallback)
+            persistTabsIfNeeded()
+        }
+    }
+
     // MARK: - Actions
 
     func newNote(in model: AppModel) {
@@ -365,9 +387,10 @@ final class WindowState: Identifiable {
     // MARK: - Persistence
 
     private func recordLastSpace(for page: Page) {
-        guard let acctId = boundModel?.accountId, !acctId.isEmpty else { return }
+        guard let model = boundModel, !model.accountId.isEmpty else { return }
         if case .journal(let f) = page, let id = f.vaultId, !f.across {
-            UserDefaults.standard.set(id, forKey: "lastSpace:\(acctId)")
+            if model.vault(id)?.hidden == true { return }
+            UserDefaults.standard.set(id, forKey: "lastSpace:\(model.accountId)")
         }
     }
 
@@ -377,10 +400,22 @@ final class WindowState: Identifiable {
 
     private func persistTabsIfNeeded() {
         #if os(macOS)
-        guard persistsTabs, let acctId = boundModel?.accountId, !acctId.isEmpty else { return }
-        let snapshot = PersistedTabStrip(from: tabStrip)
+        guard persistsTabs, let model = boundModel, !model.accountId.isEmpty else { return }
+        let hiddenIds = Set(model.vaults.filter(\.hidden).map(\.id))
+        var snapshot = PersistedTabStrip(from: tabStrip)
+        if !hiddenIds.isEmpty {
+            let kept = snapshot.values.filter { page in
+                guard let vid = page.spaceVaultId else { return true }
+                return !hiddenIds.contains(vid)
+            }
+            if kept.isEmpty {
+                UserDefaults.standard.removeObject(forKey: Self.storageKey(for: model.accountId))
+                return
+            }
+            snapshot = PersistedTabStrip(values: kept, activeIndex: min(snapshot.activeIndex, kept.count - 1))
+        }
         if let data = try? JSONEncoder().encode(snapshot) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey(for: acctId))
+            UserDefaults.standard.set(data, forKey: Self.storageKey(for: model.accountId))
         }
         #endif
     }

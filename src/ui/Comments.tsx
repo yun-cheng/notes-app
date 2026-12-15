@@ -48,10 +48,9 @@ async function opened(comments: CardComment[], card: Card, keyring: Keyring): Pr
  * from a bubble's comment button or count) brings them into view once they've come, with the box focused.
  */
 export function Comments({ card, focus = false }: { card: Card; focus?: boolean }) {
-  const { accountId, engine, drafts, keyring } = useCards();
+  const { accountId, engine, drafts, keyring, vaults } = useCards();
   // In a private or encrypted vault, drafts stay in memory on this device and never sync to the server.
   const sealed = keyring.isEncrypted(card.vaultId);
-  const { vaults } = useCards();
   const isPrivateVault = sealed || vaults.find((v) => v.id === card.vaultId)?.lock === 'pin';
   const may = usePermissions();
   const toast = useToast();

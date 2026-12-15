@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { formatClock, relativeDay, toDateKey } from '../../domain/dates';
 import { describeSettingsChange, REVERTIBLE, type SettingsChange } from '../../domain/settingsChanges';
-import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { useCards, useToday } from '../../state/CardsContext';
 import { fetchSettingsHistory } from '../../sync/http';
 import { Empty } from '../components';
@@ -77,7 +76,7 @@ export function SettingsHistory({ vaultId }: { vaultId?: string }) {
               const who = c.actor_id === accountId ? 'You' : (c.actor_name ?? 'Someone');
               const targetVault = c.vault_id ? vaults.find((x) => x.id === c.vault_id) : undefined;
               const isLockedVault = !!c.vault_id && locked.has(c.vault_id);
-              const spaceLabel = targetVault ? resolveLockedDisplay(targetVault, isLockedVault).name : c.vault_name;
+              const spaceLabel = targetVault?.name ?? c.vault_name;
               return (
                 <li key={c.id} className="settings-change">
                   <div className="settings-change__body">

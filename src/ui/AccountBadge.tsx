@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { Link, NavLink } from 'react-router';
 import { isDemoAccount } from '../auth/account';
 import { useAccount } from '../auth/AuthContext';
-import { useCards } from '../state/CardsContext';
+import { useCardsSelect, useServices } from '../state/CardsContext';
 import { Avatar } from './Avatar';
 import { useReportsSummary } from '../state/reports';
 import { reportUnder } from './reportHere';
@@ -18,8 +18,8 @@ const MENU_WIDTH = 232;
  */
 function AccountMenu({ close, style }: { close: () => void; style: CSSProperties | undefined }) {
   const { account, others, switchTo, addAccount, signOut } = useAccount();
-  const { vaults, locked, locks } = useCards();
-  const hasUnlockedPrivate = vaults.some((v) => v.lock === 'pin' && !locked.has(v.id));
+  const { locks } = useServices();
+  const hasUnlockedPrivate = useCardsSelect((v) => v.vaults.some((x) => x.lock === 'pin' && !v.locked.has(x.id)));
   const run = (action: () => void) => () => {
     close();
     action();
@@ -123,8 +123,8 @@ export function SidebarAccount() {
  */
 export function AccountSwitcher() {
   const { account, others, switchTo, addAccount } = useAccount();
-  const { vaults, locked, locks } = useCards();
-  const hasUnlockedPrivate = vaults.some((v) => v.lock === 'pin' && !locked.has(v.id));
+  const { locks } = useServices();
+  const hasUnlockedPrivate = useCardsSelect((v) => v.vaults.some((x) => x.lock === 'pin' && !v.locked.has(x.id)));
   return (
     <div className="account-switcher">
       <div className="account-menu__me">

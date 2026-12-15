@@ -816,8 +816,8 @@ export function useSpaceTitle(filter: StreamFilter, own: string): string {
   const vault = filter.vaultId && !filter.across ? vaults.find((x) => x.id === filter.vaultId) : undefined;
   const isLocked = !!vault && locked.has(vault.id);
   useEffect(() => {
-    if (own && vault && !(vault.hidden && isLocked)) rememberSpace(accountId, vault.id);
-  }, [own, vault, isLocked, accountId]);
+    if (own && vault && !vault.hidden) rememberSpace(accountId, vault.id);
+  }, [own, vault, accountId]);
   if (!vault) return own;
   return isLocked ? resolveLockedDisplay(vault, true).name || own : vault.name;
 }

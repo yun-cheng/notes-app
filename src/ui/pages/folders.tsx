@@ -139,7 +139,7 @@ export function FolderPage() {
           autoFocus={!folder}
           onChange={(e) => setName(e.target.value)}
         />
-        <Section title={`Spaces in it (${picked.size})`}>
+        <Section title={`Spaces in it (${visibleVaults.filter((v) => picked.has(v.id)).length})`}>
           <input className="text-input list-search" type="search" value={query} placeholder="Search spaces" aria-label="Search spaces" onChange={(e) => setQuery(e.target.value)} />
           <div className="folder-vaults">
             {words && !found.length && <p className="prose-note">No space is called that.</p>}

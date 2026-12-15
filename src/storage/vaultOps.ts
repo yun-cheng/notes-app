@@ -60,6 +60,7 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
   const pin = encryption ? null : rawPin;
   const hasLock = !!(pin || encryption);
   const override = !encryption && changes.ai_access && changes.ai_access !== 'default' ? changes.ai_access : null;
+  const normalizedLd = hasLock ? (parseLockedDisplay(changes.locked_display) ?? null) : null;
   return {
     id,
     name: spaceName(changes.name),
@@ -70,7 +71,7 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
     created_at: now,
     pin,
     hidden: !!(hasLock && changes.hidden),
-    ...(hasLock && changes.locked_display ? { locked_display: changes.locked_display } : {}),
+    ...(normalizedLd ? { locked_display: normalizedLd } : {}),
     role: 'owner',
     members: 1,
     encryption,

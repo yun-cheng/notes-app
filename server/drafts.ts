@@ -6,8 +6,9 @@ import type { AppEnv } from './db';
  * Drafts, kept for each account so they follow it from device to device, as a chat app's do: what's written in the
  * journal box (one for each view of the journal) or a comment box (one for each entry) but not yet sent. A device
  * sends each as it's typed and asks for those changed since it last asked at every sync. The last to arrive wins;
- * one sent or emptied stays as a NULL body for 30 days, so a device that was offline drops its copy too. A draft
- * bound for an encrypted vault never comes here: the device keeps it to itself.
+ * one sent or emptied stays as a NULL body for 30 days, so a device that was offline drops its copy too. Drafts
+ * bound for encrypted vaults stay on the device; if a stale offline draft arrives for one, the server silently
+ * tombstones it instead of storing plaintext or blocking the rest of the sync batch.
  */
 
 /** As long as `drafts.ts` on the device keeps one. */

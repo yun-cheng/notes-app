@@ -264,16 +264,22 @@ export class CardRepository {
   }
 
   /** Stores every readable card in a vault again, after its encryption was turned on or off. */
-  recodeVault(vaultId: string): Promise<number> {
+  recodeVault(vaultId: string, synced?: ReadonlyMap<string, { seq: number; updated_at: number }>): Promise<number> {
     return this.enqueue(async () => {
       const records: CardRecord[] = [];
+      const alreadySynced: { id: string; updated_at: number; seq: number }[] = [];
       for (const record of await this.store.listCards()) {
         if (record.vault_id !== vaultId) continue;
         const card = await this.decode(record);
-        if (!isSealed(card)) records.push(await this.encode(card));
+        if (isSealed(card)) continue;
+        const s = synced?.get(card.id);
+        const nextCard = s ? { ...card, seq: s.seq, updatedAt: s.updated_at } : card;
+        records.push(await this.encode(nextCard));
+        if (s) alreadySynced.push({ id: card.id, updated_at: s.updated_at, seq: s.seq });
       }
       if (records.length) {
         await this.store.putCards(records);
+        for (const s of alreadySynced) await this.store.markSynced(s.id, s.updated_at, s.seq);
         this.onChange?.();
       }
       // Logged changes are stored the way the vault stored its cards then, which is no longer how it does.

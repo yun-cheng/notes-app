@@ -6,7 +6,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
-import { isBuiltInVault, isDefaultVault } from '../../domain/locks';
+import { isBuiltInVault, isDefaultVault, isReportsVault } from '../../domain/locks';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplayStyle } from '../../domain/lockedDisplay';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
 import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
@@ -495,6 +495,15 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const showLockControls = isPrivate || encrypted || privateSpacesOn;
   if (!showLockControls && (!owner || !aiMcpOn || encrypted)) return null;
 
+  const buildDisguise = () =>
+    parseLockedDisplay({
+      style: 'disguise',
+      name: disguiseName.trim() || undefined,
+      icon: disguiseIcon.trim() || undefined,
+      preview: disguisePreview.trim() || undefined,
+    });
+  const cannotLock = owner && (isDefaultVault(vault) || isReportsVault(vault));
+
   return (
     // Who can see it and how it's locked: the owner's to change, but each member's lock their own.
     <Section title="Privacy">
@@ -504,7 +513,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
           {isPrivate ? 'You lock this space with a PIN of your own, on your devices. No one else in it needs it.' : 'Lock this space with a PIN of your own, on your devices. No one else in it needs it, and theirs don’t lock it for you.'}
         </p>
       )}
-      {showLockControls && !(owner && isDefaultVault(vault)) && (
+      {showLockControls && !cannotLock && (
         editingPin ? (
           <>
             <form className={`lock-panel__row${owner ? ' vault-gap' : ''}`} onSubmit={(e) => void submitPin(e)}>
@@ -673,13 +682,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
                   } else if (style === 'locked') {
                     void change({ locked_display: { style: 'locked' } }, 'Locked appearance set to show as locked');
                   } else {
-                    const next = parseLockedDisplay({
-                      style: 'disguise',
-                      name: disguiseName.trim() || undefined,
-                      icon: disguiseIcon.trim() || undefined,
-                      preview: disguisePreview.trim() || undefined,
-                    });
-                    void change({ locked_display: next ?? { style: 'disguise' } }, 'Locked appearance set to disguised');
+                    void change({ locked_display: buildDisguise() ?? { style: 'disguise' } }, 'Locked appearance set to disguised');
                   }
                 }}
               >
@@ -700,12 +703,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
                 className="vault-form vault-gap"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  const next = parseLockedDisplay({
-                    style: 'disguise',
-                    name: disguiseName.trim() || undefined,
-                    icon: disguiseIcon.trim() || undefined,
-                    preview: disguisePreview.trim() || undefined,
-                  });
+                  const next = buildDisguise();
                   if (next !== undefined) void change({ locked_display: next }, 'Disguise saved');
                 }}
               >

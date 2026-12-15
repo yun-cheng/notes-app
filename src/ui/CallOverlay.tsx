@@ -8,7 +8,7 @@ import {
 import type { CallParticipant } from '../calls/protocol';
 import { formatCallTimer } from '../domain/calls';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
-import { useCards } from '../state/CardsContext';
+import { useCardsSelect } from '../state/CardsContext';
 import { useCalls } from '../state/CallContext';
 import { useFeature } from '../state/features';
 import { Icon } from './Icon';
@@ -372,7 +372,6 @@ function useElapsedSeconds(since: number | undefined): number {
 
 export default function CallOverlay() {
   const meetingsOn = useFeature('meetings');
-  const { vaults, locked } = useCards();
   const {
     incomingCall,
     currentCall,
@@ -539,10 +538,14 @@ export default function CallOverlay() {
     );
   }
 
+  const callVaultId = currentCall?.vaultId ?? incomingCall?.vaultId ?? null;
+  const callVault = useCardsSelect((v) => (callVaultId ? v.vaults.find((x) => x.id === callVaultId) : undefined));
+  const callVaultLocked = useCardsSelect((v) => (callVaultId ? v.locked.has(callVaultId) : false));
+
   // Incoming call ring card (floating top-right).
   if (incomingCall && !currentCall) {
-    const incomingVault = vaults.find((v) => v.id === incomingCall.vaultId);
-    const incomingLocked = !!incomingVault && locked.has(incomingVault.id);
+    const incomingVault = callVault;
+    const incomingLocked = !!incomingVault && callVaultLocked;
     const incomingDisplay = incomingVault ? resolveLockedDisplay(incomingVault, incomingLocked) : null;
     const hideCaller = incomingLocked && (!!incomingVault?.hidden || incomingDisplay?.style === 'disguise');
     const incomingSpaceName = incomingVault ? (incomingDisplay?.name || incomingVault.name) : incomingCall.vaultName;
@@ -553,7 +556,7 @@ export default function CallOverlay() {
         ? 'Incoming video call'
         : 'Incoming voice call';
     return (
-      <div className="call-incoming" role="alertdialog" aria-label={`${callerLabel} is calling`}>
+      <div className="call-incoming" role="alertdialog" aria-label={hideCaller ? 'Incoming call' : `${callerLabel} is calling`}>
         <div className="call-incoming__who">
           <div className="call-incoming__avatar-pulse">
             <AvatarCircle name={callerLabel} picture={hideCaller ? undefined : incomingCall.creatorPicture} size={48} />
@@ -630,16 +633,19 @@ export default function CallOverlay() {
         ? formatCallTimer(elapsed)
         : 'Connecting…';
 
-  const activeVault = vaults.find((v) => v.id === currentCall.vaultId);
+  const activeVault = callVault;
+  const activeLocked = !!activeVault && callVaultLocked;
+  const activeDisplay = activeVault ? resolveLockedDisplay(activeVault, activeLocked) : null;
+  const hideActivePeer = activeLocked && (!!activeVault?.hidden || activeDisplay?.style === 'disguise');
   const activeVaultName = activeVault
-    ? resolveLockedDisplay(activeVault, locked.has(activeVault.id)).name
+    ? (activeDisplay?.name || activeVault.name)
     : currentCall.vaultName;
 
   // Minimized floating PiP pill.
   if (minimized) {
     const primary = remotePeers[0];
     const primaryStream = primary ? media.remoteStreams.get(primary.peerId) ?? null : null;
-    const primaryHasVideo = primary && (primary.video || primary.screen) && hasLiveVideo(primaryStream);
+    const primaryHasVideo = !hideActivePeer && primary && (primary.video || primary.screen) && hasLiveVideo(primaryStream);
     return (
       <>
         {remoteAudioElements}
@@ -654,14 +660,14 @@ export default function CallOverlay() {
               <StreamVideo stream={primaryStream} muted fit={primary?.screen} className="call-pip__thumb" />
             ) : (
               <AvatarCircle
-                name={primary?.name ?? activeVaultName}
-                picture={primary?.picture}
+                name={hideActivePeer ? activeVaultName : (primary?.name ?? activeVaultName)}
+                picture={hideActivePeer ? undefined : primary?.picture}
                 size={36}
               />
             )}
             <span className="call-pip__info">
               <strong className="call-pip__title">
-                {currentCall.dropIn ? `${currentCall.roomName ?? 'Voice Room'} · ${activeVaultName}` : activeVaultName}
+                {currentCall.dropIn && !activeLocked ? `${currentCall.roomName ?? 'Voice Room'} · ${activeVaultName}` : activeVaultName}
               </strong>
               <span className="call-pip__time">{statusText}</span>
             </span>

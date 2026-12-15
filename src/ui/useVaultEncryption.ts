@@ -70,12 +70,14 @@ export function useVaultEncryption() {
     const key = keyring.key(vault.id);
     // Push decrypted plaintext batches to the server FIRST while `vaults.encryption` (and its recovery key) remain intact.
     const plain = await repo.decryptedVaultPayloads(vault.id);
+    const synced = new Map<string, { seq: number; updated_at: number }>();
     for (let i = 0; i < plain.length; i += 200) {
-      await decryptVaultCards(vault.id, plain.slice(i, i + 200));
+      const res = await decryptVaultCards(vault.id, plain.slice(i, i + 200));
+      for (const r of res.records ?? []) synced.set(r.id, { seq: r.seq, updated_at: r.updated_at });
     }
     const pinChange = keepPin ? (pin ? await hashPin(pin) : vault.pin) : null;
     await save(vault, keepPin && pinChange ? { pin: pinChange, encryption: null } : { pin: null, encryption: null }, { sync: false });
-    await repo.recodeVault(vault.id);
+    await repo.recodeVault(vault.id, synced);
     await repo.setMeta(deviceKeyName(vault.id), null);
     await repo.setMeta(encryptingName(vault.id), null);
     await engine.sync();

@@ -56,6 +56,9 @@ export function vaultChanges(userId: string, before: Vault, after: Vault): Entry
     out.push(space('private', before.lock === 'pin', after.lock === 'pin'));
     out.push(space('encrypted', !!before.encryption, !!after.encryption));
     out.push(space('members_need_pin', !!before.members_need_pin, !!after.members_need_pin));
+    // A timed AI session ended by encrypting the space or making it private: in the owner's own history only.
+    const session = (v: Vault) => (v.ai_temp_access && v.ai_access_until ? { access: v.ai_temp_access, until: v.ai_access_until } : null);
+    if (session(before) && !session(after)) out.push(mine('ai_session', session(before), null));
   } else {
     out.push(mine('own_pin', before.lock === 'pin', after.lock === 'pin'));
   }

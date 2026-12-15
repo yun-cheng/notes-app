@@ -128,20 +128,11 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
   } else if (becamePrivate) {
     override = null;
   }
-  const cloudTranslate = hasActiveEncryption
-    ? false
-    : changes.cloud_translate !== undefined
-      ? changes.cloud_translate
-      : stoppedEncrypting
-        ? true
-        : (vault.cloud_translate ?? true);
-  const photoOcr = hasActiveEncryption
-    ? false
-    : changes.photo_ocr !== undefined
-      ? changes.photo_ocr
-      : stoppedEncrypting
-        ? true
-        : (vault.photo_ocr ?? true);
+  // As the server: off while encrypted, as set, or as they were; an encrypted vault's were off, so they stay off after.
+  const cloudFeature = (set: boolean | undefined, was: boolean | undefined) => !hasActiveEncryption && (set ?? (stoppedEncrypting ? false : (was ?? true)));
+  const cloudTranslate = cloudFeature(changes.cloud_translate, vault.cloud_translate);
+  const photoOcr = cloudFeature(changes.photo_ocr, vault.photo_ocr);
+  // Encrypting a space, or making an open one private, ends its timed AI session.
   const clearTempAi = hasActiveEncryption || becamePrivate;
   return applyLd({
     ...vault,

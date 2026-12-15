@@ -359,7 +359,8 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
 
   const prevLockedRef = useRef<Set<string>>(new Set());
 
-  // An entry moved into an encrypted or private vault keeps no saved translation in the clear here.
+  // An entry in a space with Cloud translation off (or encrypted) keeps no saved translation here. A Screen-Locked space's
+  // stay while it's open (the server keeps them too) and go when it locks, below.
   // Only when a space actually transitions into `locked`, wipe in-memory translations, private drafts, voice buffers, and copy offers.
   useEffect(() => {
     if (!index || !vaults) return;

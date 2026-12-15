@@ -183,7 +183,7 @@ export function createApp({
       const at = now();
       const user = await upsertUser(c.env.DB, identity, at);
       const session = await createSession(c.env.DB, user.id, at);
-      const info: SessionInfo = { user, vaults: await listVaults(c.env.DB, user.id) };
+      const info: SessionInfo = { user, vaults: await listVaults(c.env.DB, user.id, at) };
       if (body.token === true) return c.json({ ...info, token: session });
       await sendSessionCookie(c, session, user.id);
       return c.json<SessionInfo>(info);
@@ -243,7 +243,7 @@ export function createApp({
 
   app.get('/me', async (c) => {
     const user = c.get('user');
-    const [vaults, features] = await Promise.all([listVaults(c.env.DB, user.id), loadUserFeatureState(c.env.DB, c.env, user)]);
+    const [vaults, features] = await Promise.all([listVaults(c.env.DB, user.id, now()), loadUserFeatureState(c.env.DB, c.env, user)]);
     return c.json<SessionInfo>({ user, vaults, features });
   });
 

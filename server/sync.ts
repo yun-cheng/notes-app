@@ -262,7 +262,7 @@ export async function pushRecords(
       if (noTranslate.has(r.vault_id)) {
         statements.push(db.prepare(`DELETE FROM card_translations WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id));
       }
-      // What AI read in its photos goes with it, so the vault it left no longer sees it; into a private one, it's deleted.
+      // What AI read in its photos goes with it, so the vault it left no longer sees it; into one with photo OCR off, it's deleted.
       // Also re-home unshared attachments and photo_places so old members don't retain access or delete moved media.
       const media = mediaIdsIn(existing.get(r.id)!.payload);
       if (!media.length) return;

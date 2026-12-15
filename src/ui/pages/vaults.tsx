@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLeave } from '../useLeave';
 import { AiAccessField, useVaultSaver } from '../AiAccessField';
+import { useEndAiSessionOnLock } from '../AiSession';
 import { count as plural } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
@@ -8,7 +9,17 @@ import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/bi
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
 import { isBuiltInVault, isDefaultVault, isReportsVault } from '../../domain/locks';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplayStyle } from '../../domain/lockedDisplay';
-import { HIDDEN_LOSES, PRIVACY_TIERS, vaultPrivacyTier, type PrivacyTier } from '../../domain/privacyTiers';
+import {
+  CLOUD_TRANSLATE_LABEL,
+  HIDDEN_LOSES,
+  PHOTO_OCR_LABEL,
+  PRIVACY_TIERS,
+  PRIVACY_TIERS_NOTE,
+  PRIVACY_TIERS_NOTE_KEY,
+  SHARED_MEMBERS_LOSES,
+  vaultPrivacyTier,
+  type PrivacyTier,
+} from '../../domain/privacyTiers';
 import { PrivacyTierPicker } from '../PrivacyTierPicker';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
 import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
@@ -340,6 +351,25 @@ export function HiddenSpacePage() {
   );
 }
 
+const UPGRADE_TIERS: readonly PrivacyTier[] = ['locked', 'encrypted'];
+
+/** A once-per-device flag kept in localStorage (unreadable storage counts as not set). */
+function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeFlag(key: string) {
+  try {
+    localStorage.setItem(key, '1');
+  } catch {
+    // Private mode or full storage: shown again next time.
+  }
+}
+
 function VaultSettings({ vault }: { vault: Vault }) {
   const { repo } = useCards();
   const save = useVaultSaver();
@@ -368,6 +398,11 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const [disguiseName, setDisguiseName] = useState(vault.locked_display?.name ?? '');
   const [disguiseIcon, setDisguiseIcon] = useState(vault.locked_display?.icon ?? '');
   const [disguisePreview, setDisguisePreview] = useState(vault.locked_display?.preview ?? '');
+  const [tiersNoteSeen, setTiersNoteSeen] = useState(() => readFlag(PRIVACY_TIERS_NOTE_KEY));
+  const dismissTiersNote = () => {
+    writeFlag(PRIVACY_TIERS_NOTE_KEY);
+    setTiersNoteSeen(true);
+  };
 
   /** Runs a step that may take a while, reporting any failure. */
   const step = async (label: string, work: () => Promise<void>): Promise<boolean> => {
@@ -495,8 +530,8 @@ function VaultSettings({ vault }: { vault: Vault }) {
 
   const currentTier = vaultPrivacyTier(vault);
   const currentTierInfo = PRIVACY_TIERS.find((t) => t.id === currentTier)!;
-  const encryptedTierInfo = PRIVACY_TIERS.find((t) => t.id === 'encrypted')!;
-  const lockStatus = `${currentTierInfo.label} · ${currentTierInfo.tagline}`;
+  // What encrypting would turn off; the line about others in it only when there are others.
+  const encryptLoses = PRIVACY_TIERS.find((t) => t.id === 'encrypted')!.loses.filter((item) => !alone || item !== SHARED_MEMBERS_LOSES);
   const privateSpacesOn = useFeature('private_spaces');
   const aiMcpOn = useFeature('ai_mcp');
   const showLockControls = isPrivate || encrypted || privateSpacesOn;
@@ -523,6 +558,17 @@ function VaultSettings({ vault }: { vault: Vault }) {
       {showLockControls && !cannotLock && (
         editingPin ? (
           <>
+            {!isPrivate && owner && (
+              <div className="vault-gap">
+                <PrivacyTierPicker
+                  name="upgrade-privacy-tier"
+                  label="Choose a privacy level"
+                  tiers={UPGRADE_TIERS}
+                  value={targetPrivateTier}
+                  onChange={(next) => setTargetPrivateTier(next === 'encrypted' ? 'encrypted' : 'locked')}
+                />
+              </div>
+            )}
             <form className={`lock-panel__row${owner ? ' vault-gap' : ''}`} onSubmit={(e) => void submitPin(e)}>
               <PinInput value={pin} placeholder={isPrivate ? 'New PIN' : 'PIN'} aria-label={isPrivate ? 'New PIN' : 'PIN'} onChange={(e) => setPin(e.target.value)} />
               <button type="submit" className="btn btn--primary" disabled={!pin || !!busy}>
@@ -542,24 +588,6 @@ function VaultSettings({ vault }: { vault: Vault }) {
             </form>
             {(encrypted || (!isPrivate && owner && encryptNew)) && <PinStrength pin={pin} />}
             {error && <p className="lock-panel__error">{error}</p>}
-            {!isPrivate && owner && (
-              <div className="vault-gap">
-                <PrivacyTierPicker
-                  name="upgrade-privacy-tier"
-                  label="Choose privacy tier"
-                  value={targetPrivateTier}
-                  onChange={(next) => {
-                    if (next === 'standard') {
-                      setEditingPin(false);
-                      setPin('');
-                      setError(null);
-                    } else {
-                      setTargetPrivateTier(next);
-                    }
-                  }}
-                />
-              </div>
-            )}
             {!isPrivate && owner && !alone && (
               <p className="prose-note vault-gap">
                 {encryptNew
@@ -571,8 +599,8 @@ function VaultSettings({ vault }: { vault: Vault }) {
         ) : (
           <div className={`setting-value-row${owner ? ' vault-gap' : ''}`}>
             <span className="setting-value-row__label">
-              <strong>{isPrivate ? 'PIN lock' : 'Space lock'}</strong>
-              <span className="prose-note">{lockStatus}</span>
+              <strong>Privacy level</strong>
+              <span className="prose-note">{currentTierInfo.label}</span>
             </span>
             <button type="button" className="btn" disabled={!!busy} onClick={() => setEditingPin(true)}>
               {isPrivate ? 'Change PIN' : owner ? 'Make private' : 'Lock with PIN'}
@@ -624,10 +652,10 @@ function VaultSettings({ vault }: { vault: Vault }) {
       {isPrivate && !encrypted && owner && (
         <div className="encrypt-box vault-gap">
           <p className="prose-note">
-            Screen-Locked by PIN: keeps shared-device users out while keeping cloud features (MCP/AI, Gemma 4 translation, Photo OCR, voice transcripts, link previews). Upgrading to End-to-End Encrypted guarantees even the server admin cannot read this space, but turns off:
+            Screen-Locked by PIN: keeps shared-device users out while the server can still work on this space. Upgrading to End-to-End Encrypted guarantees even the server admin cannot read this space, but turns off:
           </p>
           <ul className="privacy-tier__list privacy-tier__list--lose vault-gap">
-            {encryptedTierInfo.loses.map((item) => (
+            {encryptLoses.map((item) => (
               <li key={item}>{item}</li>
             ))}
           </ul>
@@ -680,6 +708,14 @@ function VaultSettings({ vault }: { vault: Vault }) {
       {busy && <p className="prose-note vault-gap" role="status">{busy}</p>}
       {recoveryKey && <RecoveryKeyDialog recoveryKey={recoveryKey} onClose={() => setRecoveryKey(null)} />}
 
+      {isPrivate && !encrypted && owner && !tiersNoteSeen && (
+        <div className="privacy-tiers-note vault-gap" role="note">
+          <p className="prose-note">{PRIVACY_TIERS_NOTE}</p>
+          <button type="button" className="btn" onClick={dismissTiersNote}>
+            Got it
+          </button>
+        </div>
+      )}
       {!encrypted && owner && (
         <div className="vault-options vault-gap">
           <label className="check-row">
@@ -689,16 +725,16 @@ function VaultSettings({ vault }: { vault: Vault }) {
               onChange={(e) =>
                 void change(
                   { cloud_translate: e.target.checked },
-                  e.target.checked ? 'Cloud translation enabled' : 'Cloud translation turned off (on-device only)',
+                  e.target.checked ? 'Cloud translation turned on' : 'Cloud translation turned off (on-device only)',
                 )
               }
             />
-            <span>Cloud translation (Gemma 4)</span>
+            <span>{CLOUD_TRANSLATE_LABEL}</span>
           </label>
           <p className="prose-note">
             {vault.cloud_translate !== false
-              ? 'Uses server Gemma 4 translation and caches results in D1. Turn off to use on-device translation only.'
-              : 'Off for this space. Only on-device translation is used; cached server translations were cleared.'}
+              ? 'The server translates this space’s text and keeps the translations on the server. Turn off to translate on this device only.'
+              : 'Off for this space. Only on-device translation is used, and translations kept on the server are deleted.'}
           </p>
           <label className="check-row vault-gap">
             <input
@@ -707,16 +743,16 @@ function VaultSettings({ vault }: { vault: Vault }) {
               onChange={(e) =>
                 void change(
                   { photo_ocr: e.target.checked },
-                  e.target.checked ? 'Photo search & OCR enabled' : 'Photo search & OCR turned off',
+                  e.target.checked ? 'Photo search & OCR turned on' : 'Photo search & OCR turned off',
                 )
               }
             />
-            <span>Photo search &amp; OCR</span>
+            <span>{PHOTO_OCR_LABEL}</span>
           </label>
           <p className="prose-note">
             {vault.photo_ocr !== false
-              ? 'Scans photos in this space for text and objects so you can search them when unlocked.'
-              : 'Off for this space. Photos here are not scanned and existing vision metadata was cleared.'}
+              ? 'The server reads photos in this space for text and objects so you can search them when unlocked.'
+              : 'Off for this space. Photos here aren’t sent to be read, and what was read in them is deleted from the server.'}
           </p>
         </div>
       )}
@@ -1529,6 +1565,7 @@ function DeleteSpaceSection({ vault }: { vault: Vault }) {
 export function VaultPage() {
   const { id } = useParams();
   const { vaults, locked, locks } = useCards();
+  const endAiSessionOnLock = useEndAiSessionOnLock();
   const navigate = useNavigate();
   const vault = vaults.find((v) => v.id === id);
   // Opened from the space (its ⋯, or the members under its title), an arrow back to it, on a computer too; from
@@ -1567,7 +1604,14 @@ export function VaultPage() {
       actions={
         <>
           {vault.lock === 'pin' && (
-            <button type="button" className="btn" onClick={() => locks.lock(vault.id)}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                locks.lock(vault.id);
+                endAiSessionOnLock(vault);
+              }}
+            >
               Lock now
             </button>
           )}

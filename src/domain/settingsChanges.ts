@@ -67,7 +67,7 @@ export function describeSettingsChange(c: SettingsChange): { what: string; from?
       return { what: 'Revoked temporary AI access' };
     }
     case 'cloud_translate':
-      return { what: 'Cloud translation (Gemma 4)', from: onOff(b), to: onOff(a) };
+      return { what: 'Cloud translation', from: onOff(b), to: onOff(a) };
     case 'photo_ocr':
       return { what: 'Photo search & OCR', from: onOff(b), to: onOff(a) };
     case 'private':

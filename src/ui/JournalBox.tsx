@@ -25,6 +25,7 @@ import { effectiveType, type StreamFilter } from '../domain/stream';
 import { displayTitle, formatLocation, previewParts } from '../domain/content';
 import { applyEntriesPieces, extractEntriesPieces } from '../domain/translateDoc';
 import { trackEvent } from '../state/telemetry';
+import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { getCurrentLocation, warmPlace } from './location';
 import { ANDROID_LOCATION_NOTE, isAndroidBrowser } from '../photos/raw';
@@ -366,11 +367,9 @@ export function JournalBox({
     return entries.map((e) => (e.diary && diaryOf ? diaryOf : home)).filter((id): id is string => !!id);
   };
 
-  const isPrivateTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) =>
-    targetVaultIds(entries, f, vs).some((id) => {
-      const v = vs.find((x) => x.id === id);
-      return !!v?.encryption || v?.lock === 'pin';
-    });
+  // Whether a draft's text may go to the server to be translated: only when every space it goes to allows Cloud translation.
+  const cloudTranslates = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) =>
+    targetVaultIds(entries, f, vs).every((id) => vaultAllowsCloudTranslate(vs.find((x) => x.id === id)));
 
   const bubblePiecesOf = (e: Entry) => {
     const parts = previewParts(e.content, linkTitleOf(), { hidden: 'mask' });
@@ -388,11 +387,11 @@ export function JournalBox({
     const origEntries = f.template ? read : splitPureMediaEntries(read, () => crypto.randomUUID());
     const pieces = extractEntriesPieces(origEntries);
     if (!hasTranslatableText(pieces)) return;
-    const isPrivate = isPrivateTarget(origEntries, f, latest.current.vaults);
+    const server = cloudTranslates(origEntries, f, latest.current.vaults);
     const targetTo = latest.current.effectiveSendTo;
     setTranslatingDraft(true);
     try {
-      const res = await translateDraftText(pieces, { to: targetTo, server: !isPrivate });
+      const res = await translateDraftText(pieces, { to: targetTo, server });
       if (editor.isDestroyed) return;
       if (res.kind === 'done' && res.pieces) {
         if (JSON.stringify(editor.getJSON()) !== beforeJson) return;
@@ -452,7 +451,7 @@ export function JournalBox({
 
     submittingRef.current = true;
     try {
-      const encrypted = isPrivateTarget(entries, f, vs);
+      const server = cloudTranslates(entries, f, vs);
       const targetTo = latest.current.effectiveSendTo;
       const docJsonStr = JSON.stringify(docJsonObj);
       const previewHit =
@@ -474,7 +473,7 @@ export function JournalBox({
             setSaving(true);
             let res;
             try {
-              res = await translateDraftText(pieces, { to: targetTo, server: !encrypted });
+              res = await translateDraftText(pieces, { to: targetTo, server });
             } catch {
               res = { kind: 'failed' as const };
             }

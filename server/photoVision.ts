@@ -247,13 +247,12 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
       c.env.DB.prepare(PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id = ?1 UNION SELECT id FROM vaults WHERE id = ?2`)).bind(id, vaultId),
       c.env.DB.prepare(
         `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at)
-         -- Not if the space was made private while the photo was being read.
+         -- Not if the space was encrypted, or its photo OCR turned off, while the photo was being read.
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (
-           SELECT 1 FROM vaults v JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?8
-           WHERE v.id = ?2 AND v.encryption IS NULL AND v.lock != 'pin' AND m.pin_hash IS NULL
+           SELECT 1 FROM vaults v WHERE v.id = ?2 AND v.encryption IS NULL AND v.photo_ocr = 1
          )
          ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at`,
-      ).bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt, userId),
+      ).bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt),
     ]);
 
     return c.json<VisionRow>({

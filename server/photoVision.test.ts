@@ -164,6 +164,8 @@ describe('photo vision indexing on the server', () => {
     // Screen-Locked space with photo_ocr enabled (default) still scans.
     const locked = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Health', pin }) }, ann.cookie)).json()) as Vault;
     expect((await analyze(ann.cookie, 'photo-pin-1', locked.id)).status).toBe(200);
+    // ...and what it read is kept and listed.
+    expect((await list(ann.cookie)).items.find((i) => i.photo_id === 'photo-pin-1')?.vault_id).toBe(locked.id);
     // Turning photo_ocr off blocks new scans without spending AI calls.
     const asked = calls.length;
     const noOcr = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'NoOCR', pin, photo_ocr: false }) }, ann.cookie)).json()) as Vault;

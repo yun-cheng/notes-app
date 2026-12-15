@@ -903,8 +903,7 @@ export async function autoTranslateIncomingCards(
       `SELECT d.user_id, d.key AS vault_id, d.body, p.body AS prefs_body
        FROM drafts d
        JOIN vault_access a ON a.vault_id = d.key AND a.user_id = d.user_id
-       JOIN vault_members m ON m.vault_id = d.key AND m.user_id = d.user_id
-       JOIN vaults v ON v.id = d.key AND v.encryption IS NULL AND v.cloud_translate = 1 AND v.lock != 'pin' AND m.pin_hash IS NULL
+       JOIN vaults v ON v.id = d.key AND v.encryption IS NULL AND v.cloud_translate = 1
        LEFT JOIN drafts p ON p.user_id = d.user_id AND p.kind = 'translate' AND p.key = ?
        WHERE d.kind = 'translate' AND d.body IS NOT NULL AND d.user_id != ? AND d.key IN (SELECT value FROM json_each(?))`,
     )

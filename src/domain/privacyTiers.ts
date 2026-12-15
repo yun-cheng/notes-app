@@ -6,6 +6,27 @@ export type TempAiAccess = Exclude<AiAccess, 'off'>;
 
 export const AI_SESSION_DURATIONS = [5, 15, 30] as const;
 export type AiSessionMinutes = (typeof AI_SESSION_DURATIONS)[number];
+/** What "+5 min" / "+15 min" add to a running session. */
+export const AI_SESSION_EXTENSIONS = [5, 15] as const satisfies readonly AiSessionMinutes[];
+/** The longest a session can run from now, extended or not (the server caps it too). */
+export const AI_SESSION_MAX_MS = 60 * 60_000;
+/**
+ * How long after its end a session still shows as "Ending…" with Revoke: this device's clock may run ahead of the
+ * server's, which is the one that ends it.
+ */
+export const AI_SESSION_GRACE_MS = 5 * 60_000;
+
+export const AI_ACCESS_LABEL: Record<AiAccess, string> = { off: 'Off', read: 'Read', write: 'Read and write' };
+
+export const CLOUD_TRANSLATE_LABEL = 'Cloud translation';
+export const PHOTO_OCR_LABEL = 'Photo search & OCR';
+
+/** Shown once per device in an owned Screen-Locked space's settings, after the update that kept both features on. */
+export const PRIVACY_TIERS_NOTE = 'Cloud translation and Photo search now stay on in Screen-Locked spaces. You can turn them off below.';
+export const PRIVACY_TIERS_NOTE_KEY = 'privacyTiersNoteSeen';
+
+export const AI_SESSION_OFFLINE = 'Connect to the internet to change this.';
+export const AI_SESSION_FAILED = 'Couldn’t change temporary AI access.';
 
 export interface PrivacyTierInfo {
   id: PrivacyTier;
@@ -15,9 +36,12 @@ export interface PrivacyTierInfo {
   loses: readonly string[];
 }
 
+/** The encrypted tier's "What you'll lose" line about shared members: only said of a space others are in. */
+export const SHARED_MEMBERS_LOSES = 'Shared members must set a PIN and be manually "Let in" by the owner';
+
 /**
  * The 3 space privacy tiers and their exact trade-offs, shown upfront whenever a user creates a space or changes its
- * privacy settings.
+ * privacy settings. The native apps copy this text as it is.
  */
 export const PRIVACY_TIERS: readonly PrivacyTierInfo[] = [
   {
@@ -26,7 +50,7 @@ export const PRIVACY_TIERS: readonly PrivacyTierInfo[] = [
     tagline: 'Always open while signed in. Full cloud & device features.',
     keeps: [
       'Global Search, Today, Calendar, Photos, Map, and rich notifications',
-      'Cloud translation (Gemma 4), Photo search & OCR, voice transcripts, link previews',
+      'Cloud translation, Photo search & OCR, voice transcripts, link previews',
       'MCP / AI access (permanent or timed) and instant sharing',
     ],
     loses: [],
@@ -38,7 +62,7 @@ export const PRIVACY_TIERS: readonly PrivacyTierInfo[] = [
     keeps: [
       'PIN / biometric unlock, discreet or disguised sidebar, lock on unfocus',
       'MCP / AI access (off by default; supports 5–30 min timed sessions)',
-      'Cloud translation (Gemma 4), Photo search & OCR, voice transcripts, link previews',
+      'Cloud translation, Photo search & OCR, voice transcripts, link previews',
       'Easy PIN reset (no recovery key needed) and instant sharing',
     ],
     loses: [
@@ -52,15 +76,15 @@ export const PRIVACY_TIERS: readonly PrivacyTierInfo[] = [
     label: 'End-to-End Encrypted',
     tagline: 'Zero-knowledge: even the server admin cannot read notes, comments, photos, or files.',
     keeps: [
-      'On-device encryption (e1:) for notes, comments, photos, files, places, and faces',
+      'On-device encryption for notes, comments, photos, files, places, and faces',
       'On-device Search, Calendar, Photos, Faces, Map, and on-device translation when unlocked',
       'Discreet or disguised sidebar, lock on unfocus, and encrypted sharing',
     ],
     loses: [
-      'No cloud MCP / AI access, cloud translation (Gemma 4), or server Photo OCR',
+      'No cloud MCP / AI access, Cloud translation, or server Photo OCR',
       'No voice transcripts, link previews, or single-card sharing',
       'No server-assisted PIN reset — losing both PIN and recovery key permanently loses data',
-      'Shared members must set a PIN and be manually "Let in" by the owner',
+      SHARED_MEMBERS_LOSES,
     ],
   },
 ];
@@ -77,49 +101,104 @@ export function vaultPrivacyTier(vault: Pick<Vault, 'lock' | 'encryption'>): Pri
   return 'standard';
 }
 
-/** Whether server-side Gemma 4 translation & D1 caching is allowed for this space. */
+/** Whether the server may translate this space's text (and keep what it translated). */
 export function vaultAllowsCloudTranslate(vault: Pick<Vault, 'encryption' | 'cloud_translate'> | null | undefined): boolean {
   if (!vault) return true;
   return !vault.encryption && vault.cloud_translate !== false;
 }
 
-/** Whether server-side photo OCR / vision indexing is allowed for this space. */
+/** Whether the server may read this space's photos for search and OCR. An unknown space's aren't. */
 export function vaultAllowsPhotoOcr(vault: Pick<Vault, 'encryption' | 'photo_ocr'> | null | undefined): boolean {
-  if (!vault) return true;
+  if (!vault) return false;
   return !vault.encryption && vault.photo_ocr !== false;
 }
 
-export interface ActiveAiSession {
+type SessionVault = Pick<Vault, 'role' | 'encryption' | 'ai_temp_access' | 'ai_access_until'>;
+
+/**
+ * A timed AI session on a space of one's own: `active` until `until` (counting down), then `ending` for
+ * `AI_SESSION_GRACE_MS` (still revocable, in case this device's clock runs ahead of the server's).
+ */
+export interface AiSession {
+  phase: 'active' | 'ending';
   access: TempAiAccess;
   until: number;
-  remainingMs: number;
 }
 
-/** Returns the active timed MCP/AI session on `vault`, or `null` if none or expired. */
-export function activeAiSession(
-  vault: Pick<Vault, 'encryption' | 'ai_temp_access' | 'ai_access_until'> | null | undefined,
-  now = Date.now(),
-): ActiveAiSession | null {
-  if (!vault || vault.encryption) return null;
-  if ((vault.ai_temp_access !== 'read' && vault.ai_temp_access !== 'write') || typeof vault.ai_access_until !== 'number') return null;
-  const remainingMs = vault.ai_access_until - now;
-  if (remainingMs <= 0) return null;
-  return { access: vault.ai_temp_access, until: vault.ai_access_until, remainingMs };
+/** The timed AI session on `vault` as of `now`, or null when there's none (or it ended a while ago). */
+export function aiSessionState(vault: SessionVault | null | undefined, now = Date.now()): AiSession | null {
+  if (!vault || (vault.role ?? 'owner') !== 'owner' || vault.encryption) return null;
+  const access = vault.ai_temp_access;
+  const until = vault.ai_access_until;
+  if ((access !== 'read' && access !== 'write') || typeof until !== 'number') return null;
+  if (now < until) return { phase: 'active', access, until };
+  if (now < until + AI_SESSION_GRACE_MS) return { phase: 'ending', access, until };
+  return null;
 }
 
-const RANK: Record<AiAccess, number> = { off: 0, read: 1, write: 2 };
-
-/** Higher privilege between permanent `ai_access` and an active timed session. */
-export function effectiveAiAccess(
-  vault: Pick<Vault, 'encryption' | 'ai_access' | 'ai_temp_access' | 'ai_access_until'>,
-  now = Date.now(),
-): AiAccess {
-  if (vault.encryption) return 'off';
-  const temp = activeAiSession(vault, now)?.access ?? 'off';
-  return RANK[temp] > RANK[vault.ai_access] ? temp : vault.ai_access;
+/**
+ * The spaces Settings → AI apps may list a timed session for: one's own, not encrypted, with a session, and not locked,
+ * hidden or not (a locked space shows nothing of itself there).
+ */
+export function aiSessionListVaults<V extends SessionVault & Pick<Vault, 'id'>>(vaults: readonly V[], locked: ReadonlySet<string>): V[] {
+  return vaults.filter((v) => !locked.has(v.id) && !!v.ai_temp_access && (v.role ?? 'owner') === 'owner' && !v.encryption);
 }
 
-/** Formats remaining milliseconds for a live countdown badge (e.g. `4:32` or `0:08`). */
+/** When `session` next changes phase on its own (ms), or null when it won't. */
+export function nextAiSessionChange(session: AiSession | null): number | null {
+  if (!session) return null;
+  return session.phase === 'active' ? session.until : session.until + AI_SESSION_GRACE_MS;
+}
+
+/**
+ * Calls `onChange` each time the session state of any of `vaults` changes on its own, with one timer at a time and
+ * none once no session can change any more. Returns what stops it.
+ */
+export function watchAiSessions(vaults: readonly SessionVault[], onChange: () => void, now: () => number = Date.now): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    const at = Math.min(...vaults.map((v) => nextAiSessionChange(aiSessionState(v, now())) ?? Infinity));
+    if (at === Infinity) return;
+    timer = setTimeout(() => {
+      onChange();
+      schedule();
+    }, Math.max(0, at - now()));
+  };
+  schedule();
+  return () => clearTimeout(timer);
+}
+
+/** Calls `onTick` on each whole second left until `until`, the last time at `until`, then stops. Returns what stops it. */
+export function startCountdown(until: number, onTick: () => void, now: () => number = Date.now): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    const left = until - now();
+    if (left <= 0) return;
+    timer = setTimeout(() => {
+      onTick();
+      schedule();
+    }, left % 1000 || 1000);
+  };
+  schedule();
+  return () => clearTimeout(timer);
+}
+
+/** Whether a timed session would give AI apps more than this space's permanent access: owner, not encrypted, not already "Read and write". */
+export function canOpenAiSession(vault: Pick<Vault, 'role' | 'encryption' | 'ai_access'>): boolean {
+  return (vault.role ?? 'owner') === 'owner' && !vault.encryption && vault.ai_access !== 'write';
+}
+
+/** The access levels a timed session can add here: both when permanent access is off, only write when it's read. */
+export function aiSessionAccessOptions(vault: Pick<Vault, 'ai_access'>): readonly TempAiAccess[] {
+  return vault.ai_access === 'off' ? ['read', 'write'] : vault.ai_access === 'read' ? ['write'] : [];
+}
+
+/** What the one-click "Allow AI for 5 min" opens: write when permanent access is already read, else read. */
+export function quickAiSessionAccess(vault: Pick<Vault, 'ai_access'>): TempAiAccess {
+  return vault.ai_access === 'read' ? 'write' : 'read';
+}
+
+/** Formats remaining milliseconds for a live countdown (e.g. `4:32` or `0:08`). */
 export function formatRemainingCountdown(remainingMs: number): string {
   const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
   const mins = Math.floor(totalSec / 60);

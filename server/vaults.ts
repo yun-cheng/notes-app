@@ -7,13 +7,12 @@ import type { VaultNotify } from '../src/domain/notifications';
 import { parseNotifyMode, parseVaultNotify } from '../src/domain/notifications';
 import type { VaultPin } from '../src/domain/pin';
 import type { AnyEncryption, MemberKey, VaultEncryption } from '../src/crypto/vaultKeys';
-import { AI_SESSION_DURATIONS, type TempAiAccess } from '../src/domain/privacyTiers';
+import { AI_SESSION_DURATIONS, AI_SESSION_MAX_MS, type TempAiAccess } from '../src/domain/privacyTiers';
 import type { AiAccess, AiAccessSetting, CardRecord, Vault } from '../src/domain/types';
 import { MAX_PAYLOAD_BYTES } from '../src/sync/protocol';
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 import { ROLE_SQL } from './access';
 import { jsonColumn, type AppEnv, type Database } from './db';
-import { clearMcpScopeCache } from './mcpScope';
 import { PHOTOS_CHANGED } from './photoVersions';
 import { unshare } from './shares';
 import { notifyVaultMembers, wakeUsers } from './live';
@@ -89,7 +88,8 @@ function encryptionFor(row: VaultRow): AnyEncryption | null {
   return { version: 1, member: own && { ...own, grant: row.key_grant } };
 }
 
-function toVault(row: VaultRow): Vault {
+/** `now` (ms) decides whether the owner's timed AI session is still running: an ended one isn't sent. */
+function toVault(row: VaultRow, now: number): Vault {
   const { pin_salt, pin_hash, pin_iterations, hidden, locked_display: rawLockedDisplay, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, my_alias, my_alias_id, members_need_pin, withheld, waiting, ai_temp_access, ai_access_until, cloud_translate, photo_ocr, ...rest } = row;
   // Someone the server sends nothing in it has nothing to lock, and nothing to hide.
   const encryption = encryptionFor(row);
@@ -98,7 +98,7 @@ function toVault(row: VaultRow): Vault {
   const notify = jsonColumn(rawNotify, parseVaultNotify);
   const chat = jsonColumn(rawChat, parseVaultChatSettings);
   const locked_display = hasLock && !withheld ? jsonColumn(rawLockedDisplay, parseLockedDisplay) : null;
-  const hasTempAi = !encryption && (ai_temp_access === 'read' || ai_temp_access === 'write') && typeof ai_access_until === 'number' && ai_access_until > 0;
+  const hasTempAi = !encryption && (ai_temp_access === 'read' || ai_temp_access === 'write') && typeof ai_access_until === 'number' && ai_access_until > now;
   return {
     ...rest,
     pin,
@@ -152,22 +152,22 @@ async function attachPeers(db: Database, userId: string, vaults: Vault[]): Promi
   return vaults.map((v) => (peerByVault.has(v.id) ? { ...v, peer: peerByVault.get(v.id) } : v));
 }
 
-export async function listVaults(db: Database, userId: string): Promise<Vault[]> {
+export async function listVaults(db: Database, userId: string, now = Date.now()): Promise<Vault[]> {
   const { results } = await db
     .prepare(`SELECT ${COLUMNS} FROM vaults v JOIN vault_members m ON m.vault_id = v.id JOIN users o ON o.id = v.owner_id WHERE m.user_id = ? ORDER BY v.created_at, v.id`)
     .bind(userId)
     .all<VaultRow>();
-  return attachPeers(db, userId, results.map(toVault));
+  return attachPeers(db, userId, results.map((row) => toVault(row, now)));
 }
 
 /** One vault as `userId` sees it, or null if they are not a member. */
-export async function getVault(db: Database, userId: string, id: string): Promise<Vault | null> {
+export async function getVault(db: Database, userId: string, id: string, now = Date.now()): Promise<Vault | null> {
   const row = await db
     .prepare(`SELECT ${COLUMNS} FROM vaults v JOIN vault_members m ON m.vault_id = v.id JOIN users o ON o.id = v.owner_id WHERE m.user_id = ? AND v.id = ?`)
     .bind(userId, id)
     .first<VaultRow>();
   if (!row) return null;
-  const [vault] = await attachPeers(db, userId, [toVault(row)]);
+  const [vault] = await attachPeers(db, userId, [toVault(row, now)]);
   return vault;
 }
 
@@ -357,7 +357,7 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
  * member's lock is their own; in an encrypted vault, so is their copy of its key, which the owner gives them.
  */
 export async function updateVault(db: Database, userId: string, id: string, update: VaultUpdate, actor: Actor = { id: userId }, at = Date.now()): Promise<UpdateResult> {
-  const current = await getVault(db, userId, id);
+  const current = await getVault(db, userId, id, at);
   if (!current) return { error: 'not_found' };
   const result = await changeVault(db, userId, current, update, at);
   // What changed, kept for the History (settings_changes), whoever made it and through whatever.
@@ -413,22 +413,12 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   const aiAccess: AiAccess = encryption ? 'off' : hasLock ? (aiOverride ?? 'off') : (aiOverride ?? (await getAiDefaultAccess(db, userId)));
   // Asking members for a PIN of their own comes with the owner's; in an encrypted vault, each has one to hold their key.
   const needPin = !!pin && !encryption && (update.members_need_pin ?? current.members_need_pin ?? false);
-  const stoppedEncrypting = !encryption && !!current.encryption;
-  const cloudTranslate = encryption
-    ? false
-    : update.cloud_translate !== undefined
-      ? update.cloud_translate
-      : stoppedEncrypting
-        ? true
-        : (current.cloud_translate ?? true);
-  const photoOcr = encryption
-    ? false
-    : update.photo_ocr !== undefined
-      ? update.photo_ocr
-      : stoppedEncrypting
-        ? true
-        : (current.photo_ocr ?? true);
-  // Clear any temporary AI session when turning encryption on or making an open space private.
+  // Cloud translation and photo OCR: always off while encrypted, as set, or as they were. Turning encryption off keeps
+  // them off (an encrypted vault has them off) until the owner turns them on.
+  const cloudFeature = (set: boolean | undefined, was: boolean | undefined) => !encryption && (set ?? was ?? true);
+  const cloudTranslate = cloudFeature(update.cloud_translate, current.cloud_translate);
+  const photoOcr = cloudFeature(update.photo_ocr, current.photo_ocr);
+  // Encrypting a space, or making an open one private, ends its timed AI session.
   const clearTempAi = !!encryption || becamePrivate;
   const chat = update.chat === undefined ? (current.chat ?? null) : keepTelegram(update.chat, current.chat);
   const save = db
@@ -512,8 +502,7 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       : []),
   ];
   await db.batch([save, ...ending, ...copies, ...memberUpdates]);
-  clearMcpScopeCache(userId);
-  return { vault: (await getVault(db, userId, id))! };
+  return { vault: (await getVault(db, userId, id, at))! };
 }
 
 function isPin(value: unknown): value is VaultPin {
@@ -694,7 +683,7 @@ export async function deleteVault(
       PHOTOS_CHANGED('vision', `SELECT a.vault_id FROM photo_vision v JOIN attachments a ON a.id = v.photo_id WHERE v.vault_id = ?1 AND a.vault_id <> ?1`),
       `DELETE FROM photo_vision WHERE vault_id = ?1 AND photo_id IN (
         SELECT a.id FROM attachments a JOIN vaults v ON v.id = a.vault_id
-        WHERE a.vault_id <> ?1 AND (v.encryption IS NOT NULL OR v.lock = 'pin')
+        WHERE a.vault_id <> ?1 AND (v.encryption IS NOT NULL OR v.photo_ocr = 0)
       )`,
       `UPDATE photo_vision SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_vision.photo_id), updated_at = ?2
         WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
@@ -882,53 +871,60 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
   });
 
   /**
-   * Opens a timed temporary MCP/AI session on a non-encrypted space owned by this user (5, 15, or 30 minutes).
-   * Lets private/closed spaces stay invisible to shared AI accounts except during an explicit short window.
+   * The owner's space for a timed AI session change, with the session running in it now (if any), or the error to
+   * answer with.
+   */
+  const ownSessionVault = async (c: Context<AppEnv>, at: number) => {
+    const userId = c.get('user').id;
+    const vault = await getVault(c.env.DB, userId, c.req.param('id') ?? '', at);
+    if (!vault) return { error: c.json({ error: 'Space not found' }, 404) };
+    if (vault.owner_id !== userId) return { error: c.json({ error: 'Only the owner can change that' }, 403) };
+    const running = vault.ai_temp_access && vault.ai_access_until ? { access: vault.ai_temp_access, until: vault.ai_access_until } : null;
+    return { userId, vault, running };
+  };
+
+  /** Kept in the owner's own history only: members aren't shown the owner's timed AI sessions. */
+  const logSession = (db: Database, userId: string, vaultId: string, at: number, before: unknown, after: unknown) =>
+    logSettings(db, { id: userId }, at, [{ scope: 'member', vaultId, userId, field: 'ai_session', before, after }]);
+
+  /**
+   * Opens a timed AI session on a non-encrypted space of this owner's: AI apps of the owner's own get `access` to it
+   * for 5, 15, or 30 minutes, which the server enforces. With `extend`, a running session gets that much more time
+   * instead, up to an hour from now.
    */
   app.post('/vaults/:id/ai-session', async (c) => {
-    const userId = c.get('user').id;
-    const id = c.req.param('id');
-    const vault = await getVault(c.env.DB, userId, id);
-    if (!vault) return c.json({ error: 'Space not found' }, 404);
-    if (vault.owner_id !== userId) return c.json({ error: 'Only the owner can change that' }, 403);
+    const at = now();
+    const own = await ownSessionVault(c, at);
+    if ('error' in own) return own.error;
+    const { userId, vault, running } = own;
     if (vault.encryption) return c.json({ error: 'An encrypted space cannot give AI access' }, 400);
 
-    const body = await c.req.json<{ access?: unknown; minutes?: unknown }>().catch(() => null);
-    const access = body?.access === 'write' ? 'write' : body?.access === 'read' ? 'read' : null;
+    const body = await c.req.json<{ access?: unknown; minutes?: unknown; extend?: unknown }>().catch(() => null);
+    const access: TempAiAccess | null = body?.access === 'write' ? 'write' : body?.access === 'read' ? 'read' : null;
     const minutes = typeof body?.minutes === 'number' && (AI_SESSION_DURATIONS as readonly number[]).includes(body.minutes) ? body.minutes : null;
     if (!access || !minutes) return c.json({ error: 'Choose read or write for 5, 15, or 30 minutes' }, 400);
 
-    const at = now();
-    const until = at + minutes * 60_000;
-    const prev = vault.ai_temp_access && vault.ai_access_until && vault.ai_access_until > at ? { access: vault.ai_temp_access, until: vault.ai_access_until } : null;
-    await c.env.DB.prepare(`UPDATE vaults SET ai_temp_access = ?, ai_access_until = ? WHERE id = ?`).bind(access, until, id).run();
-    clearMcpScopeCache(userId);
-    await logSettings(c.env.DB, { id: userId }, at, [
-      { scope: 'space', vaultId: id, userId, field: 'ai_session', before: prev, after: { access, minutes, until } },
-    ]);
+    const until = body?.extend === true && running ? Math.min(running.until + minutes * 60_000, at + AI_SESSION_MAX_MS) : at + minutes * 60_000;
+    // Still the owner's, and still not encrypted, as it's written.
+    const saved = await c.env.DB.prepare(`UPDATE vaults SET ai_temp_access = ?, ai_access_until = ? WHERE id = ? AND owner_id = ? AND encryption IS NULL RETURNING id`)
+      .bind(access, until, vault.id, userId)
+      .first();
+    if (!saved) return c.json({ error: 'The space changed, try again' }, 409);
+    await logSession(c.env.DB, userId, vault.id, at, running, { access, minutes, until });
     await wakeUsers(c.env.DB, [userId]);
-    return c.json((await getVault(c.env.DB, userId, id))!);
+    return c.json((await getVault(c.env.DB, userId, vault.id, at))!);
   });
 
-  /** Immediately revokes any active timed temporary MCP/AI session on a space owned by this user. */
+  /** Ends the timed AI session on a space of this owner's right away. */
   app.delete('/vaults/:id/ai-session', async (c) => {
-    const userId = c.get('user').id;
-    const id = c.req.param('id');
-    const vault = await getVault(c.env.DB, userId, id);
-    if (!vault) return c.json({ error: 'Space not found' }, 404);
-    if (vault.owner_id !== userId) return c.json({ error: 'Only the owner can change that' }, 403);
-
     const at = now();
-    const prev = vault.ai_temp_access && vault.ai_access_until && vault.ai_access_until > at ? { access: vault.ai_temp_access, until: vault.ai_access_until } : null;
-    await c.env.DB.prepare(`UPDATE vaults SET ai_temp_access = NULL, ai_access_until = NULL WHERE id = ?`).bind(id).run();
-    clearMcpScopeCache(userId);
-    if (prev) {
-      await logSettings(c.env.DB, { id: userId }, at, [
-        { scope: 'space', vaultId: id, userId, field: 'ai_session', before: prev, after: null },
-      ]);
-    }
+    const own = await ownSessionVault(c, at);
+    if ('error' in own) return own.error;
+    const { userId, vault, running } = own;
+    await c.env.DB.prepare(`UPDATE vaults SET ai_temp_access = NULL, ai_access_until = NULL WHERE id = ? AND owner_id = ?`).bind(vault.id, userId).run();
+    if (running) await logSession(c.env.DB, userId, vault.id, at, running, null);
     await wakeUsers(c.env.DB, [userId]);
-    return c.json((await getVault(c.env.DB, userId, id))!);
+    return c.json((await getVault(c.env.DB, userId, vault.id, at))!);
   });
 
   /** Sets this account's default for being told of what's new in its shared spaces: every message, replies, or off. */

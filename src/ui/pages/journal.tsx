@@ -5,7 +5,7 @@ import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessag
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
-import { AiSessionBadge } from '../AiAccessField';
+import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
@@ -169,6 +169,7 @@ function useWide() {
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
   const { index, vaults, locked, locks, accountId, sharedInto } = useCards();
+  const endAiSessionOnLock = useEndAiSessionOnLock();
   const viewOnly = useViewOnly();
   const today = useToday();
   const filter = useJournalFilter();
@@ -442,7 +443,10 @@ function JournalStream() {
           className="icon-btn"
           aria-label="Lock space"
           title={`Lock space (${MOD}⇧L locks all)`}
-          onClick={() => locks.lock(vault.id)}
+          onClick={() => {
+            locks.lock(vault.id);
+            endAiSessionOnLock(vault);
+          }}
         >
           <Icon name="lock" />
         </button>

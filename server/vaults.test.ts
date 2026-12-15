@@ -81,6 +81,25 @@ describe('vaults', () => {
     expect(deleted).toEqual(['drive-b']);
     expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions`).first<{ n: number }>())?.n).toBe(0);
   });
+  it('keeps what was read in photos that follow moved entries into a space with photo OCR on, Screen-Locked or not, and drops it where it is off', async () => {
+    const t = setup();
+    const ann = await t.signIn('ann');
+    const space = async (body: object) => ((await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify(body) }, ann.cookie)).json()) as Vault).id;
+    const trip = await space({ name: 'Trip' });
+    const locked = await space({ name: 'Papers', pin });
+    const quiet = await space({ name: 'Quiet', photo_ocr: false });
+    for (const photo of ['photo-locked-1', 'photo-quiet-1']) {
+      await t.db.prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES (?, ?, ?, '', 'image/jpeg', 1, 0)`).bind(photo, ann.user.id, trip).run();
+    }
+    await t.push(ann.cookie, [rec(trip, 'a', { payload: 'photo-locked-1' }), rec(trip, 'b', { payload: 'photo-quiet-1' })]);
+    await t.push(ann.cookie, [rec(locked, 'a', { payload: 'photo-locked-1', updated_at: 200 }), rec(quiet, 'b', { payload: 'photo-quiet-1', updated_at: 200 })]);
+    for (const photo of ['photo-locked-1', 'photo-quiet-1']) {
+      await t.db.prepare(`INSERT OR REPLACE INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, 's', '[]', 'text', 1)`).bind(photo, trip).run();
+    }
+    expect((await t.call(`/api/vaults/${trip}`, { method: 'DELETE' }, ann.cookie)).status).toBe(200);
+    const left = await t.db.prepare(`SELECT photo_id, vault_id FROM photo_vision ORDER BY photo_id`).all<{ photo_id: string; vault_id: string }>();
+    expect(left.results).toEqual([{ photo_id: 'photo-locked-1', vault_id: locked }]);
+  });
   it('never deletes another user’s Drive files when deleting a space with ?files=1', async () => {
     const deleted: string[] = [];
     const googleFetch = async (url: string, init?: RequestInit) => {

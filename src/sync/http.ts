@@ -485,9 +485,12 @@ const vaultPath = (id: string) => `/vaults/${encodeURIComponent(id)}`;
 export const deleteVault = (id: string, fromDrive = false) =>
   request<{ deleted: true; files: number }>(`${vaultPath(id)}${fromDrive ? '?files=1' : ''}`, { method: 'DELETE' });
 
-/** Starts a timed temporary MCP/AI session on an owner's non-encrypted space (5, 15, or 30 minutes). */
-export const startAiSession = (vaultId: string, access: TempAiAccess, minutes: AiSessionMinutes) =>
-  request<Vault>(`${vaultPath(vaultId)}/ai-session`, { method: 'POST', body: JSON.stringify({ access, minutes }) });
+/**
+ * Opens a timed AI session on an owner's non-encrypted space for 5, 15, or 30 minutes; with `extend`, adds that much to
+ * a running one instead (up to an hour from now).
+ */
+export const startAiSession = (vaultId: string, access: TempAiAccess, minutes: AiSessionMinutes, extend = false) =>
+  request<Vault>(`${vaultPath(vaultId)}/ai-session`, { method: 'POST', body: JSON.stringify({ access, minutes, ...(extend ? { extend: true } : {}) }) });
 
 /** Immediately revokes any active timed temporary MCP/AI session on an owner's space. */
 export const revokeAiSession = (vaultId: string) =>

@@ -151,6 +151,8 @@ export function isKnownSameLanguage(id: string, source: string, to: string, skip
 
 /** The signed-in account's database, where translations are kept durably on this device. */
 let store: TranslationStore | null = null;
+/** Resolves once the current account's local IndexedDB translations have finished loading into memory. */
+let localLoadPromise: Promise<void> = Promise.resolve();
 /** True once initial local DB + server translation sync has settled for the current account. */
 let translationsHydrated = false;
 const sidebarFailed = new Set<string>();
@@ -166,6 +168,10 @@ interface SidebarQueueItem {
 const sidebarQueue = new Map<string, SidebarQueueItem>();
 let sidebarTimer: ReturnType<typeof setTimeout> | null = null;
 let sidebarDraining = false;
+
+export function waitForLocalTranslations(): Promise<void> {
+  return localLoadPromise;
+}
 
 export function isTranslationsHydrated(): boolean {
   return translationsHydrated;
@@ -269,11 +275,30 @@ const save = (id: string, t: Translation) =>
     })
     .catch(() => undefined);
 
+const saveSame = (id: string, entry: { source: string; to: string; from: string; skipKey: string }, keep: boolean) => {
+  sameLanguageCache.set(id, entry);
+  if (!keep) return;
+  void store
+    ?.putTranslation({
+      cardId: id,
+      source: entry.source,
+      pieces: [],
+      from: entry.from,
+      to: entry.to,
+      shown: false,
+      auto: true,
+      same: true,
+      skipKey: entry.skipKey,
+      savedAt: Date.now(),
+    })
+    .catch(() => undefined);
+};
+
 /**
  * Keeps translations in an account's database from now on, and shows those kept there; null when no account is
  * open. Each account has its own, and they go with its database when it signs out.
  */
-export async function keepTranslationsIn(next: TranslationStore | null): Promise<void> {
+export function keepTranslationsIn(next: TranslationStore | null): Promise<void> {
   store = next;
   translationsHydrated = false;
   translations.clear();
@@ -285,23 +310,36 @@ export async function keepTranslationsIn(next: TranslationStore | null): Promise
     sidebarTimer = null;
   }
   changed();
-  if (!next) return;
-  const kept = await next.listTranslations().catch(() => []);
-  if (store !== next) return;
-  for (const t of kept) {
-    if (!translations.has(t.cardId)) {
-      translations.set(t.cardId, {
-        source: t.source,
-        pieces: t.pieces,
-        from: t.from,
-        to: t.to,
-        shown: t.shown,
-        saved: true,
-        ...(t.auto ? { auto: true } : {}),
-      });
-    }
+  if (!next) {
+    localLoadPromise = Promise.resolve();
+    return localLoadPromise;
   }
-  changed();
+  const load = (async () => {
+    const kept = await next.listTranslations().catch(() => []);
+    if (store !== next) return;
+    for (const t of kept) {
+      if (t.same || t.pieces.length === 0) {
+        if (!sameLanguageCache.has(t.cardId)) {
+          sameLanguageCache.set(t.cardId, { source: t.source, to: t.to, from: t.from, skipKey: t.skipKey ?? '' });
+        }
+        continue;
+      }
+      if (!translations.has(t.cardId)) {
+        translations.set(t.cardId, {
+          source: t.source,
+          pieces: t.pieces,
+          from: t.from,
+          to: t.to,
+          shown: t.shown,
+          saved: true,
+          ...(t.auto ? { auto: true } : {}),
+        });
+      }
+    }
+    changed();
+  })();
+  localLoadPromise = load;
+  return load;
 }
 
 /**
@@ -312,6 +350,14 @@ export function hydrateSyncedTranslations(items: readonly SyncedTranslation[], {
   if (!items.length) return 0;
   let updated = 0;
   for (const item of items) {
+    if (item.pieces.length === 0) {
+      const prev = sameLanguageCache.get(item.cardId);
+      if (!prev || prev.source !== item.source || prev.to !== item.to || prev.from !== item.from) {
+        saveSame(item.cardId, { source: item.source, to: item.to, from: item.from, skipKey: '' }, true);
+        updated++;
+      }
+      continue;
+    }
     const existing = translations.get(item.cardId);
     if (existing === 'working') continue;
     const sameTarget = existing && existing.source === item.source && sameLanguageCode(existing.to, item.to);
@@ -499,7 +545,7 @@ export async function translateEntry(
     if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') out = device;
   }
   if (out.kind !== 'done') {
-    if (out.kind === 'same' && to) sameLanguageCache.set(id, { source, to, from: out.language, skipKey: '' });
+    if (out.kind === 'same' && to) saveSame(id, { source, to, from: out.language, skipKey: '' }, keep);
     translations.delete(id);
     changed();
     return out;
@@ -588,7 +634,7 @@ export async function translateEntriesBatch(
             if (keep) save(e.cardId, made);
             translated++;
           } else if (r?.kind === 'same') {
-            sameLanguageCache.set(e.cardId, { source, to, from: r.from, skipKey: skipKeyOf(skipLangs) });
+            saveSame(e.cardId, { source, to, from: r.from, skipKey: skipKeyOf(skipLangs) }, keep);
             restore(e.cardId);
             same++;
           } else {
@@ -619,7 +665,7 @@ export async function translateEntriesBatch(
         translated++;
         anyWorked = true;
       } else if (out.kind === 'same') {
-        sameLanguageCache.set(e.cardId, { source, to, from: out.language, skipKey: skipKeyOf(skipLangs) });
+        saveSame(e.cardId, { source, to, from: out.language, skipKey: skipKeyOf(skipLangs) }, keep);
         restore(e.cardId);
         same++;
         anyWorked = true;

@@ -455,11 +455,19 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       .all<StoredTranslationRow>();
     const directHit = savedRows.find((r) => r.target_lang === storedTo);
     const fallbackHit = storedOtherwise ? savedRows.find((r) => r.target_lang === storedOtherwise && sameLanguage(r.from_lang, to)) : undefined;
-    const hit = directHit ?? fallbackHit;
-    if (hit) {
-      const savedPieces = parseStoredPieces(hit.pieces);
+    if (directHit) {
+      const savedPieces = parseStoredPieces(directHit.pieces);
       if (savedPieces && savedPieces.length === text.length) {
-        return c.json<ServerTranslation>({ kind: 'done', from: hit.from_lang, to: directHit ? to : (otherwise ?? hit.target_lang), pieces: savedPieces });
+        return c.json<ServerTranslation>({ kind: 'done', from: directHit.from_lang, to, pieces: savedPieces });
+      }
+      if (savedPieces && savedPieces.length === 0 && sameLanguage(directHit.from_lang, to) && (!otherwise || sameLanguage(otherwise, to))) {
+        return c.json<ServerTranslation>({ kind: 'same', from: directHit.from_lang });
+      }
+    }
+    if (fallbackHit) {
+      const savedPieces = parseStoredPieces(fallbackHit.pieces);
+      if (savedPieces && savedPieces.length === text.length) {
+        return c.json<ServerTranslation>({ kind: 'done', from: fallbackHit.from_lang, to: otherwise ?? fallbackHit.target_lang, pieces: savedPieces });
       }
     }
 
@@ -473,7 +481,12 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     let into = to;
     let done = await translatePieces(ai, text, into);
     if (done && sameLanguage(done.from, into)) {
-      if (!otherwise || sameLanguage(otherwise, into)) return c.json<ServerTranslation>({ kind: 'same', from: done.from });
+      if (!otherwise || sameLanguage(otherwise, into)) {
+        if (done.from !== 'und') {
+          await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: [] }], at);
+        }
+        return c.json<ServerTranslation>({ kind: 'same', from: done.from });
+      }
       into = otherwise;
       done = await translatePieces(ai, text, into);
     }
@@ -588,7 +601,9 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     for (const item of allowed) {
       const hit = savedById.get(item.cardId);
       const savedPieces = hit && hit.source_text === item.pieces.join('\n') ? parseStoredPieces(hit.pieces) : null;
-      if (hit && savedPieces && savedPieces.length === item.pieces.length) {
+      if (hit && savedPieces && savedPieces.length === 0) {
+        resolved.set(item.cardId, { cardId: item.cardId, kind: 'same', from: hit.from_lang });
+      } else if (hit && savedPieces && savedPieces.length === item.pieces.length) {
         if (matchesSkipLang(hit.from_lang, skipLangs)) {
           resolved.set(item.cardId, { cardId: item.cardId, kind: 'same', from: hit.from_lang });
         } else {
@@ -614,9 +629,13 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       const toPersist: { cardId: string; to: string; source: string; from: string; pieces: string[] }[] = [];
       for (const r of done) {
         resolved.set(r.cardId, r);
+        const source = sourceById.get(r.cardId);
+        if (source === undefined) continue;
         if (r.kind === 'done') {
-          const source = sourceById.get(r.cardId);
-          if (source !== undefined) toPersist.push({ cardId: r.cardId, to: storedTo, source, from: r.from, pieces: r.pieces });
+          toPersist.push({ cardId: r.cardId, to: storedTo, source, from: r.from, pieces: r.pieces });
+        } else if (r.kind === 'same' && r.from !== 'und' && sameLanguage(r.from, to)) {
+          // Persist truly-same-language detections (not personal skipLangs skips) so reloads & other devices make 0 AI calls.
+          toPersist.push({ cardId: r.cardId, to: storedTo, source, from: r.from, pieces: [] });
         }
       }
       await saveCardTranslations(c.env.DB, toPersist, at);
@@ -762,6 +781,9 @@ export async function autoTranslateIncomingCards(
     for (const item of items) {
       const hit = savedById.get(item.cardId);
       const savedPieces = hit && hit.source_text === item.pieces.join('\n') ? parseStoredPieces(hit.pieces) : null;
+      if (hit && savedPieces && savedPieces.length === 0) {
+        continue;
+      }
       if (hit && savedPieces && savedPieces.length === item.pieces.length) {
         out.set(`${item.cardId}:${storedTo}`, {
           from: hit.from_lang,
@@ -801,8 +823,12 @@ export async function autoTranslateIncomingCards(
     const sourceById = new Map(missing.map((m) => [m.cardId, m.pieces.join('\n')]));
     const toPersist: { cardId: string; to: string; source: string; from: string; pieces: string[] }[] = [];
     for (const r of done) {
-      if (r.kind !== 'done') continue;
       const source = sourceById.get(r.cardId);
+      if (r.kind === 'same' && source !== undefined && r.from !== 'und' && sameLanguage(r.from, to)) {
+        toPersist.push({ cardId: r.cardId, to: storedTo, source, from: r.from, pieces: [] });
+        continue;
+      }
+      if (r.kind !== 'done') continue;
       if (source !== undefined) toPersist.push({ cardId: r.cardId, to: storedTo, source, from: r.from, pieces: r.pieces });
       out.set(`${r.cardId}:${storedTo}`, {
         from: r.from,

@@ -255,6 +255,15 @@ describe('translating on the server', () => {
     });
     expect(calls).toHaveLength(1);
     expect(await t.db.prepare('SELECT count FROM translation_counts WHERE user_id = ?').bind(ben.user.id).first()).toBeNull();
+    // Same-language entries (n2: Already English) are also persisted in D1 so page refreshes make 0 AI calls.
+    const repeatSame = await t.call(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify({ to: 'en', items: [{ cardId: 'n2', pieces: ['Already English'] }] }) },
+      ann.cookie,
+    );
+    expect(repeatSame.status).toBe(200);
+    expect(await repeatSame.json()).toEqual({ results: [{ cardId: 'n2', kind: 'same', from: 'en' }] });
+    expect(calls).toHaveLength(1);
     // Batch with only encrypted cards returns 403 and never invokes AI.
     const onlyEnc = await t.call(
       '/api/translate/batch',

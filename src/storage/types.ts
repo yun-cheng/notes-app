@@ -86,6 +86,10 @@ export interface SavedTranslation {
   shown: boolean;
   /** Created by whole-space auto-translation (hidden automatically when space translation is turned off). */
   auto?: boolean;
+  /** True when this entry was detected as already matching `to` (or a skipped language), so refreshes don't re-ask. */
+  same?: boolean;
+  /** Snapshot of sorted `skipLangs` when `same` was recorded (used if `from` is `'und'`). */
+  skipKey?: string;
   savedAt: number;
 }
 

@@ -15,6 +15,7 @@ import {
   translateEntriesBatch,
   translatesOnDevice,
   translationOf,
+  waitForLocalTranslations,
   type BatchEntryInput,
 } from './translate';
 
@@ -388,8 +389,10 @@ export function SpaceTranslateProvider({
         const picked = pickNextTranslateBatch(pendingRef.current);
         const batch: BatchEntryInput[] = [];
         for (const item of picked) {
+          const source = item.pieces.join('\n');
+          if (isKnownSameLanguage(item.cardId, source, config.to, skipLangsRef.current)) continue;
           const existing = translationOf(item.cardId);
-          if (existing && existing !== 'working' && existing.source === item.pieces.join('\n') && sameLanguageCode(existing.to, config.to)) {
+          if (existing && existing !== 'working' && existing.source === source && sameLanguageCode(existing.to, config.to)) {
             continue;
           }
           batch.push({ cardId: item.cardId, pieces: item.pieces });
@@ -461,10 +464,15 @@ export function SpaceTranslateProvider({
     if (config.enabled && encrypted && !translatesOnDevice()) {
       setStatus('unavailable');
       haltedRef.current = true;
-    } else if (config.enabled && vaultId && !encrypted) {
+    } else if (config.enabled && vaultId) {
       setStatus('idle');
       hydratingRef.current = true;
-      void loadSpaceTranslations(vaultId, config.to).finally(() => {
+      // Always wait for local IndexedDB translations (including saved same-language detections) AND D1 space translations
+      // before draining, so refreshing the page never re-translates entries already stored locally or in D1.
+      void Promise.all([
+        waitForLocalTranslations(),
+        !encrypted ? loadSpaceTranslations(vaultId, config.to) : Promise.resolve(0),
+      ]).finally(() => {
         if (genRef.current !== myGen) return;
         hydratingRef.current = false;
         if (pendingRef.current.size > 0) void drain();

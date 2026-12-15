@@ -134,7 +134,8 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     }
     expect(batchCalls.some((c) => c.to === 'fr')).toBe(true);
 
-    // 5. Reload page: whole-space setting (enabled, fr, replace) persists immediately.
+    // 5. Reload page: whole-space setting (enabled, fr, replace) persists immediately with ZERO re-translate API calls.
+    const callsBeforeReload = batchCalls.length;
     await page.reload();
     await expect(page.locator('.boot')).toHaveCount(0);
     const reloadedBar = page.getByRole('region', { name: 'Space translation' });
@@ -142,6 +143,8 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     await expect(reloadedBar.getByLabel('Translate space to')).toHaveValue('fr');
     await expect(reloadedBar.getByRole('button', { name: 'Translated' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` })).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(batchCalls.length).toBe(callsBeforeReload);
 
     // 6. Turn off space translation: bar disappears and originals return immediately.
     await reloadedBar.getByRole('button', { name: 'Turn off space translation' }).click();

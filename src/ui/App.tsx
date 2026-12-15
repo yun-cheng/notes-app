@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useBubbleWordsCopy } from './bubbleWords';
 import { useNoBrowserMenu } from './browserMenu';
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { registerSW } from 'virtual:pwa-register';
+import { applyAppUpdate, startAppUpdates } from './appUpdate';
 import { AuthGate, useAccount } from '../auth/AuthContext';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { missingFromFilter } from '../domain/stream';
@@ -13,7 +13,6 @@ import { useAutoArchive } from './autoArchive';
 import { useNotionAutoSync } from './useNotionAutoSync';
 import { useCalendarAutoSync } from './useCalendarAutoSync';
 import { useTelegramLive } from './useTelegramLive';
-import { flushActiveTelegramStorage } from '../telegram/status';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
 import { Icon } from './Icon';
@@ -70,9 +69,6 @@ const ReportPage = lazy(() => import('./pages/feedback').then((m) => ({ default:
 const AdminHealthPage = lazy(() => import('./pages/admin').then((m) => ({ default: m.AdminHealthPage })));
 const JoinPage = lazy(() => import('./pages/join').then((m) => ({ default: m.JoinPage })));
 const CapturePage = lazy(() => import('./CapturePage').then((m) => ({ default: m.CapturePage })));
-
-/** How often an open app looks for a new version of itself. */
-const UPDATE_EVERY_MS = 30 * 60 * 1000;
 
 function Sidebar({ onCommands }: { onCommands: () => void }) {
   const newNote = useNewNote();
@@ -187,72 +183,9 @@ function Layout() {
   }, [toast]);
 
   useEffect(() => {
-    let active = true;
-    let registered: ServiceWorkerRegistration | undefined;
-    let pollTimer: number | undefined;
-    let stopVisibility: (() => void) | undefined;
-    // Reload takes the newest version in one go. One still downloading (a second deploy since the toast) is waited
-    // for first: taking the one before it reloaded onto that and asked again, and its start threw out the newer one's
-    // copy of the app, so the next Reload could fail to open the page at all. With nothing left waiting (another tab
-    // took it), a plain reload.
-    const reload = async () => {
-      // Flush any buffered @mtcute IndexedDB state (e.g. dc_main) before the service worker reloads the page.
-      await Promise.race([flushActiveTelegramStorage(), new Promise<void>((done) => window.setTimeout(done, 1_500))]);
-      const installing = registered?.installing;
-      if (installing) {
-        await new Promise<void>((done) => {
-          let finished = false;
-          const finish = () => {
-            if (finished) return;
-            finished = true;
-            window.clearTimeout(timer);
-            installing.removeEventListener('statechange', settled);
-            done();
-          };
-          const settled = () => {
-            if (installing.state !== 'installing') finish();
-          };
-          const timer = window.setTimeout(finish, 15_000);
-          installing.addEventListener('statechange', settled);
-          settled();
-        });
-      }
-      const waiting = registered?.waiting;
-      if (waiting) {
-        let reloaded = false;
-        const doReload = () => {
-          if (reloaded) return;
-          reloaded = true;
-          location.reload();
-        };
-        navigator.serviceWorker?.addEventListener('controllerchange', doReload, { once: true });
-        waiting.postMessage({ type: 'SKIP_WAITING' });
-        window.setTimeout(doReload, 3_000);
-      } else {
-        location.reload();
-      }
-    };
-    registerSW({
-      onNeedRefresh: () => active && toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void reload() } }),
-      // The browser looks for a new version only when the app is opened, so an open tab or the installed app ran an
-      // old one for days, fixes and all, never offering Reload. It looks every half hour, and on coming back to it.
-      onRegisteredSW: (_url, registration) => {
-        if (!active) return;
-        registered = registration;
-        if (!registration) return;
-        const look = () => {
-          if (document.visibilityState === 'visible' && navigator.onLine && !registration.installing) void registration.update().catch(() => undefined);
-        };
-        pollTimer = window.setInterval(look, UPDATE_EVERY_MS);
-        document.addEventListener('visibilitychange', look);
-        stopVisibility = () => document.removeEventListener('visibilitychange', look);
-      },
-    });
-    return () => {
-      active = false;
-      if (pollTimer !== undefined) window.clearInterval(pollTimer);
-      stopVisibility?.();
-    };
+    return startAppUpdates(() =>
+      toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void applyAppUpdate() } }),
+    );
   }, [toast]);
 
   return (

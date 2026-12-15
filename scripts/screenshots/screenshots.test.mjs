@@ -12,22 +12,24 @@ const repoRoot = resolve(__dirname, '../..');
 const catalog = JSON.parse(readFileSync(join(__dirname, 'screens.json'), 'utf8'));
 
 describe('screens.json catalog', () => {
-  it('has unique screen & video IDs and non-empty descriptions', () => {
-    const screenIds = new Set();
-    for (const scr of catalog.screens) {
-      assert.ok(scr.id && scr.title && scr.group, `Malformed screen entry: ${JSON.stringify(scr)}`);
-      assert.ok(scr.description && scr.description.trim().length > 10, `Missing description for screen ${scr.id}`);
-      assert.equal(screenIds.has(scr.id), false, `Duplicate screen id: ${scr.id}`);
-      screenIds.add(scr.id);
+  const validateItems = (items, kind) => {
+    const ids = new Set();
+    for (const item of items) {
+      assert.ok(item.id && item.title && item.group, `Malformed ${kind} entry: ${JSON.stringify(item)}`);
+      assert.ok(item.description && item.description.trim().length > 10, `Missing description for ${kind} ${item.id}`);
+      assert.ok(item.expected && item.expected.trim().length > 10, `Missing cross-platform expected spec for ${kind} ${item.id}`);
+      assert.ok(Array.isArray(item.differences), `Missing differences array for ${kind} ${item.id}`);
+      for (const diff of item.differences) {
+        assert.ok(typeof diff === 'string' && diff.trim().length > 5, `Malformed difference note for ${kind} ${item.id}`);
+      }
+      assert.equal(ids.has(item.id), false, `Duplicate ${kind} id: ${item.id}`);
+      ids.add(item.id);
     }
+  };
 
-    const videoIds = new Set();
-    for (const vid of catalog.videos) {
-      assert.ok(vid.id && vid.title && vid.group, `Malformed video entry: ${JSON.stringify(vid)}`);
-      assert.ok(vid.description && vid.description.trim().length > 10, `Missing description for video ${vid.id}`);
-      assert.equal(videoIds.has(vid.id), false, `Duplicate video id: ${vid.id}`);
-      videoIds.add(vid.id);
-    }
+  it('has unique screen & video IDs, descriptions, and cross-platform parity specs', () => {
+    validateItems(catalog.screens, 'screen');
+    validateItems(catalog.videos, 'video');
   });
 });
 
@@ -131,6 +133,11 @@ describe('build-gallery.mjs', () => {
       assert.equal(html.includes('<demo>'), false, 'Raw `<demo>` tag should never appear unescaped in gallery HTML');
       assert.ok(html.includes('DEMO_PREFERRED_BASES'), 'Gallery should include Feature Demo mode');
       assert.ok(html.includes('DEMO_TABLET_BASES'), 'Gallery should support Tablet filter in Feature Demo mode');
+      assert.ok(html.includes('id="parityToggleBtn"'), 'Gallery should include Parity notes toggle button');
+      assert.ok(html.includes('Expected on all platforms'), 'Gallery should render cross-platform parity labels');
+      assert.ok(html.includes('parity-spec'), 'Gallery should render parity-spec styling and markup');
+      assert.ok(manifest.screens.every((s) => typeof s.expected === 'string' && Array.isArray(s.differences)), 'Manifest screens should embed parity specs');
+      assert.ok(manifest.videos.every((v) => typeof v.expected === 'string' && Array.isArray(v.differences)), 'Manifest videos should embed parity specs');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

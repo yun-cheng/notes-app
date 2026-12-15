@@ -34,6 +34,7 @@ import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
 import { useDriveAutoBackup } from './useDriveAutoBackup';
 import { CallProvider, useCalls } from '../state/CallContext';
+import { SpaceFocusLock } from './spaceFocusLock';
 
 const CallOverlay = lazy(() => import('./CallOverlay'));
 const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
@@ -425,6 +426,7 @@ function SignedInApp() {
             <Route path="journal/:id" element={<EntrySheet />} />
           </Routes>
         )}
+        <SpaceFocusLock />
         <CallOverlayHost />
       </CallProvider>
     </AuthGate>

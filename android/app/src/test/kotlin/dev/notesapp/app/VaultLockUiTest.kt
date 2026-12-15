@@ -139,4 +139,87 @@ class VaultLockUiTest {
             assertTrue(res.isSuccess)
         }
     }
+
+    @Test
+    fun lockAfterLeavingSpaceLocksOnUnfocusAndPreservesSubViews() {
+        val prevLockAfter = Settings.lockAfter
+        try {
+            Settings.lockAfterAs("space")
+            assertEquals(null, VaultGuard.idleMs)
+            assertTrue(VaultGuard.lockOnSpaceLeave)
+
+            val defaultVaultId = "vault-${server.account.id}"
+            // Open lockedVault, navigate into it, and unlock it.
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Journal(StreamFilter(vaultId = lockedVault.id))
+                model.unlock(lockedVault, "2468", false)
+            }
+            assertFalse(lockedVault.id in model.lockedVaults)
+
+            // Navigating to the space's own sub-views keeps it unlocked.
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.SpaceSettings(lockedVault.id)
+                model.page = Page.Journal(StreamFilter(vaultId = lockedVault.id, archived = true))
+                model.page = Page.Photos(StreamFilter(vaultId = lockedVault.id, across = false))
+            }
+            assertFalse(lockedVault.id in model.lockedVaults)
+
+            // Switching to another space locks the previous space immediately.
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Journal(StreamFilter(vaultId = defaultVaultId))
+            }
+            assertTrue(lockedVault.id in model.lockedVaults)
+
+            // Leaving a space to Settings or Spaces list locks it immediately too.
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Journal(StreamFilter(vaultId = lockedVault.id))
+                model.unlock(lockedVault, "2468", false)
+            }
+            assertFalse(lockedVault.id in model.lockedVaults)
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Settings
+            }
+            assertTrue(lockedVault.id in model.lockedVaults)
+
+            // Unlocking from a staging screen (Settings/Vaults) stays unlocked until entering another space or content view.
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Settings
+                model.unlock(lockedVault, "2468", false)
+                model.page = Page.Vaults
+            }
+            assertFalse(lockedVault.id in model.lockedVaults)
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Search
+            }
+            assertTrue(lockedVault.id in model.lockedVaults)
+
+            // Turning "Leaving the space" on while viewing another page locks unfocused open spaces immediately.
+            Settings.lockAfterAs("5")
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Journal(StreamFilter(vaultId = lockedVault.id))
+                model.unlock(lockedVault, "2468", false)
+                model.page = Page.Settings
+            }
+            assertFalse(lockedVault.id in model.lockedVaults)
+            NotesUiTestEnv.awaitMainIdle {
+                Settings.lockAfterAs("space")
+                model.onLockAfterChanged()
+            }
+            assertTrue(lockedVault.id in model.lockedVaults)
+
+            // Unlocking a card inside an EntrySheet over Search locks its space as soon as the sheet closes.
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Search
+                model.openEntry = "secret-1"
+                model.unlock(lockedVault, "2468", false)
+            }
+            assertFalse(lockedVault.id in model.lockedVaults)
+            NotesUiTestEnv.awaitMainIdle {
+                model.openEntry = null
+            }
+            assertTrue(lockedVault.id in model.lockedVaults)
+        } finally {
+            Settings.lockAfterAs(prevLockAfter)
+        }
+    }
 }

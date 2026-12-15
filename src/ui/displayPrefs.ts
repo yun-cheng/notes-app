@@ -7,7 +7,7 @@ export type { LinkStyle, PhotoStyle };
 export type Theme = 'system' | 'light' | 'dark';
 export type TextSize = 'small' | 'default' | 'large';
 export type WeekStart = 'auto' | 'sunday' | 'monday';
-export type LockAfter = '1' | '5' | '15' | 'leave';
+export type LockAfter = 'space' | '1' | '5' | '15' | 'leave';
 export type AddPlace = 'off' | 'on';
 export type PhotoStacksPref = 'on' | 'off';
 export type PhotoSearchPref = 'on' | 'off';
@@ -24,7 +24,7 @@ export interface DisplayPrefs {
   textSize: TextSize;
   /** The first day of the calendar's weeks: as the browser's language has it, or set. */
   weekStart: WeekStart;
-  /** How long private spaces stay open with nothing done, in minutes, or until leaving the app. */
+  /** How long private spaces stay open with nothing done, or until leaving the space or app. */
   lockAfter: LockAfter;
   /** Whether entries written on this device get where it is (`placeForNewEntry`). Off unless turned on. */
   addPlace: AddPlace;
@@ -42,7 +42,7 @@ export const RAIL_SPACINGS: Record<RailSpacingChoice, string> = { entries: 'By e
 export const THEMES: Record<Theme, string> = { system: 'As the device', light: 'Light', dark: 'Dark' };
 export const TEXT_SIZES: Record<TextSize, string> = { small: 'Smaller', default: 'Default', large: 'Larger' };
 export const WEEK_STARTS: Record<WeekStart, string> = { auto: 'As the language', sunday: 'Sunday', monday: 'Monday' };
-export const LOCK_AFTERS: Record<LockAfter, string> = { '1': '1 minute', '5': '5 minutes', '15': '15 minutes', leave: 'Leaving the app' };
+export const LOCK_AFTERS: Record<LockAfter, string> = { space: 'Leaving the space', '1': '1 minute', '5': '5 minutes', '15': '15 minutes', leave: 'Leaving the app' };
 export const ADD_PLACES: Record<AddPlace, string> = { off: 'Off', on: 'On' };
 export const PHOTO_STACKS: Record<PhotoStacksPref, string> = { on: 'On', off: 'Off' };
 export const PHOTO_SEARCH: Record<PhotoSearchPref, string> = { on: 'On', off: 'Off' };
@@ -135,8 +135,12 @@ applyLook();
 /** The choices now, for what isn't drawn (the lock's timer, the calendar's first day). */
 export const getDisplayPrefs = () => current;
 
-/** How long private spaces stay open with nothing done, or `null` to lock only on leaving the app. */
-export const lockAfterMs = (prefs: Pick<DisplayPrefs, 'lockAfter'>) => (prefs.lockAfter === 'leave' ? null : Number(prefs.lockAfter) * 60_000);
+/** How long private spaces stay open with nothing done, or `null` when locking on leaving the space or app. */
+export const lockAfterMs = (prefs: Pick<DisplayPrefs, 'lockAfter'>) =>
+  prefs.lockAfter === 'leave' || prefs.lockAfter === 'space' ? null : Number(prefs.lockAfter) * 60_000;
+
+/** Whether private spaces lock immediately when leaving the space or unfocusing the window. */
+export const locksOnSpaceLeave = (prefs: Pick<DisplayPrefs, 'lockAfter'>) => prefs.lockAfter === 'space';
 
 if (typeof window !== 'undefined') {
   // Another tab changed them.

@@ -6,8 +6,9 @@ import { useCards } from '../../state/CardsContext';
 import { usePermissions } from '../viewOnly';
 import { Backlinks, Empty, Page, TagChips, TagPicker, TitleField, useDeleteCard, VaultField } from '../components';
 import { NotHere } from '../NotHere';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { Editor } from '../editor/Editor';
-import { LockPanel } from '../LockPanel';
+import { LockedVault } from '../LockedVault';
 import { Comments } from '../Comments';
 import { Icon } from '../Icon';
 import { VoiceBar } from '../voice';
@@ -36,14 +37,16 @@ const LABEL: Record<Card['type'], string> = { note: 'Note', todo: 'Todo', tag: '
 
 export function CardPage() {
   const { id } = useParams();
-  const { index, repo } = useCards();
+  const { index, repo, vaults } = useCards();
   const card = id ? index.byId.get(id) : undefined;
   const lockedIn = id ? index.lockedCards.get(id) : undefined;
+  const lockedVault = lockedIn ? vaults.find((v) => v.id === lockedIn) : undefined;
 
-  if (lockedIn) {
+  if (lockedVault) {
+    if (lockedVault.hidden) return <Navigate to="/journal" replace />;
     return (
-      <Page title="Locked" viewOnly={false}>
-        <LockPanel vaultId={lockedIn} />
+      <Page className="page--space" title={resolveLockedDisplay(lockedVault, true).name} viewOnly={false}>
+        <LockedVault vault={lockedVault} />
       </Page>
     );
   }

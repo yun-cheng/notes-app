@@ -17,6 +17,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ['?', 'These shortcuts'],
       ['!', 'Report a problem with what’s on screen'],
       [`${MOD}\\`, 'Hide or show the sidebar, on a computer'],
+      [isMac ? '⇧⌘L' : 'Ctrl+Shift+L', 'Lock all private spaces'],
       [`${MOD}Z`, 'Undo the last change, outside a text box'],
       [REDO_KEYS, 'Redo'],
     ],

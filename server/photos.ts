@@ -182,11 +182,12 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const mime = sealed ? SEALED : (c.req.header('content-type') ?? '').split(';')[0].trim().toLowerCase() || (file ? SEALED : '');
     if (!/^[\w-]{8,64}$/.test(id) || !(file ? MIME.test(mime) : IMAGE_TYPES[mime])) return c.json({ error: file ? 'Invalid file' : 'Invalid photo' }, 400);
     const vault = await c.env.DB.prepare(
-      `SELECT v.owner_id FROM vaults v JOIN vault_access m ON m.vault_id = v.id WHERE v.id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`,
+      `SELECT v.owner_id, v.encryption FROM vaults v JOIN vault_access m ON m.vault_id = v.id WHERE v.id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`,
     )
       .bind(vaultId, c.get('user').id)
-      .first<{ owner_id: string }>();
+      .first<{ owner_id: string; encryption: string | null }>();
     if (!vault) return c.json({ error: 'Space not found' }, 404);
+    if (vault.encryption && !sealed) return c.json({ error: 'Encrypted spaces only accept sealed attachments' }, 403);
     const existing = await c.env.DB.prepare(`SELECT vault_id FROM attachments WHERE id = ?`).bind(id).first<{ vault_id: string }>();
     if (existing) return existing.vault_id === vaultId ? c.json({ id }) : c.json({ error: 'Photo exists in another space' }, 409);
     const config = driveConfig(c, fetcher);
@@ -241,9 +242,24 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
 
   /** An upload under way, its vault one the user can change. */
   const uploadRow = (c: Context<AppEnv>, id: string) =>
-    c.env.DB.prepare(`SELECT * FROM attachment_uploads WHERE id = ? AND vault_id IN (${EDITABLE_VAULTS})`)
+    c.env.DB.prepare(
+      `SELECT u.*, v.encryption AS vault_encryption FROM attachment_uploads u JOIN vaults v ON v.id = u.vault_id WHERE u.id = ? AND u.vault_id IN (${EDITABLE_VAULTS})`,
+    )
       .bind(id, c.get('user').id)
-      .first<{ id: string; owner_id: string; vault_id: string; session_url: string; mime: string; size: number; name: string | null; width: number | null; height: number | null; duration: number | null; sealed: number }>();
+      .first<{
+        id: string;
+        owner_id: string;
+        vault_id: string;
+        session_url: string;
+        mime: string;
+        size: number;
+        name: string | null;
+        width: number | null;
+        height: number | null;
+        duration: number | null;
+        sealed: number;
+        vault_encryption: string | null;
+      }>();
 
   /** Where an upload stands, from Drive's answer: the next byte to send, or done (the file noted, the session dropped). */
   const progress = async (c: Context<AppEnv>, row: NonNullable<Awaited<ReturnType<typeof uploadRow>>>, got: UploadProgress) => {
@@ -302,6 +318,10 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
   app.put('/attachments/:id/upload', async (c) => {
     const row = await uploadRow(c, c.req.param('id'));
     if (!row) return c.json({ error: 'upload_expired' }, 409);
+    if (row.vault_encryption && !row.sealed) {
+      await c.env.DB.prepare(`DELETE FROM attachment_uploads WHERE id = ?`).bind(row.id).run();
+      return c.json({ error: 'Attachments in encrypted spaces must be sealed' }, 403);
+    }
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(c.req.header('content-range') ?? '');
     const bytes = await c.req.arrayBuffer();
     const start = Number(range?.[1]);
@@ -409,9 +429,14 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     }
   });
 
-  /** Stops sharing it: its Drive link opens it for no one but those its Drive lets in. */
+  /** Stops sharing it: its Drive link opens it for no one but those its Drive lets in. Allowed even after a space turns encrypted. */
   app.delete('/attachments/:id/link', async (c) => {
-    const row = await linkable(c);
+    const row = await c.env.DB.prepare(
+      `SELECT a.id, a.owner_id, a.drive_file_id FROM attachments a
+       WHERE a.id = ? AND a.vault_id IN (${EDITABLE_VAULTS})`,
+    )
+      .bind(c.req.param('id'), c.get('user').id)
+      .first<{ id: string; owner_id: string; drive_file_id: string }>();
     if (!row) return c.json({ error: 'Not found' }, 404);
     if (row.drive_file_id) {
       const config = driveConfig(c, fetcher);

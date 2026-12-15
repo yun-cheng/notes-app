@@ -16,13 +16,12 @@ import { useVaultEncryption } from './useVaultEncryption';
 type Step = 'pin' | 'key' | 'newPin';
 
 /**
- * A vault locked by a PIN, as its journal shows it: like any vault, so a locked one doesn't stand out. Everything is
- * said in entries, and everything asked for is typed in the usual writing box, whose + is a lock (Use fingerprint and
- * Forgot PIN? where they apply, or Use my PIN while recovering) and which has no mic: the PIN, and after Forgot PIN?
- * the recovery key and a new PIN, each asked for by an entry, as a chat would. PINs show as dots (`PinInput`, never a
- * password box). A hidden vault's name is never shown.
+ * A vault locked by a PIN, shown quietly like a normal empty journal so it doesn't stand out to anyone glancing over
+ * the shoulder. No padlock icon and no "is locked" banner on open; everything asked for is typed in the usual writing
+ * box (PINs show as dots via `PinInput`), and its `+` menu holds Fingerprint / Forgot PIN? quietly when relevant.
+ * Feedback bubbles only appear on a wrong PIN, throttling, or an explicit recovery flow.
  */
-export function LockedVault({ vault }: { vault: Vault }) {
+export function LockedVault({ vault, compact = false }: { vault: Vault; compact?: boolean }) {
   const { locks, repo } = useCards();
   const crypt = useVaultEncryption();
   const [step, setStep] = useState<Step>('pin');
@@ -30,7 +29,7 @@ export function LockedVault({ vault }: { vault: Vault }) {
   // The recovery key typed, kept until a new PIN goes with it.
   const [recoveryKey, setRecoveryKey] = useState('');
   const [busy, setBusy] = useState(false);
-  // What the vault has said since it showed, oldest first: each an entry under the first.
+  // What the vault has said since it showed, oldest first: only on error or explicit recovery.
   const [said, setSaid] = useState<{ id: number; text: string }[]>([]);
   const [credential, setCredential] = useState<string | null>(null);
   const menu = usePopover<HTMLDivElement>();
@@ -40,7 +39,18 @@ export function LockedVault({ vault }: { vault: Vault }) {
   const member = !!vault.encryption && isMemberCopy(vault.encryption);
 
   useEffect(() => {
-    void repo.getMeta(biometricKey(vault.id)).then((v) => setCredential(typeof v === 'string' ? v : null));
+    let active = true;
+    setStep('pin');
+    setValue('');
+    setRecoveryKey('');
+    setSaid([]);
+    setCredential(null);
+    void repo.getMeta(biometricKey(vault.id)).then((v) => {
+      if (active) setCredential(typeof v === 'string' ? v : null);
+    });
+    return () => {
+      active = false;
+    };
   }, [repo, vault.id]);
 
   const say = (...texts: string[]) => setSaid((s) => [...s, ...texts.map((text) => ({ id: ++next.current, text }))]);
@@ -70,6 +80,7 @@ export function LockedVault({ vault }: { vault: Vault }) {
       } else if (member) {
         await crypt.askForKey(vault, typed);
         setValue('');
+        ask('pin', 'PIN updated. Waiting for the space owner to let you back in.');
       } else if (!(await crypt.recover(vault, recoveryKey, typed))) {
         ask('key', "That recovery key isn't right. Type it again below.");
       }
@@ -111,16 +122,15 @@ export function LockedVault({ vault }: { vault: Vault }) {
   // A new PIN that would encrypt it, when it could be found soon by trying every one like it, as setting one warns.
   const weak = step === 'newPin' && !member ? pinFoundWithin(value) : null;
 
-  return (
+  const content = (
     <>
-      <div className="stream locked-vault">
-        <Said text={`${vault.hidden ? 'This' : vault.name} is locked. Type its PIN below to open it.`} />
+      <div className={`stream locked-vault${compact ? ' locked-vault--compact' : ''}`} data-locked-vault={vault.id}>
         {said.map((s) => (
           <Said key={s.id} text={s.text} alert />
         ))}
         {weak && <Said text={`Anyone with a copy of the server’s data could find a PIN like this in ${weak}, by trying them all. A longer one, or a few words, keeps the space safe for years.`} />}
       </div>
-      <div className="journal-dock">
+      <div className={compact ? 'locked-vault__dock' : 'journal-dock'}>
         <form className="composer" onSubmit={(e) => void submit(e)}>
           <div className="composer__plus" ref={menu.root}>
             <button
@@ -128,12 +138,12 @@ export function LockedVault({ vault }: { vault: Vault }) {
               className="composer__kind"
               aria-haspopup={options.length ? 'menu' : undefined}
               aria-expanded={options.length ? !!menu.open : undefined}
-              aria-label="Unlock"
-              title="Unlock"
+              aria-label={options.length ? 'More options' : 'Focus'}
+              title={options.length ? 'More options' : undefined}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => (options.length ? menu.toggle(e) : box.current?.focus())}
             >
-              <Icon name="lock" size={20} />
+              <Icon name="plus" size={20} />
             </button>
             {menu.open && (
               <div className="style-menu style-menu--up composer__menu" role="menu">
@@ -185,6 +195,8 @@ export function LockedVault({ vault }: { vault: Vault }) {
       </div>
     </>
   );
+
+  return compact ? <div className="locked-vault-inline">{content}</div> : content;
 }
 
 /** One thing the locked vault says, as an entry. */

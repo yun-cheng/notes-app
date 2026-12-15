@@ -92,8 +92,12 @@ test('compound: encrypted space lifecycle (create, recovery key, E2EE wire check
     await page.getByRole('menuitemradio', { name: 'Space settings' }).click();
     await page.getByRole('button', { name: 'Lock now' }).click();
 
-    await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`).click();
+    const spaceLink = page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`);
+    await spaceLink.click();
     await page.waitForURL((u) => u.pathname === '/journal');
+    // Wait for React Router's startTransition to commit the journal route (otherwise .pin-input still matches
+    // the unmounting /vault/:id LockedVault and gets reset mid-submit when JournalPage mounts).
+    await expect(spaceLink).toHaveAttribute('aria-current', 'page');
     const pinInput = page.locator('.pin-input');
     await expect(pinInput).toBeVisible();
     await expect(page.locator('.bubble__lines', { hasText: secretMarker })).toHaveCount(0);
@@ -103,10 +107,11 @@ test('compound: encrypted space lifecycle (create, recovery key, E2EE wire check
     await pinInput.press('Enter');
     await expect(page.locator('.bubble__lines', { hasText: secretMarker })).toBeVisible({ timeout: 15_000 });
 
-    // 5. Open space settings while unlocked, stop encrypting, and verify the server record is rewritten as plaintext.
+    // 5. Open space settings while unlocked, stop encrypting (providing a PIN to keep locking it), and verify the server record is rewritten as plaintext.
     await page.getByRole('button', { name: `More in ${vaultName}` }).click();
     await page.getByRole('menuitemradio', { name: 'Space settings' }).click();
     await page.getByRole('button', { name: 'Stop encrypting…' }).click();
+    await page.getByLabel('PIN to keep locking this space').fill(pin);
     await page.getByRole('button', { name: 'Stop encrypting', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Encrypt this space' })).toBeVisible({ timeout: 15_000 });
 

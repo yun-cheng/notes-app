@@ -42,7 +42,7 @@ export async function vaultPeople(db: Database, vaultId: string, viewerUserId?: 
       .prepare(
         `SELECT u.id AS user_id, u.name, u.email, COALESCE(u.avatar, u.picture) AS picture, m.alias, m.alias_id,
            ${ROLE_SQL('m')} AS role,
-           (CASE WHEN m.role = 'owner' THEN v.lock = 'pin' ELSE m.pin_hash IS NOT NULL END) AS locked,
+           (CASE WHEN m.role = 'owner' THEN v.lock = 'pin' ELSE (m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) END) AS locked,
            v.encryption IS NOT NULL AS sealed, m.encryption AS copy, m.key_grant IS NOT NULL AS given
          FROM vault_members m JOIN users u ON u.id = m.user_id JOIN vaults v ON v.id = m.vault_id
          WHERE m.vault_id = ? ORDER BY m.role = 'owner' DESC, m.is_admin DESC, COALESCE(m.alias, u.name)`,
@@ -224,13 +224,13 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!vault.encryption) return c.json({ error: 'The space is not encrypted' }, 400);
     const body = await c.req.json<{ public?: unknown; grant?: unknown }>().catch(() => null);
     if (typeof body?.public !== 'string' || typeof body.grant !== 'string' || !body.grant || body.grant.length > MAX_GRANT) return c.json({ error: 'Give the key and who it is for' }, 400);
-    const row = await c.env.DB.prepare(`SELECT encryption FROM vault_members WHERE vault_id = ? AND user_id = ? AND role != 'owner'`)
-      .bind(vaultId, target)
-      .first<{ encryption: string | null }>();
+    const row = await c.env.DB.prepare(`SELECT user_id, encryption FROM vault_members WHERE vault_id = ? AND (user_id = ? OR alias_id = ?) AND role != 'owner'`)
+      .bind(vaultId, target, target)
+      .first<{ user_id: string; encryption: string | null }>();
     if (!row) return c.json({ error: 'Member not found' }, 404);
     if (!row.encryption || (JSON.parse(row.encryption) as { public: string }).public !== body.public) return c.json({ error: 'They asked for the key again: try once more' }, 409);
     const updated = await c.env.DB.prepare(`UPDATE vault_members SET key_grant = ? WHERE vault_id = ? AND user_id = ? AND encryption = ? RETURNING user_id`)
-      .bind(body.grant, vaultId, target, row.encryption)
+      .bind(body.grant, vaultId, row.user_id, row.encryption)
       .first<{ user_id: string }>();
     if (!updated) return c.json({ error: 'They asked for the key again: try once more' }, 409);
     return c.json(await vaultPeople(c.env.DB, vaultId, c.get('user').id));

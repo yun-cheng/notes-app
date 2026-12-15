@@ -167,12 +167,19 @@ export function unreadBySpace(args: Unread): Map<string, number> {
   const { index, sharedInto, vaults, locked, accountId, seen } = args;
   const sharedIds = new Set<string>();
   const telegramIds = new Set<string>();
-  const readableIds = new Set<string>();
+  const eligibleIds = new Set<string>();
+  const lockedEligibleIds = new Set<string>();
   const ownAliasByVault = new Map<string, string>();
   for (const v of vaults) {
-    if (locked.has(v.id) || v.withheld) continue;
-    readableIds.add(v.id);
+    if (v.withheld || (v.hidden && locked.has(v.id))) continue;
+    eligibleIds.add(v.id);
     if (v.my_alias_id) ownAliasByVault.set(v.id, v.my_alias_id);
+    if (locked.has(v.id)) {
+      if ((v.members ?? 1) > 1 || (isChatSpace(v) && !isSavedMessages(v) && (seen[v.id]?.at ?? 0) > 0)) {
+        lockedEligibleIds.add(v.id);
+      }
+      continue;
+    }
     if ((v.members ?? 1) > 1) sharedIds.add(v.id);
     // Telegram chats count unread messages arriving after the space was last visited (so a fresh archive import stays calm).
     else if (isChatSpace(v) && !isSavedMessages(v) && (seen[v.id]?.at ?? 0) > 0) telegramIds.add(v.id);
@@ -190,8 +197,17 @@ export function unreadBySpace(args: Unread): Map<string, number> {
       for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt, card.author.id);
     }
   }
-  // Any readable space explicitly marked as unread shows at least 1 even if no new message arrived from another member.
-  for (const vaultId of readableIds) {
+  // Keep unread counts working for locked spaces using only non-content timestamps/authors.
+  for (const vaultId of lockedEligibleIds) {
+    const seenAt = seen[vaultId]?.at ?? 0;
+    const ownAlias = ownAliasByVault.get(vaultId);
+    for (const item of index.lockedActivity.get(vaultId) ?? []) {
+      if (item.authorId && (item.authorId === accountId || item.authorId === ownAlias)) continue;
+      if (item.at > seenAt) counts.set(vaultId, (counts.get(vaultId) ?? 0) + 1);
+    }
+  }
+  // Any non-withheld space explicitly marked as unread shows at least 1 even while locked.
+  for (const vaultId of eligibleIds) {
     if (seen[vaultId]?.unread && !counts.has(vaultId)) counts.set(vaultId, 1);
   }
   lastUnread = { args, counts };

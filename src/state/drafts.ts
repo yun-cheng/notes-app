@@ -92,6 +92,21 @@ export class Drafts {
     return () => this.dispose();
   }
 
+  /** Clears in-memory private/E2EE drafts (e.g. when spaces lock so nothing lingers in RAM). */
+  clearMemory(drop?: (kind: DraftKind, key: string) => boolean) {
+    const removed: { kind: DraftKind; key: string }[] = [];
+    for (const entryId of [...this.memory.keys()]) {
+      const parsed = split(entryId);
+      if (!drop || drop(parsed.kind, parsed.key)) {
+        this.memory.delete(entryId);
+        removed.push(parsed);
+      }
+    }
+    for (const { kind, key } of removed) {
+      for (const listener of this.listeners) listener(kind, key);
+    }
+  }
+
   dispose() {
     this.disposed = true;
     this.cached = null;

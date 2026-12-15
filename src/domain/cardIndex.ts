@@ -11,8 +11,12 @@ export interface Backlink {
 export interface CardIndex {
   /** Every card the user can currently see, including deleted and blank ones. */
   byId: Map<string, Card>;
-  /** Card ID to vault ID, for cards in locked vaults. Nothing else about them is exposed here. */
+  /** Card ID to vault ID, for cards in locked vaults. No content is exposed here. */
   lockedCards: Map<string, string>;
+  /** Latest non-deleted activity timestamp per locked vault so sidebars keep timestamps & chronological order without exposing content. */
+  lockedLastAt: Map<string, number>;
+  /** Minimal non-content timestamp/author metadata per locked vault so unread badges stay accurate while locked. */
+  lockedActivity: Map<string, { at: number; authorId?: string }[]>;
   /** Cards shown in lists, search and export. */
   live: Card[];
   /** Live notes and todos in creation order (oldest first), so the default journal doesn't re-sort on every edit. */
@@ -57,12 +61,33 @@ function links(card: Card): string[] {
 export function buildIndex(allCards: readonly Card[], locked: ReadonlySet<string> = new Set()): CardIndex {
   const cards: Card[] = [];
   const lockedCards = new Map<string, string>();
+  const lockedLastAt = new Map<string, number>();
+  const lockedActivity = new Map<string, { at: number; authorId?: string }[]>();
   const byId = new Map<string, Card>();
   const live: Card[] = [];
   const trash: Card[] = [];
   for (const card of allCards) {
     if (locked.has(card.vaultId)) {
       lockedCards.set(card.id, card.vaultId);
+      if (!card.deleted) {
+        // `sealedCard()` sets `createdAt: 0` for undecryptable E2EE records; use server `updatedAt` envelope metadata.
+        if (card.createdAt === 0) {
+          const at = card.updatedAt;
+          if (at > 0) {
+            if (at > (lockedLastAt.get(card.vaultId) ?? 0)) lockedLastAt.set(card.vaultId, at);
+            const list = lockedActivity.get(card.vaultId);
+            if (list) list.push({ at });
+            else lockedActivity.set(card.vaultId, [{ at }]);
+          }
+        } else if (!blank(card) && card.type !== 'tag' && !card.archived && !card.template) {
+          const at = card.createdAt;
+          if (at > (lockedLastAt.get(card.vaultId) ?? 0)) lockedLastAt.set(card.vaultId, at);
+          const item = { at, authorId: card.author?.id };
+          const list = lockedActivity.get(card.vaultId);
+          if (list) list.push(item);
+          else lockedActivity.set(card.vaultId, [item]);
+        }
+      }
     } else {
       cards.push(card);
       byId.set(card.id, card);
@@ -107,6 +132,8 @@ export function buildIndex(allCards: readonly Card[], locked: ReadonlySet<string
   return {
     byId,
     lockedCards,
+    lockedLastAt,
+    lockedActivity,
     live,
     entriesByCreated,
     archivedCount,
@@ -328,6 +355,8 @@ export function updateIndex(prev: CardIndex, prevCards: readonly Card[], nextCar
   return {
     byId,
     lockedCards: prev.lockedCards,
+    lockedLastAt: prev.lockedLastAt,
+    lockedActivity: prev.lockedActivity,
     live,
     entriesByCreated,
     archivedCount,

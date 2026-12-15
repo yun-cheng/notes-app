@@ -595,6 +595,9 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .composer__pin > .pin-input { min-height: 36px; padding: 0 2px; border: 0; background: none; border-radius: 0; }
 .composer__pin > .pin-box__dots { padding: 0 3px; }
 .composer__field { flex: 1; min-width: 0; min-height: 36px; align-self: stretch; padding: 0 2px; border: 0; background: none; outline: none; color: var(--text); font: inherit; }
+.locked-vault-inline { display: flex; flex-direction: column; gap: 10px; }
+.locked-vault--compact { min-height: 0; padding: 0; }
+.locked-vault__dock { padding-top: 4px; }
 .lock-panel .btn--quiet { margin-top: 8px; padding: 0; }
 
 .vault-form { display: flex; flex-direction: column; gap: 8px; max-width: 340px; }

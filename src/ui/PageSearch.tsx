@@ -19,10 +19,13 @@ export function usePageSearch({ placeholder, fromFoot = false, off = false, init
   useEffect(() => {
     if (initial) setQuery(initial);
   }, [initial]);
+  useEffect(() => {
+    if (off) setQuery(null);
+  }, [off]);
   // Back closes it before leaving the page.
-  useBackToClose(() => setQuery(null), query !== null);
-  const words = query?.trim() ?? '';
-  const engine = useMemo(() => (words ? buildSearch(index, vision) : null), [index, vision, !!words]);
+  useBackToClose(() => setQuery(null), !off && query !== null);
+  const words = off ? '' : (query?.trim() ?? '');
+  const engine = useMemo(() => (!off && words ? buildSearch(index, vision) : null), [index, vision, !off && !!words]);
   const found = useMemo(() => (engine ? new Set(engine.search(words).map((h) => h.card.id)) : null), [engine, words]);
   const box = useRef<HTMLInputElement>(null);
   const open = () => {

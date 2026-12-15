@@ -244,12 +244,29 @@ describe('chat push notifications & per-vault notification settings', () => {
     });
     const family = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Family' })).json()) as { id: string };
     await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: ben.user.email, role: 'editor' });
-    // Ben locks Family with a personal PIN -> push bodies must not leak plaintext snippets.
+    // Ben locks Family with a personal PIN -> push bodies must not leak plaintext snippets (discreet by default).
     t.db.raw.exec(`UPDATE vault_members SET pin_hash = 'hash', pin_salt = 'salt', pin_iterations = 300000 WHERE vault_id = '${family.id}' AND user_id = '${ben.user.id}'`);
     await t.push(ann.cookie, [rec(family.id, 'p1', { updated_at: startAt, payload: notePayload('Top secret plan', { id: ann.user.id, name: 'Ann' }) })]);
-    expect(sent.map((s) => s.msg.body)).toEqual(['New private message']);
+    expect(sent.map((s) => s.msg.body)).toEqual(['New message']);
     sent.length = 0;
     await send(ann.cookie, 'POST', '/api/cards/p1/comments', { body: 'Secret comment' });
-    expect(sent.map((s) => s.msg.body)).toEqual(['New private comment']);
+    expect(sent.map((s) => s.msg.body)).toEqual(['New comment']);
+
+    // Hidden space sends neutral title/body/url/tag with no vaultId leak.
+    sent.length = 0;
+    t.db.raw.exec(`UPDATE vault_members SET hidden = 1 WHERE vault_id = '${family.id}' AND user_id = '${ben.user.id}'`);
+    await t.push(ann.cookie, [rec(family.id, 'p2', { updated_at: startAt + 1000, payload: notePayload('Hidden note', { id: ann.user.id, name: 'Ann' }) })]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].msg).toMatchObject({ title: 'Notes', body: 'New message', url: '/vaults/hidden', tag: 'chat:private' });
+
+    // Disguised space sends cover name & preview without sender identity.
+    sent.length = 0;
+    t.db.raw.exec(
+      `UPDATE vault_members SET hidden = 0, locked_display = '{"style":"disguise","name":"Groceries","preview":"Milk"}' WHERE vault_id = '${family.id}' AND user_id = '${ben.user.id}'`,
+    );
+    await t.push(ann.cookie, [rec(family.id, 'p3', { updated_at: startAt + 2000, payload: notePayload('Real secret', { id: ann.user.id, name: 'Ann' }) })]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].msg).toMatchObject({ title: 'Groceries', body: 'Milk' });
+    expect(sent[0].msg.title).not.toContain('Ann');
   });
 });

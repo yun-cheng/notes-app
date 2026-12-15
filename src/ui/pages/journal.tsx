@@ -3,6 +3,7 @@ import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'rea
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
@@ -164,7 +165,7 @@ function useWide() {
 
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
-  const { index, vaults, locked, accountId, sharedInto } = useCards();
+  const { index, vaults, locked, locks, accountId, sharedInto } = useCards();
   const viewOnly = useViewOnly();
   const today = useToday();
   const filter = useJournalFilter();
@@ -173,6 +174,7 @@ function JournalStream() {
   const vault = vaults.find((v) => v.id === filter.vaultId);
   const filtered = isFiltered(filter);
   const vaultLocked = !!vault && locked.has(vault.id);
+  const lockedDisplay = vault ? resolveLockedDisplay(vault, vaultLocked) : null;
   const pinnedEntries = useMemo(() => {
     if (!vault || vaultLocked || vault.withheld || filter.archived || filter.template || filter.board) return [];
     return index.live
@@ -207,6 +209,9 @@ function JournalStream() {
   const location = useLocation();
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
   const replyStateId = (location.state as ShowState | null)?.replyTo;
+  useEffect(() => {
+    if (vaultLocked) setReplyingTo(null);
+  }, [vaultLocked]);
   useEffect(() => {
     if (!replyStateId) setReplyingTo(null);
     // Only reset reply target when navigating to a different filter/space without a new replyTo target.
@@ -306,8 +311,14 @@ function JournalStream() {
       seenSpaceRef.current = { vaultId: '', latestAt: 0 };
       return;
     }
+    // For E2EE vaults, locked cards only expose `updatedAt` (createdAt is encrypted), so advance `seen` to `max(createdAt, updatedAt)`
+    // while open so locking an E2EE space with edited entries never triggers a phantom unread badge.
+    const isEncryptedOpen = !!vault?.encryption;
     let latestAt = 0;
-    for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
+    for (const item of listed) {
+      const at = isEncryptedOpen ? Math.max(item.card.createdAt, item.card.updatedAt) : item.card.createdAt;
+      if (at > latestAt) latestAt = at;
+    }
     const justOpened = seenSpaceRef.current.vaultId !== openReadableVaultId;
     const grew = latestAt > seenSpaceRef.current.latestAt;
     seenSpaceRef.current = { vaultId: openReadableVaultId, latestAt };
@@ -335,8 +346,8 @@ function JournalStream() {
       if (maxTgId > 0) markTelegramChatRead(accountId, openReadableVaultId, maxTgId);
     }
   }, [openReadableVaultId, isSharedOpen, isTelegramOpen, trackRead, listed, accountId]);
-  // The space open here, for the journal to open at next time (`SpaceOrSpaces`).
-  const openSpace = location.pathname === '/journal' ? vault?.id : undefined;
+  // The space open here, for the journal to open at next time (`SpaceOrSpaces`). Never persist hidden spaces.
+  const openSpace = location.pathname === '/journal' && vault && !vault.hidden ? vault.id : undefined;
   useEffect(() => {
     if (openSpace) rememberSpace(accountId, openSpace);
   }, [openSpace, accountId]);
@@ -405,12 +416,12 @@ function JournalStream() {
   const actions = (
     <>
       {search.button}
-      {tag && (
+      {!vaultLocked && tag && (
         <Link className="icon-btn" to={`/card/${tag.id}`} aria-label={`About the ${tag.title} tag`} title="Rename, describe or pin this tag">
           <Icon name="tag" />
         </Link>
       )}
-      {filter.when && isDateKey(filter.when) && diary && filter.vaultId !== diary.id && (
+      {!vaultLocked && filter.when && isDateKey(filter.when) && diary && filter.vaultId !== diary.id && (
         <Link className="btn btn--quiet" to={journalPath({ when: filter.when, vaultId: diary.id })}>
           Diary for this day
         </Link>
@@ -420,6 +431,17 @@ function JournalStream() {
           <SpaceCallButtons vaultId={vault.id} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
           {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} />}
         </>
+      )}
+      {vault && vault.lock === 'pin' && !vaultLocked && !vault.withheld && (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Lock space"
+          title={`Lock space (${MOD}⇧L locks all)`}
+          onClick={() => locks.lock(vault.id)}
+        >
+          <Icon name="lock" />
+        </button>
       )}
       {/* A space's own: its Archive, Trash, History and settings. */}
       {!selecting && <SpaceMenuFor filter={filter} />}
@@ -457,30 +479,42 @@ function JournalStream() {
 
   const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template ? openReadableVaultId : null;
   const translatableCards = useMemo(() => items.map((i) => i.card), [items]);
+  const showTitleAvatar =
+    !selecting &&
+    !filter.archived &&
+    !filter.template &&
+    !!vault &&
+    Boolean(
+      lockedDisplay?.icon ||
+        lockedDisplay?.showLockIcon ||
+        (vaultLocked ? !vault.hidden && lockedDisplay?.style !== 'disguise' && !!vault.peer : vault.chat?.icon || vault.peer || tgPresence?.avatarUrl),
+    );
 
   return (
     <SelectionProvider value={selection}>
-      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption} unreadIds={unreadTranslateIds} allCards={translatableCards}>
+      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption || vault?.lock === 'pin'} unreadIds={unreadTranslateIds} allCards={translatableCards}>
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}
         // A space's own Archive has an arrow back to the space, on a computer too.
-        back={filter.archived ? spaceBack : undefined}
+        back={filter.archived && !vaultLocked ? spaceBack : undefined}
         title={
           <>
-            {!selecting && !filter.archived && !filter.template && vault && (vault.chat?.icon || vault.peer || tgPresence?.avatarUrl) && (
+            {showTitleAvatar && vault && (
               <span className="page__title-avatar">
-                <SpaceAvatar vault={vault} avatarUrl={tgPresence?.avatarUrl} fallbackIcon="comment" size={26} online={presenceOnline} />
+                <SpaceAvatar vault={vault} avatarUrl={vaultLocked ? undefined : tgPresence?.avatarUrl} fallbackIcon="comment" size={26} online={!vaultLocked && presenceOnline} locked={vaultLocked} />
               </span>
             )}
             {selecting
               ? `${selection.ids.length} selected`
-              : filter.archived
-                ? archiveTitle
-                : filter.template
-                  ? 'Templates'
-                  : vault
-                    ? vault.name
+              : vault && vaultLocked
+                ? (lockedDisplay?.name ?? '')
+                : filter.archived
+                  ? archiveTitle
+                  : filter.template
+                    ? 'Templates'
+                    : vault
+                      ? vault.name
                     : tag
                       ? tag.title
                       : // A view across spaces is named by what it shows: Due today, Waiting, a day.
@@ -490,7 +524,7 @@ function JournalStream() {
                           ? whenLabel(filter.when, today)
                           : 'Journal'}
             {count}
-            {!selecting && vault && !filter.archived && presenceLabel && (
+            {!selecting && vault && !vaultLocked && !filter.archived && presenceLabel && (
               showPresenceLink ? (
                 <Link
                   className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
@@ -511,25 +545,25 @@ function JournalStream() {
         actions={selecting ? pickingActions : actions}
         search={search.field}
         below={
-          <>
-            <FilterBar
-              filter={filter}
-              end={
-                !vaultLocked && (
+          !vaultLocked && (
+            <>
+              <FilterBar
+                filter={filter}
+                end={
                   <>
                     {filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />}
                     <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />
                   </>
-                )
-              }
-            />
-            {vault && !vaultLocked && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && (
-              <div className="vault-topic">{vault.chat.description}</div>
-            )}
-            {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && <SpaceCallBanner vaultId={vault.id} />}
-            <SpaceTranslateBar />
-            <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
-          </>
+                }
+              />
+              {vault && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && (
+                <div className="vault-topic">{vault.chat.description}</div>
+              )}
+              {vault && !vault.withheld && !filter.archived && !filter.template && <SpaceCallBanner vaultId={vault.id} />}
+              <SpaceTranslateBar />
+              <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
+            </>
+          )
         }
       >
         {vault && vaultLocked ? (

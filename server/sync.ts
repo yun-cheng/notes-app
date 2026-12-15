@@ -189,6 +189,9 @@ export async function pushRecords(
     } else if (encrypted.has(record.vault_id) && !record.payload.startsWith('e1:')) {
       // An encrypted vault only takes ciphertext, so a device that missed the change can't write plaintext into it.
       results.set(id, { id, status: 'forbidden' });
+    } else if (!encrypted.has(record.vault_id) && record.payload.startsWith('e1:')) {
+      // A non-encrypted vault refuses ciphertext so an offline device can't overwrite decrypted cards with unreadable e1: blobs.
+      results.set(id, { id, status: 'forbidden' });
     } else if (!mayWrite(record, current, writable, editable) || slowBlocked || pinBlocked) {
       // Its version goes back with the refusal, when this account can still read it, so the device can take it.
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
@@ -246,23 +249,45 @@ export async function pushRecords(
       if (!from || from === r.vault_id) return;
       const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${writes.length - 1 - i}`;
       statements.push(db.prepare(`INSERT INTO card_moves (card_id, vault_id, seq) SELECT id, ?, seq FROM cards WHERE id = ? AND seq = ${seq}`).bind(from, r.id));
-      // Moved into an encrypted vault, a card stops being shared, as its new vault's cards are, and drops server translations.
+      // Moved into an encrypted vault, a card stops being shared, drops server translations, and purges plaintext version history.
       if (encrypted.has(r.vault_id)) {
         statements.push(...unshare(db, `SELECT id FROM cards WHERE id = ? AND seq = ${seq}`, r.id));
         statements.push(db.prepare(`DELETE FROM card_translations WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id));
+        statements.push(
+          db
+            .prepare(`DELETE FROM card_versions WHERE card_id = ? AND payload NOT LIKE 'e1:%' AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
+            .bind(r.id, r.id),
+        );
       }
       // What AI read in its photos goes with it, so the vault it left no longer sees it; into a private one, it's deleted.
+      // Also re-home unshared attachments and photo_places so old members don't retain access or delete moved media.
       const media = mediaIdsIn(existing.get(r.id)!.payload);
       if (!media.length) return;
       photosMoved.add(from).add(r.vault_id);
-      const these = `photo_id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`;
+      const unshared = (col: string) =>
+        `NOT EXISTS (SELECT 1 FROM cards c2 WHERE c2.vault_id = ? AND c2.id != ? AND c2.deleted = 0 AND instr(c2.payload, ${col}) > 0)`;
+      const these = `photo_id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unshared('photo_id')} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`;
       statements.push(
+        db
+          .prepare(
+            `UPDATE attachments SET vault_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unshared('attachments.id')} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+          )
+          .bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id),
+        encrypted.has(r.vault_id)
+          ? db.prepare(`DELETE FROM photo_places WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)
+          : db.prepare(`UPDATE photo_places SET vault_id = ? WHERE ${these}`).bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id),
         unread.has(r.vault_id)
-          ? db.prepare(`DELETE FROM photo_vision WHERE ${these}`).bind(JSON.stringify(media), from, r.id)
-          : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, r.id),
+          ? db.prepare(`DELETE FROM photo_vision WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)
+          : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, from, r.id, r.id),
       );
     });
-    if (photosMoved.size) statements.push(db.prepare(PHOTOS_CHANGED('vision', `SELECT value AS vault_id FROM json_each(?)`)).bind(JSON.stringify([...photosMoved])));
+    if (photosMoved.size) {
+      const movedJson = JSON.stringify([...photosMoved]);
+      statements.push(
+        db.prepare(PHOTOS_CHANGED('places', `SELECT value AS vault_id FROM json_each(?)`)).bind(movedJson),
+        db.prepare(PHOTOS_CHANGED('vision', `SELECT value AS vault_id FROM json_each(?)`)).bind(movedJson),
+      );
+    }
     const outcomes = await db.batch<{ seq: number }>(statements);
     const written: Written[] = [];
     writes.forEach((write, i) => {

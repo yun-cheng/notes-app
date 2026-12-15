@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import {
   CAPTION_SPOKEN_LANGUAGES,
   CAPTION_TRANSLATE_LANGUAGES,
@@ -6,6 +7,8 @@ import {
 } from '../calls/captions';
 import type { CallParticipant } from '../calls/protocol';
 import { formatCallTimer } from '../domain/calls';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
+import { useCardsSelect } from '../state/CardsContext';
 import { useCalls } from '../state/CallContext';
 import { useFeature } from '../state/features';
 import { Icon } from './Icon';
@@ -535,23 +538,33 @@ export default function CallOverlay() {
     );
   }
 
+  const callVaultId = currentCall?.vaultId ?? incomingCall?.vaultId ?? null;
+  const callVault = useCardsSelect((v) => (callVaultId ? v.vaults.find((x) => x.id === callVaultId) : undefined));
+  const callVaultLocked = useCardsSelect((v) => (callVaultId ? v.locked.has(callVaultId) : false));
+
   // Incoming call ring card (floating top-right).
   if (incomingCall && !currentCall) {
+    const incomingVault = callVault;
+    const incomingLocked = !!incomingVault && callVaultLocked;
+    const incomingDisplay = incomingVault ? resolveLockedDisplay(incomingVault, incomingLocked) : null;
+    const hideCaller = incomingLocked && (!!incomingVault?.hidden || incomingDisplay?.style === 'disguise');
+    const incomingSpaceName = incomingVault ? (incomingDisplay?.name || incomingVault.name) : incomingCall.vaultName;
+    const callerLabel = hideCaller ? 'Incoming call' : incomingCall.creatorName;
     const label = incomingCall.mode === 'group'
       ? `Group ${incomingCall.kind} call`
       : incomingCall.kind === 'video'
         ? 'Incoming video call'
         : 'Incoming voice call';
     return (
-      <div className="call-incoming" role="alertdialog" aria-label={`${incomingCall.creatorName} is calling`}>
+      <div className="call-incoming" role="alertdialog" aria-label={hideCaller ? 'Incoming call' : `${callerLabel} is calling`}>
         <div className="call-incoming__who">
           <div className="call-incoming__avatar-pulse">
-            <AvatarCircle name={incomingCall.creatorName} picture={incomingCall.creatorPicture} size={48} />
+            <AvatarCircle name={callerLabel} picture={hideCaller ? undefined : incomingCall.creatorPicture} size={48} />
           </div>
           <div className="call-incoming__meta">
-            <div className="call-incoming__name">{incomingCall.creatorName}</div>
+            <div className="call-incoming__name">{callerLabel}</div>
             <div className="call-incoming__sub">
-              {label} · {incomingCall.vaultName}
+              {incomingLocked && incomingVault?.hidden ? label : `${label} · ${incomingSpaceName}`}
             </div>
           </div>
         </div>
@@ -567,29 +580,41 @@ export default function CallOverlay() {
             <Icon name="phoneOff" size={18} />
             <span>Decline</span>
           </button>
-          <button
-            type="button"
-            className="call-btn call-btn--accept"
-            disabled={busy}
-            aria-label="Accept with audio"
-            title="Answer with voice"
-            onClick={() => void joinCall(incomingCall.id, false)}
-          >
-            <Icon name="phone" size={18} />
-            <span>{incomingCall.kind === 'video' ? 'Voice' : 'Accept'}</span>
-          </button>
-          {incomingCall.kind === 'video' && (
-            <button
-              type="button"
+          {incomingLocked ? (
+            <Link
               className="call-btn call-btn--accept"
-              disabled={busy}
-              aria-label="Accept with video"
-              title="Answer with video"
-              onClick={() => void joinCall(incomingCall.id, true)}
+              to={incomingVault?.hidden ? '/vaults/hidden' : `/journal?vault=${encodeURIComponent(incomingCall.vaultId)}`}
             >
-              <Icon name="video" size={18} />
-              <span>Video</span>
-            </button>
+              {incomingDisplay?.showLockIcon && <Icon name="lock" size={18} />}
+              <span>{incomingDisplay?.showLockIcon ? 'Unlock to answer' : 'Open'}</span>
+            </Link>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="call-btn call-btn--accept"
+                disabled={busy}
+                aria-label="Accept with audio"
+                title="Answer with voice"
+                onClick={() => void joinCall(incomingCall.id, false)}
+              >
+                <Icon name="phone" size={18} />
+                <span>{incomingCall.kind === 'video' ? 'Voice' : 'Accept'}</span>
+              </button>
+              {incomingCall.kind === 'video' && (
+                <button
+                  type="button"
+                  className="call-btn call-btn--accept"
+                  disabled={busy}
+                  aria-label="Accept with video"
+                  title="Answer with video"
+                  onClick={() => void joinCall(incomingCall.id, true)}
+                >
+                  <Icon name="video" size={18} />
+                  <span>Video</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -608,15 +633,23 @@ export default function CallOverlay() {
         ? formatCallTimer(elapsed)
         : 'Connecting…';
 
+  const activeVault = callVault;
+  const activeLocked = !!activeVault && callVaultLocked;
+  const activeDisplay = activeVault ? resolveLockedDisplay(activeVault, activeLocked) : null;
+  const hideActivePeer = activeLocked && (!!activeVault?.hidden || activeDisplay?.style === 'disguise');
+  const activeVaultName = activeVault
+    ? (activeDisplay?.name || activeVault.name)
+    : currentCall.vaultName;
+
   // Minimized floating PiP pill.
   if (minimized) {
     const primary = remotePeers[0];
     const primaryStream = primary ? media.remoteStreams.get(primary.peerId) ?? null : null;
-    const primaryHasVideo = primary && (primary.video || primary.screen) && hasLiveVideo(primaryStream);
+    const primaryHasVideo = !hideActivePeer && primary && (primary.video || primary.screen) && hasLiveVideo(primaryStream);
     return (
       <>
         {remoteAudioElements}
-        <div className="call-pip" role="region" aria-label={`Active call in ${currentCall.vaultName}`}>
+        <div className="call-pip" role="region" aria-label={`Active call in ${activeVaultName}`}>
           <button
             type="button"
             className="call-pip__main"
@@ -627,14 +660,14 @@ export default function CallOverlay() {
               <StreamVideo stream={primaryStream} muted fit={primary?.screen} className="call-pip__thumb" />
             ) : (
               <AvatarCircle
-                name={primary?.name ?? currentCall.vaultName}
-                picture={primary?.picture}
+                name={hideActivePeer ? activeVaultName : (primary?.name ?? activeVaultName)}
+                picture={hideActivePeer ? undefined : primary?.picture}
                 size={36}
               />
             )}
             <span className="call-pip__info">
               <strong className="call-pip__title">
-                {currentCall.dropIn ? `${currentCall.roomName ?? 'Voice Room'} · ${currentCall.vaultName}` : currentCall.vaultName}
+                {currentCall.dropIn && !activeLocked ? `${currentCall.roomName ?? 'Voice Room'} · ${activeVaultName}` : activeVaultName}
               </strong>
               <span className="call-pip__time">{statusText}</span>
             </span>
@@ -745,8 +778,8 @@ export default function CallOverlay() {
   };
   const groupTileIds = [...remotePeers.map((p) => p.peerId), 'local'];
   const headingTitle = currentCall.dropIn
-    ? `${currentCall.roomName ?? 'Voice Room'} · ${currentCall.vaultName}`
-    : currentCall.vaultName;
+    ? `${currentCall.roomName ?? 'Voice Room'} · ${activeVaultName}`
+    : activeVaultName;
 
   return (
     <>
@@ -755,7 +788,7 @@ export default function CallOverlay() {
         className={`call-overlay${docked ? ' call-overlay--docked' : ''}`}
         role="dialog"
         aria-modal={!docked}
-        aria-label={currentCall.dropIn ? `Voice room ${currentCall.roomName ?? 'Voice Room'} in ${currentCall.vaultName}` : `Call in ${currentCall.vaultName}`}
+        aria-label={currentCall.dropIn ? `Voice room ${currentCall.roomName ?? 'Voice Room'} in ${activeVaultName}` : `Call in ${activeVaultName}`}
       >
         <header className="call-overlay__top">
           <div className="call-overlay__heading">

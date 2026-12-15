@@ -412,7 +412,8 @@ final class WindowState: Identifiable {
                 UserDefaults.standard.removeObject(forKey: Self.storageKey(for: model.accountId))
                 return
             }
-            snapshot = PersistedTabStrip(values: kept, activeIndex: min(snapshot.activeIndex, kept.count - 1))
+            snapshot.values = kept
+            snapshot.activeIndex = min(snapshot.activeIndex, kept.count - 1)
         }
         if let data = try? JSONEncoder().encode(snapshot) {
             UserDefaults.standard.set(data, forKey: Self.storageKey(for: model.accountId))

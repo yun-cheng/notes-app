@@ -760,9 +760,12 @@ final class AppModel {
     }
 
     func unregisterWindow(_ window: WindowState) {
+        let wasActive = lastActiveWindow === window
+        let oldPage = window.page
         openWindows.removeAll { $0.value == nil || $0.value === window }
-        if lastActiveWindow === window {
+        if wasActive {
             lastActiveWindow = openWindows.last?.value
+            handleFocusTransition(from: oldPage, to: lastActiveWindow?.page)
         }
     }
 
@@ -1528,13 +1531,18 @@ final class AppModel {
         }
     }
 
+    private func lockSet(_ toLock: Set<String>) {
+        guard !toLock.isEmpty else { return }
+        openVaults.subtract(toLock)
+        for id in toLock { repo.keyring.forget(id) }
+        clearPrivateUiState(lockedIds: toLock, singleVaultId: toLock.count == 1 ? toLock.first : nil)
+        Task { await refresh() }
+    }
+
     /// Locks one private vault again and forgets its key and transient decrypted state.
     func lock(_ vaultId: String) {
         guard openVaults.contains(vaultId) || repo.keyring.key(vaultId) != nil else { return }
-        openVaults.remove(vaultId)
-        repo.keyring.forget(vaultId)
-        clearPrivateUiState(lockedIds: [vaultId], singleVaultId: vaultId)
-        Task { await refresh() }
+        lockSet([vaultId])
     }
 
     /// Locks every open private vault other than `keepVaultId` (or all when `keepVaultId` is nil).
@@ -1543,12 +1551,17 @@ final class AppModel {
             lockAll()
             return
         }
-        let toLock = openVaults.filter { $0 != keepVaultId }
-        guard !toLock.isEmpty else { return }
-        openVaults.subtract(toLock)
-        for id in toLock { repo.keyring.forget(id) }
-        clearPrivateUiState(lockedIds: toLock, singleVaultId: toLock.count == 1 ? toLock.first : nil)
-        Task { await refresh() }
+        lockSet(openVaults.filter { $0 != keepVaultId })
+    }
+
+    /// Locks the closed entry's vault if it was unlocked inside an EntrySheet over another space or cross-space view.
+    func handleEntrySheetClosed(_ closedEntryId: String, nextEntryId: String?, on page: Page) {
+        guard DisplayPrefs.shared.lockOnSpaceLeave, !openVaults.isEmpty else { return }
+        let oldVault = index.byId[closedEntryId]?.vaultId ?? index.lockedCards[closedEntryId]
+        let nextVault = nextEntryId.flatMap { index.byId[$0]?.vaultId ?? index.lockedCards[$0] }
+        if let oldVault, oldVault != page.spaceVaultId, oldVault != nextVault {
+            lock(oldVault)
+        }
     }
 
     /// Enforces "Lock after: Leaving the space" when switching pages, tabs, or windows.

@@ -3,8 +3,22 @@ import { useLocation } from 'react-router';
 import { parseFilter } from '../domain/stream';
 import { useServices } from '../state/CardsContext';
 import { locksOnSpaceLeave, useDisplayPrefs } from './displayPrefs';
+import type { SheetState } from './paths';
 
 export type FocusLockAction = { kind: 'none' } | { kind: 'lock-all' } | { kind: 'lock-except'; keepVaultId: string | null };
+
+interface RouteLocationLike {
+  pathname: string;
+  search: string;
+}
+
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
 
 /**
  * Resolves the single space currently in focus for a route (including its Settings, Archive, layouts, and entry
@@ -16,18 +30,36 @@ export function focusedVaultForRoute(
   vaultOfCard: (cardId: string) => string | null,
 ): string | null {
   const vaultMatch = pathname.match(/^\/vault\/([^/]+)$/);
-  if (vaultMatch) return decodeURIComponent(vaultMatch[1]);
+  if (vaultMatch) return safeDecode(vaultMatch[1]);
 
   const cardMatch = pathname.match(/^\/(?:card|journal)\/([^/]+)(?:\/history)?$/);
   if (cardMatch) {
     const filter = parseFilter(new URLSearchParams(search));
     if (filter.vaultId && !filter.across) return filter.vaultId;
-    return vaultOfCard(decodeURIComponent(cardMatch[1]));
+    return vaultOfCard(safeDecode(cardMatch[1]));
   }
 
   const filter = parseFilter(new URLSearchParams(search));
   if (filter.vaultId && !filter.across) return filter.vaultId;
   return null;
+}
+
+/**
+ * Resolves the focused space for a router location that may have a `background` page underneath an `EntrySheet`.
+ * When opened from a space, the background space stays focused (so viewing a card shared into that space keeps it
+ * unlocked); when opened over an across-spaces view (Today, Search), the sheet's entry vault is focused so closing
+ * the sheet locks it again.
+ */
+export function focusedVaultForLocation(
+  location: RouteLocationLike,
+  background: RouteLocationLike | undefined,
+  vaultOfCard: (cardId: string) => string | null,
+): string | null {
+  if (background) {
+    const bgVault = focusedVaultForRoute(background.pathname, background.search, vaultOfCard);
+    if (bgVault) return bgVault;
+  }
+  return focusedVaultForRoute(location.pathname, location.search, vaultOfCard);
 }
 
 /**
@@ -81,21 +113,24 @@ export function spaceFocusLockAction(input: {
 }
 
 /**
- * Enforces "Lock after: Leaving the space" on SPA route transitions.
+ * Enforces "Lock after: Leaving the space" on SPA route and EntrySheet transitions.
+ * Mounted at the signed-in root so `useLocation()` observes overlay sheet routes alongside `background`.
  */
-export function useSpaceFocusLock() {
-  const { pathname, search } = useLocation();
+export function SpaceFocusLock() {
+  const location = useLocation();
+  const background = (location.state as SheetState | null)?.background;
   const { locks, latest } = useServices();
   const prefs = useDisplayPrefs();
   const enabled = locksOnSpaceLeave(prefs);
   const prevFocusedRef = useRef<string | null>(null);
   const wasEnabledRef = useRef(false);
 
-  const focused = focusedVaultForRoute(pathname, search, (cardId) => {
+  const focused = focusedVaultForLocation(location, background, (cardId) => {
     const { index } = latest();
     return index.byId.get(cardId)?.vaultId ?? index.lockedCards.get(cardId) ?? null;
   });
-  const staging = isStagingRouteForLock(pathname, search);
+  const baseLoc = background ?? location;
+  const staging = isStagingRouteForLock(baseLoc.pathname, baseLoc.search);
 
   useEffect(() => {
     const action = spaceFocusLockAction({
@@ -109,5 +144,7 @@ export function useSpaceFocusLock() {
     wasEnabledRef.current = enabled;
     if (action.kind === 'lock-all') locks.lockAll();
     else if (action.kind === 'lock-except') locks.lockExcept(action.keepVaultId);
-  }, [enabled, focused, staging, pathname, search, locks]);
+  }, [enabled, focused, staging, location.pathname, location.search, locks]);
+
+  return null;
 }

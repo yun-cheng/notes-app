@@ -121,7 +121,13 @@ final class WindowState: Identifiable {
 
     // MARK: - Per-window overlays & interactions
 
-    var openEntry: String?
+    var openEntry: String? {
+        didSet {
+            if let oldValue, oldValue != openEntry {
+                boundModel?.handleEntrySheetClosed(oldValue, nextEntryId: openEntry, on: page)
+            }
+        }
+    }
     var openStacks: Set<String> = []
     var panel: EntryPanel?
     var viewer: ViewerRequest?
@@ -281,34 +287,33 @@ final class WindowState: Identifiable {
         return copy
     }
 
+    private func finishTabSwitch(from prevId: UUID, oldPage: Page) {
+        let changed = tabStrip.activeId != prevId
+        if changed { clearTabTransientOverlays() }
+        recordLastSpace(for: tabStrip.activeValue)
+        persistTabsIfNeeded()
+        if changed { notifyFocusChange(from: oldPage) }
+    }
+
     func selectTab(_ id: UUID) {
         let prev = tabStrip.activeId
         let oldPage = tabStrip.activeValue
         tabStrip.select(id)
-        if tabStrip.activeId != prev { clearTabTransientOverlays() }
-        recordLastSpace(for: tabStrip.activeValue)
-        persistTabsIfNeeded()
-        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
+        finishTabSwitch(from: prev, oldPage: oldPage)
     }
 
     func selectTabShortcut(_ number: Int) {
         let prev = tabStrip.activeId
         let oldPage = tabStrip.activeValue
         tabStrip.selectShortcut(number)
-        if tabStrip.activeId != prev { clearTabTransientOverlays() }
-        recordLastSpace(for: tabStrip.activeValue)
-        persistTabsIfNeeded()
-        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
+        finishTabSwitch(from: prev, oldPage: oldPage)
     }
 
     func selectRelativeTab(_ delta: Int) {
         let prev = tabStrip.activeId
         let oldPage = tabStrip.activeValue
         tabStrip.selectRelative(delta)
-        if tabStrip.activeId != prev { clearTabTransientOverlays() }
-        recordLastSpace(for: tabStrip.activeValue)
-        persistTabsIfNeeded()
-        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
+        finishTabSwitch(from: prev, oldPage: oldPage)
     }
 
     /// Closes `id`. Returns `false` if it was the only remaining tab in this window.
@@ -317,10 +322,7 @@ final class WindowState: Identifiable {
         let prev = tabStrip.activeId
         let oldPage = tabStrip.activeValue
         guard tabStrip.close(id) else { return false }
-        if tabStrip.activeId != prev { clearTabTransientOverlays() }
-        recordLastSpace(for: tabStrip.activeValue)
-        persistTabsIfNeeded()
-        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
+        finishTabSwitch(from: prev, oldPage: oldPage)
         return true
     }
 
@@ -328,31 +330,23 @@ final class WindowState: Identifiable {
         let prev = tabStrip.activeId
         let oldPage = tabStrip.activeValue
         tabStrip.closeOthers(keeping: id)
-        if tabStrip.activeId != prev { clearTabTransientOverlays() }
-        recordLastSpace(for: tabStrip.activeValue)
-        persistTabsIfNeeded()
-        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
+        finishTabSwitch(from: prev, oldPage: oldPage)
     }
 
     func closeTabsToRight(of id: UUID) {
         let prev = tabStrip.activeId
         let oldPage = tabStrip.activeValue
         tabStrip.closeRight(of: id)
-        if tabStrip.activeId != prev { clearTabTransientOverlays() }
-        recordLastSpace(for: tabStrip.activeValue)
-        persistTabsIfNeeded()
-        if tabStrip.activeId != prev { notifyFocusChange(from: oldPage) }
+        finishTabSwitch(from: prev, oldPage: oldPage)
     }
 
     @discardableResult
     func reopenClosedTab() -> UUID? {
+        let prev = tabStrip.activeId
         let oldPage = tabStrip.activeValue
         let id = tabStrip.reopenClosed()
         if id != nil {
-            clearTabTransientOverlays()
-            recordLastSpace(for: tabStrip.activeValue)
-            persistTabsIfNeeded()
-            notifyFocusChange(from: oldPage)
+            finishTabSwitch(from: prev, oldPage: oldPage)
         }
         return id
     }

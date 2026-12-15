@@ -139,7 +139,14 @@ final class VaultLockAndEncryptionTests: XCTestCase {
             lock: .pin,
             pin: pin
         )
-        server.withState { $0.vaults.append(lockedVault) }
+        server.withState { s in
+            s.vaults.append(lockedVault)
+            s.seq += 1
+            s.records["unfocus-card-1"] = CardRecord(
+                id: "unfocus-card-1", vault_id: lockedVault.id, updated_at: 3_000, deleted: false, seq: s.seq,
+                payload: #"{"type":"note","title":"","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Private unfocus note"}]}]},"tags":[],"createdAt":3000}"#
+            )
+        }
         await model.sync?.sync()
         try await NotesTestEnv.waitUntil { self.model.vault(lockedVault.id) != nil }
 
@@ -172,6 +179,15 @@ final class VaultLockAndEncryptionTests: XCTestCase {
         model.markWindowActive(secondWindow)
         XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
 
+        // Closing the active window showing a private space locks it when another window remains open.
+        let closingWindow = WindowState(initialPage: .journal(StreamFilter(vaultId: lockedVault.id)), persistsTabs: false)
+        closingWindow.attach(to: model)
+        model.markWindowActive(closingWindow)
+        _ = await model.unlock(lockedVault, pin: "2468")
+        XCTAssertFalse(model.lockedVaults.contains(lockedVault.id))
+        closingWindow.detach()
+        XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
+
         // Staging screen (Settings -> Vaults) preserves unlock until entering a cross-space content view.
         model.markWindowActive(window)
         window.selectTab(otherTab)
@@ -180,6 +196,13 @@ final class VaultLockAndEncryptionTests: XCTestCase {
         window.page = .vaults
         XCTAssertFalse(model.lockedVaults.contains(lockedVault.id))
         window.page = .calendar(StreamFilter(type: .todo, across: true))
+        XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
+
+        // Unlocking a card inside an EntrySheet over a cross-space view locks its space when the sheet closes.
+        window.openEntry = "unfocus-card-1"
+        _ = await model.unlock(lockedVault, pin: "2468")
+        XCTAssertFalse(model.lockedVaults.contains(lockedVault.id))
+        window.openEntry = nil
         XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
 
         // Turning "Leaving the space" on while unfocused locks open spaces immediately.

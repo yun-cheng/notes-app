@@ -206,6 +206,18 @@ class VaultLockUiTest {
                 model.onLockAfterChanged()
             }
             assertTrue(lockedVault.id in model.lockedVaults)
+
+            // Unlocking a card inside an EntrySheet over Search locks its space as soon as the sheet closes.
+            NotesUiTestEnv.awaitMainIdle {
+                model.page = Page.Search
+                model.openEntry = "secret-1"
+                model.unlock(lockedVault, "2468", false)
+            }
+            assertFalse(lockedVault.id in model.lockedVaults)
+            NotesUiTestEnv.awaitMainIdle {
+                model.openEntry = null
+            }
+            assertTrue(lockedVault.id in model.lockedVaults)
         } finally {
             Settings.lockAfterAs(prevLockAfter)
         }

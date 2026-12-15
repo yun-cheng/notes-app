@@ -141,7 +141,7 @@ enum VaultActivity {
             center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main, using: lockIfAllMinimized),
             center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main, using: lock),
             center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak model] _ in
-                Task { @MainActor in
+                MainActor.assumeIsolated {
                     guard DisplayPrefs.shared.lockOnSpaceLeave,
                           VaultResignGuard.suppressionCount == 0,
                           NSApp.modalWindow == nil,

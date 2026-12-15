@@ -835,7 +835,20 @@ class AppModel(private val context: Context, val site: String) {
             else page = Page.Journal(StreamFilter(sort = (page as? Page.Journal)?.filter?.sort ?: StreamFilter.Sort.Written))
         } finally { goingBack = false }
     }
-    var openEntry by mutableStateOf<String?>(null)
+    private var shownOpenEntry by mutableStateOf<String?>(null)
+    var openEntry: String?
+        get() = shownOpenEntry
+        set(next) {
+            val old = shownOpenEntry
+            shownOpenEntry = next
+            if (old != null && old != next && VaultGuard.lockOnSpaceLeave && openVaults.isNotEmpty()) {
+                val oldVault = card(old)?.vaultId ?: index.lockedCards[old]
+                val nextVault = next?.let { card(it)?.vaultId ?: index.lockedCards[it] }
+                if (oldVault != null && oldVault != shownPage.scopedVaultId && oldVault != nextVault) {
+                    lock(oldVault)
+                }
+            }
+        }
     /** Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`. */
     var openStacks by mutableStateOf<Set<String>>(emptySet())
 
@@ -1805,13 +1818,18 @@ class AppModel(private val context: Context, val site: String) {
         if (accountId.isNotEmpty()) DeviceUnlock.turnOff(context, accountId, vaultId)
     }
 
-    fun lock(vaultId: String) {
-        if (vaultId !in openVaults && repo.keyring.key(vaultId) == null) return
-        openVaults = openVaults - vaultId
-        repo.keyring.forget(vaultId)
-        clearPrivateUiState(setOf(vaultId))
+    private fun lockSet(toLock: Set<String>) {
+        if (toLock.isEmpty()) return
+        openVaults = openVaults - toLock
+        for (id in toLock) repo.keyring.forget(id)
+        clearPrivateUiState(toLock)
         decodePhotoPlaces()
         scope.launch { refresh() }
+    }
+
+    fun lock(vaultId: String) {
+        if (vaultId !in openVaults && repo.keyring.key(vaultId) == null) return
+        lockSet(setOf(vaultId))
     }
 
     /** Locks every open private vault other than `keepVaultId` (or all when `keepVaultId` is null). */
@@ -1820,13 +1838,7 @@ class AppModel(private val context: Context, val site: String) {
             lockAll()
             return
         }
-        val toLock = openVaults.filterTo(mutableSetOf()) { it != keepVaultId }
-        if (toLock.isEmpty()) return
-        openVaults = openVaults - toLock
-        for (id in toLock) repo.keyring.forget(id)
-        clearPrivateUiState(toLock)
-        decodePhotoPlaces()
-        scope.launch { refresh() }
+        lockSet(openVaults.filterTo(mutableSetOf()) { it != keepVaultId })
     }
 
     /** Applies a change to `Settings.lockAfter`, immediately locking unfocused spaces when set to "Leaving the space". */

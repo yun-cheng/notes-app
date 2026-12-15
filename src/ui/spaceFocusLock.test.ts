@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { lockAfterMs, locksOnSpaceLeave } from './displayPrefs';
-import { focusedVaultForRoute, isStagingRouteForLock, spaceFocusLockAction } from './spaceFocusLock';
+import { focusedVaultForLocation, focusedVaultForRoute, isStagingRouteForLock, spaceFocusLockAction } from './spaceFocusLock';
 
 describe('displayPrefs lockAfter: space', () => {
   it('uses no idle timer and enables space-leave locking', () => {
@@ -34,6 +34,28 @@ describe('focusedVaultForRoute', () => {
     expect(focusedVaultForRoute('/search', '', cardVault)).toBeNull();
     expect(focusedVaultForRoute('/settings/privacy', '', cardVault)).toBeNull();
     expect(focusedVaultForRoute('/vaults/spaces', '', cardVault)).toBeNull();
+  });
+
+  it('does not throw on malformed percent-encoded segments', () => {
+    expect(focusedVaultForRoute('/vault/%E0%A4%A', '', cardVault)).toBe('%E0%A4%A');
+    expect(focusedVaultForRoute('/card/%ZZ', '', cardVault)).toBeNull();
+  });
+
+  it('tracks EntrySheet focus over both a space and across-spaces views', () => {
+    // Entry sheet opened from Space A for a card belonging to another vault keeps Space A focused.
+    expect(
+      focusedVaultForLocation({ pathname: '/journal/c1', search: '' }, { pathname: '/journal', search: '?vault=v-host' }, cardVault),
+    ).toBe('v-host');
+
+    // Entry sheet opened over Today/Search focuses the card's vault, then drops back to null when dismissed.
+    const opened = focusedVaultForLocation({ pathname: '/journal/c1', search: '' }, { pathname: '/journal', search: '?status=today' }, cardVault);
+    expect(opened).toBe('v-secret');
+    const dismissed = focusedVaultForLocation({ pathname: '/journal', search: '?status=today' }, undefined, cardVault);
+    expect(dismissed).toBeNull();
+    expect(spaceFocusLockAction({ enabled: true, wasEnabled: true, prevFocused: opened, nextFocused: dismissed, isStaging: false })).toEqual({
+      kind: 'lock-except',
+      keepVaultId: null,
+    });
   });
 });
 

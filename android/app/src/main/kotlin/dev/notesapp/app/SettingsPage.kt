@@ -720,7 +720,7 @@ private fun SettingsWritingPage(back: () -> Unit) {
         return
     }
 
-    val own = model.vaults.filter { Settings.placeChoices[it.id] != null }
+    val own = model.shownVaults.filter { Settings.placeChoices[it.id] != null }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Writing", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
@@ -817,7 +817,10 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
         TopBar("Privacy and security", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             ChatPrivacySection()
-            if (model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)) {
+            val privateSpacesOn = model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)
+            val hasPrivate = model.vaults.any { it.isPrivate || it.isEncrypted }
+            val hasHidden = model.vaults.any { it.hidden }
+            if (privateSpacesOn || hasPrivate) {
                 FormSection("Private spaces", "How long a private space stays open on this device with nothing done. It always locks when you leave the app or the screen turns off.") {
                     val options = listOf("1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
                     ChoiceRow("Lock after", options.firstOrNull { it.first == Settings.lockAfter }?.second ?: "5 minutes") { close ->
@@ -838,7 +841,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                     if (!on) model.telemetry.clearPending()
                 }
             }
-            if (model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)) {
+            if (privateSpacesOn || hasHidden) {
                 FormSection("Hidden spaces", "A hidden space stays out of the app until its PIN is entered.") {
                     OpenRow("Open a hidden space", Icons.Outlined.Lock) { openHidden = true }
                 }
@@ -1204,7 +1207,7 @@ private fun SettingsDataPage(back: () -> Unit) {
                 val bytes = withContext(Dispatchers.IO) { readUriBounded(uri, 100 * 1024 * 1024) }
                     ?: throw IllegalArgumentException("Couldn't open that file.")
                 val text = bytes.decodeToString()
-                val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text))
+                val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text), model.lockedVaults)
                 model.say("Restored: $added added, $updated updated, $skipped already newer")
             } catch (e: Exception) {
                 model.say(e.message ?: "That isn't a backup this app can read.")

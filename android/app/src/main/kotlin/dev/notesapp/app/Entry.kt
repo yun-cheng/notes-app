@@ -1081,8 +1081,18 @@ private fun VaultPicker(id: String) {
     val card = model.card(id) ?: return
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         SectionTitle("Lives in")
-        for (vault in model.vaults.filter { it.role != "viewer" && !it.isWithheld }) {
-            CheckRow(vault.name, card.vaultId == vault.id, enabled = vault.id !in model.lockedVaults) { model.perform { it.move(id, vault.id) } }
+        for (vault in model.shownVaults.filter { it.role != "viewer" && !it.isWithheld }) {
+            val isLocked = vault.id in model.lockedVaults
+            val label = vault.resolveLockedDisplay(isLocked).name
+            CheckRow(label, card.vaultId == vault.id, enabled = !isLocked) {
+                val fromVault = model.vault(card.vaultId)
+                model.perform {
+                    it.move(id, vault.id)
+                }
+                if (fromVault?.isEncrypted != vault.isEncrypted) {
+                    model.scope.launch { runCatching { VaultEncryption(model).reseal(vault.id, seal = vault.isEncrypted) } }
+                }
+            }
         }
         val shared = model.sharedInto[card.id]
         if (!shared.isNullOrEmpty()) {

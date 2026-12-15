@@ -971,7 +971,8 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
 fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boolean = false) {
     val model = LocalModel.current
     val vault = model.vault(vaultId) ?: return
-    if (vault.isWithheld) return
+    // Hide the space menu completely while locked or withheld so no non-working Archive/Trash/History/Settings options show.
+    if (vault.isWithheld || vault.id in model.lockedVaults) return
     val runWithPerms = if (includeCalls) rememberCallPermissionRunner() else null
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }) {
@@ -996,6 +997,13 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
         }
         val spaceHeadingId = if (callItems.isNotEmpty()) "space" else null
         val spaceHeadingTitle = if (callItems.isNotEmpty()) "Space" else null
+        val lockItems = if (vault.isPrivate && vault.id !in model.lockedVaults) {
+            listOf(
+                FilterPickItem("lock-now", "Lock now", Icons.Outlined.Lock, headingId = "settings", headingTitle = "Settings", checked = false) {
+                    model.lock(vault.id)
+                },
+            )
+        } else emptyList()
         val items = callItems + listOf(
             FilterPickItem("archive", "Archive", Icons.Outlined.Archive, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Archive) {
                 if (here != SpacePlace.Archive) model.page = Page.Journal(StreamFilter(vaultId = vault.id, archived = true, across = false))
@@ -1006,6 +1014,7 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
             FilterPickItem("history", "History", Icons.Outlined.History, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.History) {
                 if (here != SpacePlace.History) model.page = Page.History(StreamFilter(vaultId = vault.id, across = false))
             },
+        ) + lockItems + listOf(
             FilterPickItem("settings", "Space settings", Icons.Outlined.Settings, headingId = "settings", headingTitle = "Settings", checked = here == SpacePlace.Settings) {
                 if (here != SpacePlace.Settings) model.page = Page.SpaceSettings(vault.id)
             },

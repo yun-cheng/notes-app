@@ -266,6 +266,11 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             add(PaletteCommand("go-settings", "Go to", "Settings", icon = Icons.Outlined.Settings, keywords = "backup import account theme") {
                 model.page = Page.Settings
             })
+            if (model.openVaults.isNotEmpty()) {
+                add(PaletteCommand("lock-all", "Privacy", "Lock private spaces", icon = Icons.Outlined.Lock, keywords = "pin vault hide secure") {
+                    model.lockAll()
+                })
+            }
             add(PaletteCommand("undo", "Edit", "Undo", hint = "Ctrl+Z", icon = Icons.AutoMirrored.Outlined.Undo, keywords = "revert take back") {
                 model.undo()
             })

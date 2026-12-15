@@ -228,11 +228,20 @@ class CallController(private val model: AppModel, private val context: Context) 
         if (ring != null && !model.isLiveActive) {
             if (lastIncomingNotifId != ring.id) {
                 lastIncomingNotifId = ring.id
+                val ringVault = model.vault(ring.vaultId)
+                val ringLocked = ringVault != null && ringVault.id in model.lockedVaults
+                val safeSpace = when {
+                    ringVault == null -> ring.vaultName
+                    ringVault.hidden && ringLocked -> "Private space"
+                    ringLocked -> ringVault.resolveLockedDisplay(true).name.ifBlank { "Private space" }
+                    else -> ringVault.name
+                }
+                val safeCaller = if (ringVault?.hidden == true && ringLocked) "Private call" else ring.creatorName
                 CallForegroundService.showIncomingNotification(
                     context = context,
                     callId = ring.id,
-                    callerName = ring.creatorName,
-                    spaceName = ring.vaultName,
+                    callerName = safeCaller,
+                    spaceName = safeSpace,
                     isVideo = ring.kind == "video",
                 )
             }
@@ -896,6 +905,8 @@ class CallController(private val model: AppModel, private val context: Context) 
         if (toLang.isBlank()) return
         if (!fromLang.isNullOrBlank() && normLang(fromLang) == normLang(toLang)) return
         val call = currentCall
+        // Never send private/E2EE space call captions to the server for translation.
+        if (call != null && model.vault(call.vaultId)?.let { it.isEncrypted || it.isPrivate } == true) return
         val tok = guestToken
         val myPeer = peerId
         model.scope.launch(Dispatchers.IO) {

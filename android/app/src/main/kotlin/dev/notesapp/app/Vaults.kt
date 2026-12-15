@@ -127,9 +127,9 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
         if (working) return
         working = true
         model.scope.launch {
-            val opened = model.unlockWithDevice(activity, vault)
+            val outcome = model.unlockWithDeviceDetailed(activity, vault)
             working = false
-            if (!opened) {
+            if (outcome == DeviceUnlockOutcome.Failed) {
                 deviceOn = DeviceUnlock.isOn(context, model.accountId, vault.id)
                 append("Fingerprint didn't work. Use your PIN.", alert = true)
             }
@@ -198,7 +198,6 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            UnlockBubble("${if (vault.hidden) "This" else vault.name} is locked. Type its PIN below to open it.")
             for (item in said) {
                 UnlockBubble(item.text, alert = item.alert)
             }
@@ -229,7 +228,7 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
                         onClick = { if (hasMenuOptions) menuOpen = true },
                         modifier = Modifier.size(36.dp),
                     ) {
-                        Icon(Icons.Outlined.Lock, "Unlock options", Modifier.size(20.dp), tint = Theme.muted)
+                        Icon(Icons.Outlined.Add, "More options", Modifier.size(20.dp), tint = Theme.muted)
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         if (step == UnlockStep.Pin) {
@@ -433,7 +432,12 @@ private fun SpacesListPage(back: () -> Unit) {
     }
     val words = query.trim().lowercase()
     val counts = remember(model.index) { model.index.live.groupingBy { it.vaultId }.eachCount() }
-    val shown = remember(model.shownVaults, words) { model.shownVaults.filter { words.isEmpty() || it.name.lowercase().contains(words) } }
+    val shown = remember(model.shownVaults, model.lockedVaults, words) {
+        model.shownVaults.filter { v ->
+            val d = v.resolveLockedDisplay(v.id in model.lockedVaults)
+            words.isEmpty() || d.name.lowercase().contains(words)
+        }
+    }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Spaces", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
@@ -446,10 +450,14 @@ private fun SpacesListPage(back: () -> Unit) {
                 }
                 shown.forEachIndexed { i, v ->
                     if (i > 0 || words.isEmpty()) FormDivider()
-                    OpenRow(v.name, if (v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description, vaultState(model, v, counts[v.id] ?: 0)) { route = VaultsRoute.Space(v.id) }
+                    val locked = v.id in model.lockedVaults
+                    val display = v.resolveLockedDisplay(locked)
+                    val rowIcon = if (locked && display.showLockIcon) Icons.Outlined.Lock else if (!locked && v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description
+                    val detail = if (locked) display.preview?.takeIf { it.isNotBlank() } else vaultState(model, v, counts[v.id] ?: 0)
+                    OpenRow(display.name, rowIcon, detail) { route = VaultsRoute.Space(v.id) }
                 }
                 if (words.isNotEmpty() && shown.isEmpty()) FormText("No space is called that.")
-                if (words.isEmpty() && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)) {
+                if (words.isEmpty() && (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES) || model.vaults.any { it.hidden })) {
                     FormDivider()
                     OpenRow("Open a hidden space", Icons.Outlined.Lock, quiet = true) { route = VaultsRoute.Hidden }
                 }
@@ -543,8 +551,8 @@ private fun NewSpacePage(back: () -> Unit) {
         working = true
         model.scope.launch {
             try {
-                val hashed = if (newPin.isEmpty()) null else hashPin(newPin)
                 val made = if (newPin.isNotEmpty() && encrypt) withContext(Dispatchers.Default) { VaultKeys.create(newPin) } else null
+                val hashed = if (newPin.isEmpty() || made != null) null else hashPin(newPin)
                 val changes = VaultChanges(name = trimmedName, pin = hashed, encryption = made?.encryption)
                 val vault = model.repo.createVaultLocal(model.accountId, changes)
                 model.trackEvent("space_created")
@@ -680,23 +688,36 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     var confirmStop by remember { mutableStateOf(false) }
+    var stopPin by remember(id) { mutableStateOf("") }
     var confirmRemove by remember { mutableStateOf(false) }
+    var disguiseName by remember(id, vault?.locked_display) { mutableStateOf(vault?.locked_display?.name ?: "") }
+    var disguiseIcon by remember(id, vault?.locked_display) { mutableStateOf(vault?.locked_display?.icon ?: "") }
+    var disguisePreview by remember(id, vault?.locked_display) { mutableStateOf(vault?.locked_display?.preview ?: "") }
     val context = LocalContext.current
     var deviceOn by remember(id) { mutableStateOf(DeviceUnlock.isOn(context, model.accountId, id)) }
+    val isLocked = vault != null && !vault.isWithheld && vault.id in model.lockedVaults
+    LaunchedEffect(isLocked, vault?.hidden) {
+        if (isLocked && vault?.hidden == true) back()
+    }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        // One way back, to the list or space it was opened from.
-        val barTitle = if (fromSpace) "${vault?.name ?: "Space"} · Settings" else (vault?.name ?: "Not found")
+        // One way back, to the list or space it was opened from. Hide SpaceMenu when locked (no non-working options).
+        val barTitle = when {
+            vault == null -> "Not found"
+            isLocked -> vault.resolveLockedDisplay(true).name
+            fromSpace -> "${vault.name} · Settings"
+            else -> vault.name
+        }
         TopBar(barTitle, null, filters = false, eye = false, back = back) {
-            if (fromSpace) SpaceMenuButton(id, here = SpacePlace.Settings)
+            if (fromSpace && !isLocked) SpaceMenuButton(id, here = SpacePlace.Settings)
         }
         vault ?: return@Column
-        if (!vault.isWithheld && vault.id in model.lockedVaults) {
-            UnlockView(vault, Modifier.weight(1f))
+        if (isLocked) {
+            if (!vault.hidden) UnlockView(vault, Modifier.weight(1f))
             return@Column
         }
         val owner = vault.isOwner
         val admin = vault.isAdmin
-        val isDefault = owner && vault.isDefault(model.accountId)
+        val isDefault = owner && (vault.isDefault(model.accountId) || vault.isReports(model.accountId))
         fun step(label: String, onSuccess: () -> Unit = {}, work: suspend () -> Unit) {
             busy = label
             model.scope.launch {
@@ -721,6 +742,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 !vault.isPrivate && owner && encryptNew -> step("Encrypting…", onSuccess = onSuccess) { recoveryKey = crypt.encrypt(vault, next) }
                 else -> step("Saving…", onSuccess = onSuccess) {
                     crypt.save(vault, VaultChanges(pin = hashPin(next)))
+                    model.openVault(vault.id)
                     model.say(if (vault.isPrivate) "PIN changed" else if (owner) "Space is private" else "Locked with your PIN")
                 }
             }
@@ -936,6 +958,50 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
                 if (vault.isPrivate) {
                     SwitchRow("Hide this space until it is unlocked", vault.hidden) { on -> change(VaultChanges(hidden = on), if (on) "Hidden" else "No longer hidden") }
+                    val style = vault.locked_display?.style ?: "discreet"
+                    val styleOptions = listOf(
+                        "discreet" to "Discreet (normal look)",
+                        "disguise" to "Disguised (custom cover)",
+                        "locked" to "Show as locked (padlock)",
+                    )
+                    ChoiceRow("When locked", styleOptions.firstOrNull { it.first == style }?.second ?: "Discreet (normal look)") { close ->
+                        for ((k, l) in styleOptions) MenuCheck(l, style == k) {
+                            close()
+                            when (k) {
+                                "discreet" -> change(VaultChanges(clearLockedDisplay = true), "Locked appearance set to discreet")
+                                "locked" -> change(VaultChanges(locked_display = dev.notesapp.core.LockedDisplay(style = "locked")), "Locked appearance set to show as locked")
+                                "disguise" -> change(
+                                    VaultChanges(
+                                        locked_display = dev.notesapp.core.LockedDisplay(
+                                            style = "disguise",
+                                            name = disguiseName.trim().ifEmpty { null },
+                                            icon = disguiseIcon.trim().ifEmpty { null },
+                                            preview = disguisePreview.trim().ifEmpty { null },
+                                        ),
+                                    ),
+                                    "Locked appearance set to disguised",
+                                )
+                            }
+                        }
+                    }
+                    if (style == "disguise") {
+                        FormField(disguiseName, { disguiseName = it.take(80) }, "Disguised name (e.g. Groceries)")
+                        FormField(disguiseIcon, { disguiseIcon = it.take(16) }, "Disguised icon / emoji (e.g. 🛒)")
+                        FormField(disguisePreview, { disguisePreview = it.take(120) }, "Disguised preview (optional)")
+                        FormButton("Save disguise", enabled = busy == null) {
+                            change(
+                                VaultChanges(
+                                    locked_display = dev.notesapp.core.LockedDisplay(
+                                        style = "disguise",
+                                        name = disguiseName.trim().ifEmpty { null },
+                                        icon = disguiseIcon.trim().ifEmpty { null },
+                                        preview = disguisePreview.trim().ifEmpty { null },
+                                    ),
+                                ),
+                                "Disguise saved",
+                            )
+                        }
+                    }
                     if (DeviceUnlock.available(context)) {
                         SwitchRow("Unlock with fingerprint on this device", deviceOn) { on ->
                             if (!on) { DeviceUnlock.turnOff(context, model.accountId, vault.id); deviceOn = false; return@SwitchRow }
@@ -1016,8 +1082,37 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
             }
         }
         recoveryKey?.let { RecoveryKeySheet(it) { recoveryKey = null } }
-        if (confirmStop) Confirm("Stop encrypting ${vault.name}?", "Its cards, photos and files will be stored readable again, still locked by its PIN.", "Stop encrypting", { confirmStop = false }) {
-            step("Decrypting…") { VaultEncryption(model).decrypt(vault, keepPin = true); model.say("Space is no longer encrypted") }
+        if (confirmStop) {
+            val needsStopPin = vault.pin.isNull
+            AlertDialog(
+                onDismissRequest = { confirmStop = false; stopPin = "" },
+                title = { Text("Stop encrypting ${vault.name}?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Its cards, photos and files will be stored readable again, still locked by a PIN.")
+                        if (needsStopPin) {
+                            PinField(stopPin, { stopPin = it }, "PIN to keep locking it")
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !needsStopPin || stopPin.length >= VaultPin.MIN_LENGTH,
+                        onClick = {
+                            val chosen = stopPin
+                            confirmStop = false
+                            stopPin = ""
+                            step("Decrypting…") {
+                                VaultEncryption(model).decrypt(vault, keepPin = true, newPin = chosen.takeIf { needsStopPin })
+                                model.say("Space is no longer encrypted")
+                            }
+                        },
+                    ) { Text("Stop encrypting") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmStop = false; stopPin = "" }) { Text("Cancel") }
+                },
+            )
         }
         if (confirmRemove) Confirm(
             "Remove the PIN from ${vault.name}?", if (vault.isEncrypted) "Its cards, photos and files will be decrypted and stored readable again." else "It won't be private any more.", "Remove PIN", { confirmRemove = false }, destructive = true,

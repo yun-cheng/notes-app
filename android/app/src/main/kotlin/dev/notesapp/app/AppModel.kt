@@ -577,7 +577,11 @@ class AppModel(private val context: Context, val site: String) {
         for (v in vaults) {
             out[v.id] = when {
                 v.isWithheld -> VaultPreview(0L, if (v.isEncrypted) "Waiting to be let in" else "Set a PIN to view", "")
-                v.id in lockedVaults -> VaultPreview(0L, "Locked", "")
+                v.id in lockedVaults -> {
+                    val display = v.resolveLockedDisplay(true)
+                    val lastAt = index.lockedLastAt[v.id] ?: 0L
+                    VaultPreview(lastAt, display.preview, if (lastAt > 0L) formatTime(lastAt) else "")
+                }
                 else -> {
                     val last = latestByVault[v.id]
                     if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
@@ -1484,6 +1488,8 @@ class AppModel(private val context: Context, val site: String) {
         resetSessionState()
         calls.cleanup()
         Reminders.cancelAll(context)
+        DeviceUnlock.clearAccount(context, leaving.id)
+        WebmStickerRenderer.clearCache(context)
         scope.launch {
             // A sync still running, or one about to start, would open the database again after it's deleted.
             engine?.stop()
@@ -1651,15 +1657,25 @@ class AppModel(private val context: Context, val site: String) {
             if (vault.id == activeVaultId) continue
             if (card.sealed) {
                 if (nowMs - card.updatedAt <= 10 * 60_000L) {
-                    byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, "New encrypted message", false))
+                    // Replies/mentions live inside ciphertext, so mark isReplyToMe=true to avoid dropping under "replies" mode.
+                    byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, "New encrypted message", true))
                 }
                 continue
             }
             if (!card.isEntry || card.archived || card.template) continue
             if (nowMs - card.createdAt > 10 * 60_000L) continue
             val author = card.author ?: continue
-            if (author.id == accountId) continue
-            val isReplyToMe = card.replyTo?.let { r -> nextIndex.byId[r.id]?.author?.id == accountId } ?: false
+            if (dev.notesapp.core.SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue
+            val isReplyToMe = card.replyTo?.let { r ->
+                val targetAuthor = nextIndex.byId[r.id]?.author?.id
+                targetAuthor != null && dev.notesapp.core.SpacePresence.isOwnAuthor(targetAuthor, accountId, vault)
+            } ?: false
+            if (vault.isPrivate || vault.isEncrypted) {
+                byVault.getOrPut(vault.id) { mutableListOf() }.add(
+                    Item(null, if (vault.isEncrypted) "New encrypted message" else "New private message", isReplyToMe),
+                )
+                continue
+            }
             val trimmedTitle = card.title.trim()
             val plain = Doc.plainText(card.content).trim()
             val snippet = when {
@@ -1698,13 +1714,48 @@ class AppModel(private val context: Context, val site: String) {
         decodePhotoPlaces()
     }
 
+    private fun leaveHiddenPageIfLocked(lockedIds: Set<String>) {
+        val currentVaultId = when (val p = page) {
+            is Page.Journal -> p.filter.vaultId
+            is Page.SpaceSettings -> p.vaultId
+            is Page.Calendar -> p.filter.vaultId
+            is Page.Timeline -> p.filter.vaultId
+            is Page.Photos -> p.filter.vaultId
+            is Page.Map -> p.filter.vaultId
+            is Page.Links -> p.filter.vaultId
+            is Page.Files -> p.filter.vaultId
+            is Page.Trash -> p.filter.vaultId
+            is Page.History -> p.filter.vaultId
+            else -> null
+        }
+        if (currentVaultId != null && currentVaultId in lockedIds && vault(currentVaultId)?.hidden == true) {
+            page = Page.Journal(StreamFilter(vaultId = homeSpace))
+        }
+    }
+
+    private fun clearPrivateUiState(lockedIds: Set<String>) {
+        if (lockedIds.isEmpty()) return
+        Attachments.clearOpenCache()
+        Attachments.evictBitmaps()
+        PhotoPeopleStore.evictAvatars()
+        WebmStickerRenderer.clearCache(context)
+        if (VoicePlayback.item?.vaultId in lockedIds) VoicePlayback.stop()
+        if (replyingTo?.card?.vaultId in lockedIds) replyingTo = null
+        copyOffer = null
+        Drafts.clearMemory()
+        Translations.forget { id ->
+            val vid = index.byId[id]?.vaultId ?: index.lockedCards[id]
+            vid != null && vid in lockedIds
+        }
+        if (openEntry?.let { (card(it)?.vaultId ?: index.lockedCards[it]) in lockedIds } == true) openEntry = null
+        if (panel?.let { (card(it.id)?.vaultId ?: index.lockedCards[it.id]) in lockedIds } == true) panel = null
+        leaveHiddenPageIfLocked(lockedIds)
+    }
+
     fun lock(vaultId: String) {
         openVaults = openVaults - vaultId
         repo.keyring.forget(vaultId)
-        Attachments.clearOpenCache()
-        Attachments.evictBitmaps()
-        if (openEntry?.let { card(it)?.vaultId == vaultId } == true) openEntry = null
-        if (panel?.let { card(it.id)?.vaultId == vaultId } == true) panel = null
+        clearPrivateUiState(setOf(vaultId))
         decodePhotoPlaces()
         scope.launch { refresh() }
     }
@@ -1714,11 +1765,7 @@ class AppModel(private val context: Context, val site: String) {
         idleLock = null
         openVaults = emptySet()
         repo.keyring.forgetAll()
-        Attachments.clearOpenCache()
-        Attachments.evictBitmaps()
-        val locked = lockedVaults
-        if (openEntry?.let { card(it)?.vaultId in locked } == true) openEntry = null
-        if (panel?.let { card(it.id)?.vaultId in locked } == true) panel = null
+        clearPrivateUiState(lockedVaults)
         decodePhotoPlaces()
         scope.launch { refresh() }
     }
@@ -1876,8 +1923,8 @@ class AppModel(private val context: Context, val site: String) {
         toast = Toast(message, undoable)
     }
 
-    fun undo() = perform { if (it.undo() == 0) say("Nothing to undo") }
-    fun redo() = perform { if (it.redo() == 0) say("Nothing to redo") }
+    fun undo() = perform { if (it.undo(lockedVaults) == 0) say("Nothing to undo") }
+    fun redo() = perform { if (it.redo(lockedVaults) == 0) say("Nothing to redo") }
 
     /**
      * Ticks a todo or opens it again, saying when a repeating one is due next. On a board by a group with a Done tag,

@@ -387,9 +387,10 @@ export function JournalBox({
     }
   };
 
+  const submittingRef = useRef(false);
   const submit = async (skipOutgoingTranslate = false) => {
     const editor = editorRef.current;
-    if (!editor || latest.current.saving || latest.current.translatingDraft) return;
+    if (!editor || submittingRef.current || latest.current.saving || latest.current.translatingDraft) return;
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
       return;
@@ -415,51 +416,51 @@ export function JournalBox({
       return;
     }
 
-    const encrypted = isEncryptedTarget(entries, f, vs);
-    let originalEntries = entries;
-    let translatedFrom: string | null = null;
-    const previewHit =
-      lastPreviewedRef.current &&
-      st?.sendEnabled &&
-      lastPreviewedRef.current.to === st.sendTo &&
-      lastPreviewedRef.current.docJson === JSON.stringify(docJsonObj)
-        ? lastPreviewedRef.current
-        : null;
-    lastPreviewedRef.current = null;
+    submittingRef.current = true;
+    try {
+      const encrypted = isEncryptedTarget(entries, f, vs);
+      let originalEntries = entries;
+      let translatedFrom: string | null = null;
+      const previewHit =
+        lastPreviewedRef.current &&
+        st?.sendEnabled &&
+        lastPreviewedRef.current.to === st.sendTo &&
+        lastPreviewedRef.current.docJson === JSON.stringify(docJsonObj)
+          ? lastPreviewedRef.current
+          : null;
+      lastPreviewedRef.current = null;
 
-    if (previewHit) {
-      originalEntries = previewHit.originalEntries;
-      translatedFrom = previewHit.from;
-    } else if (!skipOutgoingTranslate && st?.sendEnabled && !f.template) {
-      const pieces = extractEntriesPieces(entries);
-      if (hasTranslatableText(pieces)) {
-        setSaving(true);
-        let res;
-        try {
-          res = await translateDraftText(pieces, { to: st.sendTo, server: !encrypted });
-        } catch {
-          res = { kind: 'failed' as const };
-        }
-        if (editor.isDestroyed) return;
-        if (res.kind === 'done' && res.pieces) {
-          entries = applyEntriesPieces(entries, res.pieces);
-          translatedFrom = res.from ?? null;
-        } else if (res.kind !== 'same') {
-          setSaving(false);
-          const msg =
-            res.kind === 'limit'
-              ? "That's all the translating for today."
-              : res.kind === 'unavailable'
-                ? 'Encrypted spaces translate on-device only (supported in Chrome).'
-                : "Couldn't translate before sending.";
-          toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true) } });
-          return;
+      if (previewHit) {
+        originalEntries = previewHit.originalEntries;
+        translatedFrom = previewHit.from;
+      } else if (!skipOutgoingTranslate && st?.sendEnabled && !f.template) {
+        const pieces = extractEntriesPieces(entries);
+        if (hasTranslatableText(pieces)) {
+          setSaving(true);
+          let res;
+          try {
+            res = await translateDraftText(pieces, { to: st.sendTo, server: !encrypted });
+          } catch {
+            res = { kind: 'failed' as const };
+          }
+          if (editor.isDestroyed) return;
+          if (res.kind === 'done' && res.pieces) {
+            entries = applyEntriesPieces(entries, res.pieces);
+            translatedFrom = res.from ?? null;
+          } else if (res.kind !== 'same') {
+            const msg =
+              res.kind === 'limit'
+                ? "That's all the translating for today."
+                : res.kind === 'unavailable'
+                  ? 'Encrypted spaces translate on-device only (supported in Chrome).'
+                  : "Couldn't translate before sending.";
+            toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true) } });
+            return;
+          }
         }
       }
-    }
 
-    setSaving(true);
-    try {
+      setSaving(true);
       const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
@@ -490,6 +491,7 @@ export function JournalBox({
       // Part of it may have been saved, so the text stays to compare against.
       toast("Couldn't save all of it. Check the journal before saving again.");
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };

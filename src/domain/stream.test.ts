@@ -337,3 +337,51 @@ describe('date presets', () => {
   });
 });
 
+describe('Telegram duplicate entry deduplication', () => {
+  it('collapses duplicate live entries sharing the same (vaultId, telegram.chat, telegram.id)', () => {
+    const index = buildIndex([
+      {
+        id: 'local-uuid',
+        vaultId: 'v-tg',
+        type: 'note',
+        title: '',
+        content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello' }] }] },
+        tags: [],
+        createdAt: 1000,
+        updatedAt: 1000,
+        deleted: false,
+        seq: 1,
+        telegram: { chat: '42', id: 5001 },
+      },
+      {
+        id: 'tg-echo-uuid',
+        vaultId: 'v-tg',
+        type: 'note',
+        title: '',
+        content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello' }] }] },
+        tags: [],
+        createdAt: 1002,
+        updatedAt: 1002,
+        deleted: false,
+        seq: 2,
+        telegram: { chat: '42', id: 5001 },
+      },
+      {
+        id: 'tg-other',
+        vaultId: 'v-tg',
+        type: 'note',
+        title: '',
+        content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Next' }] }] },
+        tags: [],
+        createdAt: 2000,
+        updatedAt: 2000,
+        deleted: false,
+        seq: 3,
+        telegram: { chat: '42', id: 5002 },
+      },
+    ]);
+    const items = streamItems(index, { vaultId: 'v-tg' });
+    expect(items.map((i) => i.card.id)).toEqual(['local-uuid', 'tg-other']);
+  });
+});
+

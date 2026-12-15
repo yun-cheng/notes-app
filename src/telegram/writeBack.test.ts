@@ -45,6 +45,15 @@ function setUp(cards: Card[], blobs: Record<string, Blob> = {}) {
   const repo = {
     getMeta: async (k: string) => meta.get(k),
     setMeta: async (k: string, v: unknown) => void meta.set(k, v),
+    isKept: async (id: string) => {
+      const c = byId.get(id);
+      return !!c && !c.deleted;
+    },
+    action: () => 'act',
+    setDeleted: async (id: string, deleted: boolean) => {
+      const c = byId.get(id);
+      if (c) byId.set(id, { ...c, deleted } as Card);
+    },
     rewrite: async (id: string, change: (c: Card) => Partial<Card> | null) => {
       const c = byId.get(id);
       const patch = c && change(c);
@@ -377,5 +386,25 @@ describe('writing back to Telegram', () => {
     expect(client.deleteMessagesById).toHaveBeenCalledTimes(1);
     expect(client.deleteMessagesById).toHaveBeenCalledWith(PEER, [21, 22], { revoke: true });
     expect(meta.get(DELETING_KEY)).toEqual({});
+  });
+
+  it('claims an unsent local entry when its outgoing Telegram echo arrives first and removes raced duplicate echo cards', async () => {
+    const { telegramCardId } = await import('../domain/telegramImport');
+    const createdAt = Date.now() - 10_000;
+    const { byId, w } = setUp([note('local-1', 'Translated hello', { createdAt })]);
+    const claimed = await w.claimUnsentCard(VAULT, CHAT, { id: 777, at: createdAt + 1200, authorId: ME, text: 'Translated hello' });
+    expect(claimed).toBe('local-1');
+    expect(byId.get('local-1')!.telegram).toEqual({ chat: CHAT, id: 777 });
+    expect(w.sentCard(VAULT, CHAT, 777)).toBe('local-1');
+
+    // If a deterministic telegramCardId echo card already raced in from another device, recordSent deletes it.
+    const dupId = await telegramCardId(VAULT, CHAT, 101);
+    const { byId: byId2, pass: pass2 } = setUp([
+      note('local-2', 'Hello once'),
+      note(dupId, 'Hello once', { telegram: { chat: CHAT, id: 101 } }),
+    ]);
+    await pass2();
+    expect(byId2.get('local-2')!.telegram).toEqual({ chat: CHAT, id: 101 });
+    expect(byId2.get(dupId)!.deleted).toBe(true);
   });
 });

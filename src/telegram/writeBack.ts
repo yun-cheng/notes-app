@@ -40,6 +40,8 @@ export interface WriteDeps {
   onCards: (listener: () => void) => () => void;
   /** Says something to the person, in a toast. */
   tell: (text: string) => void;
+  /** Optional sync nudge so other devices learn `card.telegram` right after sending. */
+  sync?: () => void;
 }
 
 /** A linked chat, as writing back needs it. */
@@ -108,6 +110,11 @@ export interface WriteBack {
   nudge(): void;
   /** The entry a message sent from here is, if it is one. */
   sentCard(vaultId: string, chatId: string, messageId: number): string | undefined;
+  /**
+   * Matches an outgoing Telegram echo against a recently written local entry whose `telegram.id` hasn't synced yet
+   * (e.g. written on another device), stamping `telegram` on that entry so a duplicate card isn't created.
+   */
+  claimUnsentCard(vaultId: string, chatId: string, msg: { id: number; at: number; authorId: string; text: string }): Promise<string | undefined>;
   /** Waits for what's being sent now, so a message coming back from Telegram isn't taken for a new one. */
   settled(): Promise<void>;
   /** Takes an entry as Telegram has it now, after it was brought in or changed from Telegram. */
@@ -204,6 +211,13 @@ export function startWriteBack(
       for (const mid of allMsgIds) justSent.set(`${card.vaultId}:${chatId}:${mid}`, card.id);
       await deps.repo.rewrite(card.id, (c) => (c.telegram ? null : { telegram: { chat: chatId, id: primaryMsgId } }));
       learn(card.id, { t: textKey(words), r: '' });
+      // If another connected device raced an echo card (`telegramCardId`) for this message, remove the duplicate.
+      const dupId = await telegramCardId(card.vaultId, chatId, primaryMsgId);
+      if (dupId !== card.id && deps.repo.isKept && (await deps.repo.isKept(dupId))) {
+        deps.repo.action({ auto: true });
+        await deps.repo.setDeleted(dupId, true);
+      }
+      deps.sync?.();
       if (myReactions(card.reactions, deps.accountId).length) soonest = Math.min(soonest, 0);
     };
 
@@ -547,6 +561,34 @@ export function startWriteBack(
     await deps.repo.setMeta(KNOWN_KEY, known);
   };
 
+  const claimUnsentCard = async (
+    vaultId: string,
+    chatId: string,
+    msg: { id: number; at: number; authorId: string; text: string },
+  ): Promise<string | undefined> => {
+    const trimmed = msg.text.trim();
+    if (!trimmed || msg.authorId !== deps.accountId) return undefined;
+    const cards = deps.cards();
+    let best: Entry | undefined;
+    let bestDiff = Infinity;
+    for (const c of cards.values()) {
+      if (c.vaultId !== vaultId || c.deleted || !isEntry(c) || c.service || c.template || c.telegram) continue;
+      if (c.author?.id !== deps.accountId) continue;
+      const diff = Math.abs(c.createdAt - msg.at);
+      if (diff > 5 * 60_000 || diff >= bestDiff) continue;
+      const words = telegramText(c);
+      if (words.text.trim() !== trimmed) continue;
+      best = c;
+      bestDiff = diff;
+    }
+    if (!best) return undefined;
+    justSent.set(`${vaultId}:${chatId}:${msg.id}`, best.id);
+    await deps.repo.rewrite(best.id, (c) => (c.telegram ? null : { telegram: { chat: chatId, id: msg.id } }));
+    await heard(best);
+    deps.sync?.();
+    return best.id;
+  };
+
   const unhear = deps.onCards(() => schedule(300));
   const unhearDelete = onTelegramDeleteAsked(() => schedule(300));
   // Every half minute too: a "Delete for everyone" from another tab, or a try again.
@@ -563,6 +605,7 @@ export function startWriteBack(
     },
     nudge,
     sentCard,
+    claimUnsentCard,
     settled: () => running,
     heard,
   };

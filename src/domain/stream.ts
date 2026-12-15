@@ -358,6 +358,42 @@ export function entryMatcher(filter: StreamFilter, today: string, sharedInto?: S
     day <= to;
 }
 
+/**
+ * Collapses accidental cross-device / write-back duplicates that share the exact same Telegram message
+ * `(vaultId, telegram.chat, telegram.id)` in a space, keeping the richer (non-coming / media / earlier) entry.
+ */
+function dedupeTelegramItems(items: StreamItem[]): StreamItem[] {
+  let seen: Map<string, number> | null = null;
+  let hasDup = false;
+  const keep = new Array<boolean>(items.length).fill(true);
+
+  const score = (c: NoteCard | TodoCard) =>
+    (c.type === 'note' && c.telegram?.coming ? 0 : 4) +
+    (c.type === 'note' && c.media ? 2 : 0) +
+    (c.reactions && Object.keys(c.reactions).length ? 1 : 0);
+
+  for (let i = 0; i < items.length; i++) {
+    const c = items[i].card;
+    if (!c.telegram || c.service) continue;
+    const key = `${c.vaultId}\0${c.telegram.chat}\0${c.telegram.id}`;
+    if (!seen) seen = new Map();
+    const prevIdx = seen.get(key);
+    if (prevIdx === undefined) {
+      seen.set(key, i);
+      continue;
+    }
+    hasDup = true;
+    const prev = items[prevIdx].card;
+    if (score(c) > score(prev)) {
+      keep[prevIdx] = false;
+      seen.set(key, i);
+    } else {
+      keep[i] = false;
+    }
+  }
+  return hasDup ? items.filter((_, i) => keep[i]) : items;
+}
+
 /** Notes and todos in the order they were written, oldest first, like messages in a chat. Archived ones only with the Archived filter. */
 export function streamItems(index: CardIndex, filter: StreamFilter = {}, today = toDateKey(new Date()), sharedInto?: SharedInto): StreamItem[] {
   const keep = entryMatcher(filter, today, sharedInto);
@@ -386,7 +422,7 @@ export function streamItems(index: CardIndex, filter: StreamFilter = {}, today =
         if (keep(card, day)) items.push({ card, day, at: card.createdAt });
       }
     }
-    return items;
+    return dedupeTelegramItems(items);
   }
 
   const items: StreamItem[] = [];
@@ -396,8 +432,9 @@ export function streamItems(index: CardIndex, filter: StreamFilter = {}, today =
     const day = entryDay(card);
     if (keep(card, day)) items.push({ card, day, at: card.createdAt });
   }
-  if (group) return sortByGroup(items, group);
-  return sortItems(items, sort);
+  const deduped = dedupeTelegramItems(items);
+  if (group) return sortByGroup(deduped, group);
+  return sortItems(deduped, sort);
 }
 
 /** Highest in the group first, each of its tags under its own heading (`day` is the tag's ID), then entries with none. */

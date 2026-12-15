@@ -9,6 +9,7 @@ import {
   type UserStatusUpdate,
   type UserTypingUpdate,
 } from '@mtcute/web';
+import { plainText } from '../domain/content';
 import { canBringIn, telegramCardId, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
 import type { Card, CardAuthor, JSONNode, Vault } from '../domain/types';
 import type { PhotoService } from '../photos/service';
@@ -373,6 +374,15 @@ async function saveLive(
     later: !!later,
     missingNote: 'over 100 MB, in Telegram',
     sentCard: (id) => writing?.sentCard(vault.id, chat.id, id),
+    claimLocal: (m) =>
+      writing
+        ? writing.claimUnsentCard(vault.id, chat.id, {
+            id: m.id,
+            at: m.at,
+            authorId: m.author.id,
+            text: plainText({ type: 'doc', content: m.content }),
+          })
+        : Promise.resolve(undefined),
   };
   let saved = 0;
   let done = 0;
@@ -585,8 +595,8 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
 
   const onNew = (m: Message) =>
     later(async () => {
-      // One sent from here comes back too: once it's sent, it's known for the entry it is.
-      if (m.isOutgoing) await writing?.settled();
+      // Wait for any in-flight write-back send (including channel posts where `isOutgoing` can be false).
+      await writing?.settled();
       const found = await linkedFor(m.chat.id);
       if (found) {
         // When desktop holds the upload lease, save words + thumbnail immediately and let desktop upload full media.
@@ -838,6 +848,7 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
   // Reconcile cross-device linked chats first, then catch up what came while closed, then live.
   later(async () => {
     await syncRemoteLinks();
+    await writing?.settled();
     const linked = await linkedChats(deps.repo);
     for (const [id, link] of Object.entries(linked)) {
       if (stopped) return;

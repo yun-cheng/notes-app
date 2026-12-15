@@ -56,6 +56,8 @@ export interface Saving {
   later?: boolean;
   /** The entry a message is when it was written here and sent to Telegram, rather than brought in from it. */
   sentCard?: (messageId: number) => string | undefined;
+  /** Matches an outgoing echo to a recently written local card whose `telegram.id` hasn't synced yet. */
+  claimLocal?: (m: TelegramMessage) => Promise<string | undefined>;
 }
 
 
@@ -132,6 +134,7 @@ async function saveMedia(s: Saving, m: TelegramMessage): Promise<Saved | null> {
 export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: TelegramMessage) => string | undefined): Promise<'had' | 'saved' | 'saved-file' | 'saved-later'> {
   // Written here and sent: it's here already, as the entry it was written as.
   if (s.sentCard?.(m.id)) return 'had';
+  if (s.claimLocal && (await s.claimLocal(m))) return 'had';
   const id = await telegramCardId(s.vaultId, s.chatId, m.id);
   if (await s.repo.isKept(id)) return 'had';
   const later = !!s.later && !!m.media;

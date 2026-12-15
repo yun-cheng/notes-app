@@ -949,37 +949,36 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               Use this template
             </Item>
           )}
-          {showTranslatePrimary && extras.translate && (
-            <>
-              <Item icon="translate" onClick={run(extras.translate)}>
-                {extras.translated
-                  ? extras.translatedFrom && extras.translatedBy
-                    ? `Show original (${extras.translatedFrom} · ${extras.translatedBy})`
-                    : extras.translatedFrom
-                      ? `Show original (${extras.translatedFrom})`
-                      : extras.translatedBy
-                        ? `Show original (${extras.translatedBy})`
-                        : 'Show original'
-                  : extras.keptIn
-                    ? extras.translatedBy
-                      ? `Show in ${extras.keptIn} (${extras.translatedBy})`
-                      : `Show in ${extras.keptIn}`
-                    : extras.translatesHere
-                      ? 'Translate'
-                      : 'Translate with Google'}
-              </Item>
-              {extras.translated && extras.saveTranslationAsPage && (
-                <Item icon="note" onClick={run(extras.saveTranslationAsPage)}>
-                  Save translation as page
+          {showTranslatePrimary && extras.translate && (() => {
+            const details = [extras.translatedFrom, extras.translatedBy].filter(Boolean).join(' · ');
+            return (
+              <>
+                <Item icon="translate" onClick={run(extras.translate)}>
+                  {extras.translated
+                    ? details
+                      ? `Show original (${details})`
+                      : 'Show original'
+                    : extras.keptIn
+                      ? extras.translatedBy
+                        ? `Show in ${extras.keptIn} (${extras.translatedBy})`
+                        : `Show in ${extras.keptIn}`
+                      : extras.translatesHere
+                        ? 'Translate'
+                        : 'Translate with Google'}
                 </Item>
-              )}
-              {extras.translated && extras.translateSpace && (
-                <Item icon="translate" onClick={run(extras.translateSpace)}>
-                  Translate whole space
-                </Item>
-              )}
-            </>
-          )}
+                {extras.translated && extras.saveTranslationAsPage && (
+                  <Item icon="note" onClick={run(extras.saveTranslationAsPage)}>
+                    Save translation as page
+                  </Item>
+                )}
+                {extras.translated && extras.translateSpace && (
+                  <Item icon="translate" onClick={run(extras.translateSpace)}>
+                    Translate whole space
+                  </Item>
+                )}
+              </>
+            );
+          })()}
           {sticker && (
             <>
               <Item icon="star" checked={favSticker} onClick={run(toggleStickerFavorite)}>

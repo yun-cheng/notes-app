@@ -95,6 +95,10 @@
           var root = document.getElementById('root');
           if (root && root.childNodes.length > 0) return;
           recovering = true;
+          if (navigator.onLine === false) {
+            showFallback();
+            return;
+          }
           var last = 0;
           try {
             last = Number(sessionStorage.getItem(KEY) || 0);
@@ -116,7 +120,10 @@
             if (window.__NOTES_BOOTED__) return;
             var target = event && event.target;
             if (target && target.tagName === 'SCRIPT') {
-              recover();
+              var src = (target.getAttribute && target.getAttribute('src')) || '';
+              if (src.indexOf('/assets/') !== -1 || src.indexOf('/src/main') !== -1) {
+                recover();
+              }
             }
           },
           true,

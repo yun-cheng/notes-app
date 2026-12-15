@@ -28,17 +28,26 @@ window.addEventListener('vite:preloadError', (event) => {
     // Ignore restricted storage.
   }
   void (async () => {
+    let reloaded = false;
+    const doReload = () => {
+      if (reloaded) return;
+      reloaded = true;
+      location.reload();
+    };
     try {
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.getRegistration();
         if (reg?.waiting) {
+          navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
           reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          window.setTimeout(doReload, 3_000);
+          return;
         }
       }
     } catch {
       // Fall through to reload.
     }
-    location.reload();
+    doReload();
   })();
 });
 

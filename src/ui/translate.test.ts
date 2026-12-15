@@ -338,5 +338,32 @@ describe('translating', () => {
     hydrateSyncedTranslations([{ cardId: 'eng-legacy', source: 'ありがとう', pieces: ['Thanks'], from: 'ja', to: 'en', updatedAt: 2 }]);
     expect(translationOf('eng-legacy')).toMatchObject({ via: 'server' });
     expect(saved.get('eng-legacy')?.via).toBe('server');
+
+    // 5. Batch translation records via: 'server' on server success and via: 'device' on device fallback.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          results: [{ cardId: 'eng-batch-srv', kind: 'done', from: 'ja', to: 'en', pieces: ['Batch server'] }],
+        }),
+      ),
+    );
+    expect(await translateEntriesBatch([{ cardId: 'eng-batch-srv', pieces: ['おはよう'] }], { to: 'en', server: true, keep: true })).toEqual({
+      kind: 'ok',
+      translated: 1,
+      same: 0,
+    });
+    expect(translationOf('eng-batch-srv')).toMatchObject({ via: 'server', from: 'ja', to: 'en' });
+    expect(saved.get('eng-batch-srv')?.via).toBe('server');
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
+    stub('ja');
+    expect(await translateEntriesBatch([{ cardId: 'eng-batch-dev', pieces: ['おやすみ'] }], { to: 'en', server: true, keep: true })).toEqual({
+      kind: 'ok',
+      translated: 1,
+      same: 0,
+    });
+    expect(translationOf('eng-batch-dev')).toMatchObject({ via: 'device', from: 'ja', to: 'en' });
+    expect(saved.get('eng-batch-dev')?.via).toBe('device');
   });
 });

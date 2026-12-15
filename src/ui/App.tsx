@@ -186,7 +186,10 @@ function Layout() {
   }, [toast]);
 
   useEffect(() => {
+    let active = true;
     let registered: ServiceWorkerRegistration | undefined;
+    let pollTimer: number | undefined;
+    let stopVisibility: (() => void) | undefined;
     // Reload takes the newest version in one go. One still downloading (a second deploy since the toast) is waited
     // for first: taking the one before it reloaded onto that and asked again, and its start threw out the newer one's
     // copy of the app, so the next Reload could fail to open the page at all. With nothing left waiting (another tab
@@ -195,15 +198,24 @@ function Layout() {
       // Flush any buffered @mtcute IndexedDB state (e.g. dc_main) before the service worker reloads the page.
       await Promise.race([flushActiveTelegramStorage(), new Promise<void>((done) => window.setTimeout(done, 1_500))]);
       const installing = registered?.installing;
-      if (installing)
-        await Promise.race([
-          new Promise<void>((done) => {
-            const settled = () => installing.state !== 'installing' && done();
-            installing.addEventListener('statechange', settled);
-            settled();
-          }),
-          new Promise<void>((done) => window.setTimeout(done, 15_000)),
-        ]);
+      if (installing) {
+        await new Promise<void>((done) => {
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            window.clearTimeout(timer);
+            installing.removeEventListener('statechange', settled);
+            done();
+          };
+          const settled = () => {
+            if (installing.state !== 'installing') finish();
+          };
+          const timer = window.setTimeout(finish, 15_000);
+          installing.addEventListener('statechange', settled);
+          settled();
+        });
+      }
       const waiting = registered?.waiting;
       if (waiting) {
         let reloaded = false;
@@ -220,19 +232,26 @@ function Layout() {
       }
     };
     registerSW({
-      onNeedRefresh: () => toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void reload() } }),
+      onNeedRefresh: () => active && toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void reload() } }),
       // The browser looks for a new version only when the app is opened, so an open tab or the installed app ran an
       // old one for days, fixes and all, never offering Reload. It looks every half hour, and on coming back to it.
       onRegisteredSW: (_url, registration) => {
+        if (!active) return;
         registered = registration;
         if (!registration) return;
         const look = () => {
           if (document.visibilityState === 'visible' && navigator.onLine && !registration.installing) void registration.update().catch(() => undefined);
         };
-        setInterval(look, UPDATE_EVERY_MS);
+        pollTimer = window.setInterval(look, UPDATE_EVERY_MS);
         document.addEventListener('visibilitychange', look);
+        stopVisibility = () => document.removeEventListener('visibilitychange', look);
       },
     });
+    return () => {
+      active = false;
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
+      stopVisibility?.();
+    };
   }, [toast]);
 
   return (

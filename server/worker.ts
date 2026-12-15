@@ -11,7 +11,7 @@ let cachedApp: ReturnType<typeof createApp> | null = null;
 const getApp = () => (cachedApp ??= createApp());
 
 const STATIC_ASSET_EXT =
-  /\.(?:js|mjs|cjs|css|map|wasm|png|jpe?g|webp|gif|avif|svg|ico|json|webmanifest|bin|txt|xml|woff2?|ttf|otf)$/i;
+  /\.(?:js|mjs|cjs|css|map|wasm|html?|png|jpe?g|webp|gif|avif|svg|ico|json|webmanifest|bin|txt|xml|woff2?|ttf|otf)$/i;
 
 /**
  * Paths that represent static build/media files rather than client-side SPA routes.

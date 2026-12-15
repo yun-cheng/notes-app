@@ -36,7 +36,7 @@ describe('worker static asset 404 & SPA fallback routing', () => {
     const assetsFetch = vi.fn(async () => new Response('<html></html>', { headers: { 'content-type': 'text/html' } }));
     const env = makeEnv(assetsFetch);
 
-    for (const path of ['/assets/index-OLDHASH.js', '/assets/missing.css', '/workbox-old.js', '/favicon.ico']) {
+    for (const path of ['/assets/index-OLDHASH.js', '/assets/missing.css', '/workbox-old.js', '/favicon.ico', '/missing.html']) {
       const res = await handleWorkerRequest(new Request(`https://notes.test${path}`), env);
       expect(res.status).toBe(404);
       expect(res.headers.get('content-type')).toContain('text/plain');

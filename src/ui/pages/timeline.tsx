@@ -225,8 +225,8 @@ export function TimelinePage() {
                     onKeyDown={(e) => onKey(e, span)}
                   >
                     {movable && <span className="timeline__end timeline__end--start" onPointerDown={(e) => startDrag(e, span, 'start')} />}
-                    {/* A short bar is named by its row alone. */}
-                    <span className="timeline__label">{width > 2 ? displayTitle(todo) : ''}</span>
+                    {/* Only label wide bars; short bars are named by their row alone so labels don't truncate mid-word. */}
+                    <span className="timeline__label">{width >= 5 ? displayTitle(todo) : ''}</span>
                     {movable && <span className="timeline__end timeline__end--end" onPointerDown={(e) => startDrag(e, span, 'end')} />}
                   </div>
                 </div>

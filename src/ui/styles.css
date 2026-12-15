@@ -602,8 +602,16 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .vault-gap { margin-top: 10px; }
 .vault-options { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 14px; }
 .check-row { display: flex; align-items: flex-start; gap: 10px; font-size: 15px; }
-.field-row select { min-height: 36px; padding: 0 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--text); cursor: pointer; }
+.field-row select {
+  min-height: 36px; padding: 0 28px 0 12px; background: var(--sunken); border: 1px solid var(--line); border-radius: 9px;
+  color: var(--text); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
+  appearance: none; -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%236c6b66' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center;
+}
 .field-row select:hover { border-color: var(--muted); }
+.section > label.field-row, .section > .ai-field .field-row { justify-content: space-between; width: 100%; }
+.section > label.field-row .field-row__label, .section > .ai-field .field-row__label { color: var(--text); font-weight: 500; }
 
 /* History */
 .history__subject { color: var(--muted); margin: -10px 0 16px; overflow-wrap: anywhere; }
@@ -759,10 +767,10 @@ a.change__title:hover { color: var(--accent); }
 .stream__group { display: flex; flex-direction: column; }
 /* Its last row's room under it is part of the 22px before the next day's badge. */
 .stream__group + .stream__group { margin-top: -4px; }
-/* A day's badge stays pinned just under the title bar while that day's entries scroll past. */
+/* Inline day divider between date groups so it never obscures the top entry's text. */
 .stream__day {
-  position: sticky; top: calc(var(--head-height, 58px) + 6px); z-index: 4; align-self: center; margin: 14px 0 4px; padding: 2px 10px;
-  border-radius: 999px; background: var(--sunken); color: var(--muted); font-size: 12px; font-weight: 600; box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+  align-self: center; margin: 14px 0 6px; padding: 2px 10px;
+  border-radius: 999px; background: var(--sunken); color: var(--muted); font-size: 12px; font-weight: 600;
 }
 .stream__day--pick { border: 0; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .stream__day--pick:hover { background: var(--accent-soft); color: var(--text); }
@@ -1190,12 +1198,14 @@ body:has(.fab) .toast-slot { bottom: calc(148px + env(safe-area-inset-bottom)); 
 .sidebar-tab__icon { position: relative; display: inline-flex; align-items: center; justify-content: center; }
 .sidebar-tab__label { font-size: 11px; line-height: 1.1; }
 .sidebar-tab__badge {
-  position: absolute; top: -5px; right: -10px;
-  min-width: 16px; height: 16px; padding: 0 4px;
+  position: absolute; top: -6px; right: -16px;
+  min-width: 17px; height: 17px; padding: 0 4px;
   border-radius: 999px; background: var(--accent); color: var(--on-accent, #fff);
-  font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
+  border: 2px solid var(--bg);
+  font-size: 10px; font-weight: 700; line-height: 13px; text-align: center;
   font-variant-numeric: tabular-nums;
 }
+.sidebar-tab.is-active .sidebar-tab__badge { border-color: var(--accent-soft); }
 .sidebar-tab__dot {
   position: absolute; top: -2px; right: -4px;
   width: 6px; height: 6px; border-radius: 50%;
@@ -2032,7 +2042,7 @@ span.bubble__template { color: var(--muted); cursor: default; }
 .timeline__bar.is-cut-start { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .timeline__bar.is-cut-end { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .timeline__bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.timeline__label { flex: 1; min-width: 0; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.timeline__label { position: sticky; left: calc(var(--names) + 6px); flex: 0 1 auto; min-width: 0; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 .timeline__end { flex: none; align-self: stretch; width: 7px; cursor: ew-resize; }
 .timeline__end--start { border-radius: 7px 0 0 7px; }
 .timeline__end--end { border-radius: 0 7px 7px 0; }
@@ -2377,6 +2387,11 @@ body:has(.viewer) .context-menu { z-index: 70; }
   overflow-x: auto; scrollbar-width: none;
   /* Pinned at the top of the list as it scrolls, so another folder is always one press away. */
   position: sticky; top: 0; z-index: 2; background: var(--bg);
+}
+.sidebar .folder-tabs {
+  padding-right: 20px;
+  mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
 }
 /* On a phone's list of spaces the page scrolls, under its title bar. */
 .page--spaces .folder-tabs { top: var(--head-height, 58px); margin: 0 -16px; padding: 6px 22px 8px; }

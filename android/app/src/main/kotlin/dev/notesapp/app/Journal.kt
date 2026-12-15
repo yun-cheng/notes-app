@@ -652,7 +652,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         if (chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading earlier entries…") }
                         if (chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show earlier entries") } }
                         for ((day, units) in dayUnits) {
-                            stickyHeader(key = "day:$day:${units.first().id}") {
+                            item(key = "day:$day:${units.first().id}") {
                                 DayBadge(day, filter.sort) { if (DateKey.isKey(it)) pickDates = it }
                             }
                             itemsIndexed(units, key = { _, u ->

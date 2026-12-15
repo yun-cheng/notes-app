@@ -86,6 +86,13 @@ async function saveCardTranslations(
 }
 
 const base = (code: string) => code.toLowerCase().split('-')[0];
+/** Canonicalizes bare `zh` to `zh-Hans` for D1 storage/lookup so single-entry and whole-space Chinese rows share hits. */
+const dbLang = (code: string): string => {
+  const lower = code.trim().toLowerCase();
+  if (lower === 'zh' || lower === 'zh-hans' || lower === 'zh-cn' || lower === 'zh-sg') return 'zh-Hans';
+  if (lower === 'zh-hant' || lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo') return 'zh-Hant';
+  return code.trim();
+};
 /** Treats explicit Simplified (zh-Hans) vs Traditional (zh-Hant) as distinct while matching regional variants like en-US == en. */
 const sameLanguage = (a: string, b: string) => {
   const al = a.toLowerCase();
@@ -313,20 +320,23 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     }
     if (to) {
       where.push('t.target_lang = ?');
-      args.push(to);
+      args.push(dbLang(to));
     }
     if (rawSince > 0) {
       where.push('t.updated_at > ?');
       args.push(rawSince);
     }
 
+    // Space-scoped initial loads fetch the newest translations first (bottom of chat); incremental `since` sync goes oldest-first.
+    const newestFirst = !!vaultId && rawSince === 0;
+    const dir = newestFirst ? 'DESC' : 'ASC';
     const { results } = await c.env.DB.prepare(
       `SELECT t.card_id, t.target_lang, t.source_text, t.from_lang, t.pieces, t.updated_at
        FROM card_translations t
        JOIN cards c ON c.id = t.card_id
        JOIN vaults v ON v.id = c.vault_id
        WHERE ${where.join(' AND ')}
-       ORDER BY t.updated_at ASC, t.card_id ASC
+       ORDER BY t.updated_at ${dir}, t.card_id ${dir}
        LIMIT ?`,
     )
       .bind(...args, limit + 1)
@@ -338,7 +348,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       const parsed = toSyncedTranslation(row);
       return parsed ? [parsed] : [];
     });
-    const next = slice.length ? slice[slice.length - 1].updated_at : rawSince;
+    const next = slice.length ? (newestFirst ? slice[0].updated_at : slice[slice.length - 1].updated_at) : rawSince;
     return c.json<TranslationsResponse>({ translations, next, more });
   });
 
@@ -363,8 +373,10 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const text = pieces as string[];
     const sourceText = text.join('\n');
+    const storedTo = dbLang(to);
+    const storedOtherwise = otherwise ? dbLang(otherwise) : undefined;
     // Check durable D1 translations first: instant hit with zero AI calls and zero quota spent.
-    const langs = otherwise && !sameLanguage(otherwise, to) ? [to, otherwise] : [to];
+    const langs = storedOtherwise && !sameLanguage(storedOtherwise, storedTo) ? [storedTo, storedOtherwise] : [storedTo];
     const { results: savedRows } = await c.env.DB.prepare(
       `SELECT card_id, target_lang, source_text, from_lang, pieces, updated_at
        FROM card_translations
@@ -372,13 +384,13 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     )
       .bind(cardId, sourceText, ...langs)
       .all<StoredTranslationRow>();
-    const directHit = savedRows.find((r) => r.target_lang === to);
-    const fallbackHit = otherwise ? savedRows.find((r) => r.target_lang === otherwise && sameLanguage(r.from_lang, to)) : undefined;
+    const directHit = savedRows.find((r) => r.target_lang === storedTo);
+    const fallbackHit = storedOtherwise ? savedRows.find((r) => r.target_lang === storedOtherwise && sameLanguage(r.from_lang, to)) : undefined;
     const hit = directHit ?? fallbackHit;
     if (hit) {
       const savedPieces = parseStoredPieces(hit.pieces);
       if (savedPieces && savedPieces.length === text.length) {
-        return c.json<ServerTranslation>({ kind: 'done', from: hit.from_lang, to: hit.target_lang, pieces: savedPieces });
+        return c.json<ServerTranslation>({ kind: 'done', from: hit.from_lang, to: directHit ? to : (otherwise ?? hit.target_lang), pieces: savedPieces });
       }
     }
 
@@ -397,7 +409,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       done = await translatePieces(ai, text, into);
     }
     if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
-    await saveCardTranslations(c.env.DB, [{ cardId, to: into, source: sourceText, from: done.from, pieces: done.pieces }], at);
+    await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: done.pieces }], at);
     return c.json<ServerTranslation>({ kind: 'done', from: done.from, to: into, pieces: done.pieces });
   });
 
@@ -463,13 +475,14 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     // Serve any entries already translated for this exact text + target language directly from D1 (0 AI calls, 0 quota).
+    const storedTo = dbLang(to);
     const allowedPlaceholders = allowed.map(() => '?').join(',');
     const { results: savedRows } = await c.env.DB.prepare(
       `SELECT card_id, target_lang, source_text, from_lang, pieces, updated_at
        FROM card_translations
        WHERE card_id IN (${allowedPlaceholders}) AND target_lang = ?`,
     )
-      .bind(...allowed.map((i) => i.cardId), to)
+      .bind(...allowed.map((i) => i.cardId), storedTo)
       .all<StoredTranslationRow>();
     const savedById = new Map(savedRows.map((r) => [r.card_id, r]));
 
@@ -479,7 +492,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       const hit = savedById.get(item.cardId);
       const savedPieces = hit && hit.source_text === item.pieces.join('\n') ? parseStoredPieces(hit.pieces) : null;
       if (hit && savedPieces && savedPieces.length === item.pieces.length) {
-        resolved.set(item.cardId, { cardId: item.cardId, kind: 'done', from: hit.from_lang, to: hit.target_lang, pieces: savedPieces });
+        resolved.set(item.cardId, { cardId: item.cardId, kind: 'done', from: hit.from_lang, to, pieces: savedPieces });
       } else {
         missing.push(item);
       }
@@ -502,7 +515,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
         resolved.set(r.cardId, r);
         if (r.kind === 'done') {
           const source = sourceById.get(r.cardId);
-          if (source !== undefined) toPersist.push({ cardId: r.cardId, to: r.to, source, from: r.from, pieces: r.pieces });
+          if (source !== undefined) toPersist.push({ cardId: r.cardId, to: storedTo, source, from: r.from, pieces: r.pieces });
         }
       }
       await saveCardTranslations(c.env.DB, toPersist, at);

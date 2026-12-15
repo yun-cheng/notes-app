@@ -143,11 +143,32 @@ describe('translating on the server', () => {
 
     // 5. Turning encryption on for a space wipes its cards' server-stored translations.
     const plainVault = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'SoonSecret' }) }, ann.cookie)).json()) as Vault;
-    await push(ann.cookie, [rec(plainVault.id, 'p1', { payload: notePayload('こんにちは') })]);
-    expect((await translate(ann.cookie, { cardId: 'p1', pieces: ['こんにちは'], to: 'en' })).status).toBe(200);
-    expect(await db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('p1').first()).toEqual({ n: 1 });
+    await push(ann.cookie, [
+      rec(plainVault.id, 'p1', { payload: notePayload('こんにちは') }),
+      rec(plainVault.id, 'p2', { payload: notePayload('こんばんは') }),
+    ]);
+    // Bare 'zh' and 'zh-Hans' share the same canonical D1 row (zero duplicate AI calls).
+    expect((await translate(ann.cookie, { cardId: 'p1', pieces: ['こんにちは'], to: 'zh' })).status).toBe(200);
+    const beforeBatchCalls = calls.length;
+    const zhBatch = await call(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify({ to: 'zh-Hans', items: [{ cardId: 'p1', pieces: ['こんにちは'] }] }) },
+      ann.cookie,
+    );
+    expect(zhBatch.status).toBe(200);
+    expect(calls).toHaveLength(beforeBatchCalls);
+
+    // Space-scoped GET /api/translations?vault=...&limit=1 returns the newest translation first (bottom of chat).
+    await translate(ann.cookie, { cardId: 'p2', pieces: ['こんばんは'], to: 'zh-Hans' });
+    const newestOnly = (await (await call(`/api/translations?vault=${encodeURIComponent(plainVault.id)}&to=zh-Hans&limit=1`, {}, ann.cookie)).json()) as {
+      translations: { cardId: string }[];
+      more: boolean;
+    };
+    expect(newestOnly.translations.map((t) => t.cardId)).toEqual(['p2']);
+    expect(newestOnly.more).toBe(true);
+
     expect((await call(`/api/vaults/${plainVault.id}`, { method: 'PATCH', body: JSON.stringify({ pin, encryption }) }, ann.cookie)).status).toBe(200);
-    expect(await db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('p1').first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id IN (?, ?)').bind('p1', 'p2').first()).toEqual({ n: 0 });
   });
 
   it('batch-translates multiple readable entries in one AI call, skips same-language and encrypted ones, and counts 1 unit', async () => {

@@ -229,8 +229,8 @@ export function JournalBox({
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate });
-  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate };
+  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate });
+  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate };
 
   // Throttled typing indicator in shared spaces and linked Telegram chats: fires at most once per 3.5s while typing, and clears on send/blur/idle.
   const typingRef = useRef<{ vaultId: string | null; mode: 'shared' | 'telegram' | null; active: boolean; lastSent: number; timer: number | undefined }>({
@@ -334,14 +334,17 @@ export function JournalBox({
     if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
   };
 
-  const isEncryptedTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) => {
+  const targetVaultIds = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) => {
     const diaryOf = diaryVault(vs, accountId)?.id;
     const home = f.vaultId ?? quickNotesVault(vs, accountId)?.id;
-    return entries.some((e) => !!vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home))?.encryption);
+    return entries.map((e) => (e.diary && diaryOf ? diaryOf : home)).filter((id): id is string => !!id);
   };
 
+  const isEncryptedTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) =>
+    targetVaultIds(entries, f, vs).some((id) => !!vs.find((v) => v.id === id)?.encryption);
+
   const bubblePiecesOf = (e: Entry) => {
-    const parts = previewParts(e.content, () => '', { hidden: 'mask' });
+    const parts = previewParts(e.content, linkTitleOf(), { hidden: 'mask' });
     return [e.title.trim(), ...parts.flatMap((p) => (p.kind === 'text' ? [p.lines.join('\n')] : []))];
   };
 
@@ -350,18 +353,25 @@ export function JournalBox({
     const st = latest.current.spaceTranslate;
     if (!editor || !st || !st.sendEnabled || latest.current.saving || latest.current.translatingDraft) return;
     const doc = editor.getJSON() as JSONNode;
+    const beforeJson = JSON.stringify(doc);
     const pieces = extractDocPieces(doc);
     if (!hasTranslatableText(pieces)) return;
-    const entries = entriesFromDoc(doc, latest.current.today);
-    const encrypted = isEncryptedTarget(entries, latest.current.filter, latest.current.vaults);
+    const f = latest.current.filter;
+    const read = entriesFromDoc(doc, latest.current.today);
+    const origEntries = f.template ? read : splitPureMediaEntries(read, () => crypto.randomUUID());
+    const encrypted = isEncryptedTarget(origEntries, f, latest.current.vaults);
     setTranslatingDraft(true);
     try {
       const res = await translateDraftText(pieces, { to: st.sendTo, server: !encrypted });
-      if (res.kind === 'done' && res.pieces && !editor.isDestroyed) {
+      if (editor.isDestroyed) return;
+      if (res.kind === 'done' && res.pieces) {
+        // Don't overwrite the composer if the user edited the draft while Preview was in-flight.
+        if (JSON.stringify(editor.getJSON()) !== beforeJson) return;
         const nextDoc = applyDocPieces(doc, res.pieces);
-        lastPreviewedRef.current = { docJson: JSON.stringify(nextDoc), to: st.sendTo, from: res.from ?? null, originalEntries: entries };
         editor.commands.setContent(nextDoc, { emitUpdate: false });
-        keepDraft(nextDoc);
+        const normalizedDoc = editor.getJSON() as JSONNode;
+        lastPreviewedRef.current = { docJson: JSON.stringify(normalizedDoc), to: st.sendTo, from: res.from ?? null, originalEntries: origEntries };
+        keepDraft(normalizedDoc);
         redraw((n) => n + 1);
       } else if (res.kind === 'same') {
         toast(`Already in ${languageName(st.sendTo)}`);
@@ -398,6 +408,13 @@ export function JournalBox({
     }
     if (!entries.length) return;
 
+    // Ask to unlock a locked target vault before spending translation quota or latency.
+    const lockedTarget = targetVaultIds(entries, f, vs).find((id) => latest.current.locked.has(id));
+    if (lockedTarget) {
+      setUnlock(lockedTarget);
+      return;
+    }
+
     const encrypted = isEncryptedTarget(entries, f, vs);
     let originalEntries = entries;
     let translatedFrom: string | null = null;
@@ -423,6 +440,7 @@ export function JournalBox({
         } catch {
           res = { kind: 'failed' as const };
         }
+        if (editor.isDestroyed) return;
         if (res.kind === 'done' && res.pieces) {
           entries = applyEntriesPieces(entries, res.pieces);
           translatedFrom = res.from ?? null;
@@ -446,7 +464,7 @@ export function JournalBox({
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
         // When space translation is active in the language we typed from, seed our original text for instant bilingual display.
-        if (st?.enabled && st.sendEnabled && translatedFrom && sameLanguageCode(st.to, translatedFrom)) {
+        if (st?.enabled && st.sendEnabled && translatedFrom && sameLanguageCode(st.to, translatedFrom) && originalEntries.length === entries.length) {
           result.ids.forEach((id, i) => {
             const orig = originalEntries[i];
             const sentEntry = entries[i];

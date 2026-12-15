@@ -105,6 +105,14 @@ final class CallController {
         activeCalls.filter { $0.vaultId == vaultId && $0.state != .ended }
     }
 
+    /// Drop-in voice rooms can only be started in shared spaces with Meetings enabled, while active/joined rooms always stay reachable.
+    func canShowVoiceRoom(for vault: Vault, meetingsEnabled: Bool) -> Bool {
+        let isShared = (vault.members ?? 1) > 1
+        let hasActiveRoom = activeCalls(inVault: vault.id).contains { $0.dropIn == true }
+        let inThisRoom = currentCall?.vaultId == vault.id && currentCall?.dropIn == true
+        return (isShared && meetingsEnabled) || hasActiveRoom || inThisRoom
+    }
+
     func setAppActive(_ active: Bool, model: AppModel) {
         activeModel = model
         wireCallKitIfNeeded(model: model)

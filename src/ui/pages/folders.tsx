@@ -66,10 +66,7 @@ export function FoldersListContent() {
   );
 }
 
-/**
- * The folders, in their order as tabs above the list of spaces: New folder first, each to its own page (its name, its
- * spaces, Delete), with arrows to move it up or down the tabs.
- */
+/** Standalone `/folders` page wrapper around `FoldersListContent`. */
 export function FoldersPage() {
   return (
     <Page title="Folders" up="/vaults" viewOnly={false}>

@@ -16,7 +16,7 @@ import {
 } from '../../domain/board';
 import { relativeDayInSentence } from '../../domain/dates';
 import { displayTitle } from '../../domain/content';
-import { effectiveType, type StreamFilter, type StreamItem } from '../../domain/stream';
+import { effectiveType, filterParams, type StreamFilter, type StreamItem } from '../../domain/stream';
 import type { TagGroup } from '../../domain/tagGroups';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
@@ -234,11 +234,13 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`.board [data-entry-id="${CSS.escape(card.id)}"] .board__grip`)?.focus());
   };
 
+  // Include board scope in each column key so local "Show more" pagination resets when switching space, filter, or board kind.
+  const scopeKey = `${kind.id}:${filterParams(filter).toString()}:${filter.vaultIds?.join(',') ?? ''}`;
   return (
     <div ref={drag.board} className={`board${drag.dragging ? ' is-dragging' : ''}`} aria-label={`Board by ${kind.name}`}>
       {columns.map((column, i) => (
         <Column
-          key={column.key || 'none'}
+          key={`${scopeKey}:${column.key || 'none'}`}
           column={column}
           title={kind.title(column.key)}
           tint={kind.tint(column.key)}

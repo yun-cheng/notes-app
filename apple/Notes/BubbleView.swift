@@ -54,11 +54,16 @@ struct BubbleView: View {
     @State private var revealed = false
     @State private var hovering = false
 
+    static let defaultFoldLines = 6
+    private static let compactFoldLines = 2
+    private var foldLineLimit: Int { compact ? Self.compactFoldLines : Self.defaultFoldLines }
+
     var body: some View {
         let pages = BubbleMemo.value(model, card, "pages") { [card.content] + card.turnPages }
         let shown = min(page, pages.count - 1)
         let doc = pages[shown]
-        let long = BubbleMemo.value(model, card, "long\(shown)") { Doc.previewLines(doc).count > 6 }
+        let lineCount = BubbleMemo.value(model, card, "lineCount\(shown)") { Doc.previewLines(doc).count }
+        let long = lineCount > foldLineLimit
         let fold = BubbleFold(long: long, unfolded: $unfolded)
         let media = BubbleMemo.value(model, card, "media\(shown)") { Doc.media(doc) }
         let allFiles = BubbleMemo.value(model, card, "files\(shown)") { Doc.files(doc).filter { !$0.isVideo } }
@@ -168,7 +173,7 @@ struct BubbleView: View {
                     .foregroundStyle(card.isDone ? Theme.muted : Theme.text)
                     .strikethrough(card.isDone, color: Theme.muted)
                 if !BubbleMemo.value(model, card, "blank\(shown)", { Doc.isBlank(doc) }) || page > 0 {
-                    BubbleText(doc: doc, folded: !unfolded, maxLines: compact ? 2 : 6, revealed: revealed, memo: (card, shown))
+                    BubbleText(doc: doc, folded: !unfolded, maxLines: foldLineLimit, revealed: revealed, memo: (card, shown), clampVisual: compact)
                 }
             }
         }
@@ -189,7 +194,7 @@ struct BubbleView: View {
             Text(card.title).fontWeight(.semibold)
         }
         if !BubbleMemo.value(model, card, "textEmpty\(shown)", { Doc.previewParts(doc).isEmpty }) {
-            BubbleText(doc: doc, folded: !unfolded, maxLines: compact ? 2 : 6, revealed: revealed, memo: (card, shown))
+            BubbleText(doc: doc, folded: !unfolded, maxLines: foldLineLimit, revealed: revealed, memo: (card, shown), clampVisual: compact)
         }
         if card.isStack && !window.openStacks.contains(card.id) {
             StackPreview(stack: card)
@@ -1150,15 +1155,17 @@ struct TodoCheck: View {
 }
 
 /// A document's text as a bubble shows it: lines with list markers, code blocks apart, links pressable, hidden words
-/// under dots until shown, folded to six lines.
+/// under dots until shown, folded to `maxLines` lines when `folded`.
 struct BubbleText: View {
     @Environment(AppModel.self) private var model
     let doc: JSONValue
     var folded = true
-    var maxLines = 6
+    var maxLines = BubbleView.defaultFoldLines
     var revealed = false
     /// The card and page it shows, to keep its parts between redraws.
     var memo: (card: Card, page: Int)? = nil
+    /// Board cards also cap wrapped lines so one long paragraph stays compact; elsewhere "More" expands paragraph folds.
+    var clampVisual = false
     /// Hidden stretches pressed to show, by their place in the text, as the web's: each is shown or hidden on its own.
     @State private var shown: Set<Int> = []
 
@@ -1188,6 +1195,7 @@ struct BubbleText: View {
                         IOSBubbleWords(text: text, card: memo?.card, toggleHidden: toggle)
                     } else {
                         Text(text)
+                            .lineLimit(folded && clampVisual ? maxLines : nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }

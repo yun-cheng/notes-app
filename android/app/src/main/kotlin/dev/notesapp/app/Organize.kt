@@ -71,6 +71,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.border
 import dev.notesapp.core.CardType
 import dev.notesapp.core.Doc
@@ -656,7 +657,7 @@ fun BoardView(filter: StreamFilter, board: String) {
                 val at = drag.point - drag.origin - drag.grab
                 androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt())
             }.graphicsLayer(alpha = 0.9f, shadowElevation = 12f)) {
-                BubbleView(held, 280.dp)
+                BubbleView(held, 280.dp, compact = true)
             }
         }
     }
@@ -704,14 +705,18 @@ private fun boardDrop(model: AppModel, card: Card, to: BoardColumn, index: Int, 
     }
 }
 
+private const val BOARD_COLUMN_PAGE = 100
+private const val BOARD_DONE_COLUMN_PAGE = 20
+
 @Composable
 private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, group: TagGroup?, filter: StreamFilter, drag: BoardDrag) {
     val model = LocalModel.current
     var adding by remember { mutableStateOf("") }
     var showingAdd by remember { mutableStateOf(false) }
-    val pageStep = if (column.key == "done") 20 else 100
-    var shownCount by remember(column.key) { mutableIntStateOf(pageStep) }
-    val shownItems = column.items.take(shownCount)
+    val pageStep = if (column.key == "done") BOARD_DONE_COLUMN_PAGE else BOARD_COLUMN_PAGE
+    // Columns are already keyed by group and column (`key(group?.id, column.key)`); reset paging when the filter or folder scope changes.
+    var shownCount by remember(filter, model.folderScope) { mutableIntStateOf(pageStep) }
+    val visibleItems = column.items.take(shownCount)
     fun drop(card: Card, to: BoardColumn, index: Int) = boardDrop(model, card, to, index, group)
     /** A new card straight into this column: with its tag, or in its state. */
     fun add() {
@@ -743,8 +748,8 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
             Text(column.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Theme.text)
             Text("${column.items.size}", color = Theme.muted, fontSize = 13.sp)
         }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            itemsIndexed(shownItems, key = { _, item -> item.card.id }) { i, item ->
+        LazyColumn(Modifier.weight(1f).testTag("board-column-${column.key}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            itemsIndexed(visibleItems, key = { _, item -> item.card.id }) { i, item ->
                 var menu by remember { mutableStateOf(false) }
                 val held = drag.card?.id == item.card.id
                 Box(Modifier.onGloballyPositioned { drag.cards[item.card.id] = it.boundsInRoot() }.graphicsLayer(alpha = if (held) 0.35f else 1f)) {
@@ -784,9 +789,9 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
                     }
                 }
             }
-            if (column.items.size > shownCount) {
+            if (visibleItems.size < column.items.size) {
                 item(key = "board-more:${column.key}") {
-                    val more = minOf(pageStep, column.items.size - shownCount)
+                    val more = minOf(pageStep, column.items.size - visibleItems.size)
                     TextButton(onClick = { shownCount += pageStep }, modifier = Modifier.fillMaxWidth()) {
                         Text("Show $more more", color = Theme.muted)
                     }

@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLeave } from '../useLeave';
 import { AiAccessField, useVaultSaver } from '../AiAccessField';
 import { count as plural } from '../../domain/plural';
-import { Link, useLocation, useNavigate, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
@@ -145,14 +145,18 @@ function UnlockHiddenForm() {
  * one click to switch to folder tabs (while keeping `/vaults/spaces` and `/folders` routes intact).
  */
 export function VaultsPage() {
-  const [tab, setTab] = useState<'spaces' | 'folders'>('spaces');
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') === 'folders' ? 'folders' : 'spaces';
+  const setTab = (next: 'spaces' | 'folders') => {
+    setParams(next === 'folders' ? { tab: 'folders' } : {}, { replace: true });
+  };
   return (
     <Page title="Spaces and folders" up="/settings" viewOnly={false}>
-      <div className="segmented vaults-tabs" role="tablist" aria-label="Spaces and folders">
-        <button type="button" role="tab" aria-selected={tab === 'spaces'} aria-pressed={tab === 'spaces'} onClick={() => setTab('spaces')}>
+      <div className="segmented vaults-tabs" role="group" aria-label="Spaces and folders">
+        <button type="button" aria-pressed={tab === 'spaces'} onClick={() => setTab('spaces')}>
           Spaces
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'folders'} aria-pressed={tab === 'folders'} onClick={() => setTab('folders')}>
+        <button type="button" aria-pressed={tab === 'folders'} onClick={() => setTab('folders')}>
           Folders
         </button>
       </div>
@@ -166,7 +170,15 @@ function SpacesListContent() {
   const { index, vaults, locked } = useCards();
   const [query, setQuery] = useState('');
   const words = query.trim().toLowerCase();
-  const shown = vaults.filter((v) => !(v.hidden && locked.has(v.id)) && (!words || v.name.toLowerCase().includes(words)));
+  const counts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of index.live) map.set(c.vaultId, (map.get(c.vaultId) ?? 0) + 1);
+    return map;
+  }, [index.live]);
+  const shown = useMemo(
+    () => vaults.filter((v) => !(v.hidden && locked.has(v.id)) && (!words || v.name.toLowerCase().includes(words))),
+    [vaults, locked, words],
+  );
   return (
     <>
       <input className="text-input list-search" type="search" value={query} placeholder="Search spaces" aria-label="Search spaces" onChange={(e) => setQuery(e.target.value)} />
@@ -182,7 +194,7 @@ function SpacesListContent() {
           </Link>
         )}
         {shown.map((v) => {
-          const count = index.live.filter((c) => c.vaultId === v.id).length;
+          const count = counts.get(v.id) ?? 0;
           const waitingIn = v.encryption && isMemberCopy(v.encryption) && v.encryption.member;
           const state = [
             v.withheld ? (waitingIn ? 'Waiting to be let in' : 'Needs your PIN') : locked.has(v.id) ? 'Locked' : `${plural(count, 'card')}`,

@@ -39,12 +39,25 @@ test('compound: offline create converges on reconnect + primary routes render cl
       )
       .toBe(true);
 
-    // Navigate key primary routes and verify zero boot/console/HTTP errors.
-    for (const path of ['/photos', '/settings', '/vaults']) {
-      await page.goto(path);
-      await expect(page.locator('.boot')).toHaveCount(0);
-      await expect(page.locator('body')).not.toBeEmpty();
-    }
+    // Navigate key primary routes and verify Settings IA and segmented Spaces | Folders hub.
+    await page.goto('/photos');
+    await expect(page.locator('.boot')).toHaveCount(0);
+    await expect(page.locator('body')).not.toBeEmpty();
+
+    await page.goto('/settings');
+    await expect(page.locator('.boot')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Delete account/ })).toHaveCount(0);
+    await page.getByRole('link', { name: /Account and sync/ }).click();
+    await expect(page.getByRole('link', { name: /Delete account/ })).toBeVisible();
+    await page.getByRole('link', { name: /Delete account/ }).click();
+    await expect(page).toHaveURL(/\/settings\/delete$/);
+
+    await page.goto('/vaults');
+    await expect(page.locator('.boot')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'New space' })).toBeVisible();
+    await page.getByRole('button', { name: 'Folders' }).click();
+    await expect(page).toHaveURL(/\/vaults\?tab=folders$/);
+    await expect(page.getByRole('link', { name: 'New folder' })).toBeVisible();
   } finally {
     await context.setOffline(false);
     await page.goto('/journal?vault=vault-u-demo').catch(() => undefined);

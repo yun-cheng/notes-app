@@ -231,9 +231,10 @@ test('invite-to-call: host starts call link from solo space, unauthenticated gue
     personalVaultId = solo!.id;
     since = await latestSeq(hostPage);
 
-    // 1. Host opens solo space and starts an invite-link voice call.
+    // 1. Host opens solo space: invite-link call is available while drop-in voice room is hidden.
     await hostPage.goto(`/journal?vault=${encodeURIComponent(personalVaultId)}`);
     await expect(hostPage.locator('[aria-label="Start voice call"]')).toBeVisible();
+    await expect(hostPage.locator('[aria-label="Start voice room"]')).toHaveCount(0);
     await hostPage.locator('[aria-label="Start voice call"]').click();
 
     await expect(hostPage.locator('.call-overlay')).toBeVisible();

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -496,7 +497,13 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
             Text(emptyMsg, Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
             return@Column
         }
-        val headHeight = 54.dp
+        // Header rows: month band, weekday letter, and day-of-month pill. Their sum sizes the left spacer and divider
+        // so both columns stay aligned at any font scale.
+        val monthBand = 18.dp
+        val weekdayLine = 13.sp
+        val dayLine = 15.sp
+        val dayPillMinHeight = 18.dp
+        val headHeight = with(density) { monthBand + weekdayLine.toDp() + maxOf(dayPillMinHeight, dayLine.toDp()) + 4.dp }.coerceAtLeast(56.dp)
         Row(Modifier.padding(16.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState())) {
             Column(Modifier.width(names)) {
                 Spacer(Modifier.height(headHeight))
@@ -523,7 +530,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
                             Modifier.width(dayWidth).height(headHeight).background(if (cell.isWeekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Box(Modifier.height(18.dp).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                            Box(Modifier.height(monthBand).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                                 cell.monthShort?.let { month ->
                                     Text(
                                         month,
@@ -537,18 +544,20 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
                                     )
                                 }
                             }
-                            Text(cell.weekdayLetter, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, color = if (today) Theme.accent else Theme.muted)
+                            Text(cell.weekdayLetter, fontSize = 10.sp, lineHeight = weekdayLine, maxLines = 1, softWrap = false, color = if (today) Theme.accent else Theme.muted)
                             Box(
                                 Modifier
-                                    .size(width = 22.dp, height = 18.dp)
-                                    .background(if (today) Theme.accent else Color.Transparent, RoundedCornerShape(9.dp)),
+                                    .defaultMinSize(minWidth = 22.dp, minHeight = dayPillMinHeight)
+                                    .background(if (today) Theme.accent else Color.Transparent, CircleShape)
+                                    .padding(horizontal = 4.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     cell.dayOfMonth,
                                     fontSize = 12.sp,
-                                    lineHeight = 15.sp,
+                                    lineHeight = dayLine,
                                     maxLines = 1,
+                                    softWrap = false,
                                     fontWeight = if (today) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (today) Theme.onAccent else Theme.muted,
                                 )

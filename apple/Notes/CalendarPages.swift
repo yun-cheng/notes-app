@@ -393,7 +393,7 @@ struct TimelinePage: View {
     @State private var showDone = false
     @State private var jumpToToday = 0
     static let day: CGFloat = 34
-    static let headHeight: CGFloat = 54
+    static let headHeight: CGFloat = 56
     static let length = 56
     static let step = 14
 
@@ -574,7 +574,7 @@ struct TimelineHead: View {
                         .background(Capsule().fill(today ? Theme.accent : .clear))
                 }
                 .padding(.top, 18).padding(.bottom, 4)
-                .frame(width: TimelinePage.day)
+                .frame(width: TimelinePage.day, height: TimelinePage.headHeight, alignment: .bottom)
                 .background(Self.weekend(d) ? Theme.sunken.opacity(0.6) : .clear)
                 .overlay(alignment: .topLeading) {
                     if i == 0 || d.hasSuffix("-01") {

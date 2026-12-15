@@ -2,6 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import { createPortal } from 'react-dom';
 import { afterClosing, useBackToClose } from './backStack';
 import { STATE_BOARD } from '../domain/board';
+import { canShowVoiceRoom } from '../domain/calls';
 import { useBackdropClose } from './useBackdrop';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -862,14 +863,14 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
 }
 
 /**
- * A space's ⋯, in its title bar: what else of the space there is, a step away (the owner's call, 2026-12-05): its
- * Archive and Trash, with how many each holds, its History, and its settings. Each opens that space's own, titled
- * by it and with no Space chip, and back comes back to the space. A popover on a computer, a sheet on a phone, as
- * the filters' menus are. More has the same places across every space.
+ * A space's ⋯, in its title bar: View only, optional mobile call actions, Archive, Trash, History, and Space settings.
+ * Each opens that space's own page, titled by it and with no Space chip, and back returns to the space.
  */
 export function SpaceMenu({ vault }: { vault: Vault }) {
   const navigate = useNavigate();
   const { locked } = useCards();
+  const viewOnly = useViewOnly();
+  const meetingsOn = useFeature('meetings');
   const { config: translateCfg, update: updateTranslate } = useSpaceTranslateConfig(vault.id);
   const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
   const { pathname, state } = useLocation();
@@ -897,6 +898,9 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
   const activeCall = activeList.find((c) => !c.dropIn);
   const activeRoom = activeList.find((c) => c.dropIn);
   const inThisCall = !!currentCall && currentCall.vaultId === vault.id;
+  const inThisRoom = inThisCall && !!currentCall?.dropIn;
+  const shared = (vault.members ?? 1) > 1;
+  const showRoom = canShowVoiceRoom({ shared, meetingsOn, hasActiveRoom: !!activeRoom, inThisRoom });
   const inOtherCall = !!currentCall && !inThisCall;
   const startOrJoin = (kind: 'voice' | 'video') => {
     close();
@@ -908,7 +912,6 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
       void joinCall(activeCall.id, kind === 'video');
       return;
     }
-    const shared = (vault.members ?? 1) > 1;
     void startCall(vault.id, kind, shared ? undefined : { invite: true, postInviteToChat: !!vault.chat?.telegram });
   };
   const openRoom = () => {
@@ -940,10 +943,6 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     </button>
   );
   const canTranslate = !here && !locked.has(vault.id) && !vault.withheld;
-  const viewOnly = useViewOnly();
-  const shared = (vault.members ?? 1) > 1;
-  const meetingsOn = useFeature('meetings');
-  const showRoom = (shared && meetingsOn) || !!activeRoom || (inThisCall && currentCall?.dropIn);
   const toggleSpaceTranslate = () => {
     close();
     updateTranslate({ enabled: !translateCfg.enabled });
@@ -956,7 +955,7 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
             <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={openRoom}>
               <Icon name="headphones" size={14} />
               <span className="pick-menu__name">
-                {inThisCall && currentCall?.dropIn
+                {inThisRoom
                   ? 'Return to voice room'
                   : activeRoom
                     ? `Drop into ${activeRoom.roomName ?? 'Voice Room'}`

@@ -86,16 +86,15 @@ export const VIEW_ONLY_NOTE = 'View only is on. Turn it off in the top bar to ma
 
 /**
  * The top bar's view-only indicator: shown only while view-only is active so the header stays quiet at rest,
- * while turning it off remains a single click. (Turn it on from the space `···` menu or Command Palette.)
+ * while turning it off remains a single click. (Turn it on from the space `···` menu, Settings → Appearance, or Command Palette.)
  */
-export function ViewOnlyToggle() {
+export function ViewOnlyIndicator() {
   const on = useViewOnly();
   if (!on) return null;
   return (
     <button
       type="button"
-      className="view-only-toggle is-on"
-      aria-pressed={true}
+      className="view-only-toggle"
       aria-label="Turn off view only"
       title="View only: nothing can be changed. Press to make changes again"
       onClick={() => setViewOnly(false)}

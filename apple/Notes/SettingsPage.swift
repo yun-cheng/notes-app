@@ -1,11 +1,13 @@
 import AuthenticationServices
 import NotesKit
+#if !os(macOS)
 import PhotosUI
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 
 /// Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to a
-/// page of its own, with Delete account apart at the end. A phone's Account tab is the same.
+/// page of its own. A phone's Account tab is the same.
 struct SettingsPage: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
@@ -267,11 +269,13 @@ private struct SettingsAccountPage: View {
     @State private var drive: DriveStorageStatus?
     @State private var offline = false
     @State private var savingAvatar = false
+    #if os(macOS)
+    @State private var importingAvatarFile = false
+    #else
     @State private var pickingAvatarPhoto = false
     @State private var pickedAvatarItem: PhotosPickerItem?
-    @State private var importingAvatarFile = false
+    #endif
     @State private var deleting = false
-    @State private var exporting: ExportFile?
 
     var body: some View {
         Form {
@@ -381,24 +385,10 @@ private struct SettingsAccountPage: View {
         }
         .themedForm()
         .navigationTitle("Account and sync")
-        .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .zip, defaultFilename: exporting?.name) { _ in
-            exporting = nil
-        }
         .sheet(isPresented: $deleting) {
-            DeleteAccountSheet {
-                exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index)), type: .zip, name: "notes-markdown-\(DateKey.today()).zip")
-            }
+            DeleteAccountSheet()
         }
-        .photosPicker(isPresented: $pickingAvatarPhoto, selection: $pickedAvatarItem, matching: .images)
-        .onChange(of: pickedAvatarItem) { _, item in
-            guard let item else { return }
-            pickedAvatarItem = nil
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    await uploadAvatarPhoto(data)
-                }
-            }
-        }
+        #if os(macOS)
         .fileImporter(isPresented: $importingAvatarFile, allowedContentTypes: [.image]) { result in
             guard case .success(let url) = result else { return }
             Task {
@@ -410,6 +400,18 @@ private struct SettingsAccountPage: View {
                 if let data { await uploadAvatarPhoto(data) }
             }
         }
+        #else
+        .photosPicker(isPresented: $pickingAvatarPhoto, selection: $pickedAvatarItem, matching: .images)
+        .onChange(of: pickedAvatarItem) { _, item in
+            guard let item else { return }
+            pickedAvatarItem = nil
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    await uploadAvatarPhoto(data)
+                }
+            }
+        }
+        #endif
         .task { await load() }
     }
 
@@ -497,6 +499,7 @@ private struct SettingsAppearancePage: View {
     @AppStorage(RailYears.key) private var railYears = "entries"
 
     var body: some View {
+        @Bindable var model = model
         @Bindable var prefs = DisplayPrefs.shared
         let eligible = model.eligibleVisionMedia()
         let indexedCount = eligible.filter { model.photoVision[$0.id] != nil }.count
@@ -510,6 +513,7 @@ private struct SettingsAppearancePage: View {
                 Picker("Text size", selection: $prefs.textSize) {
                     ForEach(DisplayPrefs.textSizes, id: \.0) { Text($0.1).tag($0.0) }
                 }
+                Toggle("View only", isOn: $model.viewOnly)
             } header: {
                 Text("Look")
             } footer: {
@@ -1325,10 +1329,10 @@ struct ExportFile: FileDocument {
 struct DeleteAccountSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let onExport: () -> Void
     @State private var summary: AccountSummary?
     @State private var email = ""
     @State private var failed: String?
+    @State private var exporting: ExportFile?
 
     var body: some View {
         NavigationStack {
@@ -1341,7 +1345,9 @@ struct DeleteAccountSheet: View {
                         }
                         if summary.joined > 0 { Text("You'll also leave \(summary.joined) \(summary.joined == 1 ? "space" : "spaces") of other people.") }
                     }
-                    Button("Export as Markdown first") { onExport() }
+                    Button("Export as Markdown first") {
+                        exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index)), type: .zip, name: "notes-markdown-\(DateKey.today()).zip")
+                    }
                 }
                 Section("Type your email to confirm") {
                     TextField("Email", text: $email)
@@ -1363,6 +1369,10 @@ struct DeleteAccountSheet: View {
             .formStyle(.grouped)
             .navigationTitle("Delete account")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            // Keep `.fileExporter` inside the sheet so iOS can present it without colliding with the sheet itself.
+            .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .zip, defaultFilename: exporting?.name) { _ in
+                exporting = nil
+            }
             .task { summary = try? await model.api.accountSummary() }
         }
     }

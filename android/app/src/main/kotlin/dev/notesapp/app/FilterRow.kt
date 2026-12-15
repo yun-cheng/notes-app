@@ -967,7 +967,7 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
     }
 }
 
-/** A space's `⋯` button in its title bar: Archive, Trash, History, and Space settings, each scoped to that space. */
+/** A space's `⋯` button in its title bar: optional calls, View only, Archive, Trash, History, and Space settings. */
 @Composable
 fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boolean = false) {
     val model = LocalModel.current

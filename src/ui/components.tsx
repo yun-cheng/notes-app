@@ -6,7 +6,7 @@ import { displayTitle } from '../domain/content';
 import { clashingTags, orderTags, pickInGroup, withTag, type TagGroup } from '../domain/tagGroups';
 import type { Card, TagCard } from '../domain/types';
 import { useCards, useCardsSelect } from '../state/CardsContext';
-import { usePermissions, useViewOnly, VIEW_ONLY_NOTE, ViewOnlyToggle } from './viewOnly';
+import { usePermissions, useViewOnly, VIEW_ONLY_NOTE, ViewOnlyIndicator } from './viewOnly';
 import { Icon, type IconName } from './Icon';
 import { cardPath, entryPath, journalPath, sheetState } from './paths';
 import { useToast } from './Toast';
@@ -85,7 +85,7 @@ export function Page({
         {search || <h1>{title}</h1>}
         <DemoTag />
         <SyncBadge />
-        {viewOnly && <ViewOnlyToggle />}
+        {viewOnly && <ViewOnlyIndicator />}
         {actions && <div className="page__actions">{actions}</div>}
         {below && <div className="page__below">{below}</div>}
         <VoiceBar />

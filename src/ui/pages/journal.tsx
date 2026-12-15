@@ -18,6 +18,7 @@ import { useTelegramOnScreen } from '../useTelegramOnScreen';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
 import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { canShowVoiceRoom } from '../../domain/calls';
 import { AccountIcon } from '../AccountBadge';
 import { useBackToClose } from '../backStack';
 import { PinnedBanner } from '../PinnedBanner';
@@ -928,14 +929,15 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
       ? `Drop into ${activeRoom.roomName ?? 'Voice Room'}`
       : 'Open drop-in voice room (no ringing)';
 
+  const inThisRoom = inThisCall && !!currentCall?.dropIn;
   return (
     <span className={active ? 'space-call-btns space-call-btns--active' : 'space-call-btns'}>
-      {((shared && meetingsOn) || !!activeRoom || (inThisCall && currentCall?.dropIn)) && (
+      {canShowVoiceRoom({ shared, meetingsOn, hasActiveRoom: !!activeRoom, inThisRoom }) && (
         <button
           type="button"
-          className={`icon-btn${inThisCall && currentCall?.dropIn ? ' is-on' : activeRoom ? ' is-room-live' : ''}`}
+          className={`icon-btn${inThisRoom ? ' is-on' : activeRoom ? ' is-room-live' : ''}`}
           disabled={busy || inOtherCall}
-          aria-label={inThisCall && currentCall?.dropIn ? 'Return to voice room' : activeRoom ? 'Join voice room' : 'Start voice room'}
+          aria-label={inThisRoom ? 'Return to voice room' : activeRoom ? 'Join voice room' : 'Start voice room'}
           title={roomTitle}
           onClick={triggerRoom}
         >

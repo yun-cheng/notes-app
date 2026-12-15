@@ -31,10 +31,14 @@ import {
 } from './displayPrefs';
 import { usePhotoPeople, usePhotoPeopleProgress } from './photoPeople';
 import { usePhotoVision, usePhotoVisionProgress } from './photoVision';
+import { setViewOnly, useViewOnly } from './viewOnly';
 
-/** Settings, Appearance: the theme and text size, the journal's previews and rail, photo stacks, map style and the calendar's weeks. */
+const VIEW_ONLY_OPTIONS = { off: 'Off', on: 'On' } as const;
+
+/** Settings, Appearance: theme, text size, view-only mode, journal previews and rail, photo stacks, map style, and calendar weeks. */
 export function LookSection() {
   const prefs = useDisplayPrefs();
+  const viewOnly = useViewOnly();
   const photoAiOn = useFeature('photo_ai');
   return (
     <>
@@ -43,6 +47,8 @@ export function LookSection() {
         <Choice label="Theme" options={THEMES} value={prefs.theme} onPick={(theme: Theme) => setDisplayPrefs({ theme })} />
         <Choice label="Text size" options={TEXT_SIZES} value={prefs.textSize} onPick={(textSize: TextSize) => setDisplayPrefs({ textSize })} />
         <p className="prose-note">The size of entries' text, in the journal and an open entry.</p>
+        <Choice label="View only" options={VIEW_ONLY_OPTIONS} value={viewOnly ? 'on' : 'off'} onPick={(v) => setViewOnly(v === 'on')} />
+        <p className="prose-note">Prevents accidental edits while reading; tap the eye in the header to turn it off.</p>
       </Section>
       <DisplaySection />
       <Section title="Photos">

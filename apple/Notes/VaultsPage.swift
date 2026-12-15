@@ -4,17 +4,19 @@ import SwiftUI
 /// Spaces and folders, segmented directly into Spaces | Folders so opening it lands straight on the spaces list with
 /// one tap to switch to folder tabs.
 struct VaultsPage: View {
-    @Environment(AppModel.self) private var model
-    @Environment(WindowState.self) private var window
-    @State private var tab: Tab = .spaces
-    @State private var query = ""
+    @State private var segment: Segment = .spaces
     /// What's open over it. Kept here rather than in the phone's navigation path, which holds pages only.
     @State private var route: Route?
 
-    enum Tab: String, CaseIterable, Identifiable {
-        case spaces = "Spaces"
-        case folders = "Folders"
+    enum Segment: CaseIterable, Identifiable {
+        case spaces, folders
         var id: Self { self }
+        var title: LocalizedStringKey {
+            switch self {
+            case .spaces: "Spaces"
+            case .folders: "Folders"
+            }
+        }
     }
 
     enum Route: Hashable, Identifiable {
@@ -23,54 +25,20 @@ struct VaultsPage: View {
     }
 
     var body: some View {
-        let words = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let shown = model.shownVaults.filter { words.isEmpty || $0.name.lowercased().contains(words) }
-        let folders = model.chatFolders
         Form {
             Section {
-                Picker("Section", selection: $tab) {
-                    ForEach(Tab.allCases) { item in
-                        Text(item.rawValue).tag(item)
+                Picker("Spaces and folders", selection: $segment) {
+                    ForEach(Segment.allCases) { item in
+                        Text(item.title).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
-            if tab == .spaces {
-                Section { ListSearch(prompt: "Search spaces", text: $query) }
-                Section {
-                    if words.isEmpty {
-                        OpenRow(title: "New space", icon: "plus", accent: true) { route = .newSpace }
-                        OpenRow(title: "Join via invite link…", icon: "link.badge.plus", detail: "Paste a /join/… link to join a shared space") {
-                            window.joinInviteToken = nil
-                            window.showJoinSheet = true
-                        }
-                    }
-                    ForEach(shown) { vault in
-                        OpenRow(title: vault.name, icon: vault.isPrivate ? "lock" : "doc.text", detail: state(vault)) { route = .space(vault.id) }
-                    }
-                    if !words.isEmpty && shown.isEmpty { Text("No space is called that.").foregroundStyle(Theme.muted) }
-                    if words.isEmpty && model.isFeatureEnabled(FeatureFlags.privateSpaces) {
-                        OpenRow(title: "Open a hidden space", icon: "lock", quiet: true) { route = .hidden }
-                    }
-                } footer: {
-                    Text("A space decides who can see a note. Use tags for topics.")
-                }
+            if segment == .spaces {
+                SpacesTabSection(onOpen: { route = $0 })
             } else {
-                Section {
-                    OpenRow(title: "New folder", icon: "plus", accent: true) { route = .folder(nil) }
-                    ForEach(Array(folders.enumerated()), id: \.element.id) { i, f in
-                        HStack(spacing: 6) {
-                            OpenRow(title: f.name, icon: "folder", detail: "\(f.vaultIds.count) \(f.vaultIds.count == 1 ? "space" : "spaces")", arrow: false) { route = .folder(f.id) }
-                            Button { moveFolder(i, to: i - 1) } label: { Image(systemName: "chevron.up") }
-                                .buttonStyle(.borderless).disabled(i == 0).accessibilityLabel("Move \(f.name) up")
-                            Button { moveFolder(i, to: i + 1) } label: { Image(systemName: "chevron.down") }
-                                .buttonStyle(.borderless).disabled(i == folders.count - 1).accessibilityLabel("Move \(f.name) down")
-                        }
-                    }
-                } footer: {
-                    Text("Group spaces into folder tabs shown above your spaces list. Synced across devices.")
-                }
+                FoldersTabSection(onOpenFolder: { route = .folder($0) })
             }
         }
         .themedForm()
@@ -85,22 +53,6 @@ struct VaultsPage: View {
         }
     }
 
-    private func state(_ v: Vault) -> String {
-        let count = model.index.live.filter { $0.vaultId == v.id }.count
-        let first = v.isWithheld ? (v.isEncrypted && v.isMemberCopy ? "Waiting to be let in" : "Needs your PIN") : model.lockedVaults.contains(v.id) ? "Locked" : count == 1 ? "1 card" : "\(count) cards"
-        var parts = [first]
-        if v.isEncrypted { parts.append("Encrypted") }
-        if let w = v.waiting, w > 0 { parts.append("\(w) waiting to be let in") }
-        return parts.joined(separator: " · ")
-    }
-
-    private func moveFolder(_ from: Int, to: Int) {
-        var next = model.chatFolders
-        guard next.indices.contains(from), next.indices.contains(to) else { return }
-        next.insert(next.remove(at: from), at: to)
-        model.saveChatFolders(next)
-    }
-
     static func describe(_ vault: Vault) -> String {
         var parts: [String] = []
         parts.append(vault.isOwner ? "Yours" : "Shared with you as \(vault.role == .viewer ? "a viewer" : "an editor")")
@@ -110,6 +62,87 @@ struct VaultsPage: View {
         if vault.isWithheld { parts.append(vault.isEncrypted ? "waiting to be let in" : "set a PIN to see it") }
         if let w = vault.waiting, w > 0 { parts.append("\(w) waiting to be let in") }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// The Spaces segment: a search, New space and Join first, every space found by name, Open a hidden space last.
+private struct SpacesTabSection: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    @State private var query = ""
+    let onOpen: (VaultsPage.Route) -> Void
+
+    var body: some View {
+        let words = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let shown = model.shownVaults.filter { words.isEmpty || $0.name.lowercased().contains(words) }
+        let counts = model.index.live.reduce(into: [String: Int]()) { $0[$1.vaultId, default: 0] += 1 }
+        Section { ListSearch(prompt: "Search spaces", text: $query) }
+        Section {
+            if words.isEmpty {
+                OpenRow(title: "New space", icon: "plus", accent: true) { onOpen(.newSpace) }
+                OpenRow(title: "Join via invite link…", icon: "link.badge.plus", detail: "Paste a /join/… link to join a shared space") {
+                    window.joinInviteToken = nil
+                    window.showJoinSheet = true
+                }
+            }
+            ForEach(shown) { vault in
+                OpenRow(title: vault.name, icon: vault.isPrivate ? "lock" : "doc.text", detail: state(vault, count: counts[vault.id] ?? 0)) { onOpen(.space(vault.id)) }
+            }
+            if !words.isEmpty && shown.isEmpty { Text("No space is called that.").foregroundStyle(Theme.muted) }
+            if words.isEmpty && model.isFeatureEnabled(FeatureFlags.privateSpaces) {
+                OpenRow(title: "Open a hidden space", icon: "lock", quiet: true) { onOpen(.hidden) }
+            }
+        } footer: {
+            Text("A space decides who can see a note. Use tags for topics.")
+        }
+    }
+
+    /// What the list says of a vault, as the web's: how many cards, or that it's locked or needs a PIN, whether it's
+    /// encrypted, and who's waiting to be let in.
+    private func state(_ v: Vault, count: Int) -> String {
+        let first: String
+        if v.isWithheld {
+            first = v.isEncrypted && v.isMemberCopy ? "Waiting to be let in" : "Needs your PIN"
+        } else if model.lockedVaults.contains(v.id) {
+            first = "Locked"
+        } else {
+            first = count == 1 ? "1 card" : "\(count) cards"
+        }
+        var parts = [first]
+        if v.isEncrypted { parts.append("Encrypted") }
+        if let w = v.waiting, w > 0 { parts.append("\(w) waiting to be let in") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The Folders segment: New folder first, each to its page, with arrows to move it up or down the tabs.
+private struct FoldersTabSection: View {
+    @Environment(AppModel.self) private var model
+    let onOpenFolder: (String?) -> Void
+
+    var body: some View {
+        let folders = model.chatFolders
+        Section {
+            OpenRow(title: "New folder", icon: "plus", accent: true) { onOpenFolder(nil) }
+            ForEach(Array(folders.enumerated()), id: \.element.id) { i, f in
+                HStack(spacing: 6) {
+                    OpenRow(title: f.name, icon: "folder", detail: "\(f.vaultIds.count) \(f.vaultIds.count == 1 ? "space" : "spaces")", arrow: false) { onOpenFolder(f.id) }
+                    Button { moveFolder(i, to: i - 1) } label: { Image(systemName: "chevron.up") }
+                        .buttonStyle(.borderless).disabled(i == 0).accessibilityLabel("Move \(f.name) up")
+                    Button { moveFolder(i, to: i + 1) } label: { Image(systemName: "chevron.down") }
+                        .buttonStyle(.borderless).disabled(i == folders.count - 1).accessibilityLabel("Move \(f.name) down")
+                }
+            }
+        } footer: {
+            Text("Group spaces into folder tabs shown above your spaces list. Synced across devices.")
+        }
+    }
+
+    private func moveFolder(_ from: Int, to: Int) {
+        var next = model.chatFolders
+        guard next.indices.contains(from), next.indices.contains(to) else { return }
+        next.insert(next.remove(at: from), at: to)
+        model.saveChatFolders(next)
     }
 }
 

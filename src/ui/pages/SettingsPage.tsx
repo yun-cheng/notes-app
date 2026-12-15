@@ -82,7 +82,7 @@ const GROUPS: readonly Group[] = [
   { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, Telegram, Notion, Google Photos, WhatsApp, Keep, Drive' },
 ];
 
-/** The groups of settings, as rows to their pages, then help and feedback, with Delete account apart at the end. */
+/** The groups of settings, as rows to their pages, followed by help and feedback. */
 function SettingsGroups() {
   const { unread, owner } = useReportsSummary();
   return (

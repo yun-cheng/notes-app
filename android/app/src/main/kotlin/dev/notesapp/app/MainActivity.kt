@@ -3,6 +3,7 @@ package dev.notesapp.app
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.view.KeyEvent
@@ -145,12 +146,30 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    // In multi-window / split-screen / desktop modes on Android 10+, tapping another app's window revokes
+    // top-resumed focus without firing onUserLeaveHint(). In-app Compose dialogs/menus do not trigger this.
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (!isTopResumedActivity && VaultGuard.lockOnSpaceLeave && !ownScreen && !VaultGuard.biometricPromptActive) {
+            model.lockAll()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (Build.VERSION.SDK_INT < 29 && VaultGuard.lockOnSpaceLeave && !ownScreen && !VaultGuard.biometricPromptActive) {
+            model.lockAll()
+        }
+    }
+
     // Leaving the app (Home, switching to another app, or opening an external browser tab) locks every private vault,
     // as the web's do when the page is hidden. Android gives the same hint when the app opens an internal media/file
-    // picker or permission sheet, so those alone are exempted while the idle timer keeps running.
+    // picker or permission sheet, so those alone are exempted while the idle timer keeps running. Keep `ownScreen`
+    // set until `onStop`/`onResume` so `onTopResumedActivityChanged(false)` / `onPause()` fired right after
+    // `onUserLeaveHint()` also see the exemption.
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (ownScreen) ownScreen = false else model.lockAll()
+        if (!ownScreen) model.lockAll()
     }
 
     override fun onStop() {

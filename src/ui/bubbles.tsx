@@ -45,7 +45,7 @@ import { composing } from './composing';
 import { useCardDrag, type DragParts } from './pages/board';
 import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
-import { deviceLanguage, googleTranslateUrl, hasTranslatableText, languageName, openOutside, sameLanguageCode, seedLocalTranslation, showTranslation, translateEntry, translatesOnDevice, useTranslation, type Translation } from './translate';
+import { deviceLanguage, googleTranslateUrl, hasTranslatableText, languageName, openOutside, sameLanguageCode, seedLocalTranslation, showTranslation, translateEntry, translatesOnDevice, translationEngineLabel, useTranslation, type Translation, type TranslationEngine } from './translate';
 import { useSpaceTranslateContext, useTranslatedSnippet } from './spaceTranslate';
 import { useStartFromTemplate } from './useTemplates';
 import { eventLine, isEventLine } from '../domain/spaceEvents';
@@ -820,6 +820,7 @@ function TranslateMark({
   shown,
   from,
   to,
+  via,
   onToggle,
   onSavePage,
   onTranslateSpace,
@@ -828,6 +829,7 @@ function TranslateMark({
   shown?: boolean;
   from?: string;
   to?: string;
+  via?: TranslationEngine;
   onToggle?: () => void;
   onSavePage?: () => void;
   onTranslateSpace?: () => void;
@@ -861,11 +863,13 @@ function TranslateMark({
   }
   if (!to || !onToggle) return null;
 
-  const label = shown
+  const engine = translationEngineLabel(via);
+  const baseLabel = shown
     ? from
       ? `Translated from ${from}`
       : `Translated to ${to}`
     : `Translation hidden (${to})`;
+  const label = engine ? `${baseLabel} · ${engine}` : baseLabel;
 
   return (
     <span ref={wrapRef} className="bubble__tr" onDoubleClick={(e) => e.stopPropagation()}>
@@ -888,7 +892,10 @@ function TranslateMark({
       </button>
       {open && (
         <span className={`bubble__tr-menu${alignLeft ? ' is-left' : ''}`} role="menu" onClick={(e) => e.stopPropagation()}>
-          <span className="bubble__tr-info">{from ? `From ${from} → ${to}` : `In ${to}`}</span>
+          <span className="bubble__tr-info">
+            <span>{from ? `From ${from} → ${to}` : `In ${to}`}</span>
+            {engine && <span className="bubble__tr-engine">Translated by {engine}</span>}
+          </span>
           <button
             type="button"
             role="menuitem"
@@ -986,14 +993,15 @@ function resolveBubbleTranslation({
     (!targetTo || sameLanguageCode(translation.to, targetTo))
       ? translation
       : null;
+  const sentVia = sentTr?.via ? { via: sentTr.via } : {};
   const sentFallback: Translation | null =
     sentTr && !storeMatched
       ? sentMatchesTo
-        ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : true, saved: false, auto: true }
+        ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : true, saved: false, auto: true, ...sentVia }
         : sentMatchesFrom && mine
-          ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : mode === 'bilingual', saved: false, auto: false }
+          ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : mode === 'bilingual', saved: false, auto: false, ...sentVia }
           : !autoOn
-            ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : true, saved: false, auto: false }
+            ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : true, saved: false, auto: false, ...sentVia }
             : null
       : null;
   const matched = storeMatched ?? sentFallback;
@@ -1095,6 +1103,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
         keep: false,
         auto: false,
         shown: nextShown,
+        via: sentTr.via,
       });
     }
   };
@@ -1117,7 +1126,10 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     void repo.update(card.id, withNewPage(card, translationPage(translatedPieces)));
     said(`Saved as page ${pager.count + 1}`, action);
   };
+  const activeTr = done ?? kept;
   const translatedFrom = done && done.from && done.from !== 'und' ? languageName(done.from) : undefined;
+  const markFrom = activeTr && activeTr.from && activeTr.from !== 'und' ? languageName(activeTr.from) : undefined;
+  const translatedBy = translationEngineLabel(activeTr?.via);
   const chat = useContext(StreamChatContext);
   const menu = useEntryMenu(card, {
     open,
@@ -1125,6 +1137,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     translate: () => void translate(),
     translated: !!done,
     translatedFrom,
+    translatedBy,
     keptIn: kept && !done ? languageName(kept.to) : undefined,
     translatesHere: server || translatesOnDevice(),
     saveTranslationAsPage: toPage && done ? () => saveAsPage(done.pieces) : undefined,
@@ -1135,11 +1148,12 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const translateBadge =
     translation === 'working' ? (
       <TranslateMark working />
-    ) : done || kept ? (
+    ) : activeTr ? (
       <TranslateMark
         shown={!!done}
-        from={translatedFrom}
-        to={languageName((done ?? kept)!.to)}
+        from={markFrom}
+        to={languageName(activeTr.to)}
+        via={activeTr.via}
         onToggle={() => toggleShown(!done, !autoOn)}
         onSavePage={toPage && done ? () => saveAsPage(done.pieces) : undefined}
         onTranslateSpace={!autoOn && done && spaceTranslate ? () => spaceTranslate.enable(done.to) : undefined}
@@ -1440,7 +1454,10 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string, mine =
   const translatedText = done ? done.pieces.slice(1).filter((p) => p.trim()).join('\n') : '';
   const bilingual = rawBilingual && !!translatedText;
   const replaceText = done && !bilingual && translatedText ? translatedText : null;
+  const activeTr = done ?? kept;
   const translatedFrom = done && done.from && done.from !== 'und' ? languageName(done.from) : undefined;
+  const markFrom = activeTr && activeTr.from && activeTr.from !== 'und' ? languageName(activeTr.from) : undefined;
+  const translatedBy = translationEngineLabel(activeTr?.via);
 
   const withGoogle = () => openOutside(googleTranslateUrl(caption, targetTo));
   const toggleShown = (nextShown: boolean, manual = false) => {
@@ -1456,6 +1473,7 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string, mine =
         keep: false,
         auto: false,
         shown: nextShown,
+        via: sentTr.via,
       });
     }
   };
@@ -1476,11 +1494,12 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string, mine =
   const translateBadge =
     translation === 'working' ? (
       <TranslateMark working />
-    ) : hasCaption && (done || kept) ? (
+    ) : hasCaption && activeTr ? (
       <TranslateMark
         shown={!!done}
-        from={translatedFrom}
-        to={languageName((done ?? kept)!.to)}
+        from={markFrom}
+        to={languageName(activeTr.to)}
+        via={activeTr.via}
         onToggle={() => toggleShown(!done, !autoOn)}
         onTranslateSpace={!autoOn && done && spaceTranslate ? () => spaceTranslate.enable(done.to) : undefined}
       />
@@ -1508,6 +1527,7 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string, mine =
         translate: () => void translate(),
         translated: !!done,
         translatedFrom,
+        translatedBy,
         keptIn: kept && !done ? languageName(kept.to) : undefined,
         translatesHere: server || translatesOnDevice(),
         translateSpace: !autoOn && done && spaceTranslate ? () => spaceTranslate.enable(done.to) : undefined,

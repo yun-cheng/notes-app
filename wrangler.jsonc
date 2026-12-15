@@ -4,8 +4,10 @@
   "compatibility_date": "2026-11-01",
   "assets": {
     "directory": "./dist",
-    // Any other path is a page of the app, which finds its own way from there.
-    "not_found_handling": "single-page-application",
+    "binding": "ASSETS",
+    // Missing files fall through to the Worker so stale /assets/* chunks return 404 (never 200 text/html, which
+    // would poison the PWA service worker precache during back-to-back deploys), while SPA routes still serve /.
+    "not_found_handling": "none",
     "run_worker_first": ["/api/*", "/.well-known/*"]
   },
   "d1_databases": [

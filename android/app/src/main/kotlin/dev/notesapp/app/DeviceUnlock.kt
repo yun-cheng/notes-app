@@ -80,24 +80,31 @@ object DeviceUnlock {
     }
 
     /** Shows the system's fingerprint sheet for a cipher, distinguishing user cancel from biometric failure. */
-    private suspend fun promptDetailed(activity: FragmentActivity, title: String, cipher: Cipher): PromptResult = suspendCancellableCoroutine { done ->
-        val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                val c = result.cryptoObject?.cipher
-                if (done.isActive) done.resume(if (c != null) PromptResult.Ok(c) else PromptResult.Failed)
+    private suspend fun promptDetailed(activity: FragmentActivity, title: String, cipher: Cipher): PromptResult {
+        VaultGuard.biometricPromptActive = true
+        try {
+            return suspendCancellableCoroutine { done ->
+                val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        val c = result.cryptoObject?.cipher
+                        if (done.isActive) done.resume(if (c != null) PromptResult.Ok(c) else PromptResult.Failed)
+                    }
+                    override fun onAuthenticationError(code: Int, message: CharSequence) {
+                        if (!done.isActive) return
+                        val cancelled = code == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                            code == BiometricPrompt.ERROR_USER_CANCELED ||
+                            code == BiometricPrompt.ERROR_CANCELED
+                        done.resume(if (cancelled) PromptResult.Cancelled else PromptResult.Failed)
+                    }
+                    // A finger that didn't match: the sheet stays up for another try.
+                })
+                val info = BiometricPrompt.PromptInfo.Builder().setTitle(title).setNegativeButtonText("Use PIN").setAllowedAuthenticators(BIOMETRIC_STRONG).build()
+                prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+                done.invokeOnCancellation { prompt.cancelAuthentication() }
             }
-            override fun onAuthenticationError(code: Int, message: CharSequence) {
-                if (!done.isActive) return
-                val cancelled = code == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
-                    code == BiometricPrompt.ERROR_USER_CANCELED ||
-                    code == BiometricPrompt.ERROR_CANCELED
-                done.resume(if (cancelled) PromptResult.Cancelled else PromptResult.Failed)
-            }
-            // A finger that didn't match: the sheet stays up for another try.
-        })
-        val info = BiometricPrompt.PromptInfo.Builder().setTitle(title).setNegativeButtonText("Use PIN").setAllowedAuthenticators(BIOMETRIC_STRONG).build()
-        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
-        done.invokeOnCancellation { prompt.cancelAuthentication() }
+        } finally {
+            VaultGuard.biometricPromptActive = false
+        }
     }
 
     private suspend fun prompt(activity: FragmentActivity, title: String, cipher: Cipher): Cipher? =

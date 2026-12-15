@@ -65,7 +65,9 @@ enum DeviceUnlock {
             secret = key.withUnsafeBytes { Data($0) }
         }
         do {
-            _ = try await LAContext().evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Open \(vault.name) with \(name) on this device")
+            _ = try await VaultResignGuard.suppressing {
+                try await LAContext().evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Open \(vault.name) with \(name) on this device")
+            }
         } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
             throw Problem.cancelled
         } catch {
@@ -130,7 +132,9 @@ enum DeviceUnlock {
         let context = LAContext()
         let label = vault.hidden ? "this space" : vault.resolveLockedDisplay(locked: true).name
         do {
-            let ok = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Open \(label)")
+            let ok = try await VaultResignGuard.suppressing {
+                try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Open \(label)")
+            }
             guard ok else { return .failed }
         } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
             return .cancelled

@@ -34,6 +34,7 @@ import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
 import { useDriveAutoBackup } from './useDriveAutoBackup';
 import { CallProvider, useCalls } from '../state/CallContext';
+import { SpaceFocusLock } from './spaceFocusLock';
 
 const CallOverlay = lazy(() => import('./CallOverlay'));
 const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
@@ -186,7 +187,10 @@ function Layout() {
   }, [toast]);
 
   useEffect(() => {
+    let active = true;
     let registered: ServiceWorkerRegistration | undefined;
+    let pollTimer: number | undefined;
+    let stopVisibility: (() => void) | undefined;
     // Reload takes the newest version in one go. One still downloading (a second deploy since the toast) is waited
     // for first: taking the one before it reloaded onto that and asked again, and its start threw out the newer one's
     // copy of the app, so the next Reload could fail to open the page at all. With nothing left waiting (another tab
@@ -195,29 +199,60 @@ function Layout() {
       // Flush any buffered @mtcute IndexedDB state (e.g. dc_main) before the service worker reloads the page.
       await Promise.race([flushActiveTelegramStorage(), new Promise<void>((done) => window.setTimeout(done, 1_500))]);
       const installing = registered?.installing;
-      if (installing)
+      if (installing) {
         await new Promise<void>((done) => {
-          const settled = () => installing.state !== 'installing' && done();
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            window.clearTimeout(timer);
+            installing.removeEventListener('statechange', settled);
+            done();
+          };
+          const settled = () => {
+            if (installing.state !== 'installing') finish();
+          };
+          const timer = window.setTimeout(finish, 15_000);
           installing.addEventListener('statechange', settled);
           settled();
         });
-      if (registered?.waiting) await update(true);
-      else location.reload();
+      }
+      const waiting = registered?.waiting;
+      if (waiting) {
+        let reloaded = false;
+        const doReload = () => {
+          if (reloaded) return;
+          reloaded = true;
+          location.reload();
+        };
+        navigator.serviceWorker?.addEventListener('controllerchange', doReload, { once: true });
+        waiting.postMessage({ type: 'SKIP_WAITING' });
+        window.setTimeout(doReload, 3_000);
+      } else {
+        location.reload();
+      }
     };
-    const update = registerSW({
-      onNeedRefresh: () => toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void reload() } }),
+    registerSW({
+      onNeedRefresh: () => active && toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void reload() } }),
       // The browser looks for a new version only when the app is opened, so an open tab or the installed app ran an
       // old one for days, fixes and all, never offering Reload. It looks every half hour, and on coming back to it.
       onRegisteredSW: (_url, registration) => {
+        if (!active) return;
         registered = registration;
         if (!registration) return;
         const look = () => {
           if (document.visibilityState === 'visible' && navigator.onLine && !registration.installing) void registration.update().catch(() => undefined);
         };
-        setInterval(look, UPDATE_EVERY_MS);
+        pollTimer = window.setInterval(look, UPDATE_EVERY_MS);
         document.addEventListener('visibilitychange', look);
+        stopVisibility = () => document.removeEventListener('visibilitychange', look);
       },
     });
+    return () => {
+      active = false;
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
+      stopVisibility?.();
+    };
   }, [toast]);
 
   return (
@@ -391,6 +426,7 @@ function SignedInApp() {
             <Route path="journal/:id" element={<EntrySheet />} />
           </Routes>
         )}
+        <SpaceFocusLock />
         <CallOverlayHost />
       </CallProvider>
     </AuthGate>

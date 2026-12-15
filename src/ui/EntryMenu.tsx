@@ -79,6 +79,8 @@ export interface MenuExtras {
   translated?: boolean;
   /** Source language name of the active translation (shown cleanly inside the context menu, not blocking a row in the bubble). */
   translatedFrom?: string;
+  /** Human-readable translation engine name (e.g. `Gemma 4` or `Browser (on-device)`). */
+  translatedBy?: string;
   /** A translation kept but not shown, by the language it's in: the item shows it again, asking nothing. */
   keptIn?: string;
   /** Translated in the bubble, on the device or by the server; otherwise it's Translate with Google. */
@@ -947,31 +949,36 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               Use this template
             </Item>
           )}
-          {showTranslatePrimary && extras.translate && (
-            <>
-              <Item icon="translate" onClick={run(extras.translate)}>
-                {extras.translated
-                  ? extras.translatedFrom
-                    ? `Show original (${extras.translatedFrom})`
-                    : 'Show original'
-                  : extras.keptIn
-                    ? `Show in ${extras.keptIn}`
-                    : extras.translatesHere
-                      ? 'Translate'
-                      : 'Translate with Google'}
-              </Item>
-              {extras.translated && extras.saveTranslationAsPage && (
-                <Item icon="note" onClick={run(extras.saveTranslationAsPage)}>
-                  Save translation as page
+          {showTranslatePrimary && extras.translate && (() => {
+            const details = [extras.translatedFrom, extras.translatedBy].filter(Boolean).join(' · ');
+            return (
+              <>
+                <Item icon="translate" onClick={run(extras.translate)}>
+                  {extras.translated
+                    ? details
+                      ? `Show original (${details})`
+                      : 'Show original'
+                    : extras.keptIn
+                      ? extras.translatedBy
+                        ? `Show in ${extras.keptIn} (${extras.translatedBy})`
+                        : `Show in ${extras.keptIn}`
+                      : extras.translatesHere
+                        ? 'Translate'
+                        : 'Translate with Google'}
                 </Item>
-              )}
-              {extras.translated && extras.translateSpace && (
-                <Item icon="translate" onClick={run(extras.translateSpace)}>
-                  Translate whole space
-                </Item>
-              )}
-            </>
-          )}
+                {extras.translated && extras.saveTranslationAsPage && (
+                  <Item icon="note" onClick={run(extras.saveTranslationAsPage)}>
+                    Save translation as page
+                  </Item>
+                )}
+                {extras.translated && extras.translateSpace && (
+                  <Item icon="translate" onClick={run(extras.translateSpace)}>
+                    Translate whole space
+                  </Item>
+                )}
+              </>
+            );
+          })()}
           {sticker && (
             <>
               <Item icon="star" checked={favSticker} onClick={run(toggleStickerFavorite)}>

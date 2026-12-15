@@ -80,14 +80,15 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     await expect(firstBubble.locator('.bubble__bilingual')).toContainText(`[en] おはよう ${stamp}`);
     await expect(firstBubble.locator('.bubble__translated')).toHaveCount(0);
     await expect(firstBubble.locator('.bubble__bilingual-head')).toHaveCount(0);
-    // Translation actions live cleanly inside the click-to-open translate icon in BubbleMeta AND right-click context menu.
+    // Translation actions and engine indicator live cleanly inside the click-to-open translate icon in BubbleMeta AND right-click context menu.
     await firstBubble.locator('.bubble__tr-btn').click();
     await expect(firstBubble.locator('.bubble__tr-menu')).toContainText('From Japanese → English');
+    await expect(firstBubble.locator('.bubble__tr-menu')).toContainText('Translated by Gemma 4');
     await expect(firstBubble.locator('.bubble__tr-menu').getByRole('menuitem', { name: 'Show original' })).toBeVisible();
     await expect(firstBubble.locator('.bubble__tr-menu').getByRole('menuitem', { name: 'Save as a page' })).toBeVisible();
     await page.keyboard.press('Escape');
     await firstBubble.click({ button: 'right' });
-    await expect(page.getByRole('menuitem', { name: /Show original \(Japanese\)/ })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /Show original \(Japanese · Gemma 4\)/ })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: 'Save translation as page' })).toBeVisible();
     await page.keyboard.press('Escape');
     const secondBubble = page.locator('.bubble', { hasText: `駅はどこですか ${stamp}` });
@@ -213,6 +214,7 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     await composer.fill(`Preview me ${stamp}`);
     await sendBar.getByRole('button', { name: 'Preview' }).click();
     await expect(page.getByRole('status', { name: 'Translation preview' })).toContainText(`[sent:ja] Preview me ${stamp}`);
+    await expect(page.getByRole('status', { name: 'Translation preview' })).toContainText('Gemma 4');
     await expect(composer).toContainText(`Preview me ${stamp}`);
     await composer.fill('');
 

@@ -73,12 +73,15 @@ test('monitoring & analytics: owner /admin dashboard, non-owner 403 gating, and 
     await expect(demoPage.getByRole('group', { name: 'Project Boards' }).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
     await expect(demoPage.getByRole('group', { name: 'Timeline & Planning' }).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
 
-    // Restore Project Boards & Timeline & Planning via individual toggle + goal chip.
+    // Restore all specialized features via goal chips, awaiting each save so buttons aren't clicked while disabled.
     await goalsGroup.getByRole('button', { name: 'Projects & planning' }).click();
     await expect(demoPage.getByRole('group', { name: 'Project Boards' }).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
     await goalsGroup.getByRole('button', { name: 'Team meetings' }).click();
+    await expect(demoPage.getByRole('group', { name: 'Meeting Tools' }).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
     await goalsGroup.getByRole('button', { name: 'Reusable templates' }).click();
+    await expect(demoPage.getByRole('group', { name: 'Templates' }).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
     await goalsGroup.getByRole('button', { name: 'Private & locked spaces' }).click();
+    await expect(demoPage.getByRole('group', { name: 'Private & Encrypted Spaces' }).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
 
     // 3. Non-owner does not see Monitoring & health in Settings and gets Owner access required on /admin.
     await samPage.goto('/settings');
@@ -91,6 +94,19 @@ test('monitoring & analytics: owner /admin dashboard, non-owner 403 gating, and 
     demoGuard.assertClean();
     samGuard.assertClean();
   } finally {
+    // Guarantee all specialized features stay enabled for subsequent shard 1 tests (e.g. calls.spec.ts).
+    await demoPage
+      .evaluate(async () => {
+        await fetch('/api/me/features', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            overrides: { boards: true, planning: true, meetings: true, templates: true, private_spaces: true },
+            goals: ['projects', 'meetings', 'templates', 'private'],
+          }),
+        });
+      })
+      .catch(() => undefined);
     await demoCtx.close();
     await samCtx.close();
   }

@@ -18,6 +18,21 @@ const noKeys: VaultKeyHooks = { unlock: async () => true, unlockStored: async ()
 const AUTO_LOCK_MS = 5 * 60_000;
 const FREE_ATTEMPTS = 5;
 const THROTTLE_MS = 30_000;
+const FILE_PICKER_BLUR_WINDOW_MS = 1_500;
+
+let blurSuppressedCount = 0;
+
+/**
+ * Runs an async OS prompt (such as WebAuthn Touch ID / Windows Hello) without triggering blur-based auto-lock.
+ */
+export async function suppressWindowBlur<T>(fn: () => Promise<T>): Promise<T> {
+  blurSuppressedCount += 1;
+  try {
+    return await fn();
+  } finally {
+    blurSuppressedCount = Math.max(0, blurSuppressedCount - 1);
+  }
+}
 
 /** Which private vaults are open on this device. Held only in memory, so a reload locks everything. */
 export class VaultLocks {
@@ -26,6 +41,7 @@ export class VaultLocks {
   private failures = 0;
   private blockedUntil = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private lockOnBlur = false;
 
   constructor(
     private now: () => number = Date.now,
@@ -102,7 +118,32 @@ export class VaultLocks {
 
   lock(id: string) {
     this.keys.forget(id);
-    if (this.open.has(id)) this.set(new Set([...this.open].filter((v) => v !== id)));
+    if (this.open.has(id)) {
+      this.set(new Set([...this.open].filter((v) => v !== id)));
+      this.touch();
+    }
+  }
+
+  /** Locks every open vault other than `keepId` (or all of them when `keepId` is null). */
+  lockExcept(keepId: string | null) {
+    if (!this.open.size) return;
+    if (keepId === null) {
+      this.lockAll();
+      return;
+    }
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of this.open) {
+      if (id === keepId) next.add(id);
+      else {
+        this.keys.forget(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.set(next);
+      this.touch();
+    }
   }
 
   lockAll() {
@@ -118,23 +159,77 @@ export class VaultLocks {
     this.timer = this.open.size && this.autoLockMs !== null ? setTimeout(() => this.lockAll(), this.autoLockMs) : null;
   }
 
-  /** How long open vaults stay open with nothing done, or `null` to lock only on leaving the app (Settings). */
+  /** How long open vaults stay open with nothing done, or `null` to lock only on leaving the space/app (Settings). */
   setAutoLock(ms: number | null) {
     this.autoLockMs = ms;
     this.touch();
   }
 
-  /** Locks on going to the background and after the idle time set (five minutes unless changed). */
+  /** Whether unfocusing the browser window locks open private vaults immediately ("Leaving the space"). */
+  setLockOnBlur(enabled: boolean) {
+    this.lockOnBlur = enabled;
+  }
+
+  /** Locks on going to the background, on window blur when enabled, and after the idle time set (five minutes unless changed). */
   start(): () => void {
+    let filePickerPending = false;
+    let filePickerOpen = false;
+    let filePickerTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearPickerTimer = () => {
+      if (filePickerTimer) {
+        clearTimeout(filePickerTimer);
+        filePickerTimer = null;
+      }
+    };
+    const onDocumentClick = (e: MouseEvent) => {
+      if (e.target instanceof HTMLInputElement && e.target.type === 'file') {
+        filePickerPending = true;
+        clearPickerTimer();
+        filePickerTimer = setTimeout(() => {
+          filePickerPending = false;
+          filePickerTimer = null;
+        }, FILE_PICKER_BLUR_WINDOW_MS);
+      }
+    };
+    const onFocus = () => {
+      filePickerPending = false;
+      filePickerOpen = false;
+      clearPickerTimer();
+    };
+    const onBlur = () => {
+      if (!this.lockOnBlur || !this.open.size) return;
+      // Clicking into an embedded iframe within the same page keeps document focus.
+      if (typeof document.hasFocus === 'function' && document.hasFocus()) return;
+      if (blurSuppressedCount > 0) return;
+      if (filePickerPending || filePickerOpen) {
+        filePickerPending = false;
+        filePickerOpen = true;
+        clearPickerTimer();
+        return;
+      }
+      this.lockAll();
+    };
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') this.lockAll();
+      if (document.visibilityState === 'hidden') {
+        filePickerPending = false;
+        filePickerOpen = false;
+        clearPickerTimer();
+        this.lockAll();
+      }
     };
     const onActivity = () => this.touch();
+    document.addEventListener('click', onDocumentClick, true);
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('pointerdown', onActivity);
     window.addEventListener('keydown', onActivity);
     return () => {
+      clearPickerTimer();
+      document.removeEventListener('click', onDocumentClick, true);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('pointerdown', onActivity);
       window.removeEventListener('keydown', onActivity);
       this.lockAll();

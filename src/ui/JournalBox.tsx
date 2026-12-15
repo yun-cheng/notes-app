@@ -56,7 +56,7 @@ import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
 import { sendTelegramTyping } from '../telegram/presence';
 import { SEND_LANG_AUTO, useSpaceSendTarget, useSpaceTranslateContext, useTranslatedSnippet } from './spaceTranslate';
-import { hasTranslatableText, languageName, languageOptionLabel, refreshTranslateUsage, TRANSLATE_LANGUAGES, translateDraftText, useTranslateUsage } from './translate';
+import { hasTranslatableText, languageName, languageOptionLabel, refreshTranslateUsage, TRANSLATE_LANGUAGES, translateDraftText, translationEngineLabel, useTranslateUsage } from './translate';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -1015,7 +1015,10 @@ export function JournalBox({
           </div>
           {draftPreview && draftPreview.to === effectiveSendTo && (
             <div className="composer__translate-preview-box" role="status" aria-label="Translation preview">
-              <span className="composer__translate-preview-lang">→ {languageName(draftPreview.to)}</span>
+              <span className="composer__translate-preview-lang">
+                → {languageName(draftPreview.to)}
+                {translationEngineLabel(draftPreview.via) ? ` · ${translationEngineLabel(draftPreview.via)}` : ''}
+              </span>
               <span className="composer__translate-preview-text">{draftPreview.text}</span>
               <button
                 type="button"

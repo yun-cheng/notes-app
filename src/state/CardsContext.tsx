@@ -27,7 +27,7 @@ import { decryptPayload, encryptPayload, unlockWithPin } from '../crypto/vaultKe
 import { PhotoPlaces } from '../photos/places';
 import { PhotoVisionStore } from '../photos/vision';
 import { PhotoPeopleStore } from '../photos/people';
-import { forgetTranslations, keepTranslationsIn, syncTranslationsFromServer } from '../ui/translate';
+import { forgetTranslations, keepTranslationsIn, markTranslationsHydrated, syncTranslationsFromServer } from '../ui/translate';
 import { bindVaultSeenDrafts, forgetVaultSeen } from '../ui/vaultSeen';
 import { bindStickerMetaDrafts } from './stickerSync';
 import { Drafts, forgetDrafts } from './drafts';
@@ -264,8 +264,10 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
   // This account's durable translations: hydrated from local IndexedDB first, then synced incrementally from D1.
   useEffect(() => {
     let alive = true;
-    void keepTranslationsIn(store).then(() => {
-      if (alive && accountId !== 'local') void syncTranslationsFromServer(repo);
+    void keepTranslationsIn(store).then(async () => {
+      if (!alive) return;
+      if (accountId !== 'local') await syncTranslationsFromServer(repo);
+      if (alive) markTranslationsHydrated();
     });
     return () => {
       alive = false;

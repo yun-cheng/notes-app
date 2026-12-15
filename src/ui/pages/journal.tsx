@@ -456,10 +456,11 @@ function JournalStream() {
         : '';
 
   const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template ? openReadableVaultId : null;
+  const translatableCards = useMemo(() => items.map((i) => i.card), [items]);
 
   return (
     <SelectionProvider value={selection}>
-      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption} unreadIds={unreadTranslateIds}>
+      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption} unreadIds={unreadTranslateIds} allCards={translatableCards}>
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}

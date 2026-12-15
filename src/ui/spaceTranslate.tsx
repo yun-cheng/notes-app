@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { matchesSkipLang, parseSkipLangsDraft, TRANSLATE_PREFS_KEY } from '../domain/translatePieces';
+import { extractCardTranslationPieces, matchesSkipLang, parseSkipLangsDraft, TRANSLATE_PREFS_KEY } from '../domain/translatePieces';
+import type { Card } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import type { Drafts } from '../state/drafts';
 import { Icon } from './Icon';
@@ -164,6 +165,8 @@ export interface PendingTranslateItem {
   createdAt: number;
   unread: boolean;
   incoming: boolean;
+  /** Explicitly requested via "Translate all" so it is not evicted when off-screen. */
+  forceAll?: boolean;
   el: HTMLElement | null;
 }
 
@@ -184,17 +187,25 @@ export interface SpaceTranslateContextValue {
   setSendEnabled: (enabled: boolean) => void;
   setSendTo: (to: string) => void;
   toggleSkipLang: (code: string) => void;
+  translateAll: () => void;
+  stopTranslateAll: () => void;
   requestAutoTranslate: (cardId: string, pieces: string[], opts?: AutoTranslateRequestOptions) => void;
 }
 
 interface SpaceTranslateStatusValue {
   status: AutoTranslateStatus;
   workingCount: number;
+  translatingAll: boolean;
   retry: () => void;
 }
 
 const SpaceTranslateContext = createContext<SpaceTranslateContextValue | null>(null);
-const SpaceTranslateStatusContext = createContext<SpaceTranslateStatusValue>({ status: 'idle', workingCount: 0, retry: () => undefined });
+const SpaceTranslateStatusContext = createContext<SpaceTranslateStatusValue>({
+  status: 'idle',
+  workingCount: 0,
+  translatingAll: false,
+  retry: () => undefined,
+});
 
 export function useSpaceTranslateContext(): SpaceTranslateContextValue | null {
   return useContext(SpaceTranslateContext);
@@ -254,7 +265,7 @@ export function pickNextTranslateBatch(
     }
 
     const connected = !!item.el && item.el.isConnected;
-    if (item.el && !connected && !item.unread && !item.incoming) {
+    if (item.el && !connected && !item.unread && !item.incoming && !item.forceAll) {
       pending.delete(cardId);
       continue;
     }
@@ -269,7 +280,7 @@ export function pickNextTranslateBatch(
       distance = inViewport ? 0 : rect.top > vh ? rect.top - vh : -rect.bottom;
     }
 
-    if (!item.incoming && !item.unread && connected && distance > evictPx) {
+    if (!item.incoming && !item.unread && !item.forceAll && connected && distance > evictPx) {
       pending.delete(cardId);
       continue;
     }
@@ -320,6 +331,7 @@ export function pickNextTranslateBatch(
 }
 
 const EMPTY_UNREAD: ReadonlySet<string> = new Set();
+const EMPTY_CARDS: readonly Card[] = [];
 
 /**
  * Provides whole-space auto-translation state & priority-ordered viewport/unread lazy batching for a single space.
@@ -328,11 +340,13 @@ export function SpaceTranslateProvider({
   vaultId,
   encrypted,
   unreadIds = EMPTY_UNREAD,
+  allCards = EMPTY_CARDS,
   children,
 }: {
   vaultId: string | null | undefined;
   encrypted: boolean;
   unreadIds?: ReadonlySet<string>;
+  allCards?: readonly Card[];
   children: ReactNode;
 }) {
   const { config, update } = useSpaceTranslateConfig(vaultId);
@@ -342,6 +356,7 @@ export function SpaceTranslateProvider({
   skipLangsRef.current = skipLangs;
   const [status, setStatus] = useState<AutoTranslateStatus>('idle');
   const [workingCount, setWorkingCount] = useState(0);
+  const [translatingAll, setTranslatingAll] = useState(false);
   const [retryEpoch, setRetryEpoch] = useState(0);
   const [openedAt, setOpenedAt] = useState(() => Date.now());
 
@@ -349,6 +364,8 @@ export function SpaceTranslateProvider({
   const failedRef = useRef<Set<string>>(new Set());
   const unreadRef = useRef<ReadonlySet<string>>(unreadIds);
   unreadRef.current = unreadIds;
+  const allCardsRef = useRef<readonly Card[]>(allCards);
+  allCardsRef.current = allCards;
   const openedAtRef = useRef(openedAt);
   openedAtRef.current = openedAt;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -394,6 +411,7 @@ export function SpaceTranslateProvider({
           haltedRef.current = true;
           pendingRef.current.clear();
           setWorkingCount(0);
+          setTranslatingAll(false);
           setStatus(outcome.kind);
           return;
         }
@@ -402,12 +420,16 @@ export function SpaceTranslateProvider({
           setStatus('failed');
           setWorkingCount(pendingRef.current.size);
           // Do not permanently halt on a single transient batch error so scrolling to more entries still translates.
-          if (pendingRef.current.size === 0) return;
+          if (pendingRef.current.size === 0) {
+            setTranslatingAll(false);
+            return;
+          }
           continue;
         }
       }
       if (genRef.current === myGen && !haltedRef.current) {
         setWorkingCount(0);
+        setTranslatingAll(false);
         setStatus('idle');
       }
     } finally {
@@ -435,6 +457,7 @@ export function SpaceTranslateProvider({
       timerRef.current = null;
     }
     setWorkingCount(0);
+    setTranslatingAll(false);
     if (config.enabled && encrypted && !translatesOnDevice()) {
       setStatus('unavailable');
       haltedRef.current = true;
@@ -484,6 +507,7 @@ export function SpaceTranslateProvider({
         createdAt: createdAt || prev?.createdAt || 0,
         unread: unread || !!prev?.unread,
         incoming: incoming || !!prev?.incoming,
+        forceAll: prev?.forceAll,
         el: opts?.el ?? prev?.el ?? null,
       });
 
@@ -508,6 +532,55 @@ export function SpaceTranslateProvider({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [vaultId, config.enabled, config.to, drain, retryEpoch, skipLangsKey],
   );
+
+  const translateAll = useCallback(() => {
+    if (!vaultId || !config.enabled || haltedRef.current) return;
+    failedRef.current.clear();
+    let added = 0;
+    for (const card of allCardsRef.current) {
+      if (card.type === 'tag') continue;
+      const pieces = extractCardTranslationPieces(card);
+      if (!pieces || pieces.length > MAX_ENTRY_PIECES || pieces.join('').length > MAX_ENTRY_CHARS) continue;
+      const source = pieces.join('\n');
+      if (isKnownSameLanguage(card.id, source, config.to, skipLangsRef.current)) continue;
+      const existing = translationOf(card.id);
+      if (existing === 'working') continue;
+      if (existing && existing.source === source && sameLanguageCode(existing.to, config.to)) continue;
+      const prev = pendingRef.current.get(card.id);
+      pendingRef.current.set(card.id, {
+        cardId: card.id,
+        pieces,
+        createdAt: card.createdAt,
+        unread: unreadRef.current.has(card.id) || !!prev?.unread,
+        incoming: !!prev?.incoming,
+        forceAll: true,
+        el: prev?.el ?? null,
+      });
+      added++;
+    }
+    if (added === 0 && pendingRef.current.size === 0) return;
+    setTranslatingAll(true);
+    setWorkingCount((c) => Math.max(c, pendingRef.current.size));
+    if (!hydratingRef.current && !drainingRef.current) {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      void drain();
+    }
+  }, [vaultId, config.enabled, config.to, drain]);
+
+  const stopTranslateAll = useCallback(() => {
+    for (const [id, item] of pendingRef.current) {
+      if (item.forceAll && !item.unread && !item.incoming) {
+        pendingRef.current.delete(id);
+      } else if (item.forceAll) {
+        item.forceAll = false;
+      }
+    }
+    setTranslatingAll(false);
+    setWorkingCount(pendingRef.current.size);
+  }, []);
 
   const enable = useCallback(
     (to?: string) => update({ enabled: true, ...(to ? { to } : {}) }),
@@ -540,15 +613,17 @@ export function SpaceTranslateProvider({
             setSendEnabled,
             setSendTo,
             toggleSkipLang,
+            translateAll,
+            stopTranslateAll,
             requestAutoTranslate,
           }
         : null,
-    [vaultId, config.enabled, config.to, config.mode, config.sendEnabled, config.sendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, requestAutoTranslate],
+    [vaultId, config.enabled, config.to, config.mode, config.sendEnabled, config.sendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, translateAll, stopTranslateAll, requestAutoTranslate],
   );
 
   const statusValue = useMemo<SpaceTranslateStatusValue>(
-    () => ({ status, workingCount, retry }),
-    [status, workingCount, retry],
+    () => ({ status, workingCount, translatingAll, retry }),
+    [status, workingCount, translatingAll, retry],
   );
 
   return (
@@ -559,23 +634,24 @@ export function SpaceTranslateProvider({
 }
 
 /**
- * Turrit-style sticky bar below the space header while whole-space translation is enabled.
- * Lets users switch target language, toggle Bilingual vs Translated mode, see live progress, or turn it off.
+ * Turrit-style compact sticky bar below the space header while whole-space translation is enabled.
+ * Keeps only target language, Bilingual/Translated mode, live status, a More (`⋯`) options menu
+ * (Translate all, Translate on send, Do not auto-translate), and Close.
  */
 export function SpaceTranslateBar() {
   const ctx = useSpaceTranslateContext();
-  const { status, workingCount, retry } = useContext(SpaceTranslateStatusContext);
-  const [skipOpen, setSkipOpen] = useState(false);
-  const [skipAlignRight, setSkipAlignRight] = useState(false);
-  const skipRef = useRef<HTMLDivElement | null>(null);
+  const { status, workingCount, translatingAll, retry } = useContext(SpaceTranslateStatusContext);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [skipExpanded, setSkipExpanded] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!skipOpen) return;
+    if (!moreOpen) return;
     const onDown = (e: PointerEvent) => {
-      if (skipRef.current && !skipRef.current.contains(e.target as Node)) setSkipOpen(false);
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSkipOpen(false);
+      if (e.key === 'Escape') setMoreOpen(false);
     };
     document.addEventListener('pointerdown', onDown);
     document.addEventListener('keydown', onKey);
@@ -583,7 +659,7 @@ export function SpaceTranslateBar() {
       document.removeEventListener('pointerdown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [skipOpen]);
+  }, [moreOpen]);
 
   if (!ctx || !ctx.enabled) return null;
 
@@ -591,12 +667,7 @@ export function SpaceTranslateBar() {
     ? TRANSLATE_LANGUAGES
     : [{ code: ctx.to, label: languageName(ctx.to) }, ...TRANSLATE_LANGUAGES];
   const activeSkipCount = ctx.skipLangs.filter((c) => !sameLanguageCode(c, ctx.to)).length;
-  const skipTitle = activeSkipCount
-    ? `Do not auto-translate: ${ctx.skipLangs
-        .filter((c) => !sameLanguageCode(c, ctx.to))
-        .map((c) => languageName(c))
-        .join(', ')}`
-    : 'Choose languages not to auto-translate';
+  const hasExtraOptions = ctx.sendEnabled || activeSkipCount > 0 || translatingAll;
 
   const statusNode =
     status === 'working' ? (
@@ -654,63 +725,86 @@ export function SpaceTranslateBar() {
           Translated
         </button>
       </div>
-      <div ref={skipRef} className="translate-bar__skip">
+      {statusNode}
+      <div className="translate-bar__end">
+        <div ref={moreRef} className="translate-bar__more">
+          <button
+            type="button"
+            className={`translate-bar__icon-btn${hasExtraOptions ? ' is-active' : ''}`}
+            aria-label="More translation options"
+            aria-haspopup="dialog"
+            aria-expanded={moreOpen}
+            title="More translation options"
+            onClick={() => setMoreOpen((v) => !v)}
+          >
+            <Icon name="more" size={14} />
+          </button>
+          {moreOpen && (
+            <div className="translate-bar__more-menu" role="dialog" aria-label="More translation options">
+              <button
+                type="button"
+                className="translate-bar__menu-item"
+                onClick={() => {
+                  if (translatingAll) ctx.stopTranslateAll();
+                  else ctx.translateAll();
+                  setMoreOpen(false);
+                }}
+              >
+                <span>{translatingAll ? 'Stop translating all' : 'Translate all messages'}</span>
+                {translatingAll && <span className="translate-bar__menu-meta">Running</span>}
+              </button>
+              <label className="translate-bar__menu-check">
+                <input
+                  type="checkbox"
+                  checked={ctx.sendEnabled}
+                  onChange={(e) => ctx.setSendEnabled(e.target.checked)}
+                />
+                <span>Translate on send</span>
+                {ctx.sendEnabled && <span className="translate-bar__menu-meta">→ {languageName(ctx.sendTo)}</span>}
+              </label>
+              <div className="translate-bar__menu-sep" />
+              <button
+                type="button"
+                className="translate-bar__menu-item"
+                aria-expanded={skipExpanded}
+                onClick={() => setSkipExpanded((v) => !v)}
+              >
+                <span>Do not auto-translate</span>
+                <span className="translate-bar__menu-meta">
+                  {activeSkipCount > 0 ? `${activeSkipCount}` : 'None'} {skipExpanded ? '▾' : '▸'}
+                </span>
+              </button>
+              {skipExpanded && (
+                <div className="translate-bar__skip-list">
+                  {TRANSLATE_LANGUAGES.filter((l) => !sameLanguageCode(l.code, ctx.to)).map((opt) => {
+                    const checked = matchesSkipLang(opt.code, ctx.skipLangs);
+                    return (
+                      <label key={opt.code} className="translate-bar__skip-opt">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => ctx.toggleSkipLang(opt.code)}
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="translate-bar__skip-foot">Right-click any message to translate it manually.</div>
+            </div>
+          )}
+        </div>
         <button
           type="button"
-          className={`translate-bar__send-toggle${activeSkipCount > 0 ? ' is-active' : ''}`}
-          aria-haspopup="dialog"
-          aria-expanded={skipOpen}
-          onClick={() => {
-            if (!skipOpen && skipRef.current) {
-              setSkipAlignRight(skipRef.current.getBoundingClientRect().left + 236 > window.innerWidth - 12);
-            }
-            setSkipOpen((v) => !v);
-          }}
-          title={skipTitle}
+          className="translate-bar__icon-btn"
+          aria-label="Turn off space translation"
+          title="Turn off space translation"
+          onClick={ctx.disable}
         >
-          {activeSkipCount > 0 ? `Skip · ${activeSkipCount}` : 'Don’t translate'}
+          <Icon name="close" size={14} />
         </button>
-        {skipOpen && (
-          <div className={`translate-bar__skip-menu${skipAlignRight ? ' is-right' : ''}`} role="dialog" aria-label="Do not translate languages">
-            <div className="translate-bar__skip-head">Do not auto-translate</div>
-            <div className="translate-bar__skip-list">
-              {TRANSLATE_LANGUAGES.filter((l) => !sameLanguageCode(l.code, ctx.to)).map((opt) => {
-                const checked = matchesSkipLang(opt.code, ctx.skipLangs);
-                return (
-                  <label key={opt.code} className="translate-bar__skip-opt">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => ctx.toggleSkipLang(opt.code)}
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-            <div className="translate-bar__skip-foot">Right-click any message to translate it manually.</div>
-          </div>
-        )}
       </div>
-      <button
-        type="button"
-        className={`translate-bar__send-toggle${ctx.sendEnabled ? ' is-active' : ''}`}
-        aria-pressed={ctx.sendEnabled}
-        onClick={() => ctx.setSendEnabled(!ctx.sendEnabled)}
-        title={ctx.sendEnabled ? `Translating outgoing messages to ${languageName(ctx.sendTo)}` : 'Automatically translate messages you send'}
-      >
-        {ctx.sendEnabled ? `Send → ${languageName(ctx.sendTo)}` : 'Translate on send'}
-      </button>
-      {statusNode}
-      <button
-        type="button"
-        className="translate-bar__close"
-        aria-label="Turn off space translation"
-        title="Turn off space translation"
-        onClick={ctx.disable}
-      >
-        <Icon name="close" size={14} />
-      </button>
     </div>
   );
 }

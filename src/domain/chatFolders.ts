@@ -65,6 +65,10 @@ export interface VaultActivity {
   preview: string;
   /** Compact Telegram-style relative timestamp (e.g. "now", "5m", "3:45 PM", "Yesterday", "Mon", "Nov 12"). */
   timeLabel: string;
+  /** Newest live non-archived entry in this vault (omitted when withheld/locked/empty), for translated previews. */
+  lastCard?: Card;
+  /** Sender prefix ("You" or author name) when shown before the preview in multi-person chat rooms. */
+  senderPrefix?: string;
 }
 
 /** Compact relative timestamp for chat-list rows. */
@@ -135,12 +139,19 @@ export function computeVaultActivity(
     // One's own pin says You, as in the chat.
     const text = last.type === 'note' && last.service === 'pinned' && own(last.author?.id) ? pinLine('You', last.replyTo?.preview) : displayTitle(last);
     let preview = text;
+    let senderPrefix: string | undefined;
     // Who wrote it, in a chat with others; not in one with one person, as Telegram and WhatsApp leave it out there.
     if (isChatSpace(v) && !isOneOnOne(v, othersByVault.get(v.id)?.size ?? 0) && !isSavedMessages(v) && last.author && !(last.type === 'note' && last.service)) {
-      const prefix = own(last.author.id) ? 'You' : last.author.name;
-      preview = `${prefix}: ${text}`;
+      senderPrefix = own(last.author.id) ? 'You' : last.author.name;
+      preview = `${senderPrefix}: ${text}`;
     }
-    out.set(v.id, { lastAt: last.createdAt, preview, timeLabel: formatChatTime(last.createdAt, now) });
+    out.set(v.id, {
+      lastAt: last.createdAt,
+      preview,
+      timeLabel: formatChatTime(last.createdAt, now),
+      lastCard: last,
+      ...(senderPrefix ? { senderPrefix } : {}),
+    });
   }
   return out;
 }

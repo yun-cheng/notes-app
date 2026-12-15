@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { matchesSkipLang, parseSkipLangsDraft, sameLanguageTag } from '../domain/translatePieces';
+import { resolveSidebarPreview } from './FilterPanel';
 import { pickNextTranslateBatch, type PendingTranslateItem } from './spaceTranslate';
 
 function fakeEl(connected = true): HTMLElement {
@@ -76,15 +77,87 @@ describe('pickNextTranslateBatch priority ordering', () => {
 
     const pending = new Map([
       ['scrolled-past-read', make('scrolled-past-read', -2500, { createdAt: 100 })],
+      ['force-all-old', make('force-all-old', -3000, { createdAt: 50, forceAll: true })],
       ['far-unread', make('far-unread', 3000, { createdAt: 200, unread: true })],
       ['far-incoming', make('far-incoming', 3500, { createdAt: 300, incoming: true })],
       ['visible', make('visible', 200, { createdAt: 150 })],
     ]);
 
     const measure = (el: HTMLElement) => rects.get(el) ?? { top: 0, bottom: 50 };
-    const batch = pickNextTranslateBatch(pending, { viewportHeight: 800, maxItems: 10, evictDistancePx: 1400, measure });
+    const batch = pickNextTranslateBatch(pending, { viewportHeight: 800, maxItems: 3, evictDistancePx: 1400, measure });
     expect(batch.map((x) => x.cardId)).toEqual(['visible', 'far-unread', 'far-incoming']);
     expect(pending.has('scrolled-past-read')).toBe(false);
+    // Explicitly queued "Translate all" items stay in the queue for the next batch instead of being evicted.
+    expect(pending.has('force-all-old')).toBe(true);
+    const nextBatch = pickNextTranslateBatch(pending, { viewportHeight: 800, maxItems: 3, evictDistancePx: 1400, measure });
+    expect(nextBatch.map((x) => x.cardId)).toEqual(['force-all-old']);
+  });
+});
+
+describe('resolveSidebarPreview', () => {
+  it('shows translated sidebar preview with sender prefix, honoring space toggle, skipLangs, and manual override', () => {
+    const pieces = ['', '明日の会議は3時です'];
+    const autoTr = {
+      source: '\n明日の会議は3時です',
+      pieces: ['', 'Tomorrow’s meeting is at 3'],
+      from: 'ja',
+      to: 'en',
+      shown: true,
+      saved: true,
+      auto: true,
+    };
+
+    // Space translation ON → translated preview preserving group sender prefix.
+    expect(
+      resolveSidebarPreview({
+        fallback: 'Mia: 明日の会議は3時です',
+        senderPrefix: 'Mia',
+        pieces,
+        translation: autoTr,
+        enabled: true,
+        to: 'en',
+        skipLangs: [],
+      }),
+    ).toBe('Mia: Tomorrow’s meeting is at 3');
+
+    // Space translation OFF → auto-translation hides and restores original.
+    expect(
+      resolveSidebarPreview({
+        fallback: 'Mia: 明日の会議は3時です',
+        senderPrefix: 'Mia',
+        pieces,
+        translation: autoTr,
+        enabled: false,
+        to: 'en',
+        skipLangs: [],
+      }),
+    ).toBe('Mia: 明日の会議は3時です');
+
+    // Skipped language hides auto-translation in sidebar too.
+    expect(
+      resolveSidebarPreview({
+        fallback: 'Mia: 明日の会議は3時です',
+        senderPrefix: 'Mia',
+        pieces,
+        translation: autoTr,
+        enabled: true,
+        to: 'en',
+        skipLangs: ['ja'],
+      }),
+    ).toBe('Mia: 明日の会議は3時です');
+
+    // Manual override (auto: false) stays visible even if language is in skipLangs.
+    expect(
+      resolveSidebarPreview({
+        fallback: 'Mia: 明日の会議は3時です',
+        senderPrefix: 'Mia',
+        pieces,
+        translation: { ...autoTr, auto: false },
+        enabled: true,
+        to: 'en',
+        skipLangs: ['ja'],
+      }),
+    ).toBe('Mia: Tomorrow’s meeting is at 3');
   });
 });
 

@@ -151,6 +151,109 @@ export function isKnownSameLanguage(id: string, source: string, to: string, skip
 
 /** The signed-in account's database, where translations are kept durably on this device. */
 let store: TranslationStore | null = null;
+/** True once initial local DB + server translation sync has settled for the current account. */
+let translationsHydrated = false;
+const sidebarFailed = new Set<string>();
+interface SidebarQueueItem {
+  cardId: string;
+  vaultId: string;
+  pieces: string[];
+  to: string;
+  server: boolean;
+  keep: boolean;
+  skipLangs: readonly string[];
+}
+const sidebarQueue = new Map<string, SidebarQueueItem>();
+let sidebarTimer: ReturnType<typeof setTimeout> | null = null;
+let sidebarDraining = false;
+
+export function isTranslationsHydrated(): boolean {
+  return translationsHydrated;
+}
+
+export function useTranslationsHydrated(): boolean {
+  return useSyncExternalStore(subscribe, isTranslationsHydrated);
+}
+
+export function markTranslationsHydrated(): void {
+  if (translationsHydrated) return;
+  translationsHydrated = true;
+  changed();
+}
+
+async function drainSidebarQueue(): Promise<void> {
+  if (sidebarDraining || !translationsHydrated || sidebarQueue.size === 0) return;
+  sidebarDraining = true;
+  const activeStore = store;
+  try {
+    while (sidebarQueue.size > 0 && store === activeStore) {
+      // Group queued sidebar previews by (to, server, keep, skipKey) so multiple spaces share one batch call.
+      const first = sidebarQueue.values().next().value as SidebarQueueItem | undefined;
+      if (!first) break;
+      const firstSkipKey = skipKeyOf(first.skipLangs);
+      const group: SidebarQueueItem[] = [];
+      for (const [id, item] of sidebarQueue) {
+        if (group.length >= 10) break;
+        if (item.to !== first.to || item.server !== first.server || item.keep !== first.keep || skipKeyOf(item.skipLangs) !== firstSkipKey) {
+          continue;
+        }
+        sidebarQueue.delete(id);
+        const source = item.pieces.join('\n');
+        if (isKnownSameLanguage(item.cardId, source, item.to, item.skipLangs)) continue;
+        const cur = translations.get(item.cardId);
+        if (cur === 'working' || (cur && cur.source === source && sameLanguageCode(cur.to, item.to))) continue;
+        group.push(item);
+      }
+      if (!group.length) continue;
+      const vaultIds = new Set(group.map((g) => g.vaultId));
+      const outcome = await translateEntriesBatch(
+        group.map((g) => ({ cardId: g.cardId, pieces: g.pieces })),
+        {
+          to: first.to,
+          server: first.server,
+          keep: first.keep,
+          vaultId: vaultIds.size === 1 ? first.vaultId : undefined,
+          skipLangs: first.skipLangs,
+        },
+      );
+      if (store !== activeStore) return;
+      if (outcome.kind === 'limit' || outcome.kind === 'unavailable') {
+        sidebarQueue.clear();
+        return;
+      }
+      if (outcome.kind === 'failed') {
+        for (const g of group) sidebarFailed.add(`${g.cardId}\0${g.to}\0${g.pieces.join('\n')}`);
+      }
+    }
+  } finally {
+    sidebarDraining = false;
+  }
+}
+
+/**
+ * Queues a space's latest message for lazy sidebar translation once initial D1/IndexedDB hydration finishes.
+ * Batches multiple spaces sharing a target language into a single `/api/translate/batch` call (which checks D1 first).
+ */
+export function requestSidebarTranslate(item: SidebarQueueItem): void {
+  if (!translationsHydrated) return;
+  const source = item.pieces.join('\n');
+  if (!hasTranslatableText(item.pieces)) return;
+  if (sidebarFailed.has(`${item.cardId}\0${item.to}\0${source}`)) return;
+  if (isKnownSameLanguage(item.cardId, source, item.to, item.skipLangs)) return;
+  const cur = translations.get(item.cardId);
+  if (cur === 'working') return;
+  if (cur && cur.source === source && sameLanguageCode(cur.to, item.to)) return;
+  if (!item.server && !translatesOnDevice()) return;
+
+  sidebarQueue.set(item.cardId, item);
+  if (sidebarDraining) return;
+  if (!sidebarTimer) {
+    sidebarTimer = setTimeout(() => {
+      sidebarTimer = null;
+      void drainSidebarQueue();
+    }, 300);
+  }
+}
 
 const save = (id: string, t: Translation) =>
   void store
@@ -172,8 +275,15 @@ const save = (id: string, t: Translation) =>
  */
 export async function keepTranslationsIn(next: TranslationStore | null): Promise<void> {
   store = next;
+  translationsHydrated = false;
   translations.clear();
   sameLanguageCache.clear();
+  sidebarQueue.clear();
+  sidebarFailed.clear();
+  if (sidebarTimer) {
+    clearTimeout(sidebarTimer);
+    sidebarTimer = null;
+  }
   changed();
   if (!next) return;
   const kept = await next.listTranslations().catch(() => []);

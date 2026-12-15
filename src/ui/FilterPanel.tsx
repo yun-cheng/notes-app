@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type PointerEvent } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { afterClosing, useBackToClose } from './backStack';
 import { STATE_BOARD } from '../domain/board';
@@ -18,6 +18,9 @@ import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
 import { deviceTimeZone, effectiveNotify, isMutedNow } from '../domain/notifications';
 import { useNotifyDefault } from '../state/notifyDefault';
+import { extractCardTranslationPieces, matchesSkipLang, translatedSnippet } from '../domain/translatePieces';
+import { useSkipLangs, useSpaceTranslateConfig } from './spaceTranslate';
+import { requestSidebarTranslate, sameLanguageCode, useTranslation, useTranslationsHydrated, type Translation } from './translate';
 import { useFeature } from '../state/features';
 import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
 import {
@@ -43,7 +46,6 @@ import {
   type When,
 } from '../domain/stream';
 import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
-import { useSpaceTranslateConfig } from './spaceTranslate';
 import { languageName } from './translate';
 import { useCalls } from '../state/CallContext';
 import { markVaultSeen, markVaultUnread, unreadBySpace, useVaultSeen } from './vaultSeen';
@@ -1106,6 +1108,84 @@ export function BoardMenu({ filter }: { filter: StreamFilter }) {
 }
 
 /**
+ * Resolves the 1-line sidebar last-message preview for a space, substituting the translated snippet
+ * whenever a matching translation is active (whole-space translation ON, or manual override), while
+ * preserving any group-chat sender prefix ("Mia: Hello") and honoring "Do not translate" languages.
+ */
+export function resolveSidebarPreview({
+  fallback,
+  senderPrefix,
+  pieces,
+  translation,
+  enabled,
+  to,
+  skipLangs,
+}: {
+  fallback: string;
+  senderPrefix?: string;
+  pieces: readonly string[] | null;
+  translation: Translation | 'working' | undefined;
+  enabled: boolean;
+  to: string;
+  skipLangs: readonly string[];
+}): string {
+  if (!pieces || !translation || translation === 'working') return fallback;
+  if (translation.source !== pieces.join('\n')) return fallback;
+  if (enabled && !sameLanguageCode(translation.to, to)) return fallback;
+  if (!enabled && translation.auto) return fallback;
+  if (!translation.shown) return fallback;
+  if (enabled && translation.auto && matchesSkipLang(translation.from, skipLangs)) return fallback;
+  const snippet = translatedSnippet(translation.pieces);
+  if (!snippet) return fallback;
+  return senderPrefix ? `${senderPrefix}: ${snippet}` : snippet;
+}
+
+const SidebarPreview = memo(function SidebarPreview({
+  vault,
+  activity,
+  locked,
+  skipLangs,
+}: {
+  vault: Vault;
+  activity: VaultActivity | undefined;
+  locked: boolean;
+  skipLangs: readonly string[];
+}) {
+  const { keyring } = useServices();
+  const { config } = useSpaceTranslateConfig(vault.id);
+  const hydrated = useTranslationsHydrated();
+  const card = !locked && !vault.withheld ? activity?.lastCard : undefined;
+  const pieces = useMemo(() => (card ? extractCardTranslationPieces(card) : null), [card]);
+  const translation = useTranslation(card?.id ?? '');
+  const encrypted = !!vault.encryption || keyring.isEncrypted(vault.id);
+
+  useEffect(() => {
+    if (!hydrated || !config.enabled || !card || !pieces) return;
+    requestSidebarTranslate({
+      cardId: card.id,
+      vaultId: vault.id,
+      pieces,
+      to: config.to,
+      server: !encrypted,
+      keep: !encrypted,
+      skipLangs,
+    });
+  }, [hydrated, config.enabled, config.to, card?.id, card?.updatedAt, vault.id, pieces, encrypted, skipLangs]);
+
+  const text = resolveSidebarPreview({
+    fallback: activity?.preview || '',
+    senderPrefix: activity?.senderPrefix,
+    pieces,
+    translation,
+    enabled: config.enabled,
+    to: config.to,
+    skipLangs,
+  });
+
+  return <span className="nav-chat__preview">{text || '\u00a0'}</span>;
+});
+
+/**
  * The places to narrow the journal to, in the sidebar on a computer and in a sheet on a phone: its tags, by group,
  * and its vaults. The other filters (type, todos, when written, what an entry holds) are `FilterBar`, in the title
  * bar, and the order is `SortMenu`. Each choice toggles: picking the chosen one again turns it off, and choices
@@ -1123,6 +1203,7 @@ export const FilterPanel = memo(function FilterPanel({
 }) {
   const filter = useJournalFilter();
   const { accountId, repo, engine } = useServices();
+  const { skipLangs } = useSkipLangs();
   const seen = useVaultSeen(accountId);
   const { archivedCount, trashCount, vaults, chatFolders, activity, locked, unread } = useCardsSelect(
     (v) => ({
@@ -1149,7 +1230,16 @@ export const FilterPanel = memo(function FilterPanel({
       for (const [id, n] of a.unread) if (b.unread.get(id) !== n) return false;
       for (const [id, act] of a.activity) {
         const other = b.activity.get(id);
-        if (!other || act.lastAt !== other.lastAt || act.preview !== other.preview || act.timeLabel !== other.timeLabel) return false;
+        if (
+          !other ||
+          act.lastAt !== other.lastAt ||
+          act.preview !== other.preview ||
+          act.timeLabel !== other.timeLabel ||
+          act.lastCard?.id !== other.lastCard?.id ||
+          act.lastCard?.updatedAt !== other.lastCard?.updatedAt
+        ) {
+          return false;
+        }
       }
       return true;
     },
@@ -1319,7 +1409,7 @@ export const FilterPanel = memo(function FilterPanel({
                         {act?.timeLabel && <span className="nav-chat__time">{act.timeLabel}</span>}
                       </span>
                       <span className="nav-chat__bottom">
-                        <span className="nav-chat__preview">{act?.preview || '\u00a0'}</span>
+                        <SidebarPreview vault={v} activity={act} locked={locked.has(v.id)} skipLangs={skipLangs} />
                         {badge > 0 && <span className="nav-item__badge">{badge}</span>}
                       </span>
                     </span>

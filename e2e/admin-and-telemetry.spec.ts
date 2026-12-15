@@ -9,7 +9,7 @@ test('monitoring & analytics: owner /admin dashboard, non-owner 403 gating, and 
 
   const demoGuard = watchPageErrors(demoPage);
   const samGuard = watchPageErrors(samPage, {
-    allowHttp: (url, status) => status === 403 && url.includes('/api/admin/health'),
+    allowHttp: (url, status) => status === 403 && (url.includes('/api/admin/health') || url.includes('/api/admin/features')),
     allowConsole: (text) => text.includes('403') || text.includes('Failed to load resource'),
   });
 

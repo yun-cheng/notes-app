@@ -1000,7 +1000,7 @@ struct BatchBar: View {
                                     model.perform { repo in
                                         let group = "batch-\(UUID().uuidString)"
                                         for id in ids { try await repo.move(id, toVault: v.id, group: group) }
-                                        model.say("Moved \(ids.count) to \(v.name)")
+                                        await model.say("Moved \(ids.count) to \(v.name)")
                                         if needsReseal {
                                             await model.refresh()
                                             _ = try? await VaultEncryption(model: model).reseal(v.id, seal: v.isEncrypted)

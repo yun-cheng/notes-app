@@ -314,7 +314,7 @@ const html = `<!doctype html>
         <button data-theme="light">Light</button>
         <button data-theme="dark">Dark</button>
       </div>
-      <button id="parityToggleBtn" class="active" title="Show or hide cross-platform expectations and intentional differences on every comparison">Parity notes</button>
+      <button id="parityToggleBtn" title="Show or hide cross-platform expectations and intentional differences on every comparison">Parity notes</button>
       <input id="searchInput" type="search" placeholder="Filter features, screens & parity notes…" />
     </div>
   </header>
@@ -420,34 +420,34 @@ const html = `<!doctype html>
 
     function matchesQuery(item, group) {
       if (!state.query) return true;
-      const diffText = Array.isArray(item.differences) ? item.differences.join(' ') : '';
       return (
         item.title.toLowerCase().includes(state.query) ||
         item.id.toLowerCase().includes(state.query) ||
         group.toLowerCase().includes(state.query) ||
         (item.description || '').toLowerCase().includes(state.query) ||
-        (item.expected || '').toLowerCase().includes(state.query) ||
-        diffText.toLowerCase().includes(state.query)
+        // Parity text only counts while it's visible, so every hit shows where it matched.
+        (state.showParity && (item.expected || '').toLowerCase().includes(state.query)) ||
+        (state.showParity && Array.isArray(item.differences) && item.differences.some((d) => d.toLowerCase().includes(state.query)))
       );
     }
 
     function renderParitySpec(item) {
-      if (!item.expected && (!item.differences || item.differences.length === 0)) return null;
+      const diffs = Array.isArray(item.differences) ? item.differences : [];
+      if (!item.expected && diffs.length === 0) return null;
       const box = document.createElement('div');
       box.className = 'parity-spec';
-      let html = '';
+      let markup = '';
       if (item.expected) {
-        html += '<div class="parity-spec__row"><span class="parity-spec__label">Expected on all platforms</span><span class="parity-spec__text">' + esc(item.expected) + '</span></div>';
+        markup += '<div class="parity-spec__row"><span class="parity-spec__label">Expected on all platforms</span><span class="parity-spec__text">' + esc(item.expected) + '</span></div>';
       }
-      const diffs = Array.isArray(item.differences) ? item.differences : [];
       if (diffs.length > 0) {
-        html += '<div><span class="parity-spec__label">Intentional platform differences</span><ul class="parity-spec__list">' +
+        markup += '<div><span class="parity-spec__label">Intentional platform differences</span><ul class="parity-spec__list">' +
           diffs.map((d) => '<li>' + esc(d) + '</li>').join('') +
           '</ul></div>';
       } else {
-        html += '<div class="parity-spec__equal">Full 1:1 cross-platform parity expected (no intentional platform-specific differences).</div>';
+        markup += '<div class="parity-spec__equal">Full 1:1 cross-platform parity expected (no intentional platform-specific differences).</div>';
       }
-      box.innerHTML = html;
+      box.innerHTML = markup;
       return box;
     }
 
@@ -457,10 +457,8 @@ const html = `<!doctype html>
       document.querySelectorAll('#modeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
       document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.theme === state.theme));
       const parityBtn = document.getElementById('parityToggleBtn');
-      if (parityBtn) {
-        parityBtn.classList.toggle('active', state.showParity);
-        parityBtn.setAttribute('aria-pressed', String(state.showParity));
-      }
+      parityBtn.classList.toggle('active', state.showParity);
+      parityBtn.setAttribute('aria-pressed', String(state.showParity));
     }
 
     function syncResetButton() {
@@ -571,6 +569,8 @@ const html = `<!doctype html>
       document.getElementById('parityToggleBtn').onclick = () => {
         state.showParity = !state.showParity;
         syncModeUI();
+        // Search results depend on whether parity text is visible.
+        if (state.query) render();
       };
       syncModeUI();
 

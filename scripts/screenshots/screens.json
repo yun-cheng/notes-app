@@ -18,8 +18,9 @@
       "description": "Kanban board organizing a space's todos by status (Open, Waiting, Done) or tag group.",
       "expected": "Horizontal columns (Open, Waiting, Done) with colored status dots, item counts, compact 2-line card previews, Done column capped at 20 cards with 'Show N more', drag/reorder grips, and '+ Add a card' footer on Open/Waiting.",
       "differences": [
-        "Web Desktop / macOS: Columns can fold into vertical strips; drag-and-drop uses pointer grips + keyboard arrow shortcuts.",
-        "Android / iOS: Cards reorder via drag handle or handle-tap Move menu; columns scroll horizontally."
+        "Web: Columns can fold into vertical strips; drag-and-drop uses pointer grips plus keyboard arrow shortcuts.",
+        "Android: Cards reorder via drag handle or handle-tap Move-to menu; columns scroll horizontally.",
+        "Apple (macOS, iOS, iPadOS): Uses native SwiftUI drag-and-drop directly on cards; columns scroll horizontally."
       ]
     },
     {
@@ -226,9 +227,7 @@
       "fullPage": true,
       "description": "Light/Dark/System theme, reading text size, View-only mode, preview density, and calendar prefs.",
       "expected": "Look section (Theme, Text size, View only toggle), Journal display (Link previews, Photos, Rail years), Photos (Stack similar photos, optional AI photo search + People scan), Map style, and Calendar week start.",
-      "differences": [
-        "Web: Includes a Map style selector directly in Appearance; Android/Apple switch map styles inside the Map view."
-      ]
+      "differences": []
     },
     {
       "id": "settings-writing",
@@ -254,9 +253,9 @@
       "group": "Settings",
       "fullPage": true,
       "description": "Read receipts, private space auto-lock, hidden spaces, and AI MCP connector access.",
-      "expected": "Share online status & Share read status toggles, Private spaces auto-lock timeout (including Leaving the space), Open a hidden space entry point, Settings history link, and AI apps / MCP connector management.",
+      "expected": "Share online status & Share read status toggles, Private spaces auto-lock timeout (including Leaving the space), Open a hidden space entry point, Anonymous usage & crash reports toggle, Settings history link, and AI apps / MCP connector management.",
       "differences": [
-        "Web: Includes Anonymous usage & crash reports toggle and OAuth AI connector approval flow."
+        "Web: Hosts the OAuth AI connector approval page (`/oauth/authorize`)."
       ]
     },
     {
@@ -542,7 +541,7 @@
       "description": "Switches to the space's Kanban Board and moves a todo across status columns.",
       "expected": "Board opens with compact 2-line cards in Open/Waiting/Done columns, and moving a todo from Open to Waiting updates column counts and card placement.",
       "differences": [
-        "Web drags via pointer grip; Android/Apple support drag handle and Move-to menu."
+        "Web drags via pointer grip; Android supports drag handle and Move-to menu; Apple uses native SwiftUI drag-and-drop."
       ]
     },
     {

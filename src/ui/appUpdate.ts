@@ -8,12 +8,14 @@ const INSTALL_WAIT_MS = 15_000;
 const CONTROLLER_WAIT_MS = 3_000;
 const FLUSH_WAIT_MS = 1_500;
 
-export type AppUpdateStep = 'idle' | 'checking' | 'available' | 'up-to-date' | 'unsupported' | 'offline' | 'error';
+export type AppUpdateStep = 'idle' | 'checking' | 'downloading' | 'available' | 'applying' | 'up-to-date' | 'unsupported' | 'offline' | 'error';
 
 export interface AppUpdateState {
   step: AppUpdateStep;
   message: string | null;
 }
+
+const AVAILABLE: AppUpdateState = { step: 'available', message: 'A new version is ready.' };
 
 /** Minimal surface of `ServiceWorker` / `ServiceWorkerRegistration` needed for update checks and tests. */
 export interface SwWorkerLike {
@@ -31,6 +33,9 @@ export interface SwRegistrationLike {
 
 let state: AppUpdateState = { step: 'idle', message: null };
 let registered: SwRegistrationLike | undefined;
+let swInitialized = false;
+let applying = false;
+let activeOnAvailable: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
 function setState(next: AppUpdateState) {
@@ -41,15 +46,29 @@ function setState(next: AppUpdateState) {
 
 function subscribe(fn: () => void): () => void {
   listeners.add(fn);
-  return () => listeners.delete(fn);
+  return () => {
+    listeners.delete(fn);
+  };
 }
 
+const getSnapshot = () => state;
+
 export function useAppUpdate(): AppUpdateState {
-  return useSyncExternalStore(subscribe, () => state, () => state);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+async function getRegistration(): Promise<SwRegistrationLike | undefined> {
+  if (registered) return registered;
+  if (typeof navigator === 'undefined') return undefined;
+  try {
+    return await navigator.serviceWorker?.getRegistration();
+  } catch {
+    return undefined;
+  }
 }
 
 /** Waits until an installing service worker leaves the `installing` state (or `timeoutMs` elapses). */
-export function waitForInstalling(worker: SwWorkerLike | null | undefined, timeoutMs = INSTALL_WAIT_MS): Promise<void> {
+function waitForInstalling(worker: SwWorkerLike | null | undefined, timeoutMs = INSTALL_WAIT_MS): Promise<void> {
   if (!worker || worker.state !== 'installing') return Promise.resolve();
   return new Promise<void>((done) => {
     let finished = false;
@@ -65,8 +84,22 @@ export function waitForInstalling(worker: SwWorkerLike | null | undefined, timeo
     };
     const timer = globalThis.setTimeout(finish, timeoutMs);
     worker.addEventListener('statechange', settled);
-    settled();
   });
+}
+
+/** Runs `fn` capped at `timeoutMs`, swallowing errors and clearing the timeout once settled. */
+async function settleWithin(fn: () => Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(fn).catch(() => undefined),
+      new Promise<void>((done) => {
+        timer = globalThis.setTimeout(done, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) globalThis.clearTimeout(timer);
+  }
 }
 
 /**
@@ -79,10 +112,12 @@ export async function resolveUpdateCheck(opts: {
   registration: SwRegistrationLike | undefined;
   installWaitMs?: number;
 }): Promise<AppUpdateState> {
+  const reg = opts.registration;
+  // An already-downloaded update can be applied immediately even while offline.
+  if (reg?.waiting) return AVAILABLE;
   if (!opts.online) {
     return { step: 'offline', message: 'Connect to the internet to check for updates.' };
   }
-  const reg = opts.registration;
   if (!reg) {
     return {
       step: 'unsupported',
@@ -92,16 +127,16 @@ export async function resolveUpdateCheck(opts: {
           : 'Updates load automatically when you refresh the page.',
     };
   }
-  if (reg.waiting) {
-    return { step: 'available', message: 'A new version is ready.' };
-  }
   try {
     await reg.update();
-    if (reg.installing) {
-      await waitForInstalling(reg.installing, opts.installWaitMs);
+    const installing = reg.installing;
+    await waitForInstalling(installing, opts.installWaitMs);
+    if (reg.waiting) return AVAILABLE;
+    if (installing?.state === 'installing' || reg.installing) {
+      return { step: 'downloading', message: 'Update is still downloading. Try again in a moment.' };
     }
-    if (reg.waiting) {
-      return { step: 'available', message: 'A new version is ready.' };
+    if (installing?.state === 'redundant') {
+      return { step: 'error', message: "Couldn't install the update. Try again." };
     }
     return { step: 'up-to-date', message: "You're on the latest version." };
   } catch {
@@ -110,96 +145,114 @@ export async function resolveUpdateCheck(opts: {
 }
 
 /**
- * Takes the newest version in one go: flushes Telegram storage, waits for any installing worker,
- * tells the waiting worker to skip waiting, and reloads once it takes control.
+ * Activates the newest build cleanly and reloads the page.
+ * Keeps `applying = true` until `reload` actually fires (via `controllerchange` or the fallback timer)
+ * so rapid clicks cannot dispatch duplicate `SKIP_WAITING` messages or reloads.
  */
-export async function applyAppUpdate(opts?: {
+export async function applyAppUpdate({
+  registration,
+  flush = flushActiveTelegramStorage,
+  reload = () => location.reload(),
+  onControllerChange,
+  controllerWaitMs = CONTROLLER_WAIT_MS,
+}: {
   registration?: SwRegistrationLike;
   flush?: () => Promise<void>;
   reload?: () => void;
   onControllerChange?: (cb: () => void) => void;
-}): Promise<void> {
-  const flush = opts?.flush ?? flushActiveTelegramStorage;
-  const doReloadFn = opts?.reload ?? (() => location.reload());
-  const reg = opts?.registration ?? registered ?? (await navigator.serviceWorker?.getRegistration().catch(() => undefined));
+  controllerWaitMs?: number;
+} = {}): Promise<void> {
+  if (applying) return;
+  applying = true;
+  setState({ step: 'applying', message: 'Updating…' });
 
-  // Flush any buffered @mtcute IndexedDB state (e.g. dc_main) before the service worker reloads the page.
-  await Promise.race([flush(), new Promise<void>((done) => globalThis.setTimeout(done, FLUSH_WAIT_MS))]);
-  if (reg?.installing) {
-    await waitForInstalling(reg.installing);
-  }
-  const waiting = reg?.waiting;
-  if (waiting) {
-    let reloaded = false;
-    const doReload = () => {
-      if (reloaded) return;
-      reloaded = true;
-      doReloadFn();
-    };
-    if (opts?.onControllerChange) {
-      opts.onControllerChange(doReload);
+  let cleanupControllerChange: (() => void) | undefined;
+  let fallbackTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  let reloaded = false;
+  const triggerReload = () => {
+    if (reloaded) return;
+    reloaded = true;
+    if (fallbackTimer !== undefined) globalThis.clearTimeout(fallbackTimer);
+    cleanupControllerChange?.();
+    applying = false;
+    reload();
+  };
+
+  try {
+    const reg = registration ?? (await getRegistration());
+    // Flush any buffered @mtcute IndexedDB state (e.g. dc_main) before the service worker reloads the page.
+    await settleWithin(flush, FLUSH_WAIT_MS);
+    // On back-to-back deploys, wait for any still-installing worker before activating `waiting` so we jump straight
+    // to the newest build instead of reloading onto an intermediate one and evicting the newer precache.
+    await waitForInstalling(reg?.installing);
+    const waiting = reg?.waiting;
+    if (waiting) {
+      if (onControllerChange) {
+        onControllerChange(triggerReload);
+      } else {
+        navigator.serviceWorker?.addEventListener('controllerchange', triggerReload, { once: true });
+        cleanupControllerChange = () => navigator.serviceWorker?.removeEventListener('controllerchange', triggerReload);
+      }
+      waiting.postMessage({ type: 'SKIP_WAITING' });
+      // `applying` stays true until `triggerReload` fires via `controllerchange` or this fallback timer.
+      fallbackTimer = globalThis.setTimeout(triggerReload, controllerWaitMs);
     } else {
-      navigator.serviceWorker?.addEventListener('controllerchange', doReload, { once: true });
+      triggerReload();
     }
-    waiting.postMessage({ type: 'SKIP_WAITING' });
-    globalThis.setTimeout(doReload, CONTROLLER_WAIT_MS);
-  } else {
-    doReloadFn();
+  } catch {
+    triggerReload();
   }
 }
 
 /** Manually checks for a newer web build (called from Settings → App version). */
-export async function checkForAppUpdates(): Promise<AppUpdateState> {
-  if (state.step === 'checking') return state;
+export async function checkForAppUpdates(): Promise<void> {
+  if (state.step === 'checking' || state.step === 'applying') return;
   setState({ step: 'checking', message: null });
-  const reg = registered ?? (typeof navigator !== 'undefined' ? await navigator.serviceWorker?.getRegistration().catch(() => undefined) : undefined);
-  const next = await resolveUpdateCheck({
-    online: typeof navigator === 'undefined' ? true : navigator.onLine,
-    version: APP_VERSION,
-    registration: reg,
-  });
-  setState(next);
-  return next;
+  const reg = await getRegistration();
+  setState(
+    await resolveUpdateCheck({
+      online: typeof navigator === 'undefined' ? true : navigator.onLine,
+      version: APP_VERSION,
+      registration: reg,
+    }),
+  );
 }
 
 /**
- * Registers the PWA service worker, polls for updates every 30 minutes and on tab focus,
+ * Registers the PWA service worker once, polls for updates every 30 minutes and on tab focus,
  * and notifies `onAvailable` when a new build is ready to activate.
  */
 export function startAppUpdates(onAvailable: () => void): () => void {
-  let active = true;
-  let pollTimer: number | undefined;
-  let stopVisibility: (() => void) | undefined;
+  activeOnAvailable = onAvailable;
 
-  registerSW({
-    onNeedRefresh: () => {
-      if (!active) return;
-      setState({ step: 'available', message: 'A new version is ready.' });
-      onAvailable();
-    },
-    // The browser looks for a new version only when the app is opened, so an open tab or the installed app ran an
-    // old one for days, fixes and all, never offering Reload. It looks every half hour, and on coming back to it.
-    onRegisteredSW: (_url, registration) => {
-      if (!active) return;
-      registered = registration;
-      if (!registration) return;
-      if (registration.waiting) {
-        setState({ step: 'available', message: 'A new version is ready.' });
-      }
-      const look = () => {
-        if (document.visibilityState === 'visible' && navigator.onLine && !registration.installing) {
-          void registration.update().catch(() => undefined);
-        }
-      };
-      pollTimer = window.setInterval(look, UPDATE_EVERY_MS);
-      document.addEventListener('visibilitychange', look);
-      stopVisibility = () => document.removeEventListener('visibilitychange', look);
-    },
-  });
+  const look = () => {
+    if (document.visibilityState === 'visible' && navigator.onLine && registered && !registered.installing) {
+      void registered.update().catch(() => undefined);
+    }
+  };
+
+  if (!swInitialized) {
+    swInitialized = true;
+    registerSW({
+      onNeedRefresh: () => {
+        setState(AVAILABLE);
+        activeOnAvailable?.();
+      },
+      onRegisteredSW: (_url, registration) => {
+        registered = registration;
+        if (registration?.waiting) setState(AVAILABLE);
+      },
+    });
+  }
+
+  // Browsers only check for a new service worker on navigation, so long-lived tabs or installed PWAs would
+  // otherwise run an old build for days. Poll every half hour and whenever the tab becomes visible again.
+  const pollTimer = window.setInterval(look, UPDATE_EVERY_MS);
+  document.addEventListener('visibilitychange', look);
 
   return () => {
-    active = false;
-    if (pollTimer !== undefined) window.clearInterval(pollTimer);
-    stopVisibility?.();
+    if (activeOnAvailable === onAvailable) activeOnAvailable = null;
+    window.clearInterval(pollTimer);
+    document.removeEventListener('visibilitychange', look);
   };
 }

@@ -46,8 +46,12 @@ test('compound: offline create converges on reconnect + primary routes render cl
 
     await page.goto('/settings');
     await expect(page.locator('.boot')).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: 'App version' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Check for updates' })).toBeVisible();
+    const appVersion = page.locator('section').filter({ has: page.getByRole('heading', { name: 'App version', exact: true }) });
+    await expect(appVersion).toBeVisible();
+    await expect(appVersion.getByText(/^Notes \S+/)).toBeVisible();
+    await appVersion.getByRole('button', { name: 'Check for updates' }).click();
+    // This suite runs against the Vite dev server (no service worker), so the check explains how dev builds update.
+    await expect(appVersion.getByRole('status')).toHaveText(/Development build/);
     await expect(page.getByRole('link', { name: /Delete account/ })).toHaveCount(0);
     await page.getByRole('link', { name: /Account and sync/ }).click();
     await expect(page.getByRole('link', { name: /Delete account/ })).toBeVisible();

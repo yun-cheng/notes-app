@@ -84,7 +84,7 @@ const GROUPS: readonly Group[] = [
   { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, Telegram, Notion, Google Photos, WhatsApp, Keep, Drive' },
 ];
 
-/** The groups of settings, as rows to their pages, followed by help and feedback. */
+/** The groups of settings, followed by help and feedback and app version. */
 function SettingsGroups() {
   const { unread, owner } = useReportsSummary();
   return (
@@ -139,20 +139,36 @@ function SettingsGroups() {
   );
 }
 
+/** The running build as shown in Settings: a commit SHA shortened to 7 characters, or `dev` / `unknown` as is. */
+const SHORT_APP_VERSION = /^[0-9a-f]{8,}$/i.test(APP_VERSION) ? APP_VERSION.slice(0, 7) : APP_VERSION;
+
 /** Shows the running web build version and lets the user manually check for or apply PWA updates. */
 function AppVersionSection() {
   const update = useAppUpdate();
-  const shortVersion = APP_VERSION.length > 7 && APP_VERSION !== 'unknown' ? APP_VERSION.slice(0, 7) : APP_VERSION;
+  const isError = update.step === 'error';
   return (
     <Section title="App version">
       <div className="setting-value-row">
         <span className="setting-value-row__label">
-          <strong>Notes {shortVersion}</strong>
-          {update.message && <span className="prose-note">{update.message}</span>}
+          <strong>Notes {SHORT_APP_VERSION}</strong>
+          {/* Always mounted so screen readers announce each new status; errors go to a separate alert. */}
+          <span className="prose-note" role="status">
+            {!isError && update.message}
+          </span>
+          {isError && (
+            <span className="prose-note" role="alert">
+              {update.message}
+            </span>
+          )}
         </span>
-        {update.step === 'available' ? (
-          <button type="button" className="btn btn--primary" onClick={() => void applyAppUpdate()}>
-            Update now
+        {update.step === 'available' || update.step === 'applying' ? (
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={update.step === 'applying'}
+            onClick={() => void applyAppUpdate()}
+          >
+            {update.step === 'applying' ? 'Updating…' : 'Update now'}
           </button>
         ) : (
           <button

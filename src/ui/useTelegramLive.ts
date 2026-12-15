@@ -1,7 +1,9 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useServices } from '../state/CardsContext';
+import { getNotifyDefault } from '../state/notifyDefault';
 import { telegramKeys } from '../telegram/keys';
 import { getTelegramStatus, setStatus, setTelegramOn, subscribeTelegramStatus, telegramOn, useTelegramStatus } from '../telegram/status';
+import { handleIncomingTelegramCard } from './incomingTranslate';
 import { useToast } from './Toast';
 import { useAuthor } from './useSaveEntry';
 
@@ -11,7 +13,7 @@ import { useAuthor } from './useSaveEntry';
  * is loaded only then, not for anyone who never connects.
  */
 export function useTelegramLive() {
-  const { repo, photos, engine, accountId, latest, subscribe } = useServices();
+  const { repo, photos, engine, accountId, latest, subscribe, drafts, keyring } = useServices();
   const toast = useToast();
   const tellRef = useRef(toast);
   tellRef.current = toast;
@@ -126,6 +128,13 @@ export function useTelegramLive() {
           cards: () => latest().index.byId,
           onCards: subscribe,
           tell: (text: string) => tellRef.current(text, { sticky: true }),
+          onIncomingCard: (card: import('../domain/types').Card, vault: import('../domain/types').Vault) => {
+            void handleIncomingTelegramCard(card, vault, {
+              drafts,
+              isEncrypted: (vid) => keyring.isEncrypted(vid),
+              notifyDefault: getNotifyDefault(accountId),
+            }).catch(() => undefined);
+          },
         };
         const unfollow = live.follow(client, me, deps, (err) => console.warn('Telegram:', err));
         if (!stop.signal.aborted) await new Promise((done) => stop.signal.addEventListener('abort', done, { once: true }));
@@ -142,5 +151,5 @@ export function useTelegramLive() {
       stop.abort();
       wake();
     };
-  }, [on, accountId, repo, photos, engine, latest, subscribe]);
+  }, [on, accountId, repo, photos, engine, latest, subscribe, drafts, keyring]);
 }

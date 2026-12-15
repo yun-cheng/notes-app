@@ -2,9 +2,18 @@ import { extractMentionHandles, mentionHandle } from '../src/domain/aliases';
 import { displayTitle, plainText } from '../src/domain/content';
 import { effectiveNotify, parseNotifyMode, parseVaultNotify, shouldNotifyVault } from '../src/domain/notifications';
 import { parsePayload } from '../src/domain/payload';
+import { matchesSkipLang, parseSkipLangsDraft, parseTranslateDraft, TRANSLATE_PREFS_KEY } from '../src/domain/translatePieces';
 import type { Account } from '../src/sync/protocol';
 import { jsonColumn, type Bindings, type Database } from './db';
 import { pushSubject, vapidKeys } from './reminders';
+import {
+  autoTranslateIncomingCards,
+  dbLang,
+  sameLanguage,
+  translateIncomingSnippet,
+  type AiBinding,
+  type IncomingTranslation,
+} from './translate';
 import type { Written } from './versions';
 import { webPushSender, type PushTarget, type SendPush } from './webpush';
 
@@ -26,13 +35,15 @@ interface RecipientRow extends PushTarget {
   notify_default: string | null;
   last_notified_at: number | null;
   pinned: number;
+  translate_draft: string | null;
+  translate_prefs: string | null;
 }
 
 /** What the server says of a vault to tell whether, and how, its members are told of something new in it. */
 const VAULT_INFO = `v.id, v.name, v.encryption, v.lock, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members`;
 type VaultInfoRow = { id: string; name: string; encryption: string | null; lock: string; members: number };
 
-type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>;
+type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'> & { AI?: Bindings['AI'] };
 
 /** How pushes are sent: the one given (tests), else Web Push with the server's keys, or none without them. */
 export function pushSender(env: PushEnv, now: number, override?: SendPush): SendPush | null {
@@ -66,6 +77,12 @@ interface DispatchMessage {
   snippet: string;
   isComment: boolean;
   repliedToUserIds: Set<string>;
+  /** Present for single-card message notifications so each recipient's space translation can replace `snippet`. */
+  cardId?: string;
+  /** Raw comment text for translating comment notifications per recipient language. */
+  rawText?: string;
+  translations?: ReadonlyMap<string, IncomingTranslation>;
+  ai?: AiBinding;
 }
 
 async function dispatchVaultPush(
@@ -78,14 +95,18 @@ async function dispatchVaultPush(
   const { results } = await db
     .prepare(
       `SELECT s.id AS sub_id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, m.notify, u.notify_default, m.last_notified_at,
-              (m.pin_hash IS NOT NULL) AS pinned
+              (m.pin_hash IS NOT NULL) AS pinned,
+              td.body AS translate_draft,
+              tp.body AS translate_prefs
        FROM vault_access a
        JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
        JOIN users u ON u.id = a.user_id
        JOIN push_subscriptions s ON s.user_id = a.user_id
+       LEFT JOIN drafts td ON td.user_id = a.user_id AND td.kind = 'translate' AND td.key = a.vault_id
+       LEFT JOIN drafts tp ON tp.user_id = a.user_id AND tp.kind = 'translate' AND tp.key = ?
        WHERE a.vault_id = ? AND a.user_id != ?`,
     )
-    .bind(msg.vault.id, msg.senderId)
+    .bind(TRANSLATE_PREFS_KEY, msg.vault.id, msg.senderId)
     .all<RecipientRow>();
 
   if (!results.length) return 0;
@@ -101,6 +122,7 @@ async function dispatchVaultPush(
   let sent = 0;
   const gone = new Set<string>();
   const notifiedUsers: string[] = [];
+  const commentTranslations = new Map<string, { from: string; text: string } | null>();
 
   for (const [userId, subs] of byUser) {
     // The space's own, or the account's default for its spaces.
@@ -116,16 +138,44 @@ async function dispatchVaultPush(
         : `${msg.senderName} in ${msg.vault.name}`;
 
     const hidden = msg.vault.encrypted || msg.vault.pinned || !!subs[0].pinned;
-    const body = hidden
+    let body = hidden
       ? msg.vault.encrypted
         ? (msg.isComment ? 'New encrypted comment' : 'New encrypted message')
         : (msg.isComment ? 'New private comment' : 'New private message')
       : msg.snippet;
 
+    // Pre-check whether any of this user's subscriptions will actually be notified before doing comment translation.
+    const eligibleSubs = subs.filter(
+      (sub) => !gone.has(sub.sub_id) && shouldNotifyVault(notify, { isReplyToMe, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' }),
+    );
+    if (!eligibleSubs.length) continue;
+
+    if (!hidden) {
+      const trPref = parseTranslateDraft(subs[0].translate_draft);
+      if (trPref?.enabled) {
+        const skipLangs = parseSkipLangsDraft(subs[0].translate_prefs);
+        const storedTo = dbLang(trPref.to);
+        if (!msg.isComment && msg.cardId && msg.translations) {
+          const hit = msg.translations.get(`${msg.cardId}:${storedTo}`);
+          if (hit && hit.snippet && !sameLanguage(hit.from, trPref.to) && !matchesSkipLang(hit.from, skipLangs)) {
+            body = hit.snippet;
+          }
+        } else if (msg.isComment && msg.rawText && msg.ai) {
+          if (!commentTranslations.has(storedTo)) {
+            const tr = await translateIncomingSnippet(db, msg.ai, [userId], msg.rawText, trPref.to, now).catch(() => null);
+            commentTranslations.set(storedTo, tr);
+          }
+          const hit = commentTranslations.get(storedTo);
+          if (hit && hit.text && !sameLanguage(hit.from, trPref.to) && !matchesSkipLang(hit.from, skipLangs)) {
+            body = hit.text;
+          }
+        }
+      }
+    }
+
     let userSent = false;
-    for (const sub of subs) {
+    for (const sub of eligibleSubs) {
       if (gone.has(sub.sub_id)) continue;
-      if (!shouldNotifyVault(notify, { isReplyToMe, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' })) continue;
       const outcome = await send(sub, { title, body, url, tag });
       if (outcome === 'gone') {
         gone.add(sub.sub_id);
@@ -190,6 +240,7 @@ export async function notifyNewMessages(
   written: Written[],
   now: number,
   sendOverride?: SendPush,
+  pretranslated?: ReadonlyMap<string, IncomingTranslation>,
 ): Promise<number> {
   const fresh = written.filter((w) => !w.previous && !w.record.deleted && now - w.record.updated_at <= MAX_MESSAGE_AGE_MS);
   if (!fresh.length) return 0;
@@ -209,6 +260,17 @@ export async function notifyNewMessages(
   }
   if (!sharedVaults.size) return 0;
 
+  const translations =
+    pretranslated ??
+    (env.AI
+      ? await autoTranslateIncomingCards(
+          db,
+          env.AI,
+          fresh.filter((w) => sharedVaults.has(w.record.vault_id)),
+          now,
+        ).catch(() => new Map<string, IncomingTranslation>())
+      : undefined);
+
   const membersByVault = new Map<string, { user_id: string; name: string; alias: string | null }[]>();
   const membersFor = async (vaultId: string) => {
     let list = membersByVault.get(vaultId);
@@ -220,7 +282,10 @@ export async function notifyNewMessages(
   };
 
   // Coalesce entries per vault into one clean notification when a batch pushes several cards at once.
-  const byVault = new Map<string, { vault: SharedVaultInfo; count: number; senderName: string; snippet: string; repliedToUserIds: Set<string> }>();
+  const byVault = new Map<
+    string,
+    { vault: SharedVaultInfo; count: number; cardId?: string; senderName: string; snippet: string; repliedToUserIds: Set<string> }
+  >();
   for (const w of fresh) {
     const vault = sharedVaults.get(w.record.vault_id);
     if (!vault) continue;
@@ -249,8 +314,9 @@ export async function notifyNewMessages(
       }
     }
 
-    const entry = byVault.get(vault.id) ?? { vault, count: 0, senderName, snippet, repliedToUserIds: new Set<string>() };
+    const entry = byVault.get(vault.id) ?? { vault, count: 0, cardId: w.record.id, senderName, snippet, repliedToUserIds: new Set<string>() };
     entry.count++;
+    entry.cardId = entry.count === 1 ? w.record.id : undefined;
     entry.senderName = senderName;
     entry.snippet = entry.count > 1 ? `${entry.count} new messages` : snippet;
     if (replyToId) {
@@ -274,6 +340,8 @@ export async function notifyNewMessages(
         snippet: item.snippet,
         isComment: false,
         repliedToUserIds: item.repliedToUserIds,
+        cardId: item.cardId,
+        translations,
       },
       send,
       now,
@@ -321,6 +389,8 @@ export async function notifyNewComment(
       snippet,
       isComment: true,
       repliedToUserIds,
+      rawText: encrypted ? undefined : body,
+      ai: env.AI,
     },
     send,
     now,

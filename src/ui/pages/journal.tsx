@@ -255,19 +255,26 @@ function JournalStream() {
     trackRead && !isNarrowed(filter) && (filter.sort ?? 'written') === 'written' && !filter.board && !words
       ? `${accountId}:${vault!.id}`
       : null;
-  const unreadSnap = useRef<{ key: string | null; visit: number; divider: { beforeId: string; count: number } | null }>({
+  const unreadSnap = useRef<{
+    key: string | null;
+    visit: number;
+    divider: { beforeId: string; count: number } | null;
+    ids: ReadonlySet<string>;
+  }>({
     key: null,
     visit: 0,
     divider: null,
+    ids: new Set(),
   });
   const [unreadDismissed, setUnreadDismissed] = useState(0);
   if (unreadSnap.current.key !== unreadScopeKey) {
     if (!unreadScopeKey) {
-      unreadSnap.current = { key: null, visit: unreadSnap.current.visit + 1, divider: null };
+      unreadSnap.current = { key: null, visit: unreadSnap.current.visit + 1, divider: null, ids: new Set() };
     } else if (items.length > 0 && vault) {
       const prevSeen = getVaultSeen(accountId, vault.id);
       const isShared = (vault.members ?? 1) > 1;
       let divider: { beforeId: string; count: number } | null = null;
+      const ids = new Set<string>();
       if (isShared || prevSeen > 0) {
         let beforeId: string | null = null;
         let count = 0;
@@ -277,17 +284,19 @@ function JournalStream() {
           if (item.card.createdAt > prevSeen) {
             if (!beforeId) beforeId = item.card.id;
             count++;
+            if (ids.size < 30) ids.add(item.card.id);
           }
         }
         if (beforeId && count > 0) divider = { beforeId, count };
       }
-      unreadSnap.current = { key: unreadScopeKey, visit: unreadSnap.current.visit + 1, divider };
+      unreadSnap.current = { key: unreadScopeKey, visit: unreadSnap.current.visit + 1, divider, ids };
     }
   }
   const activeUnreadDivider =
     unreadScopeKey && unreadSnap.current.key === unreadScopeKey && unreadDismissed !== unreadSnap.current.visit
       ? unreadSnap.current.divider
       : null;
+  const unreadTranslateIds = unreadScopeKey && unreadSnap.current.key === unreadScopeKey ? unreadSnap.current.ids : undefined;
   // Mark a shared/Telegram chat space (or any space manually marked unread) read on open, and advance as new messages arrive
   // without wiping a manual "Mark as unread" flag set while the space is already open.
   const seenSpaceRef = useRef<{ vaultId: string; latestAt: number }>({ vaultId: '', latestAt: 0 });
@@ -450,7 +459,7 @@ function JournalStream() {
 
   return (
     <SelectionProvider value={selection}>
-      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption}>
+      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption} unreadIds={unreadTranslateIds}>
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}

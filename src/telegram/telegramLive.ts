@@ -61,10 +61,12 @@ export interface LiveDeps {
   onCards: (listener: () => void) => () => void;
   /** Says something to the person, in a toast. */
   tell: (text: string) => void;
+  /** Called right after a fresh incoming (non-outgoing) message is saved from Telegram live updates. */
+  onIncomingCard?: (card: Card, vault: Vault) => void;
 }
 
 /** What linking a chat needs: none of what writing back does. */
-export type LinkDeps = Omit<LiveDeps, 'cards' | 'onCards' | 'tell'>;
+export type LinkDeps = Omit<LiveDeps, 'cards' | 'onCards' | 'tell' | 'onIncomingCard'>;
 
 /** A chat linked on this device: its space, and the newest message brought in, to go on from. */
 export interface LinkedChat {
@@ -588,11 +590,16 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       const found = await linkedFor(m.chat.id);
       if (found) {
         // When desktop holds the upload lease, save words + thumbnail immediately and let desktop upload full media.
-        await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, {
+        const saved = await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, {
           action: { current: '' },
           auto: true,
           later: coordinator.canUploadMedia() ? undefined : { peer: found.link.peer },
         });
+        if (saved > 0 && !m.isOutgoing && deps.onIncomingCard) {
+          const cardId = await cardFor(writing, found.vault.id, found.id, m.id);
+          const card = deps.cards().get(cardId) ?? (await deps.repo.getCard(cardId));
+          if (card && !card.deleted) deps.onIncomingCard(card, found.vault);
+        }
         if (m.sender?.type === 'user' && !m.sender.isSelf && m.sender.photo?.small) {
           void ensureAvatar(`sender:${exportPeerId(m.sender)}`, m.sender.photo.small, (url) => {
             setTelegramSenderAvatar(deps.accountId, exportPeerId(m.sender), url);

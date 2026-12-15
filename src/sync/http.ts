@@ -91,8 +91,18 @@ export async function fetchWebPicture(url: string): Promise<Blob> {
  * What an entry's bubble shows, translated by the server into `to`, or into `otherwise` when it's in `to` already.
  * The server turns down an entry in an encrypted vault.
  */
-export async function translateOnServer(cardId: string, pieces: string[], to: string, otherwise?: string): Promise<ServerTranslation | { kind: 'limit' }> {
-  const res = await rawRequest('/translate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cardId, pieces, to, otherwise }) });
+export async function translateOnServer(
+  cardId: string,
+  pieces: string[],
+  to: string,
+  otherwise?: string,
+  vaultId?: string,
+): Promise<ServerTranslation | { kind: 'limit' }> {
+  const res = await rawRequest('/translate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cardId, pieces, to, otherwise, ...(vaultId ? { vaultId } : {}) }),
+  });
   // This account's translations for today are used up.
   if (res.status === 429) return { kind: 'limit' };
   if (!res.ok) throw new Error(`Translating failed with status ${res.status}`);
@@ -103,11 +113,17 @@ export async function translateBatchOnServer(
   items: { cardId: string; pieces: string[] }[],
   to: string,
   vaultId?: string,
+  skipLangs?: readonly string[],
 ): Promise<ServerBatchTranslation | { kind: 'limit' }> {
   const res = await rawRequest('/translate/batch', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ to, items, ...(vaultId ? { vaultId } : {}) }),
+    body: JSON.stringify({
+      to,
+      items,
+      ...(vaultId ? { vaultId } : {}),
+      ...(skipLangs?.length ? { skipLangs } : {}),
+    }),
   });
   if (res.status === 429) return { kind: 'limit' };
   if (!res.ok) throw new Error(`Batch translating failed with status ${res.status}`);

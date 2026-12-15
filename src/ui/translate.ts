@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { matchesSkipLang } from '../domain/translatePieces';
 import type { TranslationStore } from '../storage/types';
 import { fetchTranslations, translateBatchOnServer, translateOnServer, translateTextOnServer } from '../sync/http';
 import type { SyncedTranslation } from '../sync/protocol';
@@ -139,9 +140,12 @@ const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => (listeners.add(l), () => listeners.delete(l));
 
-export function isKnownSameLanguage(id: string, source: string, to: string): boolean {
+export function isKnownSameLanguage(id: string, source: string, to: string, skipLangs: readonly string[] = []): boolean {
   const hit = sameLanguageCache.get(id);
-  return !!hit && hit.source === source && sameLanguageCode(hit.to, to);
+  if (!hit || hit.source !== source) return false;
+  if (sameLanguageCode(hit.from, to)) return true;
+  if (matchesSkipLang(hit.from, skipLangs)) return true;
+  return hit.from === 'und' && sameLanguageCode(hit.to, to);
 }
 
 /** The signed-in account's database, where translations are kept durably on this device. */
@@ -330,10 +334,12 @@ async function onDevice(
   { translator, detector: detectors }: NonNullable<ReturnType<typeof api>>,
   pieces: string[],
   explicitTo?: string,
+  skipLangs: readonly string[] = [],
 ): Promise<Outcome> {
   const detector = await within(detectors.create());
   const [best] = await within(detector.detect(pieces.join('\n')));
   const from = best?.detectedLanguage && best.detectedLanguage !== 'und' ? best.detectedLanguage : 'en';
+  if (explicitTo && matchesSkipLang(from, skipLangs)) return { kind: 'same', language: from };
   const mine = explicitTo ?? deviceLanguage();
   const same = sameLanguageCode(from, mine);
   const to = explicitTo ? (same ? null : explicitTo) : same ? (mine === 'en' ? null : 'en') : mine;
@@ -346,11 +352,11 @@ async function onDevice(
 }
 
 /** The server's translation, into `explicitTo` (when given) or the device's language (or English when already in it). */
-async function onServer(id: string, pieces: string[], explicitTo?: string): Promise<Outcome> {
+async function onServer(id: string, pieces: string[], explicitTo?: string, vaultId?: string): Promise<Outcome> {
   const target = explicitTo ?? deviceLanguage();
   const otherwise = explicitTo ? undefined : target === 'en' ? undefined : 'en';
   try {
-    const out = await within(translateOnServer(id, pieces, target, otherwise), 30_000);
+    const out = await within(translateOnServer(id, pieces, target, otherwise, vaultId), 30_000);
     return out.kind === 'same' ? { kind: 'same', language: out.from } : out;
   } catch {
     return { kind: 'failed' };
@@ -365,7 +371,7 @@ async function onServer(id: string, pieces: string[], explicitTo?: string): Prom
 export async function translateEntry(
   id: string,
   pieces: string[],
-  { server = false, keep = false, to }: { server?: boolean; keep?: boolean; to?: string } = {},
+  { server = false, keep = false, to, vaultId }: { server?: boolean; keep?: boolean; to?: string; vaultId?: string } = {},
 ): Promise<TranslateResult> {
   const found = api();
   if (!found && !server) return { kind: 'unavailable' };
@@ -373,7 +379,7 @@ export async function translateEntry(
   const source = pieces.join('\n');
   translations.set(id, 'working');
   changed();
-  let out: Outcome = server ? await onServer(id, pieces, to) : { kind: 'unavailable' };
+  let out: Outcome = server ? await onServer(id, pieces, to, vaultId) : { kind: 'unavailable' };
   if (store !== activeStore) return { kind: 'failed' };
   if (found && (out.kind === 'unavailable' || out.kind === 'failed' || out.kind === 'limit')) {
     const device = await onDevice(found, pieces, to).catch((): Outcome => ({ kind: 'failed' }));
@@ -412,13 +418,19 @@ export interface BatchTranslateOutcome {
  */
 export async function translateEntriesBatch(
   entries: BatchEntryInput[],
-  { to, server = false, keep = false, vaultId }: { to: string; server?: boolean; keep?: boolean; vaultId?: string },
+  {
+    to,
+    server = false,
+    keep = false,
+    vaultId,
+    skipLangs = [],
+  }: { to: string; server?: boolean; keep?: boolean; vaultId?: string; skipLangs?: readonly string[] },
 ): Promise<BatchTranslateOutcome> {
   const found = api();
   const todo = entries.filter((e) => {
     const source = e.pieces.join('\n');
     if (!hasTranslatableText(e.pieces)) return false;
-    if (isKnownSameLanguage(e.cardId, source, to)) return false;
+    if (isKnownSameLanguage(e.cardId, source, to, skipLangs)) return false;
     const cur = translations.get(e.cardId);
     if (cur === 'working') return false;
     if (cur && cur.source === source && sameLanguageCode(cur.to, to)) return false;
@@ -448,7 +460,7 @@ export async function translateEntriesBatch(
 
   if (server) {
     try {
-      const res = await within(translateBatchOnServer(todo, to, vaultId), 45_000);
+      const res = await within(translateBatchOnServer(todo, to, vaultId, skipLangs), 45_000);
       if (store !== activeStore) return { kind: 'failed', translated: 0, same: 0 };
       if ('kind' in res && res.kind === 'limit') {
         hitLimit = true;
@@ -486,7 +498,7 @@ export async function translateEntriesBatch(
     for (const e of todo) {
       if (store !== activeStore) return { kind: 'failed', translated, same };
       const source = e.pieces.join('\n');
-      const out = await onDevice(found, e.pieces, to).catch((): Outcome => ({ kind: 'failed' }));
+      const out = await onDevice(found, e.pieces, to, skipLangs).catch((): Outcome => ({ kind: 'failed' }));
       if (store !== activeStore) return { kind: 'failed', translated, same };
       if (out.kind === 'done') {
         sameLanguageCache.delete(e.cardId);

@@ -22,6 +22,7 @@ import { AnimatedSticker } from './AnimatedSticker';
 import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
+import { matchesSkipLang } from '../domain/translatePieces';
 import type { StreamItem } from '../domain/stream';
 import { withTranscript } from '../domain/voice';
 import { usePhotoUrl } from './editor/photo';
@@ -962,28 +963,6 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const piecesRef = useRef(pieces);
   piecesRef.current = pieces;
 
-  // Lazy viewport-aware auto-translation when whole-space translation is turned on.
-  useEffect(() => {
-    if (!autoOn || !requestAutoTranslate || !hasTranslatableText(piecesRef.current)) return;
-    const el = bubbleRef.current;
-    const trigger = () => requestAutoTranslate(card.id, piecesRef.current);
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      trigger();
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          trigger();
-          io.disconnect();
-        }
-      },
-      { rootMargin: '500px 0px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [autoOn, requestAutoTranslate, card.id, sourceKey, targetTo]);
-
   const translation = useTranslation(card.id);
   // Kept while the app is open, for these words (and matching the space's active target language when auto-translating).
   const matched =
@@ -993,8 +972,33 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     (!targetTo || sameLanguageCode(translation.to, targetTo))
       ? translation
       : null;
-  // Auto-translations stay quiet when whole-space translation is turned off, so toggling off restores originals at once.
-  const kept = matched && (autoOn || !matched.auto) ? matched : null;
+
+  // Priority-ordered viewport & unread auto-translation when whole-space translation is turned on.
+  // Keeps observing until translated so items evicted during fast scroll re-enqueue if scrolled back into view.
+  const isUnread = !!spaceTranslate?.isUnread(card.id);
+  const openedAt = spaceTranslate?.openedAt ?? 0;
+  useEffect(() => {
+    if (!autoOn || !requestAutoTranslate || matched || !hasTranslatableText(piecesRef.current)) return;
+    const el = bubbleRef.current;
+    const trigger = () => requestAutoTranslate(card.id, piecesRef.current, { createdAt: card.createdAt, el });
+    if (isUnread || (openedAt > 0 && card.createdAt >= openedAt - 5_000)) trigger();
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      trigger();
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) trigger();
+      },
+      { rootMargin: '500px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [autoOn, requestAutoTranslate, matched, card.id, card.createdAt, isUnread, openedAt, sourceKey, targetTo]);
+  // Auto-translations stay quiet when whole-space translation is turned off or the source language is in "Do not translate".
+  // Manually translated entries (`auto: false`) always remain visible and bypass "Do not translate".
+  const skippedByPref = autoOn && !!matched?.auto && matchesSkipLang(matched.from, spaceTranslate!.skipLangs);
+  const kept = matched && !skippedByPref && (autoOn || !matched.auto) ? matched : null;
   const done = kept?.shown ? kept : null;
   const bilingual = autoOn && spaceTranslate!.mode === 'bilingual' && !!done;
   const replaceDone = done && !bilingual ? done : null;
@@ -1003,9 +1007,11 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const withGoogle = () => openOutside(googleTranslateUrl(pieces.filter((p) => p.trim()).join('\n\n'), targetTo));
   const translate = async () => {
     if (kept) return showTranslation(card.id, !kept.shown, !autoOn);
-    if (matched && !autoOn && sameLanguageCode(matched.to, deviceLanguage())) return showTranslation(card.id, true, true);
+    if (matched && (skippedByPref || (!autoOn && sameLanguageCode(matched.to, deviceLanguage())))) {
+      return showTranslation(card.id, true, true);
+    }
     if (!translatesOnDevice() && !server) return withGoogle();
-    const result = await translateEntry(card.id, pieces, { server, keep: server, to: targetTo });
+    const result = await translateEntry(card.id, pieces, { server, keep: server, to: targetTo, vaultId: card.vaultId });
     if (result.kind === 'same') toast(`It's in ${languageName(result.language)} already`);
     else if (result.kind === 'limit') toast("That's all the translating for today. More tomorrow.", { action: { label: 'Translate with Google', run: withGoogle } });
     else if (result.kind !== 'done')
@@ -1030,6 +1036,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     translatesHere: server || translatesOnDevice(),
     saveTranslationAsPage: toPage && done ? () => saveAsPage(done.pieces) : undefined,
     translateSpace: !autoOn && done && spaceTranslate ? () => spaceTranslate.enable(done.to) : undefined,
+    spaceTranslateOn: autoOn,
   });
   // Keep bubbles clean (Turrit-style): show a tiny translate icon beside the timestamp; click it (or right-click) for options.
   const translateBadge =
@@ -1303,27 +1310,6 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string) {
   const piecesRef = useRef(pieces);
   piecesRef.current = pieces;
 
-  useEffect(() => {
-    if (!autoOn || !card || !requestAutoTranslate) return;
-    const el = ref.current;
-    const trigger = () => requestAutoTranslate(card.id, piecesRef.current);
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      trigger();
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          trigger();
-          io.disconnect();
-        }
-      },
-      { rootMargin: '500px 0px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [autoOn, card?.id, requestAutoTranslate, sourceKey, targetTo]);
-
   const translation = useTranslation(card?.id ?? '');
   const matched =
     hasCaption &&
@@ -1333,7 +1319,29 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string) {
     (!targetTo || sameLanguageCode(translation.to, targetTo))
       ? translation
       : null;
-  const kept = matched && (autoOn || !matched.auto) ? matched : null;
+
+  const isUnread = !!card && !!spaceTranslate?.isUnread(card.id);
+  const openedAt = spaceTranslate?.openedAt ?? 0;
+  useEffect(() => {
+    if (!autoOn || !card || !requestAutoTranslate || matched) return;
+    const el = ref.current;
+    const trigger = () => requestAutoTranslate(card.id, piecesRef.current, { createdAt: card.createdAt, el });
+    if (isUnread || (openedAt > 0 && card.createdAt >= openedAt - 5_000)) trigger();
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      trigger();
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) trigger();
+      },
+      { rootMargin: '500px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [autoOn, card?.id, card?.createdAt, requestAutoTranslate, matched, isUnread, openedAt, sourceKey, targetTo]);
+  const skippedByPref = autoOn && !!matched?.auto && matchesSkipLang(matched.from, spaceTranslate!.skipLangs);
+  const kept = matched && !skippedByPref && (autoOn || !matched.auto) ? matched : null;
   const done = kept?.shown ? kept : null;
   const translatedText = done ? done.pieces.slice(1).filter((p) => p.trim()).join('\n') : '';
   const bilingual = autoOn && spaceTranslate!.mode === 'bilingual' && !!translatedText;
@@ -1344,9 +1352,11 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string) {
   const translate = async () => {
     if (!card || !hasCaption) return;
     if (kept) return showTranslation(card.id, !kept.shown, !autoOn);
-    if (matched && !autoOn && sameLanguageCode(matched.to, deviceLanguage())) return showTranslation(card.id, true, true);
+    if (matched && (skippedByPref || (!autoOn && sameLanguageCode(matched.to, deviceLanguage())))) {
+      return showTranslation(card.id, true, true);
+    }
     if (!translatesOnDevice() && !server) return withGoogle();
-    const result = await translateEntry(card.id, pieces, { server, keep: server, to: targetTo });
+    const result = await translateEntry(card.id, pieces, { server, keep: server, to: targetTo, vaultId: card.vaultId });
     if (result.kind === 'same') toast(`It's in ${languageName(result.language)} already`);
     else if (result.kind === 'limit') toast("That's all the translating for today. More tomorrow.", { action: { label: 'Translate with Google', run: withGoogle } });
     else if (result.kind !== 'done')
@@ -1391,6 +1401,7 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string) {
         keptIn: kept && !done ? languageName(kept.to) : undefined,
         translatesHere: server || translatesOnDevice(),
         translateSpace: !autoOn && done && spaceTranslate ? () => spaceTranslate.enable(done.to) : undefined,
+        spaceTranslateOn: autoOn,
       }
     : {};
 

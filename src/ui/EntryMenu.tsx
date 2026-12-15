@@ -87,6 +87,8 @@ export interface MenuExtras {
   saveTranslationAsPage?: () => void;
   /** Turns on whole-space translation from a single translated entry (moved into the context menu). */
   translateSpace?: () => void;
+  /** True while whole-space translation is enabled, so manual Translate on untranslated/skipped entries is one click away. */
+  spaceTranslateOn?: boolean;
 }
 
 /**
@@ -808,7 +810,8 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     const shared = (vaults.find((v) => v.id === card.vaultId)?.members ?? 1) > 1;
     toast(shared ? 'Copied link · Only people in this space can open it' : 'Copied link · Only you can open it');
   };
-  const showTranslateInMore = !!extras.translate && !extras.translated;
+  const showTranslatePrimary = !!extras.translate && (!!extras.translated || !!extras.spaceTranslateOn);
+  const showTranslateInMore = !!extras.translate && !showTranslatePrimary;
   const hasMoreOrganize = can.edit || movable || targetStacks.length > 0 || inStack;
   const hasMoreTools = showTranslateInMore || can.share || !line || saveIt || can.protect;
   const hasMore = hasMoreOrganize || !!entryPlace || hasMoreTools;
@@ -888,7 +891,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     (can.pin && !card.archived && !card.template) ||
     !!selection ||
     useIt ||
-    (!!extras.translate && !!extras.translated) ||
+    showTranslatePrimary ||
     !!sticker;
 
   // Keep the top-level menu compact: everyday actions + quick organize (Tags, Due date, Color),
@@ -944,17 +947,25 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               Use this template
             </Item>
           )}
-          {extras.translate && extras.translated && (
+          {showTranslatePrimary && extras.translate && (
             <>
               <Item icon="translate" onClick={run(extras.translate)}>
-                {extras.translatedFrom ? `Show original (${extras.translatedFrom})` : 'Show original'}
+                {extras.translated
+                  ? extras.translatedFrom
+                    ? `Show original (${extras.translatedFrom})`
+                    : 'Show original'
+                  : extras.keptIn
+                    ? `Show in ${extras.keptIn}`
+                    : extras.translatesHere
+                      ? 'Translate'
+                      : 'Translate with Google'}
               </Item>
-              {extras.saveTranslationAsPage && (
+              {extras.translated && extras.saveTranslationAsPage && (
                 <Item icon="note" onClick={run(extras.saveTranslationAsPage)}>
                   Save translation as page
                 </Item>
               )}
-              {extras.translateSpace && (
+              {extras.translated && extras.translateSpace && (
                 <Item icon="translate" onClick={run(extras.translateSpace)}>
                   Translate whole space
                 </Item>

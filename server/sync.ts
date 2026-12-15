@@ -13,6 +13,7 @@ import { deviceOf, recordVersions, type Device, type Written } from './versions'
 import { syncReminders } from './reminders';
 import { notifyVaultMembers } from './live';
 import { notifyNewMessages } from './chatNotify';
+import { autoTranslateIncomingCards, type IncomingTranslation } from './translate';
 import { fromReportsSpace } from './reportsSpace';
 import type { SendPush } from './webpush';
 
@@ -351,10 +352,16 @@ export function syncRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Send
     const user = c.get('user');
     const at = now();
     const results = await pushRecords(c.env.DB, user.id, records, at, null, deviceOf(c), async (written) => {
-      const work = Promise.all([
-        notifyNewMessages(c.env.DB, c.env, user, written, at, sendPush).catch((err) => console.error('Chat push failed', err)),
-        fromReportsSpace(c.env.DB, c.env, user, written, at, sendPush).catch((err) => console.error('Could not pass on what the owner did in the Reports space', err)),
-      ]);
+      const work = (async () => {
+        const translations = await autoTranslateIncomingCards(c.env.DB, c.env.AI, written, at).catch((err) => {
+          console.error('Auto-translate on arrival failed', err);
+          return new Map<string, IncomingTranslation>();
+        });
+        await Promise.all([
+          notifyNewMessages(c.env.DB, c.env, user, written, at, sendPush, translations).catch((err) => console.error('Chat push failed', err)),
+          fromReportsSpace(c.env.DB, c.env, user, written, at, sendPush).catch((err) => console.error('Could not pass on what the owner did in the Reports space', err)),
+        ]);
+      })();
       if (sendPush) {
         await work;
       } else {

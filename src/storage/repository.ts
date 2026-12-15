@@ -271,6 +271,11 @@ export class CardRepository {
     return !!record && !record.deleted;
   }
 
+  /** Reads and decodes a single card by ID from the local store, if present. */
+  getCard(id: string): Promise<Card | undefined> {
+    return this.read(id);
+  }
+
   private async read(id: string): Promise<Card | undefined> {
     const record = await this.store.getCard(id);
     return record && this.decode(record);

@@ -91,6 +91,26 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     const englishBubble = page.locator('.bubble', { hasText: `Already English ${stamp}` });
     await expect(englishBubble.locator('.bubble__bilingual')).toHaveCount(0);
 
+    // 2b. "Don't translate" hides skipped languages automatically, while right-click Translate still translates manually on demand.
+    await bar.getByRole('button', { name: 'Don’t translate' }).click();
+    const skipDialog = page.getByRole('dialog', { name: 'Do not translate languages' });
+    await expect(skipDialog).toBeVisible();
+    await skipDialog.getByLabel('日本語').check();
+    await page.keyboard.press('Escape');
+    await expect(bar.getByRole('button', { name: 'Skip · 1' })).toBeVisible();
+    await expect(page.locator('.bubble__bilingual')).toHaveCount(0);
+
+    // Right-click a skipped entry → Translate still shows its translation manually.
+    await secondBubble.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Translate', exact: true }).click();
+    await expect(secondBubble.locator('.bubble__bilingual')).toContainText(`[en] 駅はどこですか ${stamp}`);
+
+    // Uncheck Japanese so auto-translation resumes for the rest of the test.
+    await bar.getByRole('button', { name: 'Skip · 1' }).click();
+    await page.getByRole('dialog', { name: 'Do not translate languages' }).getByLabel('日本語').uncheck();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.bubble__bilingual')).toHaveCount(2);
+
     // 3. Switch to Translated (replace) mode: inline text becomes translated and bilingual block hides.
     await bar.getByRole('button', { name: 'Translated' }).click();
     await expect(bar.getByRole('button', { name: 'Translated' })).toHaveAttribute('aria-pressed', 'true');

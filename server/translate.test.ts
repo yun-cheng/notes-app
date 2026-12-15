@@ -317,4 +317,203 @@ describe('translating on the server', () => {
     expect((await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: [], to: 'ja' }) }, ann.cookie)).status).toBe(400);
     expect((await call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['hi'], to: 'bad!' }) }, ann.cookie)).status).toBe(400);
   });
+
+  it('respects skipLangs in batch translation while still allowing manual single-entry override', async () => {
+    const ai: AiBinding = {
+      run: async (_model, input) => {
+        const { messages } = input as { messages: { content: string }[] };
+        const parsed = JSON.parse(messages[1].content);
+        const to = /\(([^)]+)\)/.exec(messages[0].content)![1];
+        if (Array.isArray(parsed) && typeof parsed[0] === 'object') {
+          const items = (parsed as { id: number; pieces: string[] }[]).map((it) => {
+            const isZh = /[\u4e00-\u9fff]/.test(it.pieces.join(''));
+            return {
+              id: it.id,
+              from: isZh ? 'zh-Hans' : 'ja',
+              same: false,
+              pieces: it.pieces.map((p) => (p.trim() ? `${to}: ${p}` : '')),
+            };
+          });
+          return { choices: [{ message: { content: JSON.stringify({ items }) } }] };
+        }
+        const pieces = parsed as string[];
+        return { choices: [{ message: { content: JSON.stringify({ from: 'zh-Hans', pieces: pieces.map((p) => `${to}: ${p}`) }) } }] };
+      },
+    };
+    const t = setup({ ai });
+    const ann = await t.signIn('ann');
+    await t.push(ann.cookie, [
+      rec(ann.vault, 'zh-1', { payload: notePayload('你好世界') }),
+      rec(ann.vault, 'ja-1', { payload: notePayload('こんにちは') }),
+    ]);
+
+    // Batch with skipLangs: ['zh-Hans'] skips Chinese and translates Japanese.
+    const batchRes = await t.call(
+      '/api/translate/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          to: 'en',
+          skipLangs: ['zh-Hans'],
+          items: [
+            { cardId: 'zh-1', pieces: ['你好世界'] },
+            { cardId: 'ja-1', pieces: ['こんにちは'] },
+          ],
+        }),
+      },
+      ann.cookie,
+    );
+    expect(batchRes.status).toBe(200);
+    expect(await batchRes.json()).toEqual({
+      results: [
+        { cardId: 'zh-1', kind: 'same', from: 'zh-Hans' },
+        { cardId: 'ja-1', kind: 'done', from: 'ja', to: 'en', pieces: ['en: こんにちは'] },
+      ],
+    });
+
+    // Manual single-entry POST /api/translate still translates the skipped Chinese entry (and persists it to D1).
+    const manualRes = await t.call(
+      '/api/translate',
+      { method: 'POST', body: JSON.stringify({ cardId: 'zh-1', pieces: ['你好世界'], to: 'en' }) },
+      ann.cookie,
+    );
+    expect(manualRes.status).toBe(200);
+    expect(await manualRes.json()).toEqual({ kind: 'done', from: 'zh-Hans', to: 'en', pieces: ['en: 你好世界'] });
+
+    // Subsequent batch with skipLangs: ['zh-Hans'] still returns kind: 'same' even though zh-1 is now cached in D1.
+    const batchCachedSkip = await t.call(
+      '/api/translate/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({ to: 'en', skipLangs: ['zh-Hans'], items: [{ cardId: 'zh-1', pieces: ['你好世界'] }] }),
+      },
+      ann.cookie,
+    );
+    expect(batchCachedSkip.status).toBe(200);
+    expect(await batchCachedSkip.json()).toEqual({
+      results: [{ cardId: 'zh-1', kind: 'same', from: 'zh-Hans' }],
+    });
+  });
+
+  it('directly translates incoming messages on sync/push and delivers translated Web Push notifications', async () => {
+    const pushed: { endpoint: string; title: string; body: string }[] = [];
+    let aiCalls = 0;
+    const ai: AiBinding = {
+      run: async (_model, input) => {
+        aiCalls++;
+        const { messages } = input as { messages: { content: string }[] };
+        const parsed = JSON.parse(messages[1].content) as { id: number; pieces: string[] }[];
+        const to = /\(([^)]+)\)/.exec(messages[0].content)![1];
+        const items = parsed.map((it) => ({
+          id: it.id,
+          from: 'ja',
+          same: false,
+          pieces: it.pieces.map((p) => (p.trim() ? `[${to}] ${p}` : '')),
+        }));
+        return { choices: [{ message: { content: JSON.stringify({ items }) } }] };
+      },
+    };
+    const t = setup({
+      ai,
+      sendPush: async (target, payload) => {
+        if (!(payload instanceof Uint8Array)) {
+          const msg = payload as { title: string; body: string };
+          pushed.push({ endpoint: target.endpoint, title: msg.title, body: msg.body });
+        }
+        return 'sent';
+      },
+    });
+
+    const sender = await t.signIn('sender');
+    const alice = await t.signIn('alice'); // wants space translated to English
+    const carol = await t.signIn('carol'); // does NOT have space translation on
+    const dave = await t.signIn('dave'); // has space translation to English, but skips Japanese
+
+    // Create a shared space and add Alice, Carol, Dave as members.
+    const sharedVault = (await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Team Tokyo' }) }, sender.cookie)).json()) as Vault;
+    for (const member of [alice, carol, dave]) {
+      expect(
+        (
+          await t.call(
+            `/api/vaults/${encodeURIComponent(sharedVault.id)}/members`,
+            { method: 'POST', body: JSON.stringify({ email: member.user.email, role: 'editor' }) },
+            sender.cookie,
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await t.call(
+            '/api/push/subscription',
+            {
+              method: 'PUT',
+              body: JSON.stringify({
+                endpoint: `https://push.test/${member.user.id}`,
+                keys: { p256dh: 'B'.repeat(80), auth: 'A'.repeat(22) },
+                timeZone: 'UTC',
+                locale: 'en-US',
+                remindAt: '09:00',
+                lead: 0,
+              }),
+            },
+            member.cookie,
+          )
+        ).status,
+      ).toBe(200);
+    }
+
+    // Alice enables whole-space translation to English; Dave enables English + Do-Not-Translate Japanese.
+    expect(
+      (
+        await t.call(
+          '/api/drafts',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              drafts: [{ kind: 'translate', key: sharedVault.id, value: { enabled: true, to: 'en', mode: 'bilingual' } }],
+            }),
+          },
+          alice.cookie,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await t.call(
+          '/api/drafts',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              drafts: [
+                { kind: 'translate', key: sharedVault.id, value: { enabled: true, to: 'en', mode: 'bilingual' } },
+                { kind: 'translate', key: '_prefs', value: { skipLangs: ['ja'] } },
+              ],
+            }),
+          },
+          dave.cookie,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Sender pushes a fresh Japanese message.
+    await t.push(sender.cookie, [rec(sharedVault.id, 'msg-ja-1', { payload: notePayload('明日の会議は3時です') })]);
+
+    // Translation was eagerly saved to D1 card_translations with just 1 AI call.
+    expect(aiCalls).toBe(1);
+    const stored = await t.db
+      .prepare('SELECT target_lang, from_lang, pieces FROM card_translations WHERE card_id = ?')
+      .bind('msg-ja-1')
+      .first<{ target_lang: string; from_lang: string; pieces: string }>();
+    expect(stored).toEqual({
+      target_lang: 'en',
+      from_lang: 'ja',
+      pieces: JSON.stringify(['[en] 明日の会議は3時です']),
+    });
+
+    // Alice gets the translated notification; Carol (off) and Dave (skips Japanese) get the original text.
+    const byEndpoint = new Map(pushed.map((p) => [p.endpoint, p]));
+    expect(byEndpoint.get(`https://push.test/${alice.user.id}`)?.body).toBe('[en] 明日の会議は3時です');
+    expect(byEndpoint.get(`https://push.test/${carol.user.id}`)?.body).toBe('明日の会議は3時です');
+    expect(byEndpoint.get(`https://push.test/${dave.user.id}`)?.body).toBe('明日の会議は3時です');
+  });
 });

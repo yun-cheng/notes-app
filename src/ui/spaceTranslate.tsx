@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { matchesSkipLang, parseSkipLangsDraft, TRANSLATE_PREFS_KEY } from '../domain/translatePieces';
 import { useCards } from '../state/CardsContext';
 import type { Drafts } from '../state/drafts';
 import { Icon } from './Icon';
@@ -69,6 +70,50 @@ export function saveSpaceTranslate(drafts: Drafts, vaultId: string, config: Spac
   notifyLocal();
 }
 
+/** Reads this user's synced account-wide "Do not translate" language list. */
+export function readSkipLangs(drafts: Drafts): string[] {
+  return parseSkipLangsDraft(drafts.get('translate', TRANSLATE_PREFS_KEY));
+}
+
+/** Saves this user's synced account-wide "Do not translate" language list. */
+export function saveSkipLangs(drafts: Drafts, skipLangs: readonly string[]): void {
+  const clean = parseSkipLangsDraft({ skipLangs });
+  drafts.set('translate', TRANSLATE_PREFS_KEY, clean.length ? { skipLangs: clean } : null);
+  notifyLocal();
+}
+
+/** Reads and updates this user's synced account-wide "Do not translate" languages. */
+export function useSkipLangs() {
+  const { drafts } = useCards();
+  const [skipLangs, setSkipLangs] = useState<string[]>(() => readSkipLangs(drafts));
+
+  useEffect(() => {
+    const refresh = () => setSkipLangs(readSkipLangs(drafts));
+    refresh();
+    const unsubDrafts = drafts.subscribe((kind, key) => {
+      if (kind === 'translate' && key === TRANSLATE_PREFS_KEY) refresh();
+    });
+    localListeners.add(refresh);
+    return () => {
+      unsubDrafts();
+      localListeners.delete(refresh);
+    };
+  }, [drafts]);
+
+  const toggleSkipLang = useCallback(
+    (code: string) => {
+      const current = readSkipLangs(drafts);
+      const next = matchesSkipLang(code, current)
+        ? current.filter((c) => !sameLanguageCode(c, code))
+        : [...current, code];
+      saveSkipLangs(drafts, next);
+    },
+    [drafts],
+  );
+
+  return { skipLangs, toggleSkipLang };
+}
+
 /** Reads and updates this user's synced whole-space translation preference for `vaultId`. */
 export function useSpaceTranslateConfig(vaultId: string | null | undefined) {
   const { drafts } = useCards();
@@ -108,6 +153,20 @@ export function useSpaceTranslateConfig(vaultId: string | null | undefined) {
 
 export type AutoTranslateStatus = 'idle' | 'working' | 'limit' | 'unavailable' | 'failed';
 
+export interface AutoTranslateRequestOptions {
+  createdAt?: number;
+  el?: HTMLElement | null;
+}
+
+export interface PendingTranslateItem {
+  cardId: string;
+  pieces: string[];
+  createdAt: number;
+  unread: boolean;
+  incoming: boolean;
+  el: HTMLElement | null;
+}
+
 export interface SpaceTranslateContextValue {
   vaultId: string;
   enabled: boolean;
@@ -115,13 +174,17 @@ export interface SpaceTranslateContextValue {
   mode: TranslateDisplayMode;
   sendEnabled: boolean;
   sendTo: string;
+  skipLangs: string[];
+  openedAt: number;
+  isUnread: (cardId: string) => boolean;
   enable: (to?: string) => void;
   disable: () => void;
   setTarget: (to: string) => void;
   setMode: (mode: TranslateDisplayMode) => void;
   setSendEnabled: (enabled: boolean) => void;
   setSendTo: (to: string) => void;
-  requestAutoTranslate: (cardId: string, pieces: string[]) => void;
+  toggleSkipLang: (code: string) => void;
+  requestAutoTranslate: (cardId: string, pieces: string[], opts?: AutoTranslateRequestOptions) => void;
 }
 
 interface SpaceTranslateStatusValue {
@@ -142,26 +205,152 @@ const BATCH_MAX_CHARS = 10_000;
 const MAX_ENTRY_CHARS = 7800;
 const MAX_ENTRY_PIECES = 60;
 const DEBOUNCE_MS = 120;
+const INCOMING_DEBOUNCE_MS = 20;
+const NEAR_VIEWPORT_PX = 600;
+const EVICT_DISTANCE_PX = 1400;
+
+export interface BatchPickOptions {
+  viewportHeight?: number;
+  maxItems?: number;
+  maxChars?: number;
+  evictDistancePx?: number;
+  measure?: (el: HTMLElement) => { top: number; bottom: number };
+}
 
 /**
- * Provides whole-space auto-translation state & viewport-aware lazy batching for a single readable space.
+ * Selects the highest-priority batch of pending entries to translate next:
+ *   Tier 0: Live incoming messages that arrived while this space is open
+ *   Tier 1: Currently visible in the viewport (unread first, then top-to-bottom reading order)
+ *   Tier 2: Off-screen unread messages (oldest-unread-first reading order)
+ *   Tier 3: Near-viewport pre-fetch buffer (closest to the viewport edge first)
+ *   Tier 4: Remaining queued items (newest first)
+ *
+ * Evicts far-off-screen already-read items so rapid scrolling never wastes AI calls on skipped history,
+ * and sorts the final chosen batch chronologically (`createdAt` asc) for conversational LLM context.
+ */
+export function pickNextTranslateBatch(
+  pending: Map<string, PendingTranslateItem>,
+  opts: BatchPickOptions = {},
+): PendingTranslateItem[] {
+  const vh = opts.viewportHeight ?? (typeof window !== 'undefined' ? window.innerHeight || 800 : 800);
+  const maxItems = opts.maxItems ?? BATCH_SIZE;
+  const maxChars = opts.maxChars ?? BATCH_MAX_CHARS;
+  const evictPx = opts.evictDistancePx ?? EVICT_DISTANCE_PX;
+  const measure = opts.measure ?? ((el: HTMLElement) => el.getBoundingClientRect());
+
+  type Scored = {
+    item: PendingTranslateItem;
+    tier: number;
+    sub: number;
+    order: number;
+  };
+  const scored: Scored[] = [];
+
+  for (const [cardId, item] of pending) {
+    const len = item.pieces.join('').length;
+    if (len > MAX_ENTRY_CHARS || item.pieces.length > MAX_ENTRY_PIECES) {
+      pending.delete(cardId);
+      continue;
+    }
+
+    const connected = !!item.el && item.el.isConnected;
+    if (item.el && !connected && !item.unread && !item.incoming) {
+      pending.delete(cardId);
+      continue;
+    }
+
+    let inViewport = false;
+    let distance = Infinity;
+    let rectTop = 0;
+    if (connected && item.el) {
+      const rect = measure(item.el);
+      rectTop = rect.top;
+      inViewport = rect.bottom >= 0 && rect.top <= vh;
+      distance = inViewport ? 0 : rect.top > vh ? rect.top - vh : -rect.bottom;
+    }
+
+    if (!item.incoming && !item.unread && connected && distance > evictPx) {
+      pending.delete(cardId);
+      continue;
+    }
+
+    let tier: number;
+    let sub: number;
+    let order: number;
+    if (item.incoming) {
+      tier = 0;
+      sub = inViewport ? 0 : 1;
+      order = inViewport ? rectTop : -item.createdAt;
+    } else if (inViewport) {
+      tier = 1;
+      sub = item.unread ? 0 : 1;
+      order = rectTop;
+    } else if (item.unread) {
+      tier = 2;
+      sub = 0;
+      order = item.createdAt;
+    } else if (distance <= NEAR_VIEWPORT_PX) {
+      tier = 3;
+      sub = 0;
+      order = distance;
+    } else {
+      tier = 4;
+      sub = 0;
+      order = -item.createdAt;
+    }
+
+    scored.push({ item, tier, sub, order });
+  }
+
+  scored.sort((a, b) => a.tier - b.tier || a.sub - b.sub || a.order - b.order || a.item.createdAt - b.item.createdAt);
+
+  const chosen: PendingTranslateItem[] = [];
+  let chars = 0;
+  for (const { item } of scored) {
+    const len = item.pieces.join('').length;
+    if (chosen.length > 0 && (chosen.length >= maxItems || chars + len > maxChars)) break;
+    pending.delete(item.cardId);
+    chosen.push(item);
+    chars += len;
+  }
+
+  // Chronological order gives the LLM natural conversational context across neighboring messages.
+  chosen.sort((a, b) => a.createdAt - b.createdAt);
+  return chosen;
+}
+
+const EMPTY_UNREAD: ReadonlySet<string> = new Set();
+
+/**
+ * Provides whole-space auto-translation state & priority-ordered viewport/unread lazy batching for a single space.
  */
 export function SpaceTranslateProvider({
   vaultId,
   encrypted,
+  unreadIds = EMPTY_UNREAD,
   children,
 }: {
   vaultId: string | null | undefined;
   encrypted: boolean;
+  unreadIds?: ReadonlySet<string>;
   children: ReactNode;
 }) {
   const { config, update } = useSpaceTranslateConfig(vaultId);
+  const { skipLangs, toggleSkipLang } = useSkipLangs();
+  const skipLangsKey = skipLangs.join(',');
+  const skipLangsRef = useRef<string[]>(skipLangs);
+  skipLangsRef.current = skipLangs;
   const [status, setStatus] = useState<AutoTranslateStatus>('idle');
   const [workingCount, setWorkingCount] = useState(0);
   const [retryEpoch, setRetryEpoch] = useState(0);
+  const [openedAt, setOpenedAt] = useState(() => Date.now());
 
-  const pendingRef = useRef<Map<string, string[]>>(new Map());
+  const pendingRef = useRef<Map<string, PendingTranslateItem>>(new Map());
   const failedRef = useRef<Set<string>>(new Set());
+  const unreadRef = useRef<ReadonlySet<string>>(unreadIds);
+  unreadRef.current = unreadIds;
+  const openedAtRef = useRef(openedAt);
+  openedAtRef.current = openedAt;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const drainingRef = useRef(false);
   const haltedRef = useRef(false);
@@ -175,19 +364,18 @@ export function SpaceTranslateProvider({
 
     try {
       while (pendingRef.current.size > 0 && genRef.current === myGen && !haltedRef.current) {
+        // Refresh unread flags right before selection in case unread boundary updated.
+        for (const item of pendingRef.current.values()) {
+          if (unreadRef.current.has(item.cardId)) item.unread = true;
+        }
+        const picked = pickNextTranslateBatch(pendingRef.current);
         const batch: BatchEntryInput[] = [];
-        let chars = 0;
-        for (const [cardId, pieces] of pendingRef.current) {
-          const len = pieces.join('').length;
-          if (batch.length > 0 && (batch.length >= BATCH_SIZE || chars + len > BATCH_MAX_CHARS)) break;
-          pendingRef.current.delete(cardId);
-          if (len > MAX_ENTRY_CHARS || pieces.length > MAX_ENTRY_PIECES) continue;
-          const existing = translationOf(cardId);
-          if (existing && existing !== 'working' && existing.source === pieces.join('\n') && sameLanguageCode(existing.to, config.to)) {
+        for (const item of picked) {
+          const existing = translationOf(item.cardId);
+          if (existing && existing !== 'working' && existing.source === item.pieces.join('\n') && sameLanguageCode(existing.to, config.to)) {
             continue;
           }
-          batch.push({ cardId, pieces });
-          chars += len;
+          batch.push({ cardId: item.cardId, pieces: item.pieces });
         }
         if (!batch.length) continue;
 
@@ -198,6 +386,7 @@ export function SpaceTranslateProvider({
           server: !encrypted,
           keep: !encrypted,
           vaultId,
+          skipLangs: skipLangsRef.current,
         });
         if (genRef.current !== myGen) return;
 
@@ -225,6 +414,13 @@ export function SpaceTranslateProvider({
       if (genRef.current === myGen) drainingRef.current = false;
     }
   }, [vaultId, config.enabled, config.to, encrypted]);
+
+  // Track when this space session started so messages arriving afterwards jump to Tier 0 (live incoming).
+  useEffect(() => {
+    const now = Date.now();
+    openedAtRef.current = now;
+    setOpenedAt(now);
+  }, [vaultId]);
 
   // Reset queue and pre-fetch any durable D1 translations for this space + target language before draining new batches.
   useEffect(() => {
@@ -263,35 +459,54 @@ export function SpaceTranslateProvider({
     };
   }, [vaultId, config.enabled, config.to, encrypted, retryEpoch, drain]);
 
+  const isUnread = useCallback((cardId: string) => unreadRef.current.has(cardId), []);
+
   const requestAutoTranslate = useCallback(
-    (cardId: string, pieces: string[]) => {
+    (cardId: string, pieces: string[], opts?: AutoTranslateRequestOptions) => {
       if (!vaultId || !config.enabled || haltedRef.current) return;
       if (failedRef.current.has(cardId)) return;
       if (pieces.length === 0 || pieces.length > MAX_ENTRY_PIECES || pieces.join('').length > MAX_ENTRY_CHARS) return;
       if (!hasTranslatableText(pieces)) return;
       const source = pieces.join('\n');
-      if (isKnownSameLanguage(cardId, source, config.to)) return;
+      if (isKnownSameLanguage(cardId, source, config.to, skipLangsRef.current)) return;
       const existing = translationOf(cardId);
       if (existing === 'working') return;
       // If we already have a translation for these exact words in the target language (even if manually hidden), don't re-ask.
       if (existing && existing.source === source && sameLanguageCode(existing.to, config.to)) return;
 
-      pendingRef.current.set(cardId, pieces);
+      const createdAt = opts?.createdAt ?? 0;
+      const incoming = createdAt > 0 && createdAt >= openedAtRef.current - 5_000;
+      const unread = unreadRef.current.has(cardId);
+      const prev = pendingRef.current.get(cardId);
+      pendingRef.current.set(cardId, {
+        cardId,
+        pieces,
+        createdAt: createdAt || prev?.createdAt || 0,
+        unread: unread || !!prev?.unread,
+        incoming: incoming || !!prev?.incoming,
+        el: opts?.el ?? prev?.el ?? null,
+      });
+
       if (hydratingRef.current) return;
       if (drainingRef.current) {
         setWorkingCount((c) => Math.max(c, pendingRef.current.size));
         return;
       }
+      const delay = incoming ? INCOMING_DEBOUNCE_MS : DEBOUNCE_MS;
+      if (timerRef.current && incoming) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
       if (!timerRef.current) {
         timerRef.current = setTimeout(() => {
           timerRef.current = null;
           void drain();
-        }, DEBOUNCE_MS);
+        }, delay);
       }
     },
-    // Include retryEpoch so visible bubbles re-enqueue automatically when the user clicks Retry.
+    // Include retryEpoch & skipLangsKey so visible bubbles re-evaluate when Retry is clicked or Do-Not-Translate changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [vaultId, config.enabled, config.to, drain, retryEpoch],
+    [vaultId, config.enabled, config.to, drain, retryEpoch, skipLangsKey],
   );
 
   const enable = useCallback(
@@ -315,16 +530,20 @@ export function SpaceTranslateProvider({
             mode: config.mode,
             sendEnabled: config.sendEnabled,
             sendTo: config.sendTo,
+            skipLangs,
+            openedAt,
+            isUnread,
             enable,
             disable,
             setTarget,
             setMode,
             setSendEnabled,
             setSendTo,
+            toggleSkipLang,
             requestAutoTranslate,
           }
         : null,
-    [vaultId, config.enabled, config.to, config.mode, config.sendEnabled, config.sendTo, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, requestAutoTranslate],
+    [vaultId, config.enabled, config.to, config.mode, config.sendEnabled, config.sendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, requestAutoTranslate],
   );
 
   const statusValue = useMemo<SpaceTranslateStatusValue>(
@@ -346,11 +565,37 @@ export function SpaceTranslateProvider({
 export function SpaceTranslateBar() {
   const ctx = useSpaceTranslateContext();
   const { status, workingCount, retry } = useContext(SpaceTranslateStatusContext);
+  const [skipOpen, setSkipOpen] = useState(false);
+  const skipRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!skipOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (skipRef.current && !skipRef.current.contains(e.target as Node)) setSkipOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSkipOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [skipOpen]);
+
   if (!ctx || !ctx.enabled) return null;
 
   const options = TRANSLATE_LANGUAGES.some((l) => l.code === ctx.to)
     ? TRANSLATE_LANGUAGES
     : [{ code: ctx.to, label: languageName(ctx.to) }, ...TRANSLATE_LANGUAGES];
+  const activeSkipCount = ctx.skipLangs.filter((c) => !sameLanguageCode(c, ctx.to)).length;
+  const skipTitle = activeSkipCount
+    ? `Do not auto-translate: ${ctx.skipLangs
+        .filter((c) => !sameLanguageCode(c, ctx.to))
+        .map((c) => languageName(c))
+        .join(', ')}`
+    : 'Choose languages not to auto-translate';
 
   const statusNode =
     status === 'working' ? (
@@ -407,6 +652,39 @@ export function SpaceTranslateBar() {
         >
           Translated
         </button>
+      </div>
+      <div ref={skipRef} className="translate-bar__skip">
+        <button
+          type="button"
+          className={`translate-bar__send-toggle${activeSkipCount > 0 ? ' is-active' : ''}`}
+          aria-haspopup="dialog"
+          aria-expanded={skipOpen}
+          onClick={() => setSkipOpen((v) => !v)}
+          title={skipTitle}
+        >
+          {activeSkipCount > 0 ? `Skip · ${activeSkipCount}` : 'Don’t translate'}
+        </button>
+        {skipOpen && (
+          <div className="translate-bar__skip-menu" role="dialog" aria-label="Do not translate languages">
+            <div className="translate-bar__skip-head">Do not auto-translate</div>
+            <div className="translate-bar__skip-list">
+              {TRANSLATE_LANGUAGES.filter((l) => !sameLanguageCode(l.code, ctx.to)).map((opt) => {
+                const checked = matchesSkipLang(opt.code, ctx.skipLangs);
+                return (
+                  <label key={opt.code} className="translate-bar__skip-opt">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => ctx.toggleSkipLang(opt.code)}
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="translate-bar__skip-foot">Right-click any message to translate it manually.</div>
+          </div>
+        )}
       </div>
       <button
         type="button"

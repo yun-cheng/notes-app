@@ -74,6 +74,9 @@ export const jsonCodec: PayloadCodec = {
   decodeSync: (data) => parsePayload(data),
 };
 
+/** Which engine produced a translation: server Gemma 4 (`server`) or browser built-in on-device Translator (`device`). */
+export type TranslationEngine = 'server' | 'device';
+
 /** An entry's translation, kept on this device so it shows again without translating again. */
 export interface SavedTranslation {
   cardId: string;
@@ -86,6 +89,8 @@ export interface SavedTranslation {
   shown: boolean;
   /** Created by whole-space auto-translation (hidden automatically when space translation is turned off). */
   auto?: boolean;
+  /** Which translation engine produced this translation (Gemma 4 on server vs browser on-device). */
+  via?: TranslationEngine;
   /** True when this entry was detected as already matching `to` (or a skipped language), so refreshes don't re-ask. */
   same?: boolean;
   /** Snapshot of sorted `skipLangs` when `same` was recorded (used if `from` is `'und'`). */

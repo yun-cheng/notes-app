@@ -15,6 +15,7 @@ import {
   translateEntriesBatch,
   translateEntry,
   translatesOnDevice,
+  translationEngineLabel,
   translationOf,
 } from './translate';
 
@@ -69,9 +70,9 @@ describe('translating', () => {
     stub('ja');
     expect(translatesOnDevice()).toBe(true);
     const mine = deviceLanguage();
-    expect(await translateEntry('a', ['こんにちは', ''])).toEqual({ kind: 'done', from: 'ja', to: mine === 'ja' ? 'en' : mine });
+    expect(await translateEntry('a', ['こんにちは', ''])).toEqual({ kind: 'done', from: 'ja', to: mine === 'ja' ? 'en' : mine, via: 'device' });
     stub(mine);
-    expect(await translateEntry('b', ['Hello'])).toEqual(mine === 'en' ? { kind: 'same', language: 'en' } : { kind: 'done', from: mine, to: 'en' });
+    expect(await translateEntry('b', ['Hello'])).toEqual(mine === 'en' ? { kind: 'same', language: 'en' } : { kind: 'done', from: mine, to: 'en', via: 'device' });
     stub('ja', true);
     expect(await translateEntry('c', ['こんにちは'])).toEqual({ kind: 'failed' });
   });
@@ -80,7 +81,7 @@ describe('translating', () => {
     const asked = server();
     const mine = deviceLanguage();
     stub('ja');
-    expect(await translateEntry('d', ['こんにちは'], { server: true })).toEqual({ kind: 'done', from: 'ja', to: mine });
+    expect(await translateEntry('d', ['こんにちは'], { server: true })).toEqual({ kind: 'done', from: 'ja', to: mine, via: 'server' });
     expect(asked).toEqual([{ cardId: 'd', to: mine, otherwise: mine === 'en' ? undefined : 'en' }]);
     expect(translationOf('d')).toMatchObject({ pieces: [`server ${mine}: こんにちは`] });
     // Offline: the device does it.
@@ -290,5 +291,52 @@ describe('translating', () => {
     expect(await pendingAbort).toEqual({ kind: 'failed', translated: 0, same: 0 });
     expect(translationOf('priv-1')).toBeUndefined();
     expect(translationOf('open-2')).toBeUndefined();
+  });
+
+  it('tracks and persists which translation tool (server Gemma 4 vs browser on-device) produced each entry', async () => {
+    expect(translationEngineLabel('server')).toBe('Gemma 4');
+    expect(translationEngineLabel('device')).toBe('Browser (on-device)');
+    expect(translationEngineLabel(undefined)).toBeUndefined();
+
+    const saved = new Map<string, SavedTranslation>();
+    const fakeStore: TranslationStore = {
+      listTranslations: async () => [...saved.values()],
+      putTranslation: async (t) => {
+        saved.set(t.cardId, t);
+      },
+      deleteTranslations: async (ids) => {
+        for (const id of ids) saved.delete(id);
+      },
+    };
+    await keepTranslationsIn(fakeStore);
+
+    // 1. Server single entry translation records via: 'server'.
+    server();
+    const serverRes = await translateEntry('eng-srv', ['こんにちは'], { server: true, keep: true, to: 'en' });
+    expect(serverRes).toEqual({ kind: 'done', from: 'ja', to: 'en', via: 'server' });
+    expect(translationOf('eng-srv')).toMatchObject({ via: 'server', from: 'ja', to: 'en' });
+    expect(saved.get('eng-srv')?.via).toBe('server');
+
+    // 2. On-device fallback records via: 'device'.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
+    stub('ja');
+    const deviceRes = await translateEntry('eng-dev', ['こんばんは'], { server: true, keep: true, to: 'en' });
+    expect(deviceRes).toEqual({ kind: 'done', from: 'ja', to: 'en', via: 'device' });
+    expect(translationOf('eng-dev')).toMatchObject({ via: 'device', from: 'ja', to: 'en' });
+    expect(saved.get('eng-dev')?.via).toBe('device');
+
+    // 3. Reloading from local store preserves `via` for both engines.
+    await keepTranslationsIn(fakeStore);
+    expect(translationOf('eng-srv')).toMatchObject({ via: 'server' });
+    expect(translationOf('eng-dev')).toMatchObject({ via: 'device' });
+
+    // 4. Durable D1 hydration always marks via: 'server' (backfilling legacy local entries without via).
+    saved.set('eng-legacy', { cardId: 'eng-legacy', source: 'ありがとう', pieces: ['Thanks'], from: 'ja', to: 'en', shown: true, savedAt: 1 });
+    await keepTranslationsIn(fakeStore);
+    expect(translationOf('eng-legacy')).toMatchObject({ pieces: ['Thanks'] });
+    expect((translationOf('eng-legacy') as { via?: string } | undefined)?.via).toBeUndefined();
+    hydrateSyncedTranslations([{ cardId: 'eng-legacy', source: 'ありがとう', pieces: ['Thanks'], from: 'ja', to: 'en', updatedAt: 2 }]);
+    expect(translationOf('eng-legacy')).toMatchObject({ via: 'server' });
+    expect(saved.get('eng-legacy')?.via).toBe('server');
   });
 });

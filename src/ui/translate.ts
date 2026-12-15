@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { matchesSkipLang } from '../domain/translatePieces';
-import type { TranslationStore } from '../storage/types';
+import type { TranslationEngine, TranslationStore } from '../storage/types';
+export type { TranslationEngine };
 import { fetchTranslateUsage, fetchTranslations, translateBatchOnServer, translateOnServer, translateTextOnServer } from '../sync/http';
 import type { SyncedTranslation, TranslateUsage } from '../sync/protocol';
 
@@ -128,6 +129,13 @@ export function googleTranslateUrl(text: string, to = deviceLanguage()): string 
 
 export const googleSearchUrl = (text: string) => `https://www.google.com/search?q=${encodeURIComponent(text.trim().slice(0, 500))}`;
 
+/** Human-readable name for the translation tool that produced an entry's translation. */
+export function translationEngineLabel(via?: TranslationEngine): string | undefined {
+  if (via === 'server') return 'Gemma 4';
+  if (via === 'device') return 'Browser (on-device)';
+  return undefined;
+}
+
 /** A translation of an entry's words: the pieces in order, and the languages. */
 export interface Translation {
   /** What was translated, so a changed entry shows its own words again. */
@@ -141,6 +149,8 @@ export interface Translation {
   saved: boolean;
   /** True when created by whole-space auto-translation (stays hidden when space translation is off). */
   auto?: boolean;
+  /** Which translation engine produced this translation (Gemma 4 on server vs browser on-device). */
+  via?: TranslationEngine;
 }
 
 type State = Translation | 'working';
@@ -341,6 +351,7 @@ const save = (id: string, t: Translation) =>
       to: t.to,
       shown: t.shown,
       ...(t.auto ? { auto: true } : {}),
+      ...(t.via ? { via: t.via } : {}),
       savedAt: Date.now(),
     })
     .catch(() => undefined);
@@ -405,6 +416,7 @@ export function keepTranslationsIn(next: TranslationStore | null): Promise<void>
           shown: t.shown,
           saved: true,
           ...(t.auto ? { auto: true } : {}),
+          ...(t.via ? { via: t.via } : {}),
         });
       }
     }
@@ -441,6 +453,8 @@ export function hydrateSyncedTranslations(items: readonly SyncedTranslation[], {
       shown: sameTarget ? existing.shown : true,
       saved: true,
       auto: sameTarget ? existing.auto : auto,
+      // Durable D1 translations are guaranteed to come from server Gemma 4 (server/translate.ts).
+      via: 'server',
     };
     if (
       existing &&
@@ -449,6 +463,7 @@ export function hydrateSyncedTranslations(items: readonly SyncedTranslation[], {
       existing.from === next.from &&
       existing.shown === next.shown &&
       existing.auto === next.auto &&
+      existing.via === next.via &&
       existing.pieces.length === next.pieces.length &&
       existing.pieces.every((p, i) => p === next.pieces[i])
     ) {
@@ -562,7 +577,7 @@ const within = <T>(work: Promise<T>, ms = TIME_LIMIT): Promise<T> => {
 };
 
 export type TranslateResult =
-  | { kind: 'done'; from: string; to: string }
+  | { kind: 'done'; from: string; to: string; via: TranslationEngine }
   | { kind: 'same'; language: string }
   | { kind: 'unavailable' }
   | { kind: 'failed' }
@@ -635,12 +650,16 @@ export async function translateEntry(
     return { kind: 'failed' };
   };
   let out: Outcome = server ? await onServer(id, pieces, to, vaultId) : { kind: 'unavailable' };
+  let via: TranslationEngine = 'server';
   if (isStale()) return abortSingle();
   if (found && (out.kind === 'unavailable' || out.kind === 'failed' || out.kind === 'limit')) {
     const device = await onDevice(found, pieces, to).catch((): Outcome => ({ kind: 'failed' }));
     if (isStale()) return abortSingle();
     // Used up on the server and not possible here either: that's the one to say.
-    if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') out = device;
+    if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') {
+      out = device;
+      via = 'device';
+    }
   }
   if (out.kind !== 'done') {
     if (out.kind === 'same' && to) saveSame(id, { source, to, from: out.language, skipKey: '' }, keep);
@@ -649,11 +668,11 @@ export async function translateEntry(
     return out;
   }
   sameLanguageCache.delete(id);
-  const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep };
+  const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep, via };
   translations.set(id, made);
   changed();
   if (keep) save(id, made);
-  return { kind: 'done', from: out.from, to: out.to };
+  return { kind: 'done', from: out.from, to: out.to, via };
 }
 
 export interface BatchEntryInput {
@@ -740,7 +759,7 @@ export async function translateEntriesBatch(
           const r = byId.get(e.cardId);
           if (r?.kind === 'done') {
             sameLanguageCache.delete(e.cardId);
-            const made: Translation = { source, pieces: r.pieces, from: r.from, to: r.to, shown: true, saved: keep, auto: true };
+            const made: Translation = { source, pieces: r.pieces, from: r.from, to: r.to, shown: true, saved: keep, auto: true, via: 'server' };
             translations.set(e.cardId, made);
             if (keep) save(e.cardId, made);
             translated++;
@@ -770,7 +789,7 @@ export async function translateEntriesBatch(
       if (store !== activeStore || forgetGen !== startGen) return abortBatch();
       if (out.kind === 'done') {
         sameLanguageCache.delete(e.cardId);
-        const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep, auto: true };
+        const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep, auto: true, via: 'device' };
         translations.set(e.cardId, made);
         if (keep) save(e.cardId, made);
         translated++;
@@ -847,9 +866,18 @@ export async function translateDraftText(
 /** Seeds a known translation for a newly sent card (e.g. keeping the sender's original text in bilingual view). */
 export function seedLocalTranslation(
   cardId: string,
-  { source, pieces, from, to, keep = false, auto = true, shown = true }: { source: string; pieces: string[]; from: string; to: string; keep?: boolean; auto?: boolean; shown?: boolean },
+  {
+    source,
+    pieces,
+    from,
+    to,
+    keep = false,
+    auto = true,
+    shown = true,
+    via,
+  }: { source: string; pieces: string[]; from: string; to: string; keep?: boolean; auto?: boolean; shown?: boolean; via?: TranslationEngine },
 ) {
-  const made: Translation = { source, pieces, from, to, shown, saved: keep, auto };
+  const made: Translation = { source, pieces, from, to, shown, saved: keep, auto, ...(via ? { via } : {}) };
   translations.set(cardId, made);
   changed();
   if (keep) save(cardId, made);

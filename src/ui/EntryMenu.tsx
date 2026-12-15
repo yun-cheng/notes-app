@@ -79,6 +79,8 @@ export interface MenuExtras {
   translated?: boolean;
   /** Source language name of the active translation (shown cleanly inside the context menu, not blocking a row in the bubble). */
   translatedFrom?: string;
+  /** Human-readable translation engine name (e.g. `Gemma 4` or `Browser (on-device)`). */
+  translatedBy?: string;
   /** A translation kept but not shown, by the language it's in: the item shows it again, asking nothing. */
   keptIn?: string;
   /** Translated in the bubble, on the device or by the server; otherwise it's Translate with Google. */
@@ -951,11 +953,17 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
             <>
               <Item icon="translate" onClick={run(extras.translate)}>
                 {extras.translated
-                  ? extras.translatedFrom
-                    ? `Show original (${extras.translatedFrom})`
-                    : 'Show original'
+                  ? extras.translatedFrom && extras.translatedBy
+                    ? `Show original (${extras.translatedFrom} · ${extras.translatedBy})`
+                    : extras.translatedFrom
+                      ? `Show original (${extras.translatedFrom})`
+                      : extras.translatedBy
+                        ? `Show original (${extras.translatedBy})`
+                        : 'Show original'
                   : extras.keptIn
-                    ? `Show in ${extras.keptIn}`
+                    ? extras.translatedBy
+                      ? `Show in ${extras.keptIn} (${extras.translatedBy})`
+                      : `Show in ${extras.keptIn}`
                     : extras.translatesHere
                       ? 'Translate'
                       : 'Translate with Google'}

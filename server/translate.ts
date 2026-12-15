@@ -182,8 +182,24 @@ export async function translateBatchPieces(
   to: string,
 ): Promise<ServerBatchTranslationItem[] | null> {
   const target = `${languageName(to)} (${to})`;
-  const payload = items.map((item, idx) => ({ id: idx, pieces: item.pieces }));
-  const totalChars = items.reduce((sum, item) => sum + item.pieces.join('').length, 0);
+  // Strip blank pieces (e.g. empty note titles `""`) before sending to the LLM so the model never drops an empty slot
+  // and causes a length mismatch; blank slots are restored at their exact original indices below.
+  const prepared = items.map((item, idx) => {
+    const nonEmptyIdx: number[] = [];
+    const nonEmpty: string[] = [];
+    item.pieces.forEach((p, i) => {
+      if (p.trim()) {
+        nonEmptyIdx.push(i);
+        nonEmpty.push(p);
+      }
+    });
+    return { idx, item, nonEmptyIdx, nonEmpty };
+  });
+  const active = prepared.filter((p) => p.nonEmpty.length > 0);
+  if (!active.length) return items.map((item) => ({ cardId: item.cardId, kind: 'same', from: to }));
+
+  const payload = active.map((p) => ({ id: p.idx, pieces: p.nonEmpty }));
+  const totalChars = active.reduce((sum, p) => sum + p.nonEmpty.join('').length, 0);
   const out = await ai.run(TRANSLATE_MODEL, {
     messages: [
       {
@@ -194,7 +210,7 @@ export async function translateBatchPieces(
           `Answer with JSON only: {"items": [{"id": number, "from": BCP 47 language code of the entry, "same": boolean (true if the entry is already in ${target} or has no translatable words), "pieces": string[]}]} in the exact same order. ` +
           `When "same" is true, return "pieces": []. When "same" is false, return the exact same number of pieces translated into ${target}. ` +
           'Keep line breaks, list markers, emoji, web addresses, numbers, #tags, @mentions and "•••" intact. ' +
-          'An empty piece stays empty. Never add, merge, drop or explain pieces.',
+          'Never add, merge, drop or explain pieces.',
       },
       { role: 'user', content: JSON.stringify(payload) },
     ],
@@ -208,8 +224,8 @@ export async function translateBatchPieces(
           properties: {
             items: {
               type: 'array',
-              minItems: items.length,
-              maxItems: items.length,
+              minItems: active.length,
+              maxItems: active.length,
               items: {
                 type: 'object',
                 properties: {
@@ -241,9 +257,13 @@ export async function translateBatchPieces(
     if (typeof rec.id === 'number') byId.set(rec.id, rec);
   }
   const results: ServerBatchTranslationItem[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const got = byId.get(i);
+  for (const entry of prepared) {
+    const { idx, item, nonEmptyIdx, nonEmpty } = entry;
+    if (!nonEmpty.length) {
+      results.push({ cardId: item.cardId, kind: 'same', from: to });
+      continue;
+    }
+    const got = byId.get(idx);
     if (!got) {
       results.push({ cardId: item.cardId, kind: 'skipped' });
       continue;
@@ -253,16 +273,33 @@ export async function translateBatchPieces(
       results.push({ cardId: item.cardId, kind: 'same', from });
       continue;
     }
-    if (!Array.isArray(got.pieces) || got.pieces.length !== item.pieces.length || !got.pieces.every((p) => typeof p === 'string')) {
+    if (!Array.isArray(got.pieces) || !got.pieces.every((p) => typeof p === 'string')) {
       results.push({ cardId: item.cardId, kind: 'skipped' });
       continue;
     }
+    let translatedNonEmpty: string[] | null = null;
+    if (got.pieces.length === nonEmpty.length) {
+      translatedNonEmpty = got.pieces as string[];
+    } else if (nonEmpty.length === 1 && got.pieces.length > 0) {
+      // Single-piece messages occasionally get split across lines by the model; rejoin rather than dropping the entry.
+      translatedNonEmpty = [(got.pieces as string[]).join('\n')];
+    } else if (got.pieces.length === item.pieces.length) {
+      translatedNonEmpty = nonEmptyIdx.map((origI) => (got.pieces as string[])[origI]);
+    }
+    if (!translatedNonEmpty) {
+      results.push({ cardId: item.cardId, kind: 'skipped' });
+      continue;
+    }
+    const rebuilt = [...item.pieces];
+    nonEmptyIdx.forEach((origI, k) => {
+      rebuilt[origI] = translatedNonEmpty![k];
+    });
     results.push({
       cardId: item.cardId,
       kind: 'done',
       from,
       to,
-      pieces: got.pieces.map((p: string, idx) => (item.pieces[idx].trim() ? p : item.pieces[idx])),
+      pieces: rebuilt,
     });
   }
   return results;
@@ -419,9 +456,16 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
    * or quota; newly translated entries are persisted durably for all devices and shared-space members.
    */
   app.post('/translate/batch', async (c) => {
-    const body = await c.req.json<{ to?: unknown; items?: unknown }>().catch(() => null);
-    const { to, items } = body ?? {};
-    if (typeof to !== 'string' || !LANGUAGE.test(to) || !Array.isArray(items) || !items.length || items.length > MAX_BATCH_ITEMS) {
+    const body = await c.req.json<{ to?: unknown; items?: unknown; vaultId?: unknown }>().catch(() => null);
+    const { to, items, vaultId } = body ?? {};
+    if (
+      typeof to !== 'string' ||
+      !LANGUAGE.test(to) ||
+      !Array.isArray(items) ||
+      !items.length ||
+      items.length > MAX_BATCH_ITEMS ||
+      (vaultId !== undefined && typeof vaultId !== 'string')
+    ) {
       return c.json({ error: 'Invalid translation batch' }, 400);
     }
     const valid: BatchTranslateInput[] = [];
@@ -449,23 +493,42 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const userId = c.get('user').id;
     const placeholders = valid.map(() => '?').join(',');
-    const { results: accessRows } = await c.env.DB.prepare(
-      `SELECT c.id, (v.encryption IS NOT NULL) AS encrypted
-       FROM cards c
-       JOIN vaults v ON v.id = c.vault_id
-       WHERE c.id IN (${placeholders})
-         AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-           OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH}))`,
-    )
-      .bind(...valid.map((item) => item.cardId), userId, userId, userId)
-      .all<{ id: string; encrypted: number }>();
-    const accessById = new Map(accessRows.map((r) => [r.id, r.encrypted !== 0]));
+    const [cardRowsRes, vaultRow] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT c.id, (v.encryption IS NOT NULL) AS encrypted,
+                (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+                 OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH})) AS readable
+         FROM cards c
+         JOIN vaults v ON v.id = c.vault_id
+         WHERE c.id IN (${placeholders})`,
+      )
+        .bind(userId, userId, userId, ...valid.map((item) => item.cardId))
+        .all<{ id: string; encrypted: number; readable: number }>(),
+      vaultId
+        ? c.env.DB.prepare(
+            `SELECT (v.encryption IS NOT NULL) AS encrypted
+             FROM vaults v
+             JOIN vault_access a ON a.vault_id = v.id AND a.user_id = ?
+             WHERE v.id = ?`,
+          )
+            .bind(userId, vaultId)
+            .first<{ encrypted: number }>()
+        : Promise.resolve(null),
+    ]);
+    const cardById = new Map(cardRowsRes.results.map((r) => [r.id, { encrypted: r.encrypted !== 0, readable: r.readable !== 0 }]));
+    const vaultAllowsUnsynced = !!vaultRow && vaultRow.encrypted === 0;
     const allowed: BatchTranslateInput[] = [];
-    let anyEncrypted = false;
+    let anyEncrypted = !!vaultRow && vaultRow.encrypted !== 0;
     for (const item of valid) {
-      if (!accessById.has(item.cardId)) continue;
-      if (accessById.get(item.cardId)) anyEncrypted = true;
-      else allowed.push(item);
+      const row = cardById.get(item.cardId);
+      if (row) {
+        if (!row.readable) continue;
+        if (row.encrypted) anyEncrypted = true;
+        else allowed.push(item);
+      } else if (vaultAllowsUnsynced) {
+        // Card exists locally (e.g. freshly scrolled in a Telegram chat) before background sync/push lands in D1.
+        allowed.push(item);
+      }
     }
     if (!allowed.length) {
       return c.json(

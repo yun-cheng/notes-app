@@ -263,6 +263,39 @@ describe('translating on the server', () => {
     );
     expect(onlyEnc.status).toBe(403);
     expect(calls).toHaveLength(1);
+
+    // Freshly scrolled local Telegram cards (not yet pushed to D1 cards table) still translate when vaultId is readable and non-encrypted,
+    // and blank leading title pieces ("") are stripped/restored cleanly so model piece counts never mismatch.
+    const unsyncedRes = await t.call(
+      '/api/translate/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          vaultId: ann.vault,
+          to: 'en',
+          items: [{ cardId: 'tg-unsynced-1', pieces: ['', 'こんばんは'] }],
+        }),
+      },
+      ann.cookie,
+    );
+    expect(unsyncedRes.status).toBe(200);
+    expect(await unsyncedRes.json()).toEqual({
+      results: [{ cardId: 'tg-unsynced-1', kind: 'done', from: 'ja', to: 'en', pieces: ['', 'en: こんばんは'] }],
+    });
+    // Encrypted vaultId never allows translating unsynced local cards on the server.
+    const encUnsynced = await t.call(
+      '/api/translate/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          vaultId: encVault.id,
+          to: 'en',
+          items: [{ cardId: 'enc-unsynced-1', pieces: ['', 'secret'] }],
+        }),
+      },
+      ann.cookie,
+    );
+    expect(encUnsynced.status).toBe(403);
   });
 
   it('translates unsaved composer text via POST /api/translate/text without persisting in D1', async () => {

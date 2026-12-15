@@ -197,6 +197,7 @@ export function SpaceTranslateProvider({
           to: config.to,
           server: !encrypted,
           keep: !encrypted,
+          vaultId,
         });
         if (genRef.current !== myGen) return;
 
@@ -211,10 +212,9 @@ export function SpaceTranslateProvider({
           for (const b of batch) failedRef.current.add(b.cardId);
           setStatus('failed');
           setWorkingCount(pendingRef.current.size);
-          // Stop automatic draining on network/server failure until the user retries or switches language.
-          haltedRef.current = true;
-          pendingRef.current.clear();
-          return;
+          // Do not permanently halt on a single transient batch error so scrolling to more entries still translates.
+          if (pendingRef.current.size === 0) return;
+          continue;
         }
       }
       if (genRef.current === myGen && !haltedRef.current) {

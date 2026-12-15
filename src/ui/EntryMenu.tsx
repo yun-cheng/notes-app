@@ -77,10 +77,16 @@ export interface MenuExtras {
   translate?: () => void;
   /** Showing a translation: the item takes it away instead. */
   translated?: boolean;
+  /** Source language name of the active translation (shown cleanly inside the context menu, not blocking a row in the bubble). */
+  translatedFrom?: string;
   /** A translation kept but not shown, by the language it's in: the item shows it again, asking nothing. */
   keptIn?: string;
   /** Translated in the bubble, on the device or by the server; otherwise it's Translate with Google. */
   translatesHere?: boolean;
+  /** Saves the active translation as a new page on this entry (moved into the context menu). */
+  saveTranslationAsPage?: () => void;
+  /** Turns on whole-space translation from a single translated entry (moved into the context menu). */
+  translateSpace?: () => void;
 }
 
 /**
@@ -939,9 +945,21 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
             </Item>
           )}
           {extras.translate && extras.translated && (
-            <Item icon="translate" onClick={run(extras.translate)}>
-              Show original
-            </Item>
+            <>
+              <Item icon="translate" onClick={run(extras.translate)}>
+                {extras.translatedFrom ? `Show original (${extras.translatedFrom})` : 'Show original'}
+              </Item>
+              {extras.saveTranslationAsPage && (
+                <Item icon="note" onClick={run(extras.saveTranslationAsPage)}>
+                  Save translation as page
+                </Item>
+              )}
+              {extras.translateSpace && (
+                <Item icon="translate" onClick={run(extras.translateSpace)}>
+                  Translate whole space
+                </Item>
+              )}
+            </>
           )}
           {sticker && (
             <>

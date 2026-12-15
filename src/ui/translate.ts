@@ -412,7 +412,7 @@ export interface BatchTranslateOutcome {
  */
 export async function translateEntriesBatch(
   entries: BatchEntryInput[],
-  { to, server = false, keep = false }: { to: string; server?: boolean; keep?: boolean },
+  { to, server = false, keep = false, vaultId }: { to: string; server?: boolean; keep?: boolean; vaultId?: string },
 ): Promise<BatchTranslateOutcome> {
   const found = api();
   const todo = entries.filter((e) => {
@@ -448,7 +448,7 @@ export async function translateEntriesBatch(
 
   if (server) {
     try {
-      const res = await within(translateBatchOnServer(todo, to), 45_000);
+      const res = await within(translateBatchOnServer(todo, to, vaultId), 45_000);
       if (store !== activeStore) return { kind: 'failed', translated: 0, same: 0 };
       if ('kind' in res && res.kind === 'limit') {
         hitLimit = true;

@@ -102,8 +102,13 @@ export async function translateOnServer(cardId: string, pieces: string[], to: st
 export async function translateBatchOnServer(
   items: { cardId: string; pieces: string[] }[],
   to: string,
+  vaultId?: string,
 ): Promise<ServerBatchTranslation | { kind: 'limit' }> {
-  const res = await rawRequest('/translate/batch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to, items }) });
+  const res = await rawRequest('/translate/batch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ to, items, ...(vaultId ? { vaultId } : {}) }),
+  });
   if (res.status === 429) return { kind: 'limit' };
   if (!res.ok) throw new Error(`Batch translating failed with status ${res.status}`);
   return (await res.json()) as ServerBatchTranslation;

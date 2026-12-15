@@ -71,9 +71,21 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     await expect(bar).toBeVisible();
     await expect(bar.getByRole('button', { name: 'Bilingual' })).toHaveAttribute('aria-pressed', 'true');
 
-    // 2. Bilingual mode shows BOTH original text and translated text below inside the foreign bubbles, skipping same-language.
+    // 2. Bilingual mode shows BOTH original text and translated text below inside the foreign bubbles (with no extra header row), skipping same-language.
     const firstBubble = page.locator('.bubble', { hasText: `おはよう ${stamp}` });
     await expect(firstBubble.locator('.bubble__bilingual')).toContainText(`[en] おはよう ${stamp}`);
+    await expect(firstBubble.locator('.bubble__translated')).toHaveCount(0);
+    await expect(firstBubble.locator('.bubble__bilingual-head')).toHaveCount(0);
+    // Translation actions live cleanly inside the click-to-open translate icon in BubbleMeta AND right-click context menu.
+    await firstBubble.locator('.bubble__tr-btn').click();
+    await expect(firstBubble.locator('.bubble__tr-menu')).toContainText('From Japanese → English');
+    await expect(firstBubble.locator('.bubble__tr-menu').getByRole('menuitem', { name: 'Show original' })).toBeVisible();
+    await expect(firstBubble.locator('.bubble__tr-menu').getByRole('menuitem', { name: 'Save as a page' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await firstBubble.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: /Show original \(Japanese\)/ })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Save translation as page' })).toBeVisible();
+    await page.keyboard.press('Escape');
     const secondBubble = page.locator('.bubble', { hasText: `駅はどこですか ${stamp}` });
     await expect(secondBubble.locator('.bubble__bilingual')).toContainText(`[en] 駅はどこですか ${stamp}`);
     const englishBubble = page.locator('.bubble', { hasText: `Already English ${stamp}` });

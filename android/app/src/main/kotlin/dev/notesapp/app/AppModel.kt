@@ -777,8 +777,10 @@ class AppModel(private val context: Context, val site: String) {
         set(next) {
             val old = shownPage
             shownPage = next
-            // The space open, for the journal to open at next time (`homeSpace`).
-            (next as? Page.Journal)?.filter?.vaultId?.let { id -> account?.let { Settings.lastSpaceAs(it.id, id) } }
+            // The space open, for the journal to open at next time (`homeSpace`). Never persist a hidden space.
+            (next as? Page.Journal)?.filter?.vaultId?.let { id ->
+                if (vault(id)?.hidden != true) account?.let { Settings.lastSpaceAs(it.id, id) }
+            }
             if (!goingBack) trail = trailAfter(trail, old, next)
         }
     /** The pages a phone's page was opened from, under it, as back goes to each in turn before the list of spaces. */
@@ -1630,7 +1632,7 @@ class AppModel(private val context: Context, val site: String) {
         }
         warmSearch(next)
         if (!sameLock || next.todos != prevIndex.todos) {
-            Reminders.reschedule(context, next)
+            Reminders.reschedule(context, next, vaults, lockedVaults)
         }
         Transcriber.apply(this)
         autoArchiveIfDue()
@@ -1647,7 +1649,15 @@ class AppModel(private val context: Context, val site: String) {
     private fun notifyNewMessages(arrived: List<Card>, currentVaults: List<Vault>, nextIndex: CardIndex, unsyncedIds: Set<String>) {
         val nowMs = System.currentTimeMillis()
         val vaultById = currentVaults.associateBy { it.id }
-        val activeVaultId = if (liveActiveState) (page as? Page.Journal)?.filter?.vaultId else null
+        val activeVaultId = if (liveActiveState) (page as? Page.Journal)?.filter?.vaultId?.takeUnless { it in lockedVaults } else null
+        fun privateMessageBody(vault: Vault): String {
+            val d = vault.resolveLockedDisplay(true)
+            return when {
+                vault.hidden || d.style == "discreet" -> "New message"
+                d.style == "disguise" -> d.preview.ifBlank { "New message" }
+                else -> if (vault.isEncrypted) "New encrypted message" else "New private message"
+            }
+        }
         data class Item(val sender: String?, val body: String, val isReplyToMe: Boolean)
         val byVault = mutableMapOf<String, MutableList<Item>>()
         for (card in arrived) {
@@ -1658,7 +1668,7 @@ class AppModel(private val context: Context, val site: String) {
             if (card.sealed) {
                 if (nowMs - card.updatedAt <= 10 * 60_000L) {
                     // Replies/mentions live inside ciphertext, so mark isReplyToMe=true to avoid dropping under "replies" mode.
-                    byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, "New encrypted message", true))
+                    byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, privateMessageBody(vault), true))
                 }
                 continue
             }
@@ -1671,9 +1681,7 @@ class AppModel(private val context: Context, val site: String) {
                 targetAuthor != null && dev.notesapp.core.SpacePresence.isOwnAuthor(targetAuthor, accountId, vault)
             } ?: false
             if (vault.isPrivate || vault.isEncrypted) {
-                byVault.getOrPut(vault.id) { mutableListOf() }.add(
-                    Item(null, if (vault.isEncrypted) "New encrypted message" else "New private message", isReplyToMe),
-                )
+                byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, privateMessageBody(vault), isReplyToMe))
                 continue
             }
             val trimmedTitle = card.title.trim()
@@ -1735,6 +1743,10 @@ class AppModel(private val context: Context, val site: String) {
 
     private fun clearPrivateUiState(lockedIds: Set<String>) {
         if (lockedIds.isEmpty()) return
+        searchJob?.cancel()
+        searchedIndex = null
+        readySearch = null
+        forgetPhotoText()
         Attachments.clearOpenCache()
         Attachments.evictBitmaps()
         PhotoPeopleStore.evictAvatars()

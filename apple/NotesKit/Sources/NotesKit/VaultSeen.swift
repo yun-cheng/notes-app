@@ -84,7 +84,7 @@ public enum VaultSeen {
     }
 
     /// Counts unread entries from other members in shared spaces and visited Telegram chats (keeping fresh archive
-    /// imports calm), plus any unlocked space manually marked as unread (showing at least 1).
+    /// imports calm), plus any visible (non-withheld, non-locked-hidden) space manually marked as unread.
     public static func unreadCounts(
         index: CardIndex,
         sharedInto: SharedInto,
@@ -100,6 +100,8 @@ public enum VaultSeen {
         var ownAliasByVault: [String: String] = [:]
         for v in vaults {
             if v.isWithheld { continue }
+            // Hidden spaces that are locked must never inflate unread counts or badges.
+            if v.hidden && locked.contains(v.id) { continue }
             readableIds.insert(v.id)
             if let aliasId = v.my_alias_id, !aliasId.isEmpty { ownAliasByVault[v.id] = aliasId }
             if locked.contains(v.id) {

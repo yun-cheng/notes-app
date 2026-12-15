@@ -287,6 +287,7 @@ struct PhoneFrame: View {
 /// A page over the list of spaces on a phone, with the back arrow to it; a space, which fills the screen as a chat does,
 /// has no Tags and spaces.
 private struct OverSpaces: View {
+    @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     /// How deep: the pages it was opened through first, the page shown on top.
     let depth: Int
@@ -297,8 +298,9 @@ private struct OverSpaces: View {
         // Going back, the page is the one under while this one slides away: it draws nothing then, as the bare journal
         // would open the last space again on its way out.
         if let page = shown, !PhoneFrame.onList(page) {
+            let isSpaceLocked = page.spaceVaultId.map { model.lockedVaults.contains($0) } ?? false
             PageView(page: page)
-                .phoneSidebarButton(filters: false, eye: PageView.hasEye(page))
+                .phoneSidebarButton(filters: false, eye: !isSpaceLocked && PageView.hasEye(page))
         } else {
             Theme.bg.ignoresSafeArea()
         }
@@ -358,6 +360,7 @@ struct PhoneSidebarButton: ViewModifier {
 /// The page the main column shows.
 struct PageView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Environment(\.phoneHeader) private var phoneHeader
     let page: Page
     var tabId: UUID? = nil
@@ -396,7 +399,16 @@ struct PageView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let locked = lockedPageVault, case .journal = page {
+        if let locked = lockedPageVault, locked.hidden {
+            Theme.bg.ignoresSafeArea()
+                .task(id: locked.id) {
+                    if let home = model.homeSpace {
+                        window.page = .journal(StreamFilter(vaultId: home))
+                    } else {
+                        window.page = .journal(StreamFilter())
+                    }
+                }
+        } else if let locked = lockedPageVault, case .journal = page {
             JournalView(filter: page.filter ?? StreamFilter(vaultId: locked.id)).id(page.filter ?? StreamFilter(vaultId: locked.id))
         } else if let locked = lockedPageVault {
             UnlockView(vault: locked)

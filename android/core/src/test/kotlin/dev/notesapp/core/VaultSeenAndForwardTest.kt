@@ -54,6 +54,7 @@ class VaultSeenAndForwardTest {
         val tgSaved = Vault(id = "tg3", name = "Saved", owner_id = "me", chat = VaultChatSettings(telegram = TelegramSpaceLink("103", saved = true)))
         val personal = Vault(id = "pers", name = "Personal", owner_id = "me")
         val lockedVault = Vault(id = "lock", name = "Locked", owner_id = "me", lock = "pin")
+        val hiddenLocked = Vault(id = "hlock", name = "Secret", owner_id = "me", lock = "pin", hidden = true, members = 2)
         val withheldVault = Vault(id = "held", name = "Withheld", owner_id = "other", lock = "none", withheld = true)
 
         val cards = listOf(
@@ -62,24 +63,104 @@ class VaultSeenAndForwardTest {
             card("c3", "tg1", 500L, "other", "Bob"),
             card("c4", "tg2", 500L, "other", "Bob"),
             card("c5", "tg3", 500L, "other", "Bob"),
+            card("c6", "hlock", 900L, "other", "Sam"),
         )
-        val index = CardIndex(cards, setOf("lock"))
+        val index = CardIndex(cards, setOf("lock", "hlock"))
         val seen = mapOf(
             "shared" to SeenEntry(50L),
             "tg1" to SeenEntry(400L),
             "tg3" to SeenEntry(400L),
             "pers" to SeenEntry(100L, unread = true),
             "lock" to SeenEntry(100L, unread = true),
+            "hlock" to SeenEntry(100L, unread = true),
             "held" to SeenEntry(100L, unread = true),
         )
-        val counts = VaultSeen.unreadBySpace(index, emptyMap(), listOf(shared, tgVisited, tgFresh, tgSaved, personal, lockedVault, withheldVault), setOf("lock"), "me", seen)
+        val counts = VaultSeen.unreadBySpace(index, emptyMap(), listOf(shared, tgVisited, tgFresh, tgSaved, personal, lockedVault, hiddenLocked, withheldVault), setOf("lock", "hlock"), "me", seen)
         assertEquals(1, counts["shared"])
         assertEquals(1, counts["tg1"])
         assertNull(counts["tg2"]) // fresh archive import stays calm
         assertNull(counts["tg3"]) // Saved Messages doesn't badge
         assertEquals(1, counts["pers"]) // manually marked unread
         assertEquals(1, counts["lock"]) // locked space keeps unread badge
+        assertNull(counts["hlock"]) // locked hidden space never inflates unread counts
         assertNull(counts["held"]) // withheld space omitted
+    }
+
+    @Test
+    fun `LockedDisplay normalizes fields, round-trips wire style key, and resolves hidden neutrally`() {
+        val raw = LockedDisplay(style = "disguise", name = "  Groceries\nList  ", icon = "🛒", preview = "Milk\tand\r\neggs")
+        val norm = raw.normalized()!!
+        assertEquals("disguise", norm.style)
+        assertEquals("Groceries List", norm.name)
+        assertEquals("🛒", norm.icon)
+        assertEquals("Milk and eggs", norm.preview)
+        val encoded = json.encodeToString(LockedDisplay.serializer(), norm)
+        assert(encoded.contains("\"style\":\"disguise\"")) { "Expected wire key 'style', got: $encoded" }
+        assertEquals(norm, json.decodeFromString(LockedDisplay.serializer(), encoded))
+
+        val overLimit = LockedDisplay(style = "disguise", name = "a".repeat(80), icon = "b".repeat(30), preview = "c".repeat(120)).normalized()!!
+        assertEquals(60, overLimit.name?.length)
+        assertEquals(16, overLimit.icon?.length)
+        assertEquals(80, overLimit.preview?.length)
+
+        val disguised = Vault(
+            id = "v1", name = "Private Diary", owner_id = "me", lock = "pin",
+            chat = VaultChatSettings(icon = "📓"),
+            locked_display = LockedDisplay(style = "disguise", name = "Groceries", preview = "Milk"),
+        )
+        val resolvedDisguise = disguised.resolveLockedDisplay(true)
+        assertEquals("Groceries", resolvedDisguise.name)
+        assertEquals("📓", resolvedDisguise.icon) // falls back to chat icon when disguise icon omitted
+        assertEquals("Milk", resolvedDisguise.preview)
+        assertEquals(false, resolvedDisguise.showLockIcon)
+
+        val hidden = disguised.copy(hidden = true, locked_display = LockedDisplay(style = "locked"))
+        val resolvedHidden = hidden.resolveLockedDisplay(true)
+        assertEquals("discreet", resolvedHidden.style)
+        assertEquals("Notes", resolvedHidden.name)
+        assertNull(resolvedHidden.icon)
+        assertEquals("", resolvedHidden.preview)
+        assertEquals(false, resolvedHidden.showLockIcon)
+
+        val padlock = disguised.copy(locked_display = LockedDisplay(style = "locked"))
+        val resolvedPadlock = padlock.resolveLockedDisplay(true)
+        assertEquals("locked", resolvedPadlock.style)
+        assertEquals("Private Diary", resolvedPadlock.name)
+        assertNull(resolvedPadlock.icon)
+        assertEquals("Locked", resolvedPadlock.preview)
+        assertEquals(true, resolvedPadlock.showLockIcon)
+    }
+
+    @Test
+    fun `CardIndex updating refreshes lockedLastAt and lockedActivity when a locked card changes`() {
+        val c1 = card("c1", "lock", 100L, "other", "Sam")
+        val initial = CardIndex(listOf(c1), setOf("lock"))
+        assertEquals(100L, initial.lockedLastAt["lock"])
+        assertEquals(1, initial.lockedActivity["lock"]?.size)
+
+        // Updating timestamp on an existing locked card must invalidate cached locked metadata.
+        val c1Updated = c1.copy(updatedAt = 500L, sealed = true)
+        val next = initial.updating(listOf(c1Updated), setOf("lock"))
+        assertEquals(500L, next.lockedLastAt["lock"])
+        assertEquals(500L, next.lockedActivity["lock"]?.firstOrNull()?.at)
+
+        // Deleting a locked card removes it from lockedLastAt/lockedActivity.
+        val c1Deleted = c1Updated.copy(deleted = true)
+        val afterDelete = next.updating(listOf(c1Deleted), setOf("lock"))
+        assertNull(afterDelete.lockedLastAt["lock"])
+        assertNull(afterDelete.lockedActivity["lock"])
+    }
+
+    @Test
+    fun `VaultOps apply marks non-owner E2EE member as withheld when clearing PIN`() {
+        val memberVault = Vault(
+            id = "e2ee", name = "Shared Secret", owner_id = "owner", lock = "pin", role = "editor",
+            encryption = jobj("version" to j(1), "member" to jobj("public" to j("pk"))),
+        )
+        val updated = VaultOps.apply(VaultChanges(clearPin = true), memberVault)
+        assertEquals("none", updated.lock)
+        assertEquals(true, updated.withheld)
+        assertEquals(true, updated.encryption.obj?.get("member").isNull)
     }
 
     @Test

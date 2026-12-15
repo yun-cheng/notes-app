@@ -115,6 +115,9 @@ class MainActivity : FragmentActivity() {
             action == Intent.ACTION_CREATE_DOCUMENT ||
             action == Intent.ACTION_PICK ||
             action == Intent.ACTION_CHOOSER ||
+            action == "android.provider.action.PICK_IMAGES" ||
+            action == "androidx.activity.result.contract.action.PICK_IMAGES" ||
+            action == "android.content.pm.action.REQUEST_PERMISSIONS" ||
             action == android.provider.MediaStore.ACTION_IMAGE_CAPTURE ||
             action == android.provider.MediaStore.ACTION_VIDEO_CAPTURE ||
             intent.component?.packageName == packageName
@@ -179,8 +182,18 @@ class MainActivity : FragmentActivity() {
             model.calls.minimized = false
             intent.removeExtra(CallForegroundService.EXTRA_RETURN_TO_CALL)
         }
-        intent.getStringExtra("cardId")?.let { model.openEntry = it }
-        intent.getStringExtra("vaultId")?.let { model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = it)) }
+        intent.getStringExtra("cardId")?.let { cid ->
+            val lockedVid = model.index.lockedCards[cid]
+            if (lockedVid == null || model.vault(lockedVid)?.hidden != true) {
+                model.openEntry = cid
+            }
+        }
+        intent.getStringExtra("vaultId")?.let { vid ->
+            val v = model.vault(vid)
+            if (v == null || !v.hidden || vid in model.openVaults) {
+                model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = vid))
+            }
+        }
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()

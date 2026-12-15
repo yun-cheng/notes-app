@@ -245,7 +245,7 @@ struct FilterRow<Lead: View, End: View>: View {
 
     private var spaceChip: some View {
         let picked = filter.vaultId.flatMap { model.vault($0) }
-        let label = picked?.name ?? "Space"
+        let label = picked.map { $0.resolveLockedDisplay(locked: model.lockedVaults.contains($0.id)).name } ?? "Space"
         return PickMenuChip(
             title: "Space",
             label: label,

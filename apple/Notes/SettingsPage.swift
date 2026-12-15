@@ -468,9 +468,11 @@ private struct SettingsNotificationsPage: View {
                     Text("No shared spaces yet. Their messages and replies notify you here once you have some.").foregroundStyle(Theme.muted)
                 } else {
                     ForEach(shared) { vault in
+                        let isLocked = model.lockedVaults.contains(vault.id)
+                        let label = vault.resolveLockedDisplay(locked: isLocked).name
                         let prefix = vault.notify?.mode != nil ? "Its own: " : "Default: "
                         let desc = prefix + (vault.notify ?? VaultNotify()).describe(defaultMode: model.notifyDefault)
-                        OpenRow(title: vault.name, icon: "bubble.left", detail: desc) { openVaultId = vault.id }
+                        OpenRow(title: label, icon: "bubble.left", detail: desc) { openVaultId = vault.id }
                     }
                 }
             } header: {
@@ -681,7 +683,8 @@ private struct SettingsWritingPage: View {
                 }
                 if !own.isEmpty {
                     ForEach(own) { v in
-                        OpenRow(title: v.name, icon: "location", detail: prefs.placeChoices[v.id] == "on" ? "On (this space's own)" : "Off (this space's own)") {
+                        let label = v.resolveLockedDisplay(locked: model.lockedVaults.contains(v.id)).name
+                        OpenRow(title: label, icon: "location", detail: prefs.placeChoices[v.id] == "on" ? "On (this space's own)" : "Off (this space's own)") {
                             openVaultId = v.id
                         }
                     }

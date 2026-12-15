@@ -23,10 +23,10 @@ struct VaultEncryption {
     static func encryptingName(_ vaultId: String) -> String { "encrypting:\(vaultId)" }
 
     @discardableResult
-    func save(_ vault: Vault, _ changes: VaultChanges) async throws -> Vault {
+    func save(_ vault: Vault, _ changes: VaultChanges, sync: Bool = true) async throws -> Vault {
         let updated = try await repo.updateVaultLocal(id: vault.id, changes: changes)
         await model.refresh()
-        model.sync?.schedule(after: 0)
+        if sync { model.sync?.schedule(after: 0) }
         return updated
     }
 
@@ -37,7 +37,7 @@ struct VaultEncryption {
         // Noted first, so the cards are still stored again if this stops partway.
         try await repo.setMeta(Self.encryptingName(vault.id), true)
         do {
-            try await save(vault, VaultChanges(pin: .some(nil), encryption: .some(made.encryption)))
+            try await save(vault, VaultChanges(pin: .some(nil), encryption: .some(made.encryption)), sync: false)
         } catch {
             try? await repo.setMeta(Self.encryptingName(vault.id), Bool?.none)
             throw error
@@ -89,10 +89,13 @@ struct VaultEncryption {
         } else {
             nil
         }
-        try await save(vault, VaultChanges(pin: .some(hashedPin), encryption: .some(nil)))
+        try await save(vault, VaultChanges(pin: .some(hashedPin), encryption: .some(nil)), sync: false)
         try await repo.recodeVault(vault.id)
         try? await repo.setMeta(Self.encryptingName(vault.id), Bool?.none)
         await model.sync?.sync()
+        // Flush any unsealed attachments/places queued by `reseal(seal: false)` now that `vaults.encryption` is cleared on the server.
+        await Attachments.shared.upload(model: model)
+        await model.syncPhotoPlaces()
         // Its comments last, once its cards are done.
         if let sealed = try? await api.vaultComments(vault.id).filter({ VaultCrypto.isEncrypted($0.body) }) {
             let opened = sealed.compactMap { c in VaultKeys.decryptComment(key, c.body, cardId: c.card_id, vaultId: vault.id).map { (c.id, $0) } }

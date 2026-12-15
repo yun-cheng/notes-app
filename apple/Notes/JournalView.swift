@@ -658,6 +658,13 @@ struct JournalView: View {
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
         .onChange(of: window.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
         .onChange(of: window.clearSelectionTick) { _, _ in picked = [] }
+        .onChange(of: locked?.id) { _, id in
+            if id != nil {
+                picked = []
+                searching = false
+                query = ""
+            }
+        }
         #if os(iOS)
         .preference(key: PlacesPhoneHeader.self, value: phoneHeader != nil)
         .preference(key: PlacesPageStatus.self, value: phoneHeader != nil)

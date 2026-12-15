@@ -584,9 +584,9 @@ class ServerApi(
     /** Removes plaintext versions from an encrypted vault's history on the server. */
     suspend fun purgePlaintextHistory(vaultId: String) { ok(send(vault(vaultId) + "/purge-plaintext", "POST", jobj())) }
     /** Crash-safe E2EE decryption: uploads decrypted card batches while `vaults.encryption` stays intact on the server. */
-    suspend fun decryptVaultCards(vaultId: String, records: List<Triple<String, String, Long>>) {
+    suspend fun decryptVaultCards(vaultId: String, records: List<DecryptedCardPayload>) {
         for (batch in records.chunked(200)) {
-            val arr = JsonArray(batch.map { (id, payload, updatedAt) -> jobj("id" to j(id), "payload" to j(payload), "updated_at" to j(updatedAt)) })
+            val arr = JsonArray(batch.map { r -> jobj("id" to j(r.id), "payload" to j(r.payload), "updated_at" to j(r.updatedAt), "seq" to j(r.seq)) })
             ok(send(vault(vaultId) + "/decrypt-cards", "POST", jobj("records" to arr)))
         }
     }

@@ -1404,6 +1404,19 @@ final class AppModel {
             }
             return ids
         }()
+        func privateMessageBody(for vault: Vault, count: Int) -> String {
+            let d = vault.resolveLockedDisplay(locked: true)
+            if vault.hidden || (!d.isDisguised && !d.showLockIcon) {
+                return count > 1 ? "\(count) new messages" : "New message"
+            }
+            if d.isDisguised {
+                return d.preview ?? (count > 1 ? "\(count) new messages" : "New message")
+            }
+            if count > 1 {
+                return vault.isEncrypted ? "\(count) new encrypted messages" : "\(count) new private messages"
+            }
+            return vault.isEncrypted ? "New encrypted message" : "New private message"
+        }
         // Coalesce per vault if several messages arrive in one sync batch.
         var byVault: [String: [(sender: String?, body: String, isReplyToMe: Bool)]] = [:]
         for card in arrived {
@@ -1413,7 +1426,7 @@ final class AppModel {
             if card.sealed {
                 guard nowMs - card.updatedAt <= 10 * 60_000 else { continue }
                 // Treat sealed E2EE arrivals as eligible even under "replies" mode since reply metadata is encrypted.
-                byVault[vault.id, default: []].append((nil, "New encrypted message", true))
+                byVault[vault.id, default: []].append((nil, privateMessageBody(for: vault, count: 1), true))
                 continue
             }
             guard card.isEntry, !card.archived, !card.template else { continue }
@@ -1424,8 +1437,7 @@ final class AppModel {
             } ?? false
             // Never leak plaintext of private/locked or E2EE spaces into Notification Center.
             if vault.isPrivate || vault.isEncrypted {
-                let body = vault.isEncrypted ? "New encrypted message" : "New private message"
-                byVault[vault.id, default: []].append((nil, body, isReplyToMe))
+                byVault[vault.id, default: []].append((nil, privateMessageBody(for: vault, count: 1), isReplyToMe))
                 continue
             }
             let trimmedTitle = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1441,9 +1453,9 @@ final class AppModel {
             guard allowed else { continue }
             let chosen = items.last(where: { $0.isReplyToMe }) ?? items.last!
             let isRedacted = vault.isPrivate || vault.isEncrypted
-            let text = items.count > 1
-                ? (vault.isEncrypted ? "\(items.count) new encrypted messages" : vault.isPrivate ? "\(items.count) new private messages" : "\(items.count) new messages")
-                : chosen.body
+            let text = isRedacted
+                ? privateMessageBody(for: vault, count: items.count)
+                : (items.count > 1 ? "\(items.count) new messages" : chosen.body)
             Reminders.notifyMessage(
                 vault: vault,
                 locked: locked.contains(vault.id),

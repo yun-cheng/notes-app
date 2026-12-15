@@ -314,10 +314,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val shownCount = remember(all, filter.board) {
         if (filter.board == Board.STATE) all.count { it.card.type == CardType.todo } else all.size
     }
-    LaunchedEffect(locked != null) {
+    LaunchedEffect(locked?.id, locked?.hidden) {
         if (locked != null) {
             searching = false
             query = ""
+            picked = emptySet()
+            if (locked.hidden) {
+                model.page = Page.Journal(StreamFilter(vaultId = model.homeSpace))
+            }
         }
     }
     val subtitle = when {

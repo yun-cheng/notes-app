@@ -91,9 +91,10 @@ enum VaultActivity {
             return event
         }
         let lock: @Sendable (Notification) -> Void = { [weak model] _ in Task { @MainActor in model?.lockAll() } }
-        let lockIfAllMinimized: @Sendable (Notification) -> Void = { [weak model] _ in
+        let lockIfAllMinimized: @Sendable (Notification) -> Void = { [weak model] note in
+            let closing = note.name == NSWindow.willCloseNotification ? (note.object as? NSWindow) : nil
             Task { @MainActor in
-                let anyVisibleMain = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
+                let anyVisibleMain = NSApp.windows.contains { $0 !== closing && $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
                 if !anyVisibleMain {
                     model?.lockAll()
                 }

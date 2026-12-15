@@ -78,22 +78,29 @@ public enum VaultOps {
     /// Applies `changes` locally to an existing `Vault`.
     public static func apply(_ changes: VaultChanges, to vault: Vault, defaultAi: Vault.AIAccess = .off) -> Vault {
         var out = vault
-        let nextEnc: JSONValue? = if let enc = changes.encryption {
-            enc == .null ? nil : enc
-        } else if let p = changes.pin, p == .null, vault.isOwner {
-            nil
-        } else {
-            vault.encryption
-        }
-        let hasEnc = nextEnc != nil && nextEnc != .null
-        let nextPin: JSONValue? = if hasEnc {
-            nil
-        } else if let p = changes.pin {
-            p == .null ? nil : p
+        let isAdmin = !vault.isWithheld && vault.isAdmin
+        let pinCleared: Bool = if let p = changes.pin { p == nil || p == .null } else { false }
+        let rawPin: JSONValue? = if let p = changes.pin {
+            (p == nil || p == .null) ? nil : p
         } else {
             vault.pin
         }
-        let hasLock = nextPin != nil || hasEnc
+        var nextEnc: JSONValue? = if let enc = changes.encryption {
+            (enc == nil || enc == .null) ? nil : enc
+        } else {
+            vault.encryption
+        }
+        if !vault.isOwner && pinCleared && changes.encryption == nil && vault.isMemberCopy {
+            nextEnc = .object(["version": .int(1), "member": .null])
+        }
+        let isEmptyMemberEnc: Bool = if let obj = nextEnc?.objectValue, obj.keys.contains("member") {
+            obj["member"] == nil || obj["member"] == .null
+        } else {
+            false
+        }
+        let hasActiveEnc = nextEnc != nil && nextEnc != .null && !isEmptyMemberEnc
+        let nextPin: JSONValue? = hasActiveEnc ? nil : rawPin
+        let hasLock = nextPin != nil || hasActiveEnc
         let hidden = hasLock && (changes.hidden ?? vault.hidden)
         out.lock = hasLock ? .pin : .none
         out.pin = nextPin
@@ -105,22 +112,22 @@ public enum VaultOps {
         }
         if let notify = changes.notify { out.notify = notify }
         if let pinned = changes.pinned_at { out.pinned_at = pinned }
-        if vault.isAdmin {
+        if isAdmin {
             if let name = changes.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { out.name = name }
             if let chat = changes.chat { out.chat = chat }
         }
+        out.encryption = nextEnc
         if !vault.isOwner {
-            out.encryption = nextEnc
+            if isEmptyMemberEnc { out.withheld = true }
             return out
         }
-        out.encryption = nextEnc
         if let mnp = changes.members_need_pin {
-            out.members_need_pin = hasLock && !hasEnc && mnp
-        } else if !hasLock || hasEnc {
+            out.members_need_pin = nextPin != nil && !hasActiveEnc && mnp
+        } else if nextPin == nil || hasActiveEnc {
             out.members_need_pin = false
         }
         var override = vault.ai_access_override
-        if hasEnc {
+        if hasActiveEnc {
             override = nil
         } else if let req = changes.ai_access {
             override = req == .default ? nil : Vault.AIAccess(rawValue: req.rawValue)
@@ -128,7 +135,7 @@ public enum VaultOps {
             override = nil
         }
         out.ai_access_override = override
-        out.ai_access = hasEnc ? .off : (override ?? (hasLock ? .off : defaultAi))
+        out.ai_access = hasActiveEnc ? .off : (override ?? (hasLock ? .off : defaultAi))
         return out
     }
 

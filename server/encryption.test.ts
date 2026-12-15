@@ -110,7 +110,7 @@ describe('encrypted vaults', () => {
     });
     expect(decRes.status).toBe(200);
     const decBody = (await decRes.json()) as { ok: boolean; count: number };
-    expect(decBody).toEqual({ ok: true, count: 1 });
+    expect(decBody).toMatchObject({ ok: true, count: 1 });
     // Far-future timestamps are rejected.
     expect(
       (await send(ann.cookie, 'POST', `/api/vaults/${vault.id}/decrypt-cards`, { records: [{ id: 'c1', updated_at: 9_999_999_999, payload: '{"title":"Bad"}' }] })).status,
@@ -150,7 +150,22 @@ describe('encrypted vaults', () => {
     // Guest call links are blocked on POST /api/calls { invite: true } for encrypted spaces.
     const callRes = await send(ann.cookie, 'POST', '/api/calls', { vault_id: vault.id, kind: 'voice', peer_id: 'peer-1', invite: true });
     expect(callRes.status).toBe(403);
-    // Clearing encryption drops locked_display.
+    // Clearing encryption is blocked (409) while any e1: ciphertext card still exists on the server.
+    expect((await send(ann.cookie, 'PATCH', `/api/vaults/${vault.id}`, { pin: null, encryption: null })).status).toBe(409);
+    // decrypt-cards rejects concurrent seq mismatches (409) and returns new seqs on success.
+    const movedRow = await t.db.prepare(`SELECT seq FROM cards WHERE id = 'moved'`).first<{ seq: number }>();
+    const staleDecrypt = await send(ann.cookie, 'POST', `/api/vaults/${vault.id}/decrypt-cards`, {
+      records: [{ id: 'moved', payload: '{"type":"note","title":"Plain","tags":[]}', updated_at: 2_500, seq: (movedRow?.seq ?? 0) + 99 }],
+    });
+    expect(staleDecrypt.status).toBe(409);
+    const okDecrypt = await json<{ ok: boolean; count: number; records: { id: string; seq: number; updated_at: number }[] }>(
+      send(ann.cookie, 'POST', `/api/vaults/${vault.id}/decrypt-cards`, {
+        records: [{ id: 'moved', payload: '{"type":"note","title":"Plain","tags":[]}', updated_at: 2_500, seq: movedRow!.seq }],
+      }),
+    );
+    expect(okDecrypt.count).toBe(1);
+    expect(okDecrypt.records[0].id).toBe('moved');
+    // Clearing encryption now succeeds and drops locked_display.
     const opened = await json<Vault>(send(ann.cookie, 'PATCH', `/api/vaults/${vault.id}`, { pin: null, encryption: null }));
     expect(opened.locked_display).toBeUndefined();
     await t.db.batch([

@@ -311,8 +311,14 @@ function JournalStream() {
       seenSpaceRef.current = { vaultId: '', latestAt: 0 };
       return;
     }
+    // For E2EE vaults, locked cards only expose `updatedAt` (createdAt is encrypted), so advance `seen` to `max(createdAt, updatedAt)`
+    // while open so locking an E2EE space with edited entries never triggers a phantom unread badge.
+    const isEncryptedOpen = !!vault?.encryption;
     let latestAt = 0;
-    for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
+    for (const item of listed) {
+      const at = isEncryptedOpen ? Math.max(item.card.createdAt, item.card.updatedAt) : item.card.createdAt;
+      if (at > latestAt) latestAt = at;
+    }
     const justOpened = seenSpaceRef.current.vaultId !== openReadableVaultId;
     const grew = latestAt > seenSpaceRef.current.latestAt;
     seenSpaceRef.current = { vaultId: openReadableVaultId, latestAt };
@@ -473,6 +479,16 @@ function JournalStream() {
 
   const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template ? openReadableVaultId : null;
   const translatableCards = useMemo(() => items.map((i) => i.card), [items]);
+  const showTitleAvatar =
+    !selecting &&
+    !filter.archived &&
+    !filter.template &&
+    !!vault &&
+    Boolean(
+      lockedDisplay?.icon ||
+        lockedDisplay?.showLockIcon ||
+        (vaultLocked ? !vault.hidden && lockedDisplay?.style !== 'disguise' && !!vault.peer : vault.chat?.icon || vault.peer || tgPresence?.avatarUrl),
+    );
 
   return (
     <SelectionProvider value={selection}>
@@ -484,7 +500,7 @@ function JournalStream() {
         back={filter.archived && !vaultLocked ? spaceBack : undefined}
         title={
           <>
-            {!selecting && !filter.archived && !filter.template && vault && (lockedDisplay?.icon || lockedDisplay?.showLockIcon || (vaultLocked ? (!vault.hidden && lockedDisplay?.style !== 'disguise' && !!vault.peer) : !!(vault.chat?.icon || vault.peer || tgPresence?.avatarUrl))) && (
+            {showTitleAvatar && vault && (
               <span className="page__title-avatar">
                 <SpaceAvatar vault={vault} avatarUrl={vaultLocked ? undefined : tgPresence?.avatarUrl} fallbackIcon="comment" size={26} online={!vaultLocked && presenceOnline} locked={vaultLocked} />
               </span>

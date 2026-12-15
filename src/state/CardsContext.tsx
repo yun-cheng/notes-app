@@ -356,8 +356,10 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     };
   }, [engine, drafts]);
 
+  const prevLockedRef = useRef<Set<string>>(new Set());
+
   // An entry moved into an encrypted or private vault keeps no saved translation in the clear here.
-  // And whenever any private space locks, wipe in-memory translations, private drafts, voice buffers, and copy offers.
+  // Only when a space actually transitions into `locked`, wipe in-memory translations, private drafts, voice buffers, and copy offers.
   useEffect(() => {
     if (!index || !vaults) return;
     const privateIds = new Set(vaults.filter((v) => v.encryption || v.lock === 'pin').map((v) => v.id));
@@ -367,16 +369,28 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         return privateIds.has(vid);
       });
     }
-    if (locked.size) {
+    const prevLocked = prevLockedRef.current;
+    const newlyLocked = new Set<string>();
+    for (const id of locked) {
+      if (!prevLocked.has(id)) newlyLocked.add(id);
+    }
+    prevLockedRef.current = new Set(locked);
+    if (newlyLocked.size) {
       const diaryId = diaryVault(vaults, accountId)?.id;
-      const diaryLocked = !!diaryId && locked.has(diaryId);
-      forgetTranslations((id) => index.lockedCards.has(id), true);
+      const diaryLocked = !!diaryId && newlyLocked.has(diaryId);
+      forgetTranslations((id) => {
+        const vid = index.lockedCards.get(id);
+        return !!vid && newlyLocked.has(vid);
+      }, true);
       drafts.clearMemory((kind, key) => {
-        if (kind === 'comment') return index.lockedCards.has(key);
+        if (kind === 'comment') {
+          const vid = index.lockedCards.get(key);
+          return !!vid && newlyLocked.has(vid);
+        }
         if (kind === 'journal') {
           const params = new URLSearchParams(key.includes('?') ? key.slice(key.indexOf('?') + 1) : key);
           const vid = params.get('vault');
-          return (!!vid && locked.has(vid)) || (!vid && diaryLocked);
+          return (!!vid && newlyLocked.has(vid)) || (!vid && diaryLocked);
         }
         return false;
       });

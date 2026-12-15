@@ -169,6 +169,9 @@ export function unreadVaultIds(
 /** Each account's first vault. It holds new cards, so it always stays open. */
 export const isDefaultVault = (vault: Vault) => vault.id === `vault-${vault.owner_id}`;
 
+/** Each account's built-in Reports space, which also cannot be locked on the server. */
+export const isReportsVault = (vault: Vault) => vault.id === `reports-${vault.owner_id}`;
+
 /** The spaces an account comes with (Personal, Quick notes, Diary, Reports), which the app relies on: never deleted. */
 export const isBuiltInVault = (vault: Vault) => ['vault-', 'notes-', 'diary-', 'reports-'].some((p) => vault.id === `${p}${vault.owner_id}`);
 

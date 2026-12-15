@@ -6,7 +6,7 @@ import { registerSW } from 'virtual:pwa-register';
 import { AuthGate, useAccount } from '../auth/AuthContext';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { missingFromFilter } from '../domain/stream';
-import { useCards, useCardsSelect, useSyncStatus } from '../state/CardsContext';
+import { useCardsSelect, useServices, useSyncStatus } from '../state/CardsContext';
 import { LockedVault } from './LockedVault';
 import { useQuickNotes } from './quickNotes';
 import { useAutoArchive } from './autoArchive';
@@ -120,9 +120,7 @@ function Layout() {
   useDriveAutoBackup();
   useTabTitle();
   const toast = useToast();
-  const { locks } = useCards();
-  const locksRef = useRef(locks);
-  locksRef.current = locks;
+  const { locks } = useServices();
   const [commands, setCommands] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
   const sidebarHidden = useSidebarHidden();
@@ -141,7 +139,7 @@ function Layout() {
       // Cmd+Shift+L / Ctrl+Shift+L locks all unlocked private spaces immediately from anywhere.
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && key === 'l') {
         e.preventDefault();
-        locksRef.current.lockAll();
+        locks.lockAll();
         return;
       }
       // Hides or shows a computer's sidebar, from anywhere, typing included, as other apps do.
@@ -176,7 +174,7 @@ function Layout() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [locks]);
 
   useEffect(() => {
     const onFailure = (e: PromiseRejectionEvent) => {
@@ -259,15 +257,14 @@ function PageOrNotHere() {
   const filterPath = useFilterPath();
   const location = useLocation();
   const navigate = useNavigate();
-  const { vaults, locked } = useCards();
   const missing = useCardsSelect((v) =>
     missingFromFilter(filter, {
       vault: (id) => v.vaults.some((x) => x.id === id),
       card: (id) => v.index.byId.has(id) || v.index.lockedCards.has(id),
     }),
   );
-  const activeVault = filter.vaultId ? vaults.find((x) => x.id === filter.vaultId) : undefined;
-  const activeLocked = !!activeVault && locked.has(activeVault.id);
+  const activeVault = useCardsSelect((v) => (filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId) : undefined));
+  const activeLocked = useCardsSelect((v) => (filter.vaultId ? v.locked.has(filter.vaultId) : false));
   // If a hidden space locks while open, leave it immediately so its name and URL don't linger on screen.
   useEffect(() => {
     if (activeLocked && activeVault?.hidden) {

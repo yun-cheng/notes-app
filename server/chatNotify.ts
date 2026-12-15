@@ -138,8 +138,10 @@ async function dispatchVaultPush(
     userId: string;
     eligibleSubs: RecipientRow[];
     title: string;
-    hidden: boolean;
+    isPrivate: boolean;
     baseBody: string;
+    url: string;
+    tag: string;
     trPref: { enabled: boolean; to: string } | null;
     skipLangs: string[];
   }[] = [];
@@ -150,13 +152,13 @@ async function dispatchVaultPush(
     const notify = effectiveNotify(jsonColumn(subs[0].notify, parseVaultNotify), parseNotifyMode(subs[0].notify_default));
     const lastNotifiedAt = subs[0].last_notified_at ?? null;
     const isReplyToMe = msg.repliedToUserIds.has(userId);
-    const hidden = msg.vault.encrypted || msg.vault.pinned || !!subs[0].pinned;
-    const isSecret = hidden && !!subs[0].is_hidden;
-    const ld = hidden ? jsonColumn(subs[0].locked_display, parseLockedDisplay) : null;
+    const isPrivate = msg.vault.encrypted || msg.vault.pinned || !!subs[0].pinned;
+    const isHidden = isPrivate && !!subs[0].is_hidden;
+    const ld = isPrivate ? jsonColumn(subs[0].locked_display, parseLockedDisplay) : null;
     const shownSpace = ld?.style === 'disguise' && ld.name ? ld.name : msg.vault.name;
-    // Never reveal a hidden space's name/sender or a disguised space's sender on the lockscreen.
-    const title = isSecret
-      ? (msg.isComment ? 'New comment' : 'New message')
+    // Never reveal a hidden space's name/sender/vaultId or a disguised space's sender on the lockscreen.
+    const title = isHidden
+      ? 'Notes'
       : ld?.style === 'disguise'
         ? shownSpace
         : msg.isComment
@@ -165,8 +167,8 @@ async function dispatchVaultPush(
             ? `${msg.senderName} replied in ${shownSpace}`
             : `${msg.senderName} in ${shownSpace}`;
 
-    const baseBody = hidden
-      ? isSecret
+    const baseBody = isPrivate
+      ? isHidden
         ? (msg.isComment ? 'New comment' : 'New message')
         : ld?.style === 'disguise'
           ? (ld.preview || (msg.isComment ? 'New comment' : 'New message'))
@@ -184,15 +186,17 @@ async function dispatchVaultPush(
     );
     if (!eligibleSubs.length) continue;
 
-    const trPref = hidden ? null : parseTranslateDraft(subs[0].translate_draft);
+    const trPref = isPrivate ? null : parseTranslateDraft(subs[0].translate_draft);
     const skipLangs = trPref ? parseSkipLangsDraft(subs[0].translate_prefs) : [];
-    if (msg.isComment && !hidden && trPref?.enabled && msg.rawText && msg.ai) {
+    if (msg.isComment && !isPrivate && trPref?.enabled && msg.rawText && msg.ai) {
       const storedTo = dbLang(trPref.to);
       const bucket = commentUsersByLang.get(storedTo) ?? { to: trPref.to, userIds: [] };
       bucket.userIds.push(userId);
       commentUsersByLang.set(storedTo, bucket);
     }
-    prepared.push({ userId, eligibleSubs, title, hidden, baseBody, trPref, skipLangs });
+    const url = isHidden ? '/vaults/hidden' : `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
+    const tag = isHidden ? 'chat:private' : `chat:${msg.vault.id}`;
+    prepared.push({ userId, eligibleSubs, title, isPrivate, baseBody, url, tag, trPref, skipLangs });
   }
 
   for (const [storedTo, { to, userIds }] of commentUsersByLang) {
@@ -200,11 +204,9 @@ async function dispatchVaultPush(
     commentTranslations.set(storedTo, tr);
   }
 
-  const url = `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
-  const tag = `chat:${msg.vault.id}`;
-  for (const { userId, eligibleSubs, title, hidden, baseBody, trPref, skipLangs } of prepared) {
-    let body = !hidden && !trPref?.enabled && msg.sentSnippet ? msg.sentSnippet : baseBody;
-    if (!hidden && trPref?.enabled) {
+  for (const { userId, eligibleSubs, title, isPrivate, baseBody, url, tag, trPref, skipLangs } of prepared) {
+    let body = !isPrivate && !trPref?.enabled && msg.sentSnippet ? msg.sentSnippet : baseBody;
+    if (!isPrivate && trPref?.enabled) {
       const storedTo = dbLang(trPref.to);
       if (!msg.isComment && msg.cardId && msg.translations) {
         const hit = msg.translations.get(`${msg.cardId}:${storedTo}`);

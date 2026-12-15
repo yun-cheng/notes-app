@@ -264,20 +264,21 @@ export async function pushRecords(
       const media = mediaIdsIn(existing.get(r.id)!.payload);
       if (!media.length) return;
       photosMoved.add(from).add(r.vault_id);
-      const these = `photo_id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`;
-      const unsharedInFrom = `NOT EXISTS (SELECT 1 FROM cards c2 WHERE c2.vault_id = ? AND c2.id != ? AND c2.deleted = 0 AND instr(c2.payload, attachments.id) > 0)`;
+      const unshared = (col: string) =>
+        `NOT EXISTS (SELECT 1 FROM cards c2 WHERE c2.vault_id = ? AND c2.id != ? AND c2.deleted = 0 AND instr(c2.payload, ${col}) > 0)`;
+      const these = `photo_id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unshared('photo_id')} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`;
       statements.push(
         db
           .prepare(
-            `UPDATE attachments SET vault_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unsharedInFrom} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+            `UPDATE attachments SET vault_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unshared('attachments.id')} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
           )
           .bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id),
         encrypted.has(r.vault_id)
-          ? db.prepare(`DELETE FROM photo_places WHERE ${these}`).bind(JSON.stringify(media), from, r.id)
-          : db.prepare(`UPDATE photo_places SET vault_id = ? WHERE ${these}`).bind(r.vault_id, JSON.stringify(media), from, r.id),
+          ? db.prepare(`DELETE FROM photo_places WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)
+          : db.prepare(`UPDATE photo_places SET vault_id = ? WHERE ${these}`).bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id),
         unread.has(r.vault_id)
-          ? db.prepare(`DELETE FROM photo_vision WHERE ${these}`).bind(JSON.stringify(media), from, r.id)
-          : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, r.id),
+          ? db.prepare(`DELETE FROM photo_vision WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)
+          : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, from, r.id, r.id),
       );
     });
     if (photosMoved.size) {

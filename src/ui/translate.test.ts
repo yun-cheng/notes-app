@@ -259,4 +259,36 @@ describe('translating', () => {
     expect(out3).toEqual({ kind: 'ok', translated: 1, same: 0 });
     expect(translationOf('b1')).toMatchObject({ to: 'fr', pieces: ['fr:おはよう'] });
   });
+
+  it('does not abort unrelated in-flight batch translations on a no-op forgetTranslations, and cleans up working state on a real lock', async () => {
+    let release!: () => void;
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string) as { to: string; items: { cardId: string; pieces: string[] }[] };
+      await new Promise<void>((r) => (release = r));
+      return Response.json({
+        results: body.items.map((it) => ({ cardId: it.cardId, kind: 'done', from: 'ja', to: body.to, pieces: ['Translated'] })),
+      });
+    });
+
+    // No-op forgetTranslations must NOT abort an unrelated unlocked batch translation.
+    const pendingOk = translateEntriesBatch([{ cardId: 'open-1', pieces: ['こんにちは'] }], { to: 'en', server: true });
+    forgetTranslations((id) => id === 'other-locked-card', true);
+    release();
+    expect(await pendingOk).toEqual({ kind: 'ok', translated: 1, same: 0 });
+    expect(translationOf('open-1')).toMatchObject({ pieces: ['Translated'] });
+
+    // Forgetting an in-flight card aborts the batch and restores any non-forgotten working state cleanly.
+    const pendingAbort = translateEntriesBatch(
+      [
+        { cardId: 'priv-1', pieces: ['秘密'] },
+        { cardId: 'open-2', pieces: ['世界'] },
+      ],
+      { to: 'en', server: true },
+    );
+    forgetTranslations((id) => id === 'priv-1', true);
+    release();
+    expect(await pendingAbort).toEqual({ kind: 'failed', translated: 0, same: 0 });
+    expect(translationOf('priv-1')).toBeUndefined();
+    expect(translationOf('open-2')).toBeUndefined();
+  });
 });

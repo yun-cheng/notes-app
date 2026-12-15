@@ -266,7 +266,20 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
 
 export type VaultUpdate = Partial<VaultInput>;
 
-export type UpdateResult = { vault: Vault } | { error: 'not_found' | 'default_vault' | 'private_ai' | 'needs_key' | 'encrypted_open' | 'not_owner' };
+export type UpdateResult =
+  | { vault: Vault }
+  | { error: 'not_found' | 'default_vault' | 'private_ai' | 'needs_key' | 'encrypted_open' | 'not_owner' | 'sealed_cards_remain' };
+
+/** Serializes the effective `locked_display` JSON for a vault/member lock update. */
+function serializeLockedDisplay(
+  hasLock: boolean,
+  current: LockedDisplay | null | undefined,
+  next: LockedDisplay | null | undefined,
+): string | null {
+  if (!hasLock) return null;
+  if (next === undefined) return current ? JSON.stringify(current) : null;
+  return next ? JSON.stringify(next) : null;
+}
 
 /** The vault key sealed for a member's key pair, after a change to their own lock. */
 function grantKept(had: MemberKey | null, kept: Omit<MemberKey, 'grant'> | null, offered: MemberKey | null): string | null {
@@ -297,13 +310,7 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
   const pin = sealedVault ? null : rawPin;
   const hasLock = !!(pin || kept);
   const hidden = hasLock && (newHidden ?? current.hidden);
-  const lockedDisplay = !hasLock
-    ? null
-    : newLockedDisplay === undefined
-      ? (current.locked_display ? JSON.stringify(current.locked_display) : null)
-      : newLockedDisplay
-        ? JSON.stringify(newLockedDisplay)
-        : null;
+  const lockedDisplay = serializeLockedDisplay(hasLock, current.locked_display, newLockedDisplay);
   const grant = grantKept(had, kept, offered);
   const copy = kept ? JSON.stringify({ kdf: kept.kdf, wrapped: kept.wrapped, public: kept.public }) : null;
   const notifyJson = newNotify === undefined ? (current.notify ? JSON.stringify(current.notify) : null) : newNotify ? JSON.stringify(newNotify) : null;
@@ -332,13 +339,13 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
 export async function updateVault(db: Database, userId: string, id: string, update: VaultUpdate, actor: Actor = { id: userId }, at = Date.now()): Promise<UpdateResult> {
   const current = await getVault(db, userId, id);
   if (!current) return { error: 'not_found' };
-  const result = await changeVault(db, userId, current, update);
+  const result = await changeVault(db, userId, current, update, at);
   // What changed, kept for the History (settings_changes), whoever made it and through whatever.
   if ('vault' in result) await logSettings(db, actor, at, vaultChanges(userId, current, result.vault));
   return result;
 }
 
-async function changeVault(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
+async function changeVault(db: Database, userId: string, current: Vault, update: VaultUpdate, at: number): Promise<UpdateResult> {
   const id = current.id;
   if (current.owner_id !== userId) return updateOwnLock(db, userId, current, update);
   if ((update.pin || update.encryption) && (id === defaultVaultId(userId) || id === reportsVaultId(userId))) return { error: 'default_vault' };
@@ -359,19 +366,18 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   }
   // Dropping the PIN of an encrypted vault must say the encryption goes too, after the device decrypted its cards.
   if (update.pin === null && encryption && update.encryption === undefined) return { error: 'encrypted_open' };
+  // Never clear the vault's encryption key while any card on the server is still ciphertext (`e1:`).
+  if (!encryption && current.encryption) {
+    const remaining = await db.prepare(`SELECT 1 AS yes FROM cards WHERE vault_id = ? AND payload LIKE 'e1:%' LIMIT 1`).bind(id).first();
+    if (remaining) return { error: 'sealed_cards_remain' };
+  }
   // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
   const pin = encryption ? null : rawPin;
   const hasLock = !!(pin || encryption);
   // End-to-end encrypted vaults are unreadable by the server and can never give AI access.
   if (encryption && update.ai_access && update.ai_access !== 'off' && update.ai_access !== 'default') return { error: 'private_ai' };
   const hidden = hasLock && (update.hidden ?? current.hidden);
-  const lockedDisplay = !hasLock
-    ? null
-    : update.locked_display === undefined
-      ? (current.locked_display ? JSON.stringify(current.locked_display) : null)
-      : update.locked_display
-        ? JSON.stringify(update.locked_display)
-        : null;
+  const lockedDisplay = serializeLockedDisplay(hasLock, current.locked_display, update.locked_display);
   const becamePrivate = current.lock !== 'pin' && hasLock;
   // Private (PIN-locked, non-encrypted) vaults default to off and do not inherit the account default,
   // but their owner may opt them into AI access explicitly. Turning a vault private resets AI access to off unless explicitly set.
@@ -413,19 +419,18 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   // Drop server-stored translations and tombstone server drafts once a space turns encryption on, so plaintext never stays on the server or other devices.
   if (encryption && !current.encryption) {
     const escaped = id.replace(/[\\_%]/g, '\\$&');
-    const draftAt = Date.now();
     ending.push(
       db.prepare(`DELETE FROM card_translations WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
       db
-        .prepare(`UPDATE drafts SET body = NULL, updated_at = ? WHERE kind = 'comment' AND body IS NOT NULL AND key IN (SELECT id FROM cards WHERE vault_id = ?)`)
-        .bind(draftAt, id),
+        .prepare(`UPDATE drafts SET body = NULL, updated_at = MAX(updated_at + 1, ?) WHERE kind = 'comment' AND body IS NOT NULL AND key IN (SELECT id FROM cards WHERE vault_id = ?)`)
+        .bind(at, id),
       db
         .prepare(
-          `UPDATE drafts SET body = NULL, updated_at = ? WHERE kind = 'journal' AND body IS NOT NULL AND (
+          `UPDATE drafts SET body = NULL, updated_at = MAX(updated_at + 1, ?) WHERE kind = 'journal' AND body IS NOT NULL AND (
             key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\'
           )`,
         )
-        .bind(draftAt, `%?vault=${escaped}`, `%?vault=${escaped}&%`, `%&vault=${escaped}`, `%&vault=${escaped}&%`),
+        .bind(at, `%?vault=${escaped}`, `%?vault=${escaped}&%`, `%&vault=${escaped}`, `%&vault=${escaped}&%`),
     );
   }
   // Nor does what AI read in its photos, or any active guest call invite link, stay once a space is private or encrypted.
@@ -436,8 +441,21 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       db.prepare(`UPDATE calls SET invite_token = NULL WHERE vault_id = ? AND invite_token IS NOT NULL`).bind(id),
     );
   }
-  // Members' copies of a key that's gone are no use: readable again, they see it as before, by their own PIN if any.
-  const copies = !encryption && current.encryption ? [db.prepare(`UPDATE vault_members SET encryption = NULL, key_grant = NULL WHERE vault_id = ?`).bind(id)] : [];
+  // Members' copies of a key that's gone are no use; reset their hidden/locked_display too when they have no own PIN left.
+  const copies =
+    !encryption && current.encryption
+      ? [
+          db
+            .prepare(
+              `UPDATE vault_members
+               SET encryption = NULL, key_grant = NULL,
+                   hidden = CASE WHEN pin_hash IS NULL THEN 0 ELSE hidden END,
+                   locked_display = CASE WHEN pin_hash IS NULL THEN NULL ELSE locked_display END
+               WHERE vault_id = ?`,
+            )
+            .bind(id),
+        ]
+      : [];
   const memberUpdates = [
     ...(update.notify !== undefined
       ? [db.prepare(`UPDATE vault_members SET notify = ? WHERE vault_id = ? AND user_id = ?`).bind(update.notify ? JSON.stringify(update.notify) : null, id, userId)]
@@ -584,8 +602,8 @@ export const builtInVault = (userId: string, id: string) =>
   [defaultVaultId(userId), quickNotesVaultId(userId), diaryVaultId(userId), reportsVaultId(userId)].includes(id);
 
 /**
- * A photo or file stays with the space it was added in when its entry moves to another (`card_moves`): one whose
- * entry moved out of this space, to where it is now. Asked of the moved entries alone, not every entry anywhere.
+ * Any photo or file that stayed in this space when shared across cards (unshared ones re-home immediately on move)
+ * still follows a moved entry out (`card_moves`) if this space is deleted. Asked of moved entries alone.
  */
 const MOVED_HOLDER = `SELECT c.vault_id FROM card_moves m JOIN cards c ON c.id = m.card_id
   WHERE m.vault_id = ?1 AND c.vault_id <> ?1 AND instr(c.payload, attachments.id) > 0 ORDER BY m.seq DESC LIMIT 1`;
@@ -682,6 +700,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
     const result = await updateVault(c.env.DB, c.get('user').id, c.req.param('id'), update, undefined, now());
     if ('vault' in result) return c.json(result.vault);
     if (result.error === 'not_found') return c.json({ error: 'Space not found' }, 404);
+    if (result.error === 'sealed_cards_remain') return c.json({ error: 'Sync and decrypt all entries before turning off encryption' }, 409);
     const messages = {
       default_vault: 'This space cannot be locked',
       private_ai: 'An encrypted space cannot give AI access',
@@ -783,8 +802,25 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
         await syncReminders(c.env.DB, written).catch((err) => console.error('Could not sync decrypted reminders', err));
         await notifyVaultMembers(c.env.DB, [vault.id], written.map((w) => w.id)).catch(() => undefined);
       }
+      const missed = updates.length - written.length;
+      if (missed > 0 && updates.some((u) => u.seq !== undefined)) {
+        return c.json(
+          {
+            error: 'Concurrent edits detected; sync and try again.',
+            count: updatedCount,
+            missed,
+            records: written.map((w) => ({ id: w.id, seq: w.seq, updated_at: w.updated_at })),
+          },
+          409,
+        );
+      }
+      return c.json({
+        ok: true,
+        count: updatedCount,
+        records: written.map((w) => ({ id: w.id, seq: w.seq, updated_at: w.updated_at })),
+      });
     }
-    return c.json({ ok: true, count: updatedCount });
+    return c.json({ ok: true, count: 0, records: [] });
   });
 
   /** Sets this account's default for being told of what's new in its shared spaces: every message, replies, or off. */

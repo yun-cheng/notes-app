@@ -70,6 +70,7 @@ export function buildIndex(allCards: readonly Card[], locked: ReadonlySet<string
     if (locked.has(card.vaultId)) {
       lockedCards.set(card.id, card.vaultId);
       if (!card.deleted) {
+        // `sealedCard()` sets `createdAt: 0` for undecryptable E2EE records; use server `updatedAt` envelope metadata.
         if (card.createdAt === 0) {
           const at = card.updatedAt;
           if (at > 0) {

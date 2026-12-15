@@ -352,7 +352,7 @@ export function JournalBox({
     return entries.map((e) => (e.diary && diaryOf ? diaryOf : home)).filter((id): id is string => !!id);
   };
 
-  const isEncryptedTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) =>
+  const isPrivateTarget = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) =>
     targetVaultIds(entries, f, vs).some((id) => {
       const v = vs.find((x) => x.id === id);
       return !!v?.encryption || v?.lock === 'pin';
@@ -374,11 +374,11 @@ export function JournalBox({
     const origEntries = f.template ? read : splitPureMediaEntries(read, () => crypto.randomUUID());
     const pieces = extractEntriesPieces(origEntries);
     if (!hasTranslatableText(pieces)) return;
-    const encrypted = isEncryptedTarget(origEntries, f, latest.current.vaults);
+    const isPrivate = isPrivateTarget(origEntries, f, latest.current.vaults);
     const targetTo = latest.current.effectiveSendTo;
     setTranslatingDraft(true);
     try {
-      const res = await translateDraftText(pieces, { to: targetTo, server: !encrypted });
+      const res = await translateDraftText(pieces, { to: targetTo, server: !isPrivate });
       if (editor.isDestroyed) return;
       if (res.kind === 'done' && res.pieces) {
         if (JSON.stringify(editor.getJSON()) !== beforeJson) return;
@@ -396,7 +396,7 @@ export function JournalBox({
       } else if (res.kind === 'limit') {
         toast("That's all the translating for today. More tomorrow.");
       } else if (res.kind === 'unavailable') {
-        toast('Encrypted spaces translate on-device only (supported in Chrome).');
+        toast('Private spaces translate on-device only (supported in Chrome).');
       } else {
         toast("Couldn't translate right now.");
       }
@@ -436,7 +436,7 @@ export function JournalBox({
 
     submittingRef.current = true;
     try {
-      const encrypted = isEncryptedTarget(entries, f, vs);
+      const encrypted = isPrivateTarget(entries, f, vs);
       const targetTo = latest.current.effectiveSendTo;
       const docJsonStr = JSON.stringify(docJsonObj);
       const previewHit =

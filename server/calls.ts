@@ -545,6 +545,23 @@ async function signApnsJwt(keyId: string, teamId: string, privateKeyPem: string,
   return `${header}.${claims}.${b64url(sig)}`;
 }
 
+const CALL_PUSH_PRIVACY_COLS = `
+  (v.encryption IS NOT NULL OR v.lock = 'pin' OR m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) AS is_private,
+  (CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END) AS is_hidden,
+  (CASE WHEN m.role = 'owner' THEN v.locked_display ELSE m.locked_display END) AS locked_display`;
+
+function resolveCallPushDisplay(
+  row: { is_private: number; is_hidden: number; locked_display: string | null },
+  vaultName: string,
+  callerDisplayName: string,
+) {
+  const ld = row.is_private ? jsonColumn(row.locked_display, parseLockedDisplay) : null;
+  const isHidden = !!row.is_private && !!row.is_hidden;
+  const hideCaller = isHidden || ld?.style === 'disguise';
+  const shownVaultName = isHidden ? null : ld?.style === 'disguise' && ld.name ? ld.name : vaultName;
+  return { isHidden, hideCaller, shownVaultName, nativeVaultName: shownVaultName ?? 'Notes', nativeCaller: hideCaller ? 'Someone' : callerDisplayName };
+}
+
 async function notifyNativeCallPushes(
   db: Database,
   env: Bindings,
@@ -560,10 +577,7 @@ async function notifyNativeCallPushes(
 
   const { results } = await db
     .prepare(
-      `SELECT d.id, d.platform, d.token,
-              (v.encryption IS NOT NULL OR v.lock = 'pin' OR m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) AS is_private,
-              (CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END) AS is_hidden,
-              (CASE WHEN m.role = 'owner' THEN v.locked_display ELSE m.locked_display END) AS locked_display
+      `SELECT d.id, d.platform, d.token, ${CALL_PUSH_PRIVACY_COLS}
        FROM vault_access a
        JOIN vaults v ON v.id = a.vault_id
        JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
@@ -582,10 +596,7 @@ async function notifyNativeCallPushes(
   const apnsHost = env.APNS_SANDBOX === 'true' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com';
 
   for (const row of results) {
-    const ld = row.is_private ? jsonColumn(row.locked_display, parseLockedDisplay) : null;
-    const isHidden = !!row.is_private && !!row.is_hidden;
-    const shownVaultName = isHidden ? 'Notes' : ld?.style === 'disguise' && ld.name ? ld.name : session.vaultName;
-    const shownCaller = isHidden || ld?.style === 'disguise' ? 'Someone' : callerDisplayName;
+    const { nativeVaultName: shownVaultName, nativeCaller: shownCaller } = resolveCallPushDisplay(row, session.vaultName, callerDisplayName);
     if (row.platform === 'ios_voip' && apnsJwt) {
       const res = await webFetch(`${apnsHost}/3/device/${encodeURIComponent(row.token)}`, {
         method: 'POST',
@@ -671,10 +682,7 @@ async function notifyIncomingCallPush(
 
   const { results } = await db
     .prepare(
-      `SELECT s.id AS sub_id, s.endpoint, s.p256dh, s.auth,
-              (v.encryption IS NOT NULL OR v.lock = 'pin' OR m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) AS is_private,
-              (CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END) AS is_hidden,
-              (CASE WHEN m.role = 'owner' THEN v.locked_display ELSE m.locked_display END) AS locked_display
+      `SELECT s.id AS sub_id, s.endpoint, s.p256dh, s.auth, ${CALL_PUSH_PRIVACY_COLS}
        FROM vault_access a
        JOIN vaults v ON v.id = a.vault_id
        JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
@@ -687,17 +695,15 @@ async function notifyIncomingCallPush(
   const label = session.kind === 'video' ? 'video call' : 'voice call';
   const gone: string[] = [];
   for (const sub of results) {
-    const ld = sub.is_private ? jsonColumn(sub.locked_display, parseLockedDisplay) : null;
-    const isHidden = !!sub.is_private && !!sub.is_hidden;
-    const shownVaultName = isHidden ? null : ld?.style === 'disguise' && ld.name ? ld.name : session.vaultName;
+    const { isHidden, hideCaller, shownVaultName } = resolveCallPushDisplay(sub, session.vaultName, callerDisplayName);
     const payload = {
-      title: isHidden || ld?.style === 'disguise' ? 'Incoming call' : `${callerDisplayName} is calling`,
+      title: hideCaller ? 'Incoming call' : `${callerDisplayName} is calling`,
       body: shownVaultName
         ? session.mode === 'group'
           ? `Group ${label} in ${shownVaultName}`
           : `Incoming ${label} in ${shownVaultName}`
         : `Incoming ${label}`,
-      url: `/journal?vault=${encodeURIComponent(session.vaultId)}&call=${encodeURIComponent(session.id)}`,
+      url: isHidden ? '/vaults/hidden' : `/journal?vault=${encodeURIComponent(session.vaultId)}&call=${encodeURIComponent(session.id)}`,
       tag: `call:${session.id}`,
     };
     const res = await send(sub, payload).catch(() => 'error' as const);

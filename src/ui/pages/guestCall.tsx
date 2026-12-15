@@ -21,6 +21,7 @@ import type { IceServerEntry, PublicCallParticipant, PublicCallSession } from '.
 import type { CallEngine, CallMediaSnapshot } from '../../calls/webrtc';
 import { formatCallTimer } from '../../domain/calls';
 import { Icon } from '../Icon';
+import { languageOptionLabel } from '../translate';
 
 const HEARTBEAT_MS = 12_000;
 const NAME_STORAGE_KEY = 'notes-app:guest-call-name';
@@ -733,7 +734,7 @@ export function GuestCallPage() {
               >
                 {CAPTION_SPOKEN_LANGUAGES.map((opt) => (
                   <option key={opt.code || 'auto'} value={opt.code}>
-                    {opt.label}
+                    {opt.code ? languageOptionLabel(opt.code) : opt.label}
                   </option>
                 ))}
               </select>
@@ -751,7 +752,7 @@ export function GuestCallPage() {
               >
                 {CAPTION_TRANSLATE_LANGUAGES.map((opt) => (
                   <option key={opt.code || 'off'} value={opt.code}>
-                    {opt.code ? `→ ${opt.label}` : 'Original'}
+                    {opt.code ? `→ ${languageOptionLabel(opt.code)}` : 'Original'}
                   </option>
                 ))}
               </select>

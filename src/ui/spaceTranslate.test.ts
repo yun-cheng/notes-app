@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchesSkipLang, parseSkipLangsDraft, sameLanguageTag } from '../domain/translatePieces';
+import { matchesSkipLang, parseSkipLangsDraft, sameLanguageTag, validSentTranslation } from '../domain/translatePieces';
 import { resolveSidebarPreview } from './FilterPanel';
 import { parseSpaceTranslate, pickNextTranslateBatch, SEND_LANG_AUTO, type PendingTranslateItem } from './spaceTranslate';
 import { languageOptionLabel } from './translate';
@@ -185,5 +185,19 @@ describe('Do-Not-Translate language helpers', () => {
     expect(languageOptionLabel('ja', 'en-US')).toBe('Japanese · 日本語');
     expect(languageOptionLabel('th', 'en-US')).toBe('Thai · ไทย');
     expect(languageOptionLabel('zh-Hans', 'zh-CN')).toBe('简体中文');
+
+    // validSentTranslation rejects stale, malformed, or same-language payloads cleanly.
+    expect(
+      validSentTranslation({ from: 'ja', to: 'en', source: '\nこんにちは', pieces: ['', 'Hello'] }, ['', 'こんにちは']),
+    ).toEqual({ from: 'ja', to: 'en', source: '\nこんにちは', pieces: ['', 'Hello'] });
+    expect(
+      validSentTranslation({ from: 'ja', to: 'en', source: '\nold', pieces: ['', 'Hello'] }, ['', 'こんにちは']),
+    ).toBeNull();
+    expect(
+      validSentTranslation({ from: 'en', to: 'en-US', source: '\nHello', pieces: ['', 'Hi'] }, ['', 'Hello']),
+    ).toBeNull();
+    expect(
+      validSentTranslation({ from: 'ja', to: 'en', source: '\nこんにちは', pieces: ['', 123 as unknown as string] }, ['', 'こんにちは']),
+    ).toBeNull();
   });
 });

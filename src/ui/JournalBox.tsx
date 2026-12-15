@@ -55,8 +55,8 @@ import { tagsFor } from '../domain/tagScope';
 import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
 import { sendTelegramTyping } from '../telegram/presence';
-import { SEND_LANG_AUTO, useSpaceTranslateContext } from './spaceTranslate';
-import { hasTranslatableText, languageName, languageOptionLabel, seedLocalTranslation, TRANSLATE_LANGUAGES, translateDraftText } from './translate';
+import { SEND_LANG_AUTO, useSpaceSendTarget, useSpaceTranslateContext } from './spaceTranslate';
+import { hasTranslatableText, languageName, languageOptionLabel, TRANSLATE_LANGUAGES, translateDraftText } from './translate';
 
 /** Enter saves on a computer. On a phone, Return makes a new line and the button saves. */
 const enterSaves = () => !window.matchMedia('(pointer: coarse)').matches;
@@ -181,8 +181,8 @@ export function JournalBox({
     pieces: string[];
   } | null>(null);
   const spaceTranslate = useSpaceTranslateContext();
-  const activeSendTarget = spaceTranslate ? spaceTranslate.resolveSendTo(replyTo?.card.id) : null;
-  const effectiveSendTo = activeSendTarget?.code ?? spaceTranslate?.resolvedSendTo ?? 'en';
+  const activeSendTarget = useSpaceSendTarget(replyTo?.card.id);
+  const effectiveSendTo = activeSendTarget.code;
   const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; waiting?: boolean } | null>(null);
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -499,19 +499,6 @@ export function JournalBox({
       const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
-        // Seed local translation cache for the sent target language so sidebar previews and target switches are instant.
-        result.ids.forEach((id, i) => {
-          const sentTr = entries[i]?.sentTranslation;
-          if (!sentTr) return;
-          seedLocalTranslation(id, {
-            source: sentTr.source,
-            pieces: sentTr.pieces,
-            from: sentTr.from,
-            to: sentTr.to,
-            keep: !encrypted,
-            auto: true,
-          });
-        });
         sent(f, clearReply);
       }
     } catch (err) {
@@ -1120,7 +1107,7 @@ export function JournalBox({
                     <Icon name="translate" size={18} />
                     <span>
                       {spaceTranslate.sendEnabled
-                        ? `Translate on send · ${languageName(spaceTranslate.sendTo)}`
+                        ? `Translate on send · ${spaceTranslate.sendTo === SEND_LANG_AUTO ? `Auto (${languageName(effectiveSendTo)})` : languageName(effectiveSendTo)}`
                         : 'Translate on send'}
                     </span>
                     {spaceTranslate.sendEnabled && <Icon name="check" size={16} />}
@@ -1154,8 +1141,8 @@ export function JournalBox({
           <button
             type="submit"
             className="composer__send"
-            aria-label={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(spaceTranslate.sendTo)} and send` : 'Save'}
-            title={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(spaceTranslate.sendTo)} and send` : 'Save'}
+            aria-label={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(effectiveSendTo)} and send` : 'Save'}
+            title={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(effectiveSendTo)} and send` : 'Save'}
             disabled={saving || translatingDraft}
           >
             <Icon name="send" size={20} />

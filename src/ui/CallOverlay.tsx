@@ -9,6 +9,7 @@ import { formatCallTimer } from '../domain/calls';
 import { useCalls } from '../state/CallContext';
 import { useFeature } from '../state/features';
 import { Icon } from './Icon';
+import { languageOptionLabel } from './translate';
 
 function StreamVideo({
   stream,
@@ -950,7 +951,7 @@ export default function CallOverlay() {
                   <select value={captionTranslateTo} onChange={(e) => setCaptionTranslateTo(e.target.value)}>
                     {CAPTION_TRANSLATE_LANGUAGES.map((opt) => (
                       <option key={opt.code || 'off'} value={opt.code}>
-                        {opt.label}
+                        {opt.code ? languageOptionLabel(opt.code) : opt.label}
                       </option>
                     ))}
                   </select>
@@ -960,7 +961,7 @@ export default function CallOverlay() {
                   <select value={captionSpokenLang} onChange={(e) => setCaptionSpokenLang(e.target.value)}>
                     {CAPTION_SPOKEN_LANGUAGES.map((opt) => (
                       <option key={opt.code || 'auto'} value={opt.code}>
-                        {opt.label}
+                        {opt.code ? languageOptionLabel(opt.code) : opt.label}
                       </option>
                     ))}
                   </select>
@@ -1071,7 +1072,7 @@ export default function CallOverlay() {
                 >
                   {CAPTION_SPOKEN_LANGUAGES.map((opt) => (
                     <option key={opt.code || 'auto'} value={opt.code}>
-                      {opt.label}
+                      {opt.code ? languageOptionLabel(opt.code) : opt.label}
                     </option>
                   ))}
                 </select>
@@ -1085,7 +1086,7 @@ export default function CallOverlay() {
                 >
                   {CAPTION_TRANSLATE_LANGUAGES.map((opt) => (
                     <option key={opt.code || 'off'} value={opt.code}>
-                      {opt.code ? `→ ${opt.label}` : 'Original'}
+                      {opt.code ? `→ ${languageOptionLabel(opt.code)}` : 'Original'}
                     </option>
                   ))}
                 </select>

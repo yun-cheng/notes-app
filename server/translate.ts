@@ -7,6 +7,7 @@ import {
   parseTranslateDraft,
   TRANSLATE_PREFS_KEY,
   translatedSnippet,
+  validSentTranslation,
 } from '../src/domain/translatePieces';
 import type { ServerBatchTranslation, ServerBatchTranslationItem, ServerTranslation, SyncedTranslation, TranslationsResponse } from '../src/sync/protocol';
 import { allows, cardAccess, inEncryptedVault, SHARED_WITH } from './access';
@@ -731,22 +732,10 @@ export async function autoTranslateIncomingCards(
     list.push({ cardId: w.record.id, pieces });
     cardsByVault.set(w.record.vault_id, list);
 
-    const sentTr = card.sentTranslation;
-    const source = pieces.join('\n');
-    if (
-      sentTr &&
-      typeof sentTr.to === 'string' &&
-      LANGUAGE.test(sentTr.to) &&
-      typeof sentTr.from === 'string' &&
-      (sentTr.from === 'und' || LANGUAGE.test(sentTr.from)) &&
-      Array.isArray(sentTr.pieces) &&
-      sentTr.pieces.length === pieces.length &&
-      sentTr.pieces.every((p) => typeof p === 'string') &&
-      sentTr.source === source &&
-      sentTr.pieces.join('').length <= MAX_CHARS
-    ) {
+    const sentTr = validSentTranslation(card.sentTranslation, pieces, MAX_CHARS);
+    if (sentTr) {
       const storedTo = dbLang(sentTr.to);
-      sentToPersist.push({ cardId: w.record.id, to: storedTo, source, from: sentTr.from, pieces: sentTr.pieces });
+      sentToPersist.push({ cardId: w.record.id, to: storedTo, source: sentTr.source, from: sentTr.from, pieces: sentTr.pieces });
       out.set(`${w.record.id}:${storedTo}`, {
         from: sentTr.from,
         to: sentTr.to,

@@ -929,6 +929,75 @@ function translatedParts(parts: PreviewPart[], pieces: string[]): PreviewPart[] 
  * What every bubble does: its text, folded when long; opening it; its menu; picking it; and translating what it
  * shows (`title` and the side it's on), into the bubble, with Show original to go back.
  */
+/** Shared translation resolution for text bubbles and media captions, integrating `card.sentTranslation`. */
+function resolveBubbleTranslation({
+  sentTranslation,
+  pieces,
+  sourceKey,
+  translation,
+  autoOn,
+  targetTo,
+  mode,
+  skipLangs,
+  mine,
+  allowSent = true,
+}: {
+  sentTranslation: NoteCard['sentTranslation'];
+  pieces: readonly string[];
+  sourceKey: string;
+  translation: Translation | 'working' | undefined;
+  autoOn: boolean;
+  targetTo: string | undefined;
+  mode: 'bilingual' | 'replace' | undefined;
+  skipLangs: readonly string[];
+  mine: boolean;
+  allowSent?: boolean;
+}) {
+  const sentTr =
+    allowSent &&
+    sentTranslation &&
+    sentTranslation.source === sourceKey &&
+    sentTranslation.pieces.length === pieces.length &&
+    sentTranslation.pieces.some((p, i) => p.trim() !== pieces[i].trim())
+      ? sentTranslation
+      : null;
+  const sentMatchesTo = !!(autoOn && sentTr && targetTo && sameLanguageCode(sentTr.to, targetTo));
+  const sentMatchesFrom = !!(autoOn && sentTr && targetTo && sentTr.from !== 'und' && sameLanguageCode(sentTr.from, targetTo));
+  // Only honor an explicit user toggle (`!auto`) on `sentTr` so mode switches (Bilingual <-> Translated) stay clean.
+  const sentManualToggle =
+    sentTr && translation && translation !== 'working' && !translation.auto && translation.source === sourceKey && sameLanguageCode(translation.to, sentTr.to)
+      ? translation
+      : null;
+  const storeMatched =
+    translation &&
+    translation !== 'working' &&
+    translation.source === sourceKey &&
+    (!targetTo || sameLanguageCode(translation.to, targetTo))
+      ? translation
+      : null;
+  const sentFallback: Translation | null =
+    sentTr && !storeMatched
+      ? sentMatchesTo
+        ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : true, saved: false, auto: true }
+        : sentMatchesFrom && mine
+          ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : mode === 'bilingual', saved: false, auto: false }
+          : !autoOn
+            ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentManualToggle ? sentManualToggle.shown : true, saved: false, auto: false }
+            : null
+      : null;
+  const matched = storeMatched ?? sentFallback;
+  const usingSentTr = !!sentTr && (!!sentFallback || (!!storeMatched && sameLanguageCode(storeMatched.to, sentTr.to)));
+  const skippedByPref = autoOn && !!matched?.auto && !sentMatchesTo && matchesSkipLang(matched.from, skipLangs);
+  const kept = matched && !skippedByPref && (autoOn || !matched.auto || usingSentTr) ? matched : null;
+  const done = kept?.shown ? kept : null;
+  const bilingual =
+    !!done &&
+    ((autoOn && (mode === 'bilingual' || (sentMatchesFrom && mine))) ||
+      (!autoOn && usingSentTr));
+  const skipAutoRequest = !!matched || sentMatchesTo || sentMatchesFrom;
+  return { sentTr, matched, kept, done, bilingual, skippedByPref, skipAutoRequest };
+}
+
 /** With `titleFromText`, the first line of its text is shown as its name (`title`), so it's left out of the text. */
 function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = false, skipAutoTranslate = false, mine = false) {
   const { keyring, repo, latest } = useServices();
@@ -964,49 +1033,25 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   piecesRef.current = pieces;
 
   const translation = useTranslation(card.id);
-  const sentTr =
-    !pager.at &&
-    card.sentTranslation &&
-    card.sentTranslation.source === sourceKey &&
-    card.sentTranslation.pieces.length === pieces.length &&
-    card.sentTranslation.pieces.some((p, i) => p.trim() !== pieces[i].trim())
-      ? card.sentTranslation
-      : null;
-  const sentMatchesTo = !!(autoOn && sentTr && targetTo && sameLanguageCode(sentTr.to, targetTo));
-  const sentMatchesFrom = !!(autoOn && sentTr && targetTo && sentTr.from !== 'und' && sameLanguageCode(sentTr.from, targetTo));
-  const sentStored =
-    sentTr && translation && translation !== 'working' && translation.source === sourceKey && sameLanguageCode(translation.to, sentTr.to)
-      ? translation
-      : null;
-  // Kept while the app is open, for these words (and matching the space's active target language when auto-translating).
-  const storeMatched =
-    translation &&
-    translation !== 'working' &&
-    translation.source === sourceKey &&
-    (!targetTo || sameLanguageCode(translation.to, targetTo))
-      ? translation
-      : null;
-  // Fall back to `card.sentTranslation` natively inside our app: instant zero-AI display for recipients matching `sentTr.to`,
-  // bilingual display for app users without whole-space translation enabled, and sender confirmation in bilingual mode.
-  const sentFallback: Translation | null =
-    sentTr && !storeMatched
-      ? sentMatchesTo
-        ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentStored ? sentStored.shown : true, saved: false, auto: true }
-        : sentMatchesFrom && mine
-          ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentStored ? sentStored.shown : spaceTranslate!.mode === 'bilingual', saved: false, auto: false }
-          : !autoOn
-            ? { source: sentTr.source, pieces: sentTr.pieces, from: sentTr.from, to: sentTr.to, shown: sentStored ? sentStored.shown : true, saved: false, auto: false }
-            : null
-      : null;
-  const matched = storeMatched ?? sentFallback;
-  const usingSentTr = !!sentTr && (!!sentFallback || (!!storeMatched && sameLanguageCode(storeMatched.to, sentTr.to)));
+  const { sentTr, matched, kept, done, bilingual, skippedByPref, skipAutoRequest } = resolveBubbleTranslation({
+    sentTranslation: card.sentTranslation,
+    pieces,
+    sourceKey,
+    translation,
+    autoOn,
+    targetTo,
+    mode: spaceTranslate?.mode,
+    skipLangs: spaceTranslate?.skipLangs ?? [],
+    mine,
+    allowSent: !pager.at,
+  });
 
   // Priority-ordered viewport & unread auto-translation when whole-space translation is turned on.
   // Keeps observing until translated so items evicted during fast scroll re-enqueue if scrolled back into view.
   const isUnread = !!spaceTranslate?.isUnread(card.id);
   const openedAt = spaceTranslate?.openedAt ?? 0;
   useEffect(() => {
-    if (!autoOn || !requestAutoTranslate || matched || sentMatchesTo || sentMatchesFrom || !hasTranslatableText(piecesRef.current)) return;
+    if (!autoOn || !requestAutoTranslate || skipAutoRequest || !hasTranslatableText(piecesRef.current)) return;
     const el = bubbleRef.current;
     const trigger = () => requestAutoTranslate(card.id, piecesRef.current, { createdAt: card.createdAt, el });
     if (isUnread || (openedAt > 0 && card.createdAt >= openedAt - 5_000)) trigger();
@@ -1022,16 +1067,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [autoOn, requestAutoTranslate, matched, sentMatchesTo, sentMatchesFrom, card.id, card.createdAt, isUnread, openedAt, sourceKey, targetTo]);
-  // Auto-translations stay quiet when whole-space translation is turned off or the source language is in "Do not translate".
-  // Manually translated entries (`auto: false`) and explicit `sentTranslation` views bypass "Do not translate".
-  const skippedByPref = autoOn && !!matched?.auto && !sentMatchesTo && matchesSkipLang(matched.from, spaceTranslate!.skipLangs);
-  const kept = matched && !skippedByPref && (autoOn || !matched.auto || usingSentTr) ? matched : null;
-  const done = kept?.shown ? kept : null;
-  const bilingual =
-    !!done &&
-    ((autoOn && (spaceTranslate!.mode === 'bilingual' || (sentMatchesFrom && mine))) ||
-      (!autoOn && usingSentTr));
+  }, [autoOn, requestAutoTranslate, skipAutoRequest, card.id, card.createdAt, isUnread, openedAt, sourceKey, targetTo]);
   const replaceDone = done && !bilingual ? done : null;
   const text = useFold(card.id, replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked));
   const open = useOpen(card);
@@ -1262,7 +1298,7 @@ function ComingBubble({ card, at, mine, grouped, coming, caption }: { card: Note
   const selection = useSelection();
   const openSheet = useOpen(card);
   const chat = useContext(StreamChatContext);
-  const captionTr = useCaptionTranslate(card, caption);
+  const captionTr = useCaptionTranslate(card, caption, !!mine);
   const menu = useEntryMenu(card, {
     open: openSheet,
     reply: chat ? (quote?: string) => chat.reply(card, quote) : undefined,
@@ -1341,7 +1377,7 @@ function aloneStyles(ratio: number | undefined, look: string | undefined): { bub
  * Translates captions on photo, video, voice, file, and collage bubbles using the same whole-space batch queue
  * and D1 storage shape (`['', caption]`) as note bubbles.
  */
-function useCaptionTranslate(card: NoteCard | undefined, caption: string) {
+function useCaptionTranslate(card: NoteCard | undefined, caption: string, mine = false) {
   const { keyring } = useServices();
   const toast = useToast();
   const spaceTranslate = useSpaceTranslateContext();
@@ -1357,19 +1393,23 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string) {
   piecesRef.current = pieces;
 
   const translation = useTranslation(card?.id ?? '');
-  const matched =
-    hasCaption &&
-    translation &&
-    translation !== 'working' &&
-    translation.source === sourceKey &&
-    (!targetTo || sameLanguageCode(translation.to, targetTo))
-      ? translation
-      : null;
+  const { sentTr, matched, kept, done, bilingual: rawBilingual, skippedByPref, skipAutoRequest } = resolveBubbleTranslation({
+    sentTranslation: hasCaption ? card?.sentTranslation : undefined,
+    pieces,
+    sourceKey,
+    translation: hasCaption ? translation : undefined,
+    autoOn,
+    targetTo,
+    mode: spaceTranslate?.mode,
+    skipLangs: spaceTranslate?.skipLangs ?? [],
+    mine,
+    allowSent: hasCaption,
+  });
 
   const isUnread = !!card && !!spaceTranslate?.isUnread(card.id);
   const openedAt = spaceTranslate?.openedAt ?? 0;
   useEffect(() => {
-    if (!autoOn || !card || !requestAutoTranslate || matched) return;
+    if (!autoOn || !card || !requestAutoTranslate || skipAutoRequest) return;
     const el = ref.current;
     const trigger = () => requestAutoTranslate(card.id, piecesRef.current, { createdAt: card.createdAt, el });
     if (isUnread || (openedAt > 0 && card.createdAt >= openedAt - 5_000)) trigger();
@@ -1385,21 +1425,34 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string) {
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [autoOn, card?.id, card?.createdAt, requestAutoTranslate, matched, isUnread, openedAt, sourceKey, targetTo]);
-  const skippedByPref = autoOn && !!matched?.auto && matchesSkipLang(matched.from, spaceTranslate!.skipLangs);
-  const kept = matched && !skippedByPref && (autoOn || !matched.auto) ? matched : null;
-  const done = kept?.shown ? kept : null;
+  }, [autoOn, card?.id, card?.createdAt, requestAutoTranslate, skipAutoRequest, isUnread, openedAt, sourceKey, targetTo]);
   const translatedText = done ? done.pieces.slice(1).filter((p) => p.trim()).join('\n') : '';
-  const bilingual = autoOn && spaceTranslate!.mode === 'bilingual' && !!translatedText;
+  const bilingual = rawBilingual && !!translatedText;
   const replaceText = done && !bilingual && translatedText ? translatedText : null;
   const translatedFrom = done && done.from && done.from !== 'und' ? languageName(done.from) : undefined;
 
   const withGoogle = () => openOutside(googleTranslateUrl(caption, targetTo));
+  const toggleShown = (nextShown: boolean, manual = false) => {
+    if (!card) return;
+    if (translation && translation !== 'working' && translation.source === sourceKey && (!kept || sameLanguageCode(translation.to, kept.to))) {
+      showTranslation(card.id, nextShown, manual);
+    } else if (sentTr) {
+      seedLocalTranslation(card.id, {
+        source: sentTr.source,
+        pieces: sentTr.pieces,
+        from: sentTr.from,
+        to: sentTr.to,
+        keep: false,
+        auto: false,
+        shown: nextShown,
+      });
+    }
+  };
   const translate = async () => {
     if (!card || !hasCaption) return;
-    if (kept) return showTranslation(card.id, !kept.shown, !autoOn);
+    if (kept) return toggleShown(!kept.shown, !autoOn);
     if (matched && (skippedByPref || (!autoOn && sameLanguageCode(matched.to, deviceLanguage())))) {
-      return showTranslation(card.id, true, true);
+      return toggleShown(true, true);
     }
     if (!translatesOnDevice() && !server) return withGoogle();
     const result = await translateEntry(card.id, pieces, { server, keep: server, to: targetTo, vaultId: card.vaultId });
@@ -1417,7 +1470,7 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string) {
         shown={!!done}
         from={translatedFrom}
         to={languageName((done ?? kept)!.to)}
-        onToggle={() => card && showTranslation(card.id, !done, !autoOn)}
+        onToggle={() => toggleShown(!done, !autoOn)}
         onTranslateSpace={!autoOn && done && spaceTranslate ? () => spaceTranslate.enable(done.to) : undefined}
       />
     ) : null;
@@ -1464,7 +1517,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
   const chat = useContext(StreamChatContext);
   const payload = useMemo(() => pureMediaPayload(card), [card]);
   const caption = useMemo(() => mediaCaption(card), [card]);
-  const captionTr = useCaptionTranslate(card, caption);
+  const captionTr = useCaptionTranslate(card, caption, !!mine);
   const [viewing, setViewing] = useState(false);
   const [hover, setHover] = useState(false);
 
@@ -1652,7 +1705,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
   const captions = useMemo(() => entries.map((e, i) => ({ i, card: e.card, text: mediaCaption(e.card) })).filter((c) => c.text), [entries]);
   const caption = captions[0]?.text ?? '';
   const captionCard = captions[0]?.card ?? lead;
-  const captionTr = useCaptionTranslate(captionCard, caption);
+  const captionTr = useCaptionTranslate(captionCard, caption, !!mine);
   const extraCaptions = captions.length > 1 ? captions.length - 1 : 0;
   const openMenuCard = useOpen(menuCard);
   const menu = useEntryMenu(menuCard, {

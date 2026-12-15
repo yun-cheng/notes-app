@@ -2,7 +2,7 @@ import { bigEmojiOf } from './bigEmoji';
 import { displayTitle, leadLine, previewParts, withoutLeadLine } from './content';
 import { comingMedia, isPureMedia, mediaCaption } from './mediaEntry';
 import { isStack } from './stacks';
-import type { Card, NoteCard, TodoCard } from './types';
+import type { Card, NoteCard, SentTranslation, TodoCard } from './types';
 
 const LETTER = /\p{L}/u;
 
@@ -59,6 +59,28 @@ export function translatedSnippet(pieces: readonly string[], maxLen = 140): stri
   const parts = pieces.map((p) => p.replace(/\s+/g, ' ').trim()).filter(Boolean);
   if (!parts.length) return '';
   return parts.join(' — ').slice(0, maxLen);
+}
+
+/**
+ * Validates a card's `sentTranslation` against its current `pieces`, ensuring types, counts, freshness
+ * (`source === pieces.join('\n')`), distinct source/target language, and size bounds all hold.
+ */
+export function validSentTranslation(
+  raw: unknown,
+  pieces: readonly string[] | null,
+  maxChars = 8000,
+): SentTranslation | null {
+  if (!raw || typeof raw !== 'object' || !pieces || !pieces.length) return null;
+  const s = raw as Partial<SentTranslation>;
+  if (typeof s.to !== 'string' || !VALID_LANG_CODE.test(s.to)) return null;
+  if (typeof s.from !== 'string' || (s.from !== 'und' && !VALID_LANG_CODE.test(s.from))) return null;
+  if (s.from !== 'und' && sameLanguageTag(s.from, s.to)) return null;
+  if (!Array.isArray(s.pieces) || s.pieces.length !== pieces.length || !s.pieces.every((p) => typeof p === 'string')) return null;
+  const source = pieces.join('\n');
+  if (s.source !== source) return null;
+  if (s.pieces.join('').length > maxChars) return null;
+  if (!s.pieces.some((p, i) => p.trim() !== pieces[i].trim())) return null;
+  return { from: s.from, to: s.to, pieces: s.pieces, source: s.source };
 }
 
 /** Draft key under `kind: 'translate'` for account-wide translation preferences (e.g. Do-Not-Translate languages). */

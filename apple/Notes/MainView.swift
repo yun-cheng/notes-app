@@ -357,6 +357,7 @@ struct PhoneSidebarButton: ViewModifier {
 
 /// The page the main column shows.
 struct PageView: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.phoneHeader) private var phoneHeader
     let page: Page
     var tabId: UUID? = nil

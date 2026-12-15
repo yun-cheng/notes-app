@@ -127,9 +127,10 @@ data class LockedDisplay(
 
     companion object {
         private val CONTROL_CHARS = Regex("[\\u0000-\\u001F\\u007F]+")
+        private val WHITESPACE = Regex("\\s+")
         internal fun cleanField(raw: String?, max: Int): String? {
             if (raw == null) return null
-            val trimmed = CONTROL_CHARS.replace(raw, " ").trim()
+            val trimmed = WHITESPACE.replace(CONTROL_CHARS.replace(raw, " "), " ").trim()
             if (trimmed.isEmpty()) return null
             if (trimmed.length <= max) return trimmed
             val end = if (Character.isHighSurrogate(trimmed[max - 1])) max - 1 else max

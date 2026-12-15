@@ -108,7 +108,9 @@ class MainActivity : FragmentActivity() {
     private var ownScreen = false
 
     private fun isInternalPickerIntent(intent: Intent?): Boolean {
-        val action = intent?.action ?: return false
+        intent ?: return false
+        if (intent.component?.packageName == packageName) return true
+        val action = intent.action ?: return false
         return action == Intent.ACTION_GET_CONTENT ||
             action == Intent.ACTION_OPEN_DOCUMENT ||
             action == Intent.ACTION_OPEN_DOCUMENT_TREE ||
@@ -119,8 +121,7 @@ class MainActivity : FragmentActivity() {
             action == "androidx.activity.result.contract.action.PICK_IMAGES" ||
             action == "android.content.pm.action.REQUEST_PERMISSIONS" ||
             action == android.provider.MediaStore.ACTION_IMAGE_CAPTURE ||
-            action == android.provider.MediaStore.ACTION_VIDEO_CAPTURE ||
-            intent.component?.packageName == packageName
+            action == android.provider.MediaStore.ACTION_VIDEO_CAPTURE
     }
 
     override fun startActivity(intent: Intent, options: Bundle?) {
@@ -144,9 +145,9 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    // Leaving the app (Home, or switching to another) locks every private vault, as the web's do when the page is
-    // hidden. Android gives the same hint when the app opens a picker or a browser tab on a tap, so those are told
-    // apart: locking there would lock the vault an entry being written is in. The idle minutes still run meanwhile.
+    // Leaving the app (Home, switching to another app, or opening an external browser tab) locks every private vault,
+    // as the web's do when the page is hidden. Android gives the same hint when the app opens an internal media/file
+    // picker or permission sheet, so those alone are exempted while the idle timer keeps running.
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (ownScreen) ownScreen = false else model.lockAll()

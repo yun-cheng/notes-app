@@ -90,6 +90,11 @@ struct VaultEncryption {
             nil
         }
         try await save(vault, VaultChanges(pin: .some(hashedPin), encryption: .some(nil)), sync: false)
+        // Always remove the stored 32-byte E2EE biometric key from Keychain (even if keeping a PIN)
+        // so a future re-encryption under a new key cannot load the stale AES key.
+        if let userId = model.account?.id {
+            DeviceUnlock.turnOff(userId, vault.id)
+        }
         try await repo.recodeVault(vault.id)
         try? await repo.setMeta(Self.encryptingName(vault.id), Bool?.none)
         await model.sync?.sync()

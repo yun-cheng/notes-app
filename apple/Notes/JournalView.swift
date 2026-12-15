@@ -768,7 +768,8 @@ struct JournalView: View {
             seenSpace = ("", 0)
             return
         }
-        let latestAt = all.map(\.card.createdAt).max() ?? 0
+        // For E2EE vaults, locked cards only expose `updatedAt`, so advance `seen` to `max(createdAt, updatedAt)` while open.
+        let latestAt = all.map { vault.isEncrypted ? max($0.card.createdAt, $0.card.updatedAt) : $0.card.createdAt }.max() ?? 0
         let justOpened = seenSpace.vaultId != vault.id
         let grew = latestAt > seenSpace.latestAt
         seenSpace = (vault.id, latestAt)

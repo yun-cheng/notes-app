@@ -345,7 +345,7 @@ final class WindowState: Identifiable {
     func scrubLockedVaults(_ lockedIds: Set<String>, model: AppModel) {
         guard !lockedIds.isEmpty else { return }
         if let entryId = openEntry {
-            let vid = model.cards.first(where: { $0.id == entryId })?.vaultId
+            let vid = model.index.byId[entryId]?.vaultId ?? model.index.lockedCards[entryId]
             if vid == nil || lockedIds.contains(vid!) { openEntry = nil }
         }
         if let reply = replyingTo, lockedIds.contains(reply.card.vaultId) { replyingTo = nil }

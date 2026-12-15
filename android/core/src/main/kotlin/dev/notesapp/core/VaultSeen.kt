@@ -47,7 +47,7 @@ object VaultSeen {
 
     /**
      * Counts entries other members wrote in each shared or visited Telegram chat space after its last-seen timestamp,
-     * plus any readable space manually marked as unread (showing at least 1). Spaces with 0 are omitted.
+     * plus any visible (non-withheld, non-locked-hidden) space manually marked as unread (showing at least 1). Spaces with 0 are omitted.
      */
     fun unreadBySpace(
         index: CardIndex,

@@ -343,13 +343,17 @@ struct HiddenSpacePage: View {
         Task {
             defer { working = false }
             let candidates = model.vaults.filter { $0.hidden && $0.isEncrypted && !$0.isMemberCopy && model.lockedVaults.contains($0.id) }
-            for vault in candidates {
-                if (try? await VaultEncryption(model: model).recover(vault, recoveryKey: key, newPin: nextPin)) == true {
-                    done()
-                    return
+            do {
+                for vault in candidates {
+                    if try await VaultEncryption(model: model).recover(vault, recoveryKey: key, newPin: nextPin) {
+                        done()
+                        return
+                    }
                 }
+                message = "That recovery key didn't match any locked hidden space."
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription ?? (error as? APIError == .offline ? "Connect to the internet to recover this space." : "That didn't work. Try again.")
             }
-            message = "That recovery key didn't match any locked hidden space."
         }
     }
 }
@@ -476,7 +480,7 @@ struct VaultDetail: View {
 
     var body: some View {
         if let vault = model.vault(id) {
-            if model.lockedVaults.contains(vault.id) {
+            if !vault.isWithheld && model.lockedVaults.contains(vault.id) {
                 if vault.hidden {
                     Theme.bg.ignoresSafeArea()
                         .task(id: vault.id) { dismiss() }
@@ -620,10 +624,7 @@ struct VaultDetail: View {
                         }
                         step("Decrypting…") {
                             try await VaultEncryption(model: model).decrypt(vault, stopPin: keepPin.isEmpty ? nil : keepPin)
-                            if keepPin.isEmpty, let userId = model.account?.id {
-                                DeviceUnlock.turnOff(userId, vault.id)
-                                deviceOn = false
-                            }
+                            deviceOn = false
                             model.say(keepPin.isEmpty ? "Space is no longer encrypted or locked" : "Space is no longer encrypted")
                         }
                     }

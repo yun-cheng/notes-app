@@ -135,6 +135,9 @@ class VaultEncryption(private val model: AppModel) {
         val pinChange = if (keepPin) (newPin?.let { hashPin(it) } ?: vault.pin) else null
         val patch = if (keepPin && pinChange != null) VaultChanges(pin = pinChange, clearEncryption = true) else VaultChanges(clearPin = true, clearEncryption = true)
         save(vault, patch, sync = false)
+        // Always clear any stored 32-byte E2EE biometric key from Keystore even when keeping a PIN lock,
+        // so a future re-encryption under a new key cannot be corrupted by loading the stale AES key.
+        model.clearDeviceUnlock(vault.id)
         repo.recodeVault(vault.id)
         repo.setMetaString(encryptingName(vault.id), null)
         model.sync?.sync()

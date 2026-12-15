@@ -326,17 +326,7 @@ private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
         return
     }
     // Gate all non-Journal space-scoped layouts (Calendar, Timeline, Photos, Map, Links, Files, Trash, History) behind quiet UnlockView.
-    val scopedVaultId = when (page) {
-        is Page.Trash -> page.filter.vaultId.takeIf { !page.filter.across }
-        is Page.History -> page.filter.vaultId.takeIf { !page.filter.across }
-        is Page.Calendar -> page.filter.vaultId.takeIf { !page.filter.across }
-        is Page.Timeline -> page.filter.vaultId.takeIf { !page.filter.across }
-        is Page.Map -> page.filter.vaultId.takeIf { !page.filter.across }
-        is Page.Photos -> page.filter.vaultId.takeIf { !page.filter.across }
-        is Page.Links -> page.filter.vaultId.takeIf { !page.filter.across }
-        is Page.Files -> page.filter.vaultId.takeIf { !page.filter.across }
-        else -> null
-    }
+    val scopedVaultId = if (page !is Page.Journal && page !is Page.SpaceSettings) page.scopedVaultId else null
     if (scopedVaultId != null && scopedVaultId in model.lockedVaults) {
         val lockedVault = model.vault(scopedVaultId)
         if (lockedVault != null) {

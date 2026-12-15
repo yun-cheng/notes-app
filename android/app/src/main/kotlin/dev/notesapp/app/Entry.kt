@@ -1095,18 +1095,27 @@ private fun VaultPicker(id: String) {
             val label = vault.resolveLockedDisplay(isLocked).name
             CheckRow(label, card.vaultId == vault.id, enabled = !isLocked) {
                 val fromVault = model.vault(card.vaultId)
+                val needsReseal = fromVault?.isEncrypted != vault.isEncrypted
                 model.perform {
                     it.move(id, vault.id)
-                }
-                if (fromVault?.isEncrypted != vault.isEncrypted) {
-                    model.scope.launch { runCatching { VaultEncryption(model).reseal(vault.id, seal = vault.isEncrypted) } }
+                    if (needsReseal) {
+                        model.refresh()
+                        runCatching { VaultEncryption(model).reseal(vault.id, seal = vault.isEncrypted) }
+                    }
                 }
             }
         }
-        val shared = model.sharedInto[card.id]
+        val shared = model.sharedInto[card.id]?.filter { vid ->
+            val v = model.vault(vid)
+            !(v?.hidden == true && vid in model.lockedVaults)
+        }
         if (!shared.isNullOrEmpty()) {
             SectionTitle("Also in")
-            for (v in shared) Text(model.vault(v)?.name ?: v, Modifier.padding(horizontal = 20.dp, vertical = 13.dp), color = Theme.text)
+            for (vid in shared) {
+                val v = model.vault(vid)
+                val text = if (v != null) v.resolveLockedDisplay(vid in model.lockedVaults).name else vid
+                Text(text, Modifier.padding(horizontal = 20.dp, vertical = 13.dp), color = Theme.text)
+            }
         }
     }
 }

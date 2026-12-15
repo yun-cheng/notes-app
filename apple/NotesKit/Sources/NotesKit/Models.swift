@@ -212,7 +212,10 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             let scalars = raw.unicodeScalars.map { s -> UnicodeScalar in
                 (s.value < 0x20 || s.value == 0x7F) ? " " : s
             }
-            let cleaned = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleaned = String(String.UnicodeScalarView(scalars))
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
             guard !cleaned.isEmpty else { return nil }
             var out = ""
             for ch in cleaned {

@@ -155,7 +155,8 @@ public struct LockedActivityItem: Sendable, Hashable {
 /// further than this, so no list, search or backlink can show them.
 public struct CardIndex: Sendable {
     public var byId: [String: Card] = [:]
-    /// Card ID to vault ID, for cards in locked vaults. Nothing else about them is here.
+    /// Card ID to vault ID, for cards in locked vaults. Content stays out of `byId`, lists, search, and backlinks;
+    /// only non-content timestamps/authors are recorded in `lockedLastAt`/`lockedActivity`.
     public var lockedCards: [String: String] = [:]
     /// Most recent live activity timestamp per locked vault (envelope metadata only, never content).
     public var lockedLastAt: [String: Int64] = [:]

@@ -441,21 +441,15 @@ struct SpaceSettingsPage: View {
     let vaultId: String
 
     var body: some View {
-        let vault = model.vault(vaultId)
-        let isLocked = model.lockedVaults.contains(vaultId)
-        let name = vault?.resolveLockedDisplay(locked: isLocked).name ?? "Space"
+        let name = model.vault(vaultId)?.name ?? "Space"
         VaultDetail(id: vaultId)
-            .navigationTitle(isLocked ? name : "\(name) · Settings")
+            .navigationTitle("\(name) · Settings")
             .toolbar {
                 #if os(macOS)
-                if !isLocked {
-                    ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
-                }
+                ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
                 #endif
-                if !isLocked {
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        SpaceMenuButton(vaultId: vaultId, here: .settings)
-                    }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    SpaceMenuButton(vaultId: vaultId, here: .settings)
                 }
             }
     }

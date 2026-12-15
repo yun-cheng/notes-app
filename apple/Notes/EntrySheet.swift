@@ -858,9 +858,8 @@ struct VaultPicker: View {
                             model.perform {
                                 try await $0.move(id, toVault: target)
                                 if fromEnc != toEnc {
-                                    await MainActor.run {
-                                        Task { _ = try? await VaultEncryption(model: model).reseal(target, seal: toEnc) }
-                                    }
+                                    await model.refresh()
+                                    _ = try? await VaultEncryption(model: model).reseal(target, seal: toEnc)
                                 }
                             }
                         } label: {
@@ -876,9 +875,18 @@ struct VaultPicker: View {
                         .disabled(model.lockedVaults.contains(vault.id))
                     }
                 }
-                if let shared = model.sharedInto[card.id], !shared.isEmpty {
-                    Section("Also in") {
-                        ForEach(shared, id: \.self) { v in Text(model.vault(v)?.name ?? v) }
+                if let rawShared = model.sharedInto[card.id] {
+                    let shared = rawShared.filter { vid in
+                        guard let v = model.vault(vid) else { return true }
+                        return !(v.hidden && model.lockedVaults.contains(vid))
+                    }
+                    if !shared.isEmpty {
+                        Section("Also in") {
+                            ForEach(shared, id: \.self) { vid in
+                                let label = model.vault(vid).map { $0.resolveLockedDisplay(locked: model.lockedVaults.contains(vid)).name } ?? vid
+                                Text(label)
+                            }
+                        }
                     }
                 }
             }

@@ -13,7 +13,7 @@ import { deviceOf, recordVersions, type Device, type Written } from './versions'
 import { syncReminders } from './reminders';
 import { notifyVaultMembers } from './live';
 import { notifyNewMessages } from './chatNotify';
-import { autoTranslateIncomingCards, type IncomingTranslation } from './translate';
+import { autoTranslateIncomingCards, translateSigningSecret, type IncomingTranslation } from './translate';
 import { fromReportsSpace } from './reportsSpace';
 import type { SendPush } from './webpush';
 
@@ -353,7 +353,14 @@ export function syncRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Send
     const at = now();
     const results = await pushRecords(c.env.DB, user.id, records, at, null, deviceOf(c), async (written) => {
       const work = (async () => {
-        const translations = await autoTranslateIncomingCards(c.env.DB, c.env.AI, user.id, written, at).catch((err) => {
+        const translations = await autoTranslateIncomingCards(
+          c.env.DB,
+          c.env.AI,
+          user.id,
+          written,
+          at,
+          translateSigningSecret(c.env),
+        ).catch((err) => {
           console.error('Auto-translate on arrival failed', err);
           return new Map<string, IncomingTranslation>();
         });

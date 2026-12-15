@@ -18,7 +18,7 @@ import type {
   TranslationsResponse,
 } from '../src/sync/protocol';
 import { allows, cardAccess, inEncryptedVault, SHARED_WITH } from './access';
-import type { AppEnv, Database } from './db';
+import type { AppEnv, Bindings, Database } from './db';
 import type { Written } from './versions';
 
 /** Cloudflare's Workers AI, as a Worker reaches it through its `AI` binding: no key, the account's own. */
@@ -379,6 +379,44 @@ async function countTranslation(db: Database, userId: string, day: string): Prom
 }
 
 const usagePayload = (used: number, day: string): TranslateUsage => ({ used, limit: DAILY_TRANSLATIONS, day });
+
+const encText = new TextEncoder();
+
+/** Canonical non-empty text join used to sign & verify `/api/translate/text` Gemma 4 outputs across doc/bubble piece shapes. */
+const canonicalSentText = (pieces: readonly string[]): string =>
+  pieces
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .join('\n');
+
+export function translateSigningSecret(env: Pick<Bindings, 'VAPID_PRIVATE_KEY' | 'GOOGLE_CLIENT_SECRET'>): string {
+  return env.VAPID_PRIVATE_KEY || env.GOOGLE_CLIENT_SECRET || '';
+}
+
+async function signSentTranslation(
+  secret: string,
+  payload: { userId: string; to: string; from: string; sourcePieces: readonly string[]; translatedPieces: readonly string[] },
+): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', encText.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const msg = `v1\0${payload.userId}\0${dbLang(payload.to)}\0${payload.from}\0${canonicalSentText(payload.sourcePieces)}\0${canonicalSentText(payload.translatedPieces)}`;
+  const raw = new Uint8Array(await crypto.subtle.sign('HMAC', key, encText.encode(msg)));
+  let bin = '';
+  for (const b of raw) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function verifySentTranslationSig(
+  secret: string,
+  sig: string | undefined,
+  payload: { userId: string; to: string; from: string; sourcePieces: readonly string[]; translatedPieces: readonly string[] },
+): Promise<boolean> {
+  if (!sig) return false;
+  const expected = await signSentTranslation(secret, payload);
+  if (sig.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
 
 /**
  * `POST /translate {cardId, pieces, to, otherwise}` translates what an entry's bubble shows: into `to`, or into
@@ -750,7 +788,17 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     logTranslateTelemetry({ op: 'text', to: dbLang(to), items: 1, cacheHits: 0, aiCalls: 1, ms: Date.now() - t0 });
     if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
     if (sameLanguage(done.from, to)) return c.json<ServerTranslation>({ kind: 'same', from: done.from, usage });
-    return c.json<ServerTranslation>({ kind: 'done', from: done.from, to, pieces: done.pieces, usage });
+    const secret = translateSigningSecret(c.env);
+    const sig = secret
+      ? await signSentTranslation(secret, {
+          userId: c.get('user').id,
+          to,
+          from: done.from,
+          sourcePieces: text,
+          translatedPieces: done.pieces,
+        })
+      : undefined;
+    return c.json<ServerTranslation>({ kind: 'done', from: done.from, to, pieces: done.pieces, usage, ...(sig ? { sig } : {}) });
   });
 }
 
@@ -776,6 +824,7 @@ export async function autoTranslateIncomingCards(
   senderId: string,
   written: readonly Written[],
   now: number,
+  signingSecret = '',
 ): Promise<Map<string, IncomingTranslation>> {
   const out = new Map<string, IncomingTranslation>();
   const fresh = written
@@ -809,9 +858,20 @@ export async function autoTranslateIncomingCards(
     cardsByVault.set(w.record.vault_id, list);
 
     // Only persist Gemma 4 (`via === 'server'`) sentTranslations into D1 `card_translations` so shared
-    // server translations are always Gemma 4; local on-device fallbacks let Gemma 4 translate cleanly below.
+    // server translations are always Gemma 4; when a server secret is configured, require a valid HMAC `sig`.
     const sentTr = validSentTranslation(card.sentTranslation, pieces, MAX_CHARS);
-    if (sentTr && sentTr.via === 'server') {
+    const trustedSent =
+      sentTr &&
+      sentTr.via === 'server' &&
+      (!signingSecret ||
+        (await verifySentTranslationSig(signingSecret, sentTr.sig, {
+          userId: senderId,
+          to: sentTr.to,
+          from: sentTr.from,
+          sourcePieces: pieces,
+          translatedPieces: sentTr.pieces,
+        })));
+    if (sentTr && trustedSent) {
       const storedTo = dbLang(sentTr.to);
       sentToPersist.push({ cardId: w.record.id, to: storedTo, source: sentTr.source, from: sentTr.from, pieces: sentTr.pieces });
       out.set(`${w.record.id}:${storedTo}`, {

@@ -233,7 +233,7 @@ export interface TranslateUsage {
  * and the pieces in order. `same` when they're in that language already and there's nothing else to turn them into.
  */
 export type ServerTranslation =
-  | { kind: 'done'; from: string; to: string; pieces: string[]; usage?: TranslateUsage }
+  | { kind: 'done'; from: string; to: string; pieces: string[]; usage?: TranslateUsage; sig?: string }
   | { kind: 'same'; from: string; usage?: TranslateUsage };
 
 /** One entry's result inside a whole-space batch translation (`POST /api/translate/batch`). */

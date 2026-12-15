@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Vault } from '../src/domain/types';
 import type { ServerTranslation } from '../src/sync/protocol';
 import { removeExpired } from './cleanup';
+import { TELEMETRY_RETENTION_DAYS } from './telemetry';
 import { DAY, notePayload, rec, setup } from './testHarness';
 import { DAILY_TRANSLATIONS, TRANSLATE_MODEL, type AiBinding } from './translate';
 
@@ -94,7 +95,10 @@ describe('translating on the server', () => {
     expect((await once(ben.cookie, 'b1', '駅')).status).toBe(200);
     advance(DAY);
     expect((await once(ann.cookie, 'n1', '駅 next day')).status).toBe(200);
+    // Retained for 90 days so /admin usage charts keep history, then pruned cleanly.
     await removeExpired(db, 1_000_000 + 3 * DAY);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM translation_counts').first<{ n: number }>()).toEqual({ n: 3 });
+    await removeExpired(db, 1_000_000 + (TELEMETRY_RETENTION_DAYS + 2) * DAY);
     expect(await db.prepare('SELECT COUNT(*) AS n FROM translation_counts').first<{ n: number }>()).toEqual({ n: 0 });
   });
 
@@ -636,5 +640,83 @@ describe('translating on the server', () => {
 
     const after = await (await t.call('/api/translate/usage', { method: 'GET' }, ann.cookie)).json();
     expect(after).toEqual({ used: 1, limit: DAILY_TRANSLATIONS, day: '2026-12-15' });
+  });
+
+  it('verifies HMAC sig on sentTranslation when a server secret is set, rejecting spoofed via=server payloads', async () => {
+    let aiCalls = 0;
+    const t = setup({
+      startAt: Date.UTC(2026, 11, 15, 10, 0, 0),
+      clientSecret: 'super-secret-signing-key',
+      ai: {
+        run: async (_model, input) => {
+          aiCalls++;
+          const { messages } = input as { messages: { content: string }[] };
+          const parsed = JSON.parse(messages[1].content);
+          if (Array.isArray(parsed) && typeof parsed[0] === 'object') {
+            const items = (parsed as { id: number; pieces: string[] }[]).map((it) => ({
+              id: it.id,
+              from: 'ja',
+              same: false,
+              pieces: it.pieces.map((p) => (p.trim() ? `[gemma4] ${p}` : '')),
+            }));
+            return { choices: [{ message: { content: JSON.stringify({ items }) } }] };
+          }
+          return { choices: [{ message: { content: JSON.stringify({ from: 'ja', pieces: ['Verified Gemma 4'] }) } }] };
+        },
+      },
+      sendPush: async () => 'sent',
+    });
+
+    const sender = await t.signIn('sender');
+    const reader = await t.signIn('reader');
+    const sharedVault = (await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Signed' }) }, sender.cookie)).json()) as Vault;
+    await t.call(`/api/vaults/${sharedVault.id}/members`, { method: 'POST', body: JSON.stringify({ email: reader.user.email, role: 'editor' }) }, sender.cookie);
+    await t.call(
+      '/api/drafts',
+      { method: 'PUT', body: JSON.stringify({ drafts: [{ kind: 'translate', key: sharedVault.id, value: { enabled: true, to: 'en', mode: 'bilingual' } }] }) },
+      reader.cookie,
+    );
+
+    // 1. Genuine POST /api/translate/text returns an HMAC `sig` that passes verification on push with 0 extra AI calls.
+    const draftRes = (await (
+      await t.call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['本物'], to: 'en' }) }, sender.cookie)
+    ).json()) as { kind: 'done'; sig?: string };
+    expect(draftRes.sig).toBeTruthy();
+    expect(aiCalls).toBe(1);
+
+    await t.push(sender.cookie, [
+      rec(sharedVault.id, 'signed-ok', {
+        updated_at: Date.UTC(2026, 11, 15, 10, 0, 1),
+        payload: JSON.stringify({
+          type: 'note',
+          createdAt: 1000,
+          title: '',
+          content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '本物' }] }] },
+          tags: [],
+          sentTranslation: { from: 'ja', to: 'en', source: '\n本物', pieces: ['', 'Verified Gemma 4'], via: 'server', sig: draftRes.sig },
+        }),
+      }),
+    ]);
+    expect(aiCalls).toBe(1); // Reused signed Gemma 4 translation with 0 extra AI calls!
+    const okRow = await t.db.prepare('SELECT pieces FROM card_translations WHERE card_id = ?').bind('signed-ok').first<{ pieces: string }>();
+    expect(okRow?.pieces).toBe(JSON.stringify(['', 'Verified Gemma 4']));
+
+    // 2. Spoofed `via: 'server'` payload with a bad sig is NOT trusted — server translates via Gemma 4 instead.
+    await t.push(sender.cookie, [
+      rec(sharedVault.id, 'signed-forged', {
+        updated_at: Date.UTC(2026, 11, 15, 10, 0, 2),
+        payload: JSON.stringify({
+          type: 'note',
+          createdAt: 1001,
+          title: '',
+          content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '偽物' }] }] },
+          tags: [],
+          sentTranslation: { from: 'ja', to: 'en', source: '\n偽物', pieces: ['', 'SPOOFED SPAM'], via: 'server', sig: 'bad-sig' },
+        }),
+      }),
+    ]);
+    expect(aiCalls).toBe(2); // Server rejected forged sig and ran Gemma 4!
+    const forgedRow = await t.db.prepare('SELECT pieces FROM card_translations WHERE card_id = ?').bind('signed-forged').first<{ pieces: string }>();
+    expect(forgedRow?.pieces).toBe(JSON.stringify(['', '[gemma4] 偽物']));
   });
 });

@@ -144,6 +144,8 @@ export interface SentTranslation {
   source: string;
   /** Where this translation was produced (`server` = Gemma 4 Workers AI, `device` = browser on-device fallback). */
   via?: 'server' | 'device';
+  /** Server HMAC proof returned by `/api/translate/text` so sync push can verify Gemma 4 provenance before caching in D1. */
+  sig?: string;
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */

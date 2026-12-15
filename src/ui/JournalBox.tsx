@@ -180,6 +180,7 @@ export function JournalBox({
     text: string;
     pieces: string[];
     via?: 'server' | 'device';
+    sig?: string;
   } | null>(null);
   const spaceTranslate = useSpaceTranslateContext();
   const translateUsage = useTranslateUsage();
@@ -397,6 +398,7 @@ export function JournalBox({
           text: previewText,
           pieces: res.pieces,
           via: res.via,
+          sig: res.sig,
         });
       } else if (res.kind === 'same') {
         setDraftPreview(null);
@@ -461,6 +463,7 @@ export function JournalBox({
           let translatedPieces: string[] | null = previewHit ? previewHit.pieces : null;
           let detectedFrom: string = previewHit ? previewHit.from : 'und';
           let translatedVia: 'server' | 'device' | undefined = previewHit?.via;
+          let translatedSig: string | undefined = previewHit?.sig;
           if (!translatedPieces) {
             setSaving(true);
             let res;
@@ -474,6 +477,7 @@ export function JournalBox({
               translatedPieces = res.pieces;
               detectedFrom = res.from ?? 'und';
               translatedVia = res.via;
+              translatedSig = res.sig;
             } else if (res.kind !== 'same') {
               const msg =
                 res.kind === 'limit'
@@ -505,6 +509,7 @@ export function JournalBox({
                   pieces: trBubble,
                   source: origBubble.join('\n'),
                   ...(translatedVia ? { via: translatedVia } : {}),
+                  ...(translatedSig ? { sig: translatedSig } : {}),
                 },
               };
             });

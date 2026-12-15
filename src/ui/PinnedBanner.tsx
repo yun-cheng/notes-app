@@ -2,12 +2,10 @@ import { useEffect, useState } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { displayTitle } from '../domain/content';
-import { extractCardTranslationPieces } from '../domain/translatePieces';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { Icon } from './Icon';
-import { resolveTranslatedCardSnippet, useSpaceTranslateContext, useTranslatedSnippet } from './spaceTranslate';
-import { translationOf } from './translate';
+import { useTranslatedSnippet } from './spaceTranslate';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useUndo } from './useUndo';
@@ -17,6 +15,39 @@ type Entry = NoteCard | TodoCard;
 
 function withAuthor(entry: Entry, text: string, names: boolean): string {
   return names && entry.author?.name ? `${entry.author.name}: ${text}` : text;
+}
+
+function PinnedListRow({
+  entry,
+  names,
+  canUnpin,
+  onJump,
+  onUnpin,
+}: {
+  entry: Entry;
+  names: boolean;
+  canUnpin: boolean;
+  onJump: () => void;
+  onUnpin: () => void;
+}) {
+  const text = useTranslatedSnippet({
+    card: entry,
+    vaultId: entry.vaultId,
+    createdAt: entry.createdAt,
+    fallback: displayTitle(entry),
+  });
+  return (
+    <div className="pinned-list__row">
+      <button type="button" className="pinned-list__jump" onClick={onJump}>
+        <span className="pinned-list__text">{withAuthor(entry, text, names)}</span>
+      </button>
+      {canUnpin && (
+        <button type="button" className="btn btn--quiet" onClick={onUnpin}>
+          Unpin
+        </button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -46,7 +77,6 @@ export function PinnedBanner({
   const [listOpen, setListOpen] = useState(false);
   const backdrop = useBackdropClose(() => setListOpen(false));
   useBackToClose(() => setListOpen(false), listOpen);
-  const spaceTranslate = useSpaceTranslateContext();
   const safeIndex = pinned.length ? index % pinned.length : 0;
   const current = pinned[safeIndex];
   const currentText = useTranslatedSnippet({
@@ -131,44 +161,20 @@ export function PinnedBanner({
               </div>
               <div className="pinned-list">
                 {pinned.map((entry) => (
-                  <div key={entry.id} className="pinned-list__row">
-                    <button
-                      type="button"
-                      className="pinned-list__jump"
-                      onClick={() => {
-                        setListOpen(false);
-                        onJump(entry.id);
-                      }}
-                    >
-                      <span className="pinned-list__text">
-                        {withAuthor(
-                          entry,
-                          resolveTranslatedCardSnippet({
-                            card: entry,
-                            pieces: extractCardTranslationPieces(entry),
-                            translation: translationOf(entry.id),
-                            enabled: !!spaceTranslate?.enabled,
-                            to: spaceTranslate?.to ?? '',
-                            skipLangs: spaceTranslate?.skipLangs ?? [],
-                            fallback: displayTitle(entry),
-                          }),
-                          names,
-                        )}
-                      </span>
-                    </button>
-                    {mayUnpin(entry) && (
-                      <button
-                        type="button"
-                        className="btn btn--quiet"
-                        onClick={() => {
-                          unpin(entry);
-                          if (pinned.length <= 1) setListOpen(false);
-                        }}
-                      >
-                        Unpin
-                      </button>
-                    )}
-                  </div>
+                  <PinnedListRow
+                    key={entry.id}
+                    entry={entry}
+                    names={names}
+                    canUnpin={mayUnpin(entry)}
+                    onJump={() => {
+                      setListOpen(false);
+                      onJump(entry.id);
+                    }}
+                    onUnpin={() => {
+                      unpin(entry);
+                      if (pinned.length <= 1) setListOpen(false);
+                    }}
+                  />
                 ))}
               </div>
             </div>

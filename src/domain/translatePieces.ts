@@ -81,7 +81,8 @@ export function validSentTranslation(
   if (s.pieces.join('').length > maxChars) return null;
   if (!s.pieces.some((p, i) => p.trim() !== pieces[i].trim())) return null;
   const via = s.via === 'server' || s.via === 'device' ? s.via : undefined;
-  return { from: s.from, to: s.to, pieces: s.pieces, source: s.source, ...(via ? { via } : {}) };
+  const sig = typeof s.sig === 'string' && s.sig.length > 0 && s.sig.length <= 128 ? s.sig : undefined;
+  return { from: s.from, to: s.to, pieces: s.pieces, source: s.source, ...(via ? { via } : {}), ...(sig ? { sig } : {}) };
 }
 
 /** Draft key under `kind: 'translate'` for account-wide translation preferences (e.g. Do-Not-Translate languages). */

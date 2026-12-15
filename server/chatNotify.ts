@@ -11,6 +11,7 @@ import {
   dbLang,
   sameLanguage,
   translateIncomingSnippet,
+  translateSigningSecret,
   type AiBinding,
   type IncomingTranslation,
 } from './translate';
@@ -43,7 +44,7 @@ interface RecipientRow extends PushTarget {
 const VAULT_INFO = `v.id, v.name, v.encryption, v.lock, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members`;
 type VaultInfoRow = { id: string; name: string; encryption: string | null; lock: string; members: number };
 
-type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'> & { AI?: Bindings['AI'] };
+type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT' | 'GOOGLE_CLIENT_SECRET'> & { AI?: Bindings['AI'] };
 
 /** How pushes are sent: the one given (tests), else Web Push with the server's keys, or none without them. */
 export function pushSender(env: PushEnv, now: number, override?: SendPush): SendPush | null {
@@ -293,6 +294,7 @@ export async function notifyNewMessages(
           sender.id,
           fresh.filter((w) => sharedVaults.has(w.record.vault_id)),
           now,
+          translateSigningSecret(env),
         ).catch(() => new Map<string, IncomingTranslation>())
       : undefined);
 

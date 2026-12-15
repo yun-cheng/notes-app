@@ -137,7 +137,7 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   const live = useCardsSelect((v) => (reply ? v.index.byId.get(reply.id) : undefined));
   const myAliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
   const { accountId } = useServices();
-  const [btnEl, setBtnEl] = useState<HTMLButtonElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   const liveEntry = live && live.type !== 'tag' && !live.deleted ? live : undefined;
   const rawFallback = reply?.quote ? reply.quote : liveEntry ? displayTitle(liveEntry) : reply?.preview || 'Original message';
   const translated = useTranslatedSnippet({
@@ -147,7 +147,7 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
     vaultId: card.vaultId,
     createdAt: card.createdAt,
     fallback: rawFallback,
-    el: btnEl,
+    elRef: btnRef,
   });
   if (!reply) return null;
   const who = liveEntry?.author?.name || reply.authorName;
@@ -162,7 +162,7 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
     else if (liveEntry) void navigate(cardPath(liveEntry), { state: sheetState(location, liveEntry) });
   };
   return (
-    <button ref={setBtnEl} type="button" className={`bubble__reply${color}`} onClick={onClick} title="Jump to original entry">
+    <button ref={btnRef} type="button" className={`bubble__reply${color}`} onClick={onClick} title="Jump to original entry">
       {who && <span className="bubble__reply-author">{who}</span>}
       <span className="bubble__reply-text">{snippet}</span>
     </button>

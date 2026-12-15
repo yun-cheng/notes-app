@@ -34,8 +34,8 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM device_pairings WHERE expires_at < ?`).bind(now),
     // A reminder sent more than a week ago won't be due again.
     db.prepare(`DELETE FROM reminders_sent WHERE sent_at < ?`).bind(now - 7 * 86_400_000),
-    // Only today's count limits anything; yesterday's is kept for a day, in case of clocks near midnight.
-    db.prepare(`DELETE FROM translation_counts WHERE day < ?`).bind(utcDay(now - 86_400_000)),
+    // Keep daily translation counts for 90 days so owner /admin usage charts retain history.
+    db.prepare(`DELETE FROM translation_counts WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
     db.prepare(`DELETE FROM transcription_seconds WHERE day < ?`).bind(utcDay(now - 86_400_000)),
     db.prepare(`DELETE FROM vision_counts WHERE day < ?`).bind(utcDay(now - 86_400_000)),
     // What AI read in a photo goes with it: one deleted for good takes its row along, and this takes those left from

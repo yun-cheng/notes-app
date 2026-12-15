@@ -163,9 +163,13 @@ function recordTranslateUsage(next: TranslateUsage | undefined): void {
   notifyUsage();
 }
 
-/** Reactive hook returning the current account's daily server translation usage & limit (`used / limit`). */
+/** Reactive hook returning the current account's daily server translation usage & limit (`used / limit`), rolling over cleanly at UTC midnight. */
 export function useTranslateUsage(): TranslateUsage | null {
-  return useSyncExternalStore(subscribeUsage, () => translateUsage);
+  const raw = useSyncExternalStore(subscribeUsage, () => translateUsage);
+  if (!raw) return null;
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  if (raw.day !== todayUtc) return { used: 0, limit: raw.limit, day: todayUtc };
+  return raw;
 }
 
 /** Loads the current account's daily server translation usage from `/api/translate/usage`. */
@@ -760,6 +764,8 @@ export interface DraftTranslateResult {
   language?: string;
   /** Whether the translation came from server Gemma 4 (`server`) or local browser fallback (`device`). */
   via?: 'server' | 'device';
+  /** Server HMAC proof for Gemma 4 provenance when `via === 'server'`. */
+  sig?: string;
 }
 
 /**
@@ -776,10 +782,12 @@ export async function translateDraftText(
 
   let out: Outcome = { kind: 'unavailable' };
   let via: 'server' | 'device' = 'server';
+  let sig: string | undefined;
   if (server) {
     try {
       const res = await within(translateTextOnServer(pieces, to), 30_000);
       recordTranslateUsage(res.usage);
+      if (res.kind === 'done') sig = res.sig;
       out = res.kind === 'same' ? { kind: 'same', language: res.from } : res;
     } catch {
       out = { kind: 'failed' };
@@ -790,9 +798,10 @@ export async function translateDraftText(
     if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') {
       out = device;
       via = 'device';
+      sig = undefined;
     }
   }
-  if (out.kind === 'done') return { kind: 'done', from: out.from, to: out.to, pieces: out.pieces, via };
+  if (out.kind === 'done') return { kind: 'done', from: out.from, to: out.to, pieces: out.pieces, via, ...(sig ? { sig } : {}) };
   if (out.kind === 'same') return { kind: 'same', language: out.language, via };
   return { kind: out.kind };
 }

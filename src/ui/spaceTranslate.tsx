@@ -1,4 +1,4 @@
-import { useCallback, useContext, createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, createContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { inferSendLanguage, type InferredSendLanguage } from '../domain/detectLanguage';
 import { extractCardTranslationPieces, matchesSkipLang, parseSkipLangsDraft, TRANSLATE_PREFS_KEY, translatedSnippet, validSentTranslation } from '../domain/translatePieces';
 import type { Card } from '../domain/types';
@@ -279,7 +279,7 @@ export function useTranslatedSnippet({
   vaultId,
   createdAt = 0,
   fallback,
-  el,
+  elRef,
 }: {
   card?: Card;
   customId?: string;
@@ -287,7 +287,7 @@ export function useTranslatedSnippet({
   vaultId?: string;
   createdAt?: number;
   fallback: string;
-  el?: HTMLElement | null;
+  elRef?: RefObject<HTMLElement | null>;
 }): string {
   const spaceTranslate = useSpaceTranslateContext();
   const targetId = card ? card.id : (customId ?? '');
@@ -328,8 +328,9 @@ export function useTranslatedSnippet({
   piecesRef.current = pieces;
   useEffect(() => {
     if (!autoOn || !requestAutoTranslate || alreadyCovered || !piecesRef.current) return;
+    const el = elRef?.current ?? null;
     const trigger = () => {
-      if (piecesRef.current) requestAutoTranslate(targetId, piecesRef.current, { createdAt, el: el ?? null });
+      if (piecesRef.current) requestAutoTranslate(targetId, piecesRef.current, { createdAt, el });
     };
     if (!el || typeof IntersectionObserver === 'undefined') {
       trigger();
@@ -343,7 +344,7 @@ export function useTranslatedSnippet({
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [autoOn, requestAutoTranslate, alreadyCovered, targetId, createdAt, el, sourceKey, targetTo]);
+  }, [autoOn, requestAutoTranslate, alreadyCovered, targetId, createdAt, elRef, sourceKey, targetTo]);
 
   return resolveTranslatedCardSnippet({
     card,

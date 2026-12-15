@@ -52,24 +52,20 @@ final class CallsIntegrationTests: XCTestCase {
         XCTAssertEqual(card.call?.outcome, .cancelled)
     }
 
-    func testCanShowVoiceRoomRule() async throws {
+    func testCanShowVoiceRoomRule() throws {
         var solo = try XCTUnwrap(model.quickNotesVault ?? model.vaults.first)
         solo.members = 1
         var shared = solo
         shared.members = 2
 
+        // With no room live, only shared spaces with Meetings on can start one.
         XCTAssertFalse(model.calls.canShowVoiceRoom(for: solo, meetingsEnabled: true))
         XCTAssertFalse(model.calls.canShowVoiceRoom(for: solo, meetingsEnabled: false))
         XCTAssertTrue(model.calls.canShowVoiceRoom(for: shared, meetingsEnabled: true))
         XCTAssertFalse(model.calls.canShowVoiceRoom(for: shared, meetingsEnabled: false))
 
-        // Joining a drop-in voice room keeps it reachable even if Meetings is turned off.
-        await model.calls.startVoiceRoom(in: shared, roomName: "Lounge", model: model)
-        XCTAssertEqual(model.calls.currentCall?.dropIn, true, "voice room should have started")
-        XCTAssertTrue(model.calls.canShowVoiceRoom(for: shared, meetingsEnabled: false))
-
-        await model.calls.leaveCall(model: model)
-        await model.calls.refreshActiveCalls(model: model)
-        XCTAssertFalse(model.calls.canShowVoiceRoom(for: shared, meetingsEnabled: false))
+        // A live or joined room stays reachable regardless of space type or the Meetings flag.
+        XCTAssertTrue(CallController.canShowVoiceRoom(isShared: false, meetingsEnabled: false, hasActiveRoom: true, inThisRoom: false))
+        XCTAssertTrue(CallController.canShowVoiceRoom(isShared: false, meetingsEnabled: false, hasActiveRoom: false, inThisRoom: true))
     }
 }

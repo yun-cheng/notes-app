@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { Icon } from './Icon';
 import { intoRow, railAtItem, railItem, railLabel, railMarks, railScale, railSpacing, railYear, readingLine, scrollFor } from '../domain/rail';
+import { subscribeFeedbackPlace } from './FeedbackButton';
 import { useDisplayPrefs } from './displayPrefs';
 
 /** The attribute on each item the rail goes by, its place in the rail's `keys`. */
 export const RAIL_AT = 'data-rail-at';
+/** The page's title bar and the open writing box, which the rail (and pages that keep their place) measure around. */
+export const PAGE_HEAD = '.main .page__head';
+export const ACTIVE_DOCK = '.journal-dock:not(.is-idle)';
 
 /** How long the thumb stays on a touch screen after the page stops scrolling. */
 const AWAKE_MS = 1500;
@@ -43,6 +47,8 @@ interface Place {
  * mouse the button sits in the page's column, beside the rail, and needs none.
  */
 const JUMP_ROOM = 48;
+/** Room kept above a feedback tab parked low on the right edge. */
+const FEEDBACK_GAP = 8;
 
 /** What's in view, below the title bar and above the writing box (and the room for its button on a phone), or the tab bar; or the bounds of a scroll pane. */
 function viewBounds(scroller?: HTMLElement | null): { top: number; height: number } {
@@ -52,16 +58,26 @@ function viewBounds(scroller?: HTMLElement | null): { top: number; height: numbe
     const bottom = Math.min(window.innerHeight, r.bottom);
     return { top, height: Math.max(0, bottom - top) };
   }
-  const headBottom = document.querySelector('.main .page__head')?.getBoundingClientRect().bottom ?? 0;
+  const headBottom = document.querySelector(PAGE_HEAD)?.getBoundingClientRect().bottom ?? 0;
   const stickyBottom = document.querySelector('.main .map-stage-wrap')?.getBoundingClientRect().bottom ?? 0;
   const top = Math.max(0, headBottom, stickyBottom);
   let bottom = window.innerHeight;
   const compact = window.matchMedia(COMPACT).matches;
-  for (const el of document.querySelectorAll('.journal-dock:not(.is-idle), .tabbar')) {
+  const selector = `${ACTIVE_DOCK}, .tabbar` + (compact ? '' : ', .feedback-tab.is-right');
+  let tab: DOMRect | null = null;
+  for (const el of document.querySelectorAll(selector)) {
     const r = el.getBoundingClientRect();
+    if (!r.height) continue;
+    if (el.classList.contains('feedback-tab')) {
+      tab = r;
+      continue;
+    }
     const edge = r.top - (compact && el.classList.contains('journal-dock') ? JUMP_ROOM : 0);
-    if (r.height && r.top > top && edge < bottom) bottom = Math.max(top, edge);
+    if (r.top > top && edge < bottom) bottom = Math.max(top, edge);
   }
+  // Only a tab parked in the bottom quarter of what's left shortens the rail, so dragging it higher doesn't collapse it.
+  const bottomQuarterTop = top + (bottom - top) * 0.75;
+  if (tab && tab.top > bottomQuarterTop) bottom = Math.max(top, Math.min(bottom, tab.top - FEEDBACK_GAP));
   return { top, height: Math.max(0, bottom - top) };
 }
 
@@ -196,6 +212,7 @@ export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props)
     const target: EventTarget = scrollerEl ?? window;
     target.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', update);
+    const unsubFeedback = subscribeFeedbackPlace(update);
     // Entries drawn, photos laid out, the writing box growing, or a split pane resizing: each moves things without a scroll.
     const watch = new ResizeObserver(update);
     watch.observe(document.body);
@@ -207,6 +224,7 @@ export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props)
       clearTimeout(settle);
       target.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', update);
+      unsubFeedback();
       watch.disconnect();
     };
   }, [root, scroller, n]);

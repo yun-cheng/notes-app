@@ -1267,7 +1267,7 @@ struct JournalView: View {
                 }
                 .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start video call with invite link" : "Start video call")
             }
-            if let vault = liveSharedVault {
+            if let vault = liveSharedVault, !isCompactPhone {
                 let silenced = vault.notify?.isMuted() ?? false
                 Button { showNotify = true } label: {
                     Label("Notifications", systemImage: silenced ? "bell.slash" : "bell")
@@ -1283,10 +1283,13 @@ struct JournalView: View {
                     .keyboardShortcut("/", modifiers: [])
             }
             if let vaultId = filter.vaultId, !filter.across {
+                let compactShared = isCompactPhone && liveSharedVault != nil
                 SpaceMenuButton(
                     vaultId: vaultId,
                     here: filter.archived ? .archive : nil,
-                    includeCalls: isCompactPhone && canCall && !hasActiveCall
+                    includeCalls: isCompactPhone && canCall && !hasActiveCall,
+                    onNotify: compactShared ? { showNotify = true } : nil,
+                    onRoomInfo: compactShared ? { showRoomInfo = true } : nil
                 )
             }
         }

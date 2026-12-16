@@ -128,10 +128,14 @@ export function TimelinePage() {
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
-  // Opened or zoomed, keep today in sight, a week in from the left.
+  // Opened or zoomed, keep today in sight (up to a week in from the left on wide screens, ~1/3 across on mobile).
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && todayIndex >= 0) el.scrollLeft = Math.max(0, (todayIndex - 7) * dayWidth);
+    if (!el || todayIndex < 0 || !el.clientWidth) return;
+    const cornerW = el.querySelector<HTMLElement>('.timeline__corner')?.offsetWidth || 128; // mobile --names (styles.css)
+    const visibleDays = Math.max(1, (el.clientWidth - cornerW) / dayWidth);
+    const leadDays = Math.min(7, Math.floor(visibleDays / 3));
+    el.scrollLeft = Math.max(0, (todayIndex - leadDays) * dayWidth);
   }, [from, dayWidth, todayIndex]);
 
   const change = (span: Span, handle: Handle, n: number) => {

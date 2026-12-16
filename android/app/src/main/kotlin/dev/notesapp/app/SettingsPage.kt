@@ -838,7 +838,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
             val hasPrivate = model.vaults.any { it.isPrivate || it.isEncrypted }
             val hasHidden = model.vaults.any { it.hidden }
             if (privateSpacesOn || hasPrivate) {
-                FormSection("Private spaces", "How long a private space stays open on this device with nothing done. Leaving the space locks it as soon as you switch away or leave the window; it always locks when you leave the app or the screen turns off.") {
+                FormSection("Screen-Locked spaces", "How long a Screen-Locked space stays open on this device with nothing done. Leaving the space locks it as soon as you switch away; it always locks when you leave the app or the screen turns off.") {
                     val options = listOf("space" to "Leaving the space", "1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
                     ChoiceRow("Lock after", options.firstOrNull { it.first == Settings.lockAfter }?.second ?: "5 minutes") { close ->
                         for ((k, l) in options) MenuCheck(l, Settings.lockAfter == k) {
@@ -922,7 +922,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                 for (v in shownVaults) {
                     if (v.isPrivate) {
                         val currentLabel = if (v.ai_access == "off") "Off (default)" else (aiLabels[v.ai_access] ?: "Off (default)")
-                        ChoiceRow("${v.name} (Private)", currentLabel) { close ->
+                        ChoiceRow("${v.name} (Screen-Locked)", currentLabel) { close ->
                             MenuCheck("Off (default)", v.ai_access == "off") {
                                 close()
                                 model.scope.launch {
@@ -965,7 +965,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                 }
                 if (q.isNotEmpty() && shownVaults.isEmpty()) FormText("No space matches \"$aiVaultFilter\".")
                 val lockedPrivateCount = model.vaults.count { it.isOwner && it.isPrivate && !it.isEncrypted && it.id in model.lockedVaults && !it.hidden }
-                if (lockedPrivateCount > 0) FormText("$lockedPrivateCount ${if (lockedPrivateCount == 1) "locked private space" else "locked private spaces"} — unlock ${if (lockedPrivateCount == 1) "it" else "them"} first to change AI access (off by default).")
+                if (lockedPrivateCount > 0) FormText("$lockedPrivateCount Screen-Locked ${if (lockedPrivateCount == 1) "space is locked" else "spaces are locked"} — unlock ${if (lockedPrivateCount == 1) "it" else "them"} first to change AI access (off by default).")
                 val encryptedCount = model.vaults.count { it.isEncrypted && !(it.hidden && it.id in model.lockedVaults) }
                 if (encryptedCount > 0) FormText("$encryptedCount ${if (encryptedCount == 1) "encrypted space is" else "encrypted spaces are"} always off.")
                 val sharedOpen = model.vaults.filter { !it.isOwner && !it.isPrivate && !it.isWithheld && it.ai_access != "off" }
@@ -1259,7 +1259,7 @@ private fun SettingsDataPage(back: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Your data", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-            FormSection("Backup & export", "Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.") {
+            FormSection("Backup & export", "Your notes sync to your account. A backup is an extra copy you control. Unlock a Screen-Locked space first to include it.") {
                 FormButton("Rich export, calendar feed & Drive backup…") { exportingRich = true }
                 FormDivider()
                 FormButton("Download backup", onClick = ::exportBackup)

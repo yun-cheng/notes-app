@@ -13,7 +13,7 @@ import { useCalls } from '../../state/CallContext';
 import { useFeature } from '../../state/features';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
-import { ScrollRail } from '../ScrollRail';
+import { ACTIVE_DOCK, PAGE_HEAD, ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { TelegramEarlier } from '../TelegramEarlier';
 import { useHoldPlace } from '../useHoldPlace';
@@ -755,7 +755,14 @@ export function Stream({
     if (!el) {
       const dividerEl = !show && unreadDivider ? root.current?.querySelector<HTMLElement>('.stream__unread') : null;
       if (dividerEl) {
-        dividerEl.scrollIntoView({ block: 'center' });
+        // Place the unread divider just above midpoint of the visible strip between sticky header and composer dock.
+        const headBottom = Math.max(0, document.querySelector(PAGE_HEAD)?.getBoundingClientRect().bottom ?? 0);
+        const dockTop = document.querySelector(ACTIVE_DOCK)?.getBoundingClientRect().top ?? window.innerHeight;
+        const bottom = dockTop > headBottom ? Math.min(window.innerHeight, dockTop) : window.innerHeight;
+        const rect = dividerEl.getBoundingClientRect();
+        const available = Math.max(0, bottom - headBottom);
+        const top = Math.max(0, window.scrollY + rect.top - headBottom - available * 0.45);
+        window.scrollTo({ top, behavior: 'instant' });
         return;
       }
       if (back && root.current && goToPlace(root.current, back.at, back.top)) return;

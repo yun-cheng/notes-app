@@ -658,23 +658,59 @@ struct EntryPanelView: View {
         }
     }
 
-    private var framed: some View {
-        NavigationStack {
-            Group {
-                switch panel {
-                case .tags(let id): TagPicker(id: id)
-                case .due(let id): DuePicker(id: id)
-                case .vaults(let id): VaultPicker(id: id)
-                case .share(let id): SharePanel(id: id)
-                case .history(let id): EntryHistory(id: id)
-                case .forward(let ids): ForwardPicker(ids: ids)
-                case .place, .organizeSticker: EmptyView()
-                }
-            }
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    #if os(macOS)
+    private var panelTitle: String {
+        switch panel {
+        case .tags: "Tags"
+        case .due: "Due date"
+        case .vaults: "Spaces"
+        case .share: "Share"
+        case .history: "Version history"
+        case .forward(let ids): ids.count > 1 ? "Forward \(ids.count) entries to" : "Forward to"
+        case .place, .organizeSticker: ""
         }
+    }
+    #endif
+
+    @ViewBuilder
+    private var panelBody: some View {
+        switch panel {
+        case .tags(let id): TagPicker(id: id)
+        case .due(let id): DuePicker(id: id)
+        case .vaults(let id): VaultPicker(id: id)
+        case .share(let id): SharePanel(id: id)
+        case .history(let id): EntryHistory(id: id)
+        case .forward(let ids): ForwardPicker(ids: ids)
+        case .place, .organizeSticker: EmptyView()
+        }
+    }
+
+    private var framed: some View {
         #if os(macOS)
+        VStack(spacing: 0) {
+            HStack {
+                Text(panelTitle).font(.headline).foregroundStyle(Theme.text)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .foregroundStyle(Theme.onAccent)
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Theme.surface)
+            Divider()
+            panelBody
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Theme.bg)
         .frame(minWidth: 380, minHeight: 420)
+        #else
+        NavigationStack {
+            panelBody
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
         #endif
     }
 }

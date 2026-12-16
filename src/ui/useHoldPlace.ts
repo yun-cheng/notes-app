@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import { RAIL_AT } from './ScrollRail';
+import { PAGE_HEAD, RAIL_AT } from './ScrollRail';
 
 /** Within this of the foot counts as at it. */
 const AT_FOOT = 40;
@@ -23,15 +23,18 @@ export function useHoldPlace(root: RefObject<HTMLElement | null>, on: boolean, a
     // so a scroll and a change landing together can't be taken for each other. Or the foot, and how tall the page was.
     let held: { id: string; at: number } | null = null;
     let foot: number | null = null;
+    let head = document.querySelector<HTMLElement>(PAGE_HEAD);
     let y = window.scrollY;
     const note = () => {
       y = window.scrollY;
       held = null;
       foot = null;
       if (newest.current && doc.scrollHeight - window.scrollY - window.innerHeight < AT_FOOT) return void (foot = doc.scrollHeight);
+      if (!head?.isConnected) head = document.querySelector<HTMLElement>(PAGE_HEAD);
+      const headBottom = Math.max(0, head?.getBoundingClientRect().bottom ?? 0);
       for (const el of stream.querySelectorAll<HTMLElement>(`[${RAIL_AT}]`)) {
         const box = el.getBoundingClientRect();
-        if (box.bottom <= 0) continue;
+        if (box.bottom <= headBottom) continue;
         const id = el.getAttribute('data-entry-id');
         if (id) held = { id, at: box.top + window.scrollY };
         return;

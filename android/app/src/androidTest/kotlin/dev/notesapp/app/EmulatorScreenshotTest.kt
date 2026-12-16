@@ -1022,14 +1022,21 @@ class EmulatorScreenshotTest {
         }
     }
 
-    private fun findDetailScrollNode(): SemanticsNode? {
+    private fun findDetailScrollNode(screenWidthPx: Int): SemanticsNode? {
         val nodes = runCatching {
             composeRule.onAllNodes(verticalScrollMatcher, useUnmergedTree = true).fetchSemanticsNodes()
         }.getOrDefault(emptyList())
+        // On wide/tablet screens (>= 840dp) the persistent 280dp left Sidebar is also vertically scrollable;
+        // never pick it when scrolling a short detail page like Settings -> Feedback.
+        val wideScreenDp = 840f
+        val minDetailLeftDp = 240f
+        val density = context.resources.displayMetrics.density
+        val isWide = density > 0f && (screenWidthPx / density) >= wideScreenDp && !Settings.sidebarHidden
+        val minDetailLeftPx = if (isWide) minDetailLeftDp * density else Float.NEGATIVE_INFINITY
         return nodes
             .filter { node ->
                 val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
-                range.maxValue() > 12f && node.boundsInWindow.height > 80f
+                range.maxValue() > 12f && node.boundsInWindow.height > 80f && node.boundsInWindow.left >= minDetailLeftPx
             }
             .maxWithOrNull(
                 compareBy<SemanticsNode> { it.boundsInWindow.right }
@@ -1039,7 +1046,7 @@ class EmulatorScreenshotTest {
 
     private fun captureFullPage(uiAutomation: UiAutomation, label: String): Bitmap {
         val first = takeScreen(uiAutomation, label)
-        val initialNode = findDetailScrollNode() ?: return first
+        val initialNode = findDetailScrollNode(first.width) ?: return first
         val w = first.width
         val h = first.height
         val bounds = initialNode.boundsInWindow
@@ -1060,7 +1067,7 @@ class EmulatorScreenshotTest {
         }
 
         for (stepIdx in 0 until 8) {
-            val node = findDetailScrollNode() ?: break
+            val node = findDetailScrollNode(w) ?: break
             val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
             val max = range.maxValue()
             val remaining = (max - cur).coerceAtMost((maxExtraPx - totalExtraPx).toFloat())
@@ -1072,7 +1079,7 @@ class EmulatorScreenshotTest {
             }
             if (!scrolled) break
             pumpFrames(300L)
-            val afterNode = findDetailScrollNode() ?: break
+            val afterNode = findDetailScrollNode(w) ?: break
             val newCur = afterNode.config[SemanticsProperties.VerticalScrollAxisRange].value()
             val delta = (newCur - cur).roundToInt()
             if (delta <= 2) break

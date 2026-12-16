@@ -2,6 +2,7 @@ package dev.notesapp.app
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -399,7 +400,8 @@ object PhotoShapes {
  * about one height that fill the width; a day that fits in what's left of a row goes on beside the one before, under its
  * own heading.
  */
-private object PhotoRows {
+@VisibleForTesting
+internal object PhotoRows {
     data class Tile(val x: Float = 0f, val y: Float = 0f, val w: Float = 0f, val h: Float = 0f)
     data class Options(val width: Float, val row: Float, val gap: Float, val dayGap: Float, val head: Float)
 
@@ -421,7 +423,9 @@ private object PhotoRows {
             val items = ratios.mapIndexed { i, r -> Item(d, i, if (r > 0 && r.isFinite()) r else 1f) }
             if (items.isEmpty()) return@forEachIndexed
             if (line.isNotEmpty()) {
-                if (widthAt(line + items, rowHeight) <= fullWidth) { line.addAll(items); return@forEachIndexed }
+                // Only merge a new day onto a single-row day's line, never onto a multi-row day's continuation row.
+                val startsAtFirstPhoto = line.first().i == 0
+                if (startsAtFirstPhoto && widthAt(line + items, rowHeight) <= fullWidth) { line.addAll(items); return@forEachIndexed }
                 closeShort()
             }
             for (item in items) {

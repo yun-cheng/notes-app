@@ -1242,8 +1242,14 @@ struct SpaceMenuButton: View {
     let vaultId: String
     var here: SpacePlace? = nil
     var includeCalls = false
+    var onNotify: (() -> Void)? = nil
+    var onRoomInfo: (() -> Void)? = nil
 
     @State private var open = false
+    #if !os(macOS)
+    // iOS drops a second .sheet presented while the menu sheet is still dismissing; defer sheet-opening actions until onDismiss.
+    @State private var pendingAfterDismiss: (() -> Void)?
+    #endif
 
     var body: some View {
         if let vault = model.vault(vaultId), !vault.isWithheld, !model.lockedVaults.contains(vault.id) {
@@ -1253,20 +1259,58 @@ struct SpaceMenuButton: View {
             .help("Archive, Trash, History and settings")
             #if os(macOS)
             .popover(isPresented: $open, arrowEdge: .bottom) {
-                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: menuItems(vault: vault), close: { open = false })
+                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: buildItems(for: vault), close: { open = false })
                     .frame(minWidth: 200, idealWidth: 220, maxWidth: 250)
             }
             #else
-            .sheet(isPresented: $open) {
-                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: menuItems(vault: vault), close: { open = false })
-                    .presentationDetents([.medium])
+            .sheet(isPresented: $open, onDismiss: {
+                let action = pendingAfterDismiss
+                pendingAfterDismiss = nil
+                action?()
+            }) {
+                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: buildItems(for: vault), close: { open = false })
+                    .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
             #endif
         }
     }
 
-    private func menuItems(vault: Vault) -> [FilterPickItem] {
+    private func buildItems(for vault: Vault) -> [FilterPickItem] {
+        #if os(macOS)
+        let notifyAction = onNotify
+        let roomInfoAction = onRoomInfo
+        #else
+        let notifyAction = deferredUntilDismiss(onNotify)
+        let roomInfoAction = deferredUntilDismiss(onRoomInfo)
+        #endif
+        return Self.menuItems(
+            vault: vault,
+            model: model,
+            window: window,
+            here: here,
+            includeCalls: includeCalls,
+            onNotify: notifyAction,
+            onRoomInfo: roomInfoAction
+        )
+    }
+
+    #if !os(macOS)
+    /// On a phone the next sheet can only open once this one has gone, so the action waits for `onDismiss`.
+    private func deferredUntilDismiss(_ action: (() -> Void)?) -> (() -> Void)? {
+        action.map { fn in { pendingAfterDismiss = fn } }
+    }
+    #endif
+
+    static func menuItems(
+        vault: Vault,
+        model: AppModel,
+        window: WindowState,
+        here: SpacePlace? = nil,
+        includeCalls: Bool = false,
+        onNotify: (() -> Void)? = nil,
+        onRoomInfo: (() -> Void)? = nil
+    ) -> [FilterPickItem] {
         var items: [FilterPickItem] = []
         let showCalls = includeCalls && model.isFeatureEnabled(FeatureFlags.calls)
         if showCalls {
@@ -1284,6 +1328,13 @@ struct SpaceMenuButton: View {
         }
         let spaceHeadingId = showCalls ? "space" : nil
         let spaceHeadingTitle = showCalls ? "Space" : nil
+        if let onNotify {
+            let silenced = vault.notify?.isMuted() ?? false
+            items.append(FilterPickItem(id: "notify", label: "Notifications", icon: silenced ? "bell.slash" : "bell", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false, onPick: onNotify))
+        }
+        if let onRoomInfo {
+            items.append(FilterPickItem(id: "room-info", label: "About this space", icon: "info.circle", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false, onPick: onRoomInfo))
+        }
         items.append(contentsOf: [
             FilterPickItem(id: "view-only", label: "View only", icon: model.viewOnly ? "eye.fill" : "eye", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: model.viewOnly) {
                 model.viewOnly.toggle()

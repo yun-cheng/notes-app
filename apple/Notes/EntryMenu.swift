@@ -133,6 +133,7 @@ struct EntryMenu: View {
                     ForEach(CardColor.allCases, id: \.self) { c in Image(platform: Swatch.image(c)).tag(c.rawValue).accessibilityLabel(Theme.colorName(c)) }
                 }
                 .pickerStyle(.palette)
+                .labelsHidden()
             }
         }
         // Group 3: secondary actions tucked into a clean More submenu.

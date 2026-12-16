@@ -281,4 +281,54 @@ final class VaultLockAndEncryptionTests: XCTestCase {
         XCTAssertEqual(off, "Photo search & OCR is turned off for this space.")
         XCTAssertFalse(model.eligibleVisionMedia().contains { $0.vaultId == vault.id })
     }
+
+    func testSpaceMenuItemsIncludeCompactSharedActionsAndTempAi() async throws {
+        let window = WindowState()
+        let personal = try XCTUnwrap(model.vaults.first { !$0.isPrivate && !$0.isEncrypted })
+
+        // Standard unlocked owner vault with permanent AI off/read offers Allow AI for 5 min, not Lock now.
+        let standardItems = SpaceMenuButton.menuItems(
+            vault: personal,
+            model: model,
+            window: window,
+            includeCalls: false
+        )
+        XCTAssertTrue(standardItems.contains { $0.id == "ai-temp-session" && $0.label == "Allow AI for 5 min" && !$0.checked })
+        XCTAssertFalse(standardItems.contains { $0.id == "lock-now" })
+        XCTAssertFalse(standardItems.contains { $0.id == "notify" || $0.id == "room-info" })
+
+        // Compact phone shared space callbacks appear in menu and execute when picked.
+        var notifyTapped = false
+        var roomInfoTapped = false
+        var mutedVault = personal
+        mutedVault.notify = VaultNotify(mode: .all, mutedUntil: Int64(Date().timeIntervalSince1970 * 1000) + 600_000)
+        let compactSharedItems = SpaceMenuButton.menuItems(
+            vault: mutedVault,
+            model: model,
+            window: window,
+            includeCalls: true,
+            onNotify: { notifyTapped = true },
+            onRoomInfo: { roomInfoTapped = true }
+        )
+        let notifyItem = try XCTUnwrap(compactSharedItems.first { $0.id == "notify" })
+        XCTAssertEqual(notifyItem.icon, "bell.slash")
+        notifyItem.onPick()
+        XCTAssertTrue(notifyTapped)
+
+        let infoItem = try XCTUnwrap(compactSharedItems.first { $0.id == "room-info" })
+        infoItem.onPick()
+        XCTAssertTrue(roomInfoTapped)
+        XCTAssertTrue(compactSharedItems.contains { $0.id == "call-voice" })
+        XCTAssertTrue(compactSharedItems.contains { $0.id == "call-video" })
+
+        // Screen-Locked vault with active temporary AI session shows Lock now + Revoke temporary AI (checked).
+        let locked = try await addScreenLockedVault()
+        let stored = try XCTUnwrap(model.vault(locked.id))
+        _ = await model.unlock(stored, pin: "2468", recoveryKey: false)
+        await model.setAiSession(locked.id, access: .read)
+        let activeVault = try XCTUnwrap(model.vault(locked.id))
+        let activeItems = SpaceMenuButton.menuItems(vault: activeVault, model: model, window: window)
+        XCTAssertTrue(activeItems.contains { $0.id == "lock-now" })
+        XCTAssertTrue(activeItems.contains { $0.id == "ai-temp-session" && $0.label == "Revoke temporary AI" && $0.checked })
+    }
 }

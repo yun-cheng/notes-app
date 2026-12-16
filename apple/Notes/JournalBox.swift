@@ -968,84 +968,86 @@ struct BatchBar: View {
         VStack(spacing: 0) {
             if panel == .tags, !none { tagsPanel(editable) }
             if panel == .due, !todos.isEmpty { duePanel(todos) }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    Text(none ? "Pick entries" : "\(cards.count) selected").fontWeight(.semibold).padding(.trailing, 6).fixedSize()
-                    tool("tag", "Tags", "Add or remove tags", active: panel == .tags) { panel = panel == .tags ? nil : .tags }.disabled(none)
-                    if !todos.isEmpty {
-                        Button("Done") { setStatus(todos, done: true) }.buttonStyle(.bordered)
-                        Button("Not done") { setStatus(todos, done: false) }.buttonStyle(.borderless)
-                        if !open.isEmpty {
-                            tool("hourglass", "Waiting", waiting ? "No longer waiting" : "Waiting on someone or something", active: waiting) {
-                                let on = !waiting
-                                model.performEach(open.map(\.id), say: on ? "Marked \(open.count) waiting" : "\(open.count) no longer waiting") { repo, id, group in
-                                    try await repo.update(id, group: group) { $0.waiting = on }
+            HStack(spacing: 4) {
+                Text(none ? "Pick entries" : "\(cards.count) selected").fontWeight(.semibold).padding(.trailing, 4).fixedSize()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        tool("tag", "Tags", "Add or remove tags", active: panel == .tags) { panel = panel == .tags ? nil : .tags }.disabled(none)
+                        if !todos.isEmpty {
+                            Button("Done") { setStatus(todos, done: true) }.buttonStyle(.bordered)
+                            Button("Not done") { setStatus(todos, done: false) }.buttonStyle(.borderless)
+                            if !open.isEmpty {
+                                tool("hourglass", "Waiting", waiting ? "No longer waiting" : "Waiting on someone or something", active: waiting) {
+                                    let on = !waiting
+                                    model.performEach(open.map(\.id), say: on ? "Marked \(open.count) waiting" : "\(open.count) no longer waiting") { repo, id, group in
+                                        try await repo.update(id, group: group) { $0.waiting = on }
+                                    }
                                 }
                             }
+                            tool("calendar", "Due date", "Set a due date", active: panel == .due) { panel = panel == .due ? nil : .due }
                         }
-                        tool("calendar", "Due date", "Set a due date", active: panel == .due) { panel = panel == .due ? nil : .due }
-                    }
-                    if editable.contains(where: { $0.type == .note }) {
-                        tool("checkmark.circle", "Make them todos", "Make the notes todos") { retype(editable.filter { $0.type == .note }, to: .todo) }
-                    }
-                    if !todos.isEmpty {
-                        tool("doc.text", "Make them notes", "Make the todos notes") { retype(todos, to: .note) }
-                    }
-                    if targets.count > 1, !manageable.isEmpty {
-                        Menu("Move to…") {
-                            ForEach(targets) { v in
-                                Button(v.name) {
-                                    let ids = manageable.map(\.id)
-                                    let needsReseal = manageable.contains { (model.vault($0.vaultId)?.isEncrypted == true) != v.isEncrypted }
-                                    model.perform { repo in
-                                        let group = "batch-\(UUID().uuidString)"
-                                        for id in ids { try await repo.move(id, toVault: v.id, group: group) }
-                                        await model.say("Moved \(ids.count) to \(v.name)")
-                                        if needsReseal {
-                                            await model.refresh()
-                                            _ = try? await VaultEncryption(model: model).reseal(v.id, seal: v.isEncrypted)
+                        if editable.contains(where: { $0.type == .note }) {
+                            tool("checkmark.circle", "Make them todos", "Make the notes todos") { retype(editable.filter { $0.type == .note }, to: .todo) }
+                        }
+                        if !todos.isEmpty {
+                            tool("doc.text", "Make them notes", "Make the todos notes") { retype(todos, to: .note) }
+                        }
+                        if targets.count > 1, !manageable.isEmpty {
+                            Menu("Move to…") {
+                                ForEach(targets) { v in
+                                    Button(v.name) {
+                                        let ids = manageable.map(\.id)
+                                        let needsReseal = manageable.contains { (model.vault($0.vaultId)?.isEncrypted == true) != v.isEncrypted }
+                                        model.perform { repo in
+                                            let group = "batch-\(UUID().uuidString)"
+                                            for id in ids { try await repo.move(id, toVault: v.id, group: group) }
+                                            await model.say("Moved \(ids.count) to \(v.name)")
+                                            if needsReseal {
+                                                await model.refresh()
+                                                _ = try? await VaultEncryption(model: model).reseal(v.id, seal: v.isEncrypted)
+                                            }
                                         }
                                     }
                                 }
                             }
+                            .fixedSize()
                         }
-                        .fixedSize()
-                    }
-                    if editable.count > 1 {
-                        tool("square.stack", "Stack", cards.contains(where: \.isStack) ? "Put them in the stack picked with them" : "Stack them: one entry holding them, in an order of their own") { stack(cards) }
-                    }
-                    if !pinnable.isEmpty {
-                        tool(allPinned ? "pin.slash" : "pin", allPinned ? "Unpin" : "Pin", allPinned ? "Unpin from the top of the space" : "Pin to the top of the space", active: allPinned) {
-                            model.pin(pinnable, !allPinned)
+                        if editable.count > 1 {
+                            tool("square.stack", "Stack", cards.contains(where: \.isStack) ? "Put them in the stack picked with them" : "Stack them: one entry holding them, in an order of their own") { stack(cards) }
                         }
-                    }
-                    let forwardable = Forwarding.forwardableCards(cards)
-                    let forwardSpaces = Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults)
-                    if !model.viewOnly && !forwardable.isEmpty && !forwardSpaces.isEmpty {
-                        tool("arrowshape.turn.up.right", "Forward to…", "Forward to another space") {
-                            window.panel = .forward(forwardable.map(\.id))
+                        if !pinnable.isEmpty {
+                            tool(allPinned ? "pin.slash" : "pin", allPinned ? "Unpin" : "Pin", allPinned ? "Unpin from the top of the space" : "Pin to the top of the space", active: allPinned) {
+                                model.pin(pinnable, !allPinned)
+                            }
                         }
+                        let forwardable = Forwarding.forwardableCards(cards)
+                        let forwardSpaces = Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults)
+                        if !model.viewOnly && !forwardable.isEmpty && !forwardSpaces.isEmpty {
+                            tool("arrowshape.turn.up.right", "Forward to…", "Forward to another space") {
+                                window.panel = .forward(forwardable.map(\.id))
+                            }
+                        }
+                        tool("doc.on.doc", "Copy", "Copy") {
+                            Clipboard.copyEntries(cards, model: model)
+                        }
+                        .disabled(none)
                     }
-                    tool("doc.on.doc", "Copy", "Copy") {
-                        Clipboard.copyEntries(cards, model: model)
-                    }
-                    .disabled(none)
-                    tool("archivebox", archiving ? "Archive" : "Unarchive", archiving ? "Archive: out of the journal, still in search" : "Unarchive: back to the journal") {
-                        model.archive(manageable.map(\.id), archiving)
-                        picked = []
-                    }
-                    .disabled(manageable.isEmpty)
-                    tool("trash", "Move to Trash", "Move to Trash (Delete)") {
-                        model.trash(manageable.map(\.id))
-                        picked = []
-                    }
-                    .disabled(manageable.isEmpty)
-                    Spacer(minLength: 8)
-                    tool("xmark", "Stop selecting", "Stop selecting (Esc)") { picked = [] }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                tool("archivebox", archiving ? "Archive" : "Unarchive", archiving ? "Archive: out of the journal, still in search" : "Unarchive: back to the journal") {
+                    model.archive(manageable.map(\.id), archiving)
+                    picked = []
+                }
+                .disabled(manageable.isEmpty)
+                tool("trash", "Move to Trash", "Move to Trash (Delete)") {
+                    model.trash(manageable.map(\.id))
+                    picked = []
+                }
+                .disabled(manageable.isEmpty)
+                tool("xmark", "Stop selecting", "Stop selecting (Esc)") { picked = [] }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
         .buttonStyle(.borderless)
         .background(Theme.surface)

@@ -1629,7 +1629,7 @@ struct PhotoInfoPanel: View {
                         if captionDraft.trimmingCharacters(in: .whitespacesAndNewlines) != storedCaption {
                             HStack(spacing: 8) {
                                 Button("Save") { saveCaption() }
-                                    .buttonStyle(.borderedProminent).controlSize(.small)
+                                    .prominentOnAccent().controlSize(.small)
                                 Button("Cancel") { captionDraft = storedCaption }
                                     .buttonStyle(.bordered).controlSize(.small)
                             }
@@ -1673,7 +1673,8 @@ struct PhotoInfoPanel: View {
                                     editingDate = false
                                 }
                             }
-                            .buttonStyle(.borderedProminent).controlSize(.small)
+                            .prominentOnAccent()
+                            .controlSize(.small)
                             .disabled(parsed == nil)
                             if liveFacts?.taken != nil {
                                 Button("Clear") {
@@ -1920,11 +1921,13 @@ struct PhotoInfoPanel: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(Theme.onAccent)
                 .controlSize(.regular)
             }
             .padding(16)
         }
         .background(dark ? Color(white: 0.11) : Theme.bg)
+        .transformEnvironment(\.colorScheme) { if dark { $0 = .dark } }
         .onAppear { syncDrafts() }
         .onChange(of: media.id) { _, _ in editingDate = false; syncDrafts() }
         .onChange(of: storedCaption) { _, next in captionDraft = next }
@@ -2529,7 +2532,8 @@ struct PhotoEditorSheet: View {
                     .buttonStyle(.bordered).controlSize(.small)
                     .disabled(saving)
                 Button(saving ? "Saving…" : "Save") { Task { await saveEdit() } }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .prominentOnAccent()
+                    .controlSize(.small)
                     .disabled(saving || sourceData == nil)
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
@@ -2557,31 +2561,33 @@ struct PhotoEditorSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Transform + Compare
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            Group {
-                                Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90) } label: {
-                                    Label("Rotate left", systemImage: "rotate.left").lineLimit(1)
+                    // Transform + Compare (stacked cleanly so "Hold to compare" never clips on 390pt phones)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                Group {
+                                    Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90) } label: {
+                                        Label("Rotate left", systemImage: "rotate.left").lineLimit(1)
+                                    }
+                                    Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90) } label: {
+                                        Label("Rotate right", systemImage: "rotate.right").lineLimit(1)
+                                    }
+                                    Button { edit.flipH.toggle() } label: {
+                                        Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right").lineLimit(1)
+                                    }
                                 }
-                                Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90) } label: {
-                                    Label("Rotate right", systemImage: "rotate.right").lineLimit(1)
-                                }
-                                Button { edit.flipH.toggle() } label: {
-                                    Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right").lineLimit(1)
-                                }
+                                .buttonStyle(.bordered).controlSize(.small).fixedSize()
                             }
-                            .buttonStyle(.bordered).controlSize(.small).fixedSize()
-                            Text("Hold to compare")
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                                .fixedSize()
-                                .padding(.horizontal, 10).padding(.vertical, 5)
-                                .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Self.chipFill))
-                                .foregroundStyle(comparingOriginal ? Theme.accent : Self.chipText)
-                                .gesture(DragGesture(minimumDistance: 0)
-                                    .updating($comparingOriginal) { _, state, _ in state = true })
                         }
+                        Text("Hold to compare")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Self.chipFill))
+                            .foregroundStyle(comparingOriginal ? Theme.accent : Self.chipText)
+                            .gesture(DragGesture(minimumDistance: 0)
+                                .updating($comparingOriginal) { _, state, _ in state = true })
                     }
 
                     // Aspect crop presets

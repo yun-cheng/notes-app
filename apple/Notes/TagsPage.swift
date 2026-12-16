@@ -275,10 +275,22 @@ struct TagColorDot: View {
             }
             .pickerStyle(.palette)
         } label: {
+            #if os(macOS)
+            // macOS Menu flattens/tints Shape labels; render an original-mode swatch image instead.
+            if let color = tag.color {
+                Image(platform: Swatch.image(color)).renderingMode(.original)
+            } else {
+                Image(systemName: "circle").foregroundStyle(Theme.muted)
+            }
+            #else
             Circle().fill(tag.color.map(Theme.tint) ?? .clear)
                 .overlay(Circle().stroke(tag.color.map(Theme.tint) ?? Theme.muted, lineWidth: 1.5))
                 .frame(width: 16, height: 16)
+            #endif
         }
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        #endif
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Color")

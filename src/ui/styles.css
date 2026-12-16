@@ -1011,7 +1011,11 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 /* With a mouse the rail stands in for the scroll bar, in its room (`--scrollbar-room`, measured in `ScrollRail`), so
    the page is as wide with the rail as without: else a page that lays out by its width (Photos) could grow shorter for
    the room the scroll bar gave up, lose the rail for being too short, get the scroll bar back, and flash between them. */
-@media (pointer: fine) and (min-width: 860px) { html:has(.scroll-rail) { scrollbar-width: none; padding-right: var(--scrollbar-room, 0px); } }
+@media (pointer: fine) and (min-width: 860px) {
+  html:has(.scroll-rail) { scrollbar-width: none; padding-right: var(--scrollbar-room, 0px); }
+  /* Unconditional clearance on Photos (44px fixed date rail + 12px gap) so mounting/unmounting the rail never changes layout width. */
+  .main:has(.photos) { padding-right: 56px; }
+}
 @media (pointer: coarse), (max-width: 859px) {
   .scroll-rail { pointer-events: none; }
   .scroll-rail__label, .scroll-rail__dot { opacity: 0; transition: opacity 0.2s; }
@@ -1814,8 +1818,9 @@ button.reaction:hover { border-color: var(--muted); color: var(--text); }
 .board__cards { flex: 1 1 auto; min-height: 8px; overflow-x: hidden; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 4px 6px 6px; }
 .board__card { position: relative; align-items: stretch; min-width: 0; padding: 0; }
 .board__card .bubble { max-width: none; width: 100%; min-width: 0; border-radius: 12px; padding: 9px 12px 7px; cursor: pointer; }
-/* Keep board card previews compact (2 lines) so more tasks fit on screen; clicking opens the full entry. */
-.board__card .bubble__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; font-size: calc(14px * var(--entry-scale, 1)); }
+/* Keep board card previews compact (2 lines / 2 checklist items) so more tasks fit on screen; clicking opens the full entry. The +2px is descender slack. */
+.board__card .bubble__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; max-height: calc(2lh + 2px); overflow: hidden; font-size: calc(14px * var(--entry-scale, 1)); }
+.board__card .bubble__item ~ .bubble__item ~ .bubble__item { display: none; }
 .board__card .bubble__title + .bubble__text { color: var(--muted); }
 .board__card .bubble__text.is-folded { mask-image: none; }
 .board__card .bubble__fold { display: none; }
@@ -3848,15 +3853,21 @@ body:has(.viewer) .reaction-menu { z-index: 75; }
 .feedback__answer { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .feedback__delete { align-items: center; margin-top: 24px; }
 .feedback__how svg { vertical-align: -3px; }
-/* Over everything, a photo full screen and what's being sent included, as is the form it opens. */
+/* The report dialog stays over everything; the edge tab sits just beneath it and hides over fullscreen .viewer stages. */
 .dialog-backdrop.report { z-index: 90; }
 .feedback-tab { position: fixed; z-index: 85; display: grid; place-items: center; width: 30px; height: 44px; padding: 0; border: 1px solid var(--line); background: var(--raised); color: var(--accent); box-shadow: 0 1px 6px rgb(0 0 0 / 18%); opacity: 0.75; touch-action: none; user-select: none; -webkit-touch-callout: none; cursor: pointer; }
 .feedback-tab:hover, .feedback-tab:focus-visible, .feedback-tab.is-dragged { opacity: 1; }
 .feedback-tab.is-left { border-left: 0; border-radius: 0 12px 12px 0; }
 .feedback-tab.is-right { border-right: 0; border-radius: 12px 0 0 12px; }
 .feedback-tab.is-dragged { width: 44px; border-radius: 50%; cursor: grabbing; }
-/* Keep the phone feedback tab slim & unobtrusive at the screen edge so it doesn't cover text or checkboxes. */
-@media (max-width: 859px) { .feedback-tab:not(.is-dragged) { width: 18px; height: 42px; opacity: 0.72; } .feedback-tab:not(.is-dragged) svg { width: 14px; height: 14px; } }
+/* Keep the phone feedback tab visually slim inside the 16px page margin while expanding its touch target via ::before. */
+@media (max-width: 859px) {
+  .feedback-tab:where(:not(.is-dragged)) { width: 14px; height: 38px; opacity: 0.65; }
+  .feedback-tab:where(:not(.is-dragged))::before { content: ''; position: absolute; inset: -4px -10px; }
+  .feedback-tab:where(:not(.is-dragged)) svg { width: 12px; height: 12px; }
+}
+/* Also covers PhotoEditor, which only mounts inside .viewer. */
+body:has(.viewer) .feedback-tab { display: none; }
 @media print { .feedback-tab { display: none; } }
 
 /* Sticker picker popover above the composer & on-device photo-to-sticker maker (since 2026-12-11). */

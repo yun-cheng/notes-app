@@ -59,6 +59,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
@@ -367,6 +368,7 @@ private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
             VaultDetail(page.vaultId, back = spaceBackAction(model, page.vaultId), fromSpace = true)
         }
         Page.Tags -> TagsPage(openDrawer)
+        Page.Reminders -> RemindersPage(openDrawer)
         Page.Vaults -> VaultsPage(openDrawer)
         Page.Settings -> SettingsPage(openDrawer)
         Page.Search -> SearchPage(openDrawer)
@@ -382,6 +384,7 @@ private val destinations = listOf(
     Destination("journal", "Journal", Icons.AutoMirrored.Outlined.Article, Page.Journal(), listed = false),
     // First of More, as the web's: open todos due by today, across the spaces in the folder picked.
     Destination("today", "Today", Icons.Outlined.WbSunny, Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today))),
+    Destination("reminders", "Reminders", Icons.Outlined.Notifications, Page.Reminders),
     Destination("history", "History", Icons.Outlined.History, Page.History()),
     Destination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Page.Calendar()),
     Destination("timeline", "Timeline", Icons.Outlined.Timeline, Page.Timeline()),
@@ -592,7 +595,7 @@ private fun Sidebar(
                             add("files")
                         }
                         val groups = listOf(
-                            listOf("today", "history"),
+                            listOf("today", "reminders", "history"),
                             middle,
                             listOf("archive", "trash"),
                         )
@@ -602,6 +605,7 @@ private fun Sidebar(
                             }
                             items(keys.map(::destination), key = { "p:${it.key}" }) { d ->
                                 val count = when (d.key) {
+                                    "reminders" -> model.entryReminders.visibleUpcomingCount()
                                     "archive" -> archived
                                     "trash" -> index.trash.size
                                     else -> null

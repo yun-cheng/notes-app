@@ -22,6 +22,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.horizontalScroll
@@ -188,6 +189,9 @@ fun JournalBox(
     val context = LocalContext.current
     var stagedMedia by remember(targetVault, draftKey) { mutableStateOf<List<StagedMediaDraft>>(emptyList()) }
     var sending by remember(targetVault, draftKey) { mutableStateOf(false) }
+    var sendMenuOpen by remember(targetVault, draftKey) { mutableStateOf(false) }
+    var sendDialogMode by remember(targetVault, draftKey) { mutableStateOf<String?>(null) } // "schedule" | "send-remind"
+    var pendingReminderAfterUnlock by remember(draftKey) { mutableStateOf<ReminderPickResult?>(null) }
     var pickerOpen by remember(draftKey) { mutableStateOf(false) }
     var sendingStaged by remember { mutableStateOf(false) }
     var sendProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -448,45 +452,13 @@ fun JournalBox(
         sendPreview = null
     }
 
-    fun send(skipTranslate: Boolean = false) {
-        if (sending) return
-        val typed = text
-        val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
-        val added = Transcriber.fill(attached.toList())
-        val loc = location
-        if (TodoLines.isBlank(typed) && added.isEmpty() && loc == null) return
-        val wordsTrim = typed.trim()
-        // An empty checkbox: what's added with it is a todo.
-        val boxAlone = TodoLines.isBlank(typed) && TodoLines.startsTodo(wordsTrim)
-        // Pure media fast path for a single voice message / file / photo / video with empty or short caption.
-        if (added.size == 1 && "#" !in wordsTrim && "@" !in wordsTrim && !TodoLines.startsTodo(wordsTrim) && (!spaceTrCfg.sendEnabled || skipTranslate || wordsTrim.isEmpty())) {
-            val kind = MediaEntry.detectPureMediaKind(Doc.of(added))
-            val cap = if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { MediaEntry.extractShortCaption(it) }
-            if (kind != null && cap != null) {
-                val (target, reply) = currentReply()
-                sending = true
-                model.scope.launch {
-                    try {
-                        val ids = model.savePureMedia(
-                            items = listOf(Triple(kind, added[0], cap)),
-                            vaultId = filter.vaultId,
-                            tags = listOfNotNull(filter.tagId),
-                            replyTo = reply,
-                            location = loc,
-                            toastPrefix = "Sent",
-                        )
-                        if (ids.isNotEmpty()) {
-                            clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
-                        }
-                    } finally {
-                        sending = false
-                    }
-                }
-                return
-            }
-        }
-        // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
-        // they're a note of their own, or a todo named Photo.
+    fun parseComposerEntries(
+        typed: String,
+        pasteChoice: BoxPaste?,
+        added: List<JsonElement>,
+        loc: CardLocation?,
+        boxAlone: Boolean,
+    ): List<Entry> {
         var entries = if (pasteChoice != null) {
             val doc = when (pasteChoice.style) {
                 PasteStyle.plain -> PastedClip.plainDoc(typed)
@@ -523,6 +495,70 @@ fun JournalBox(
                 else Entry(Entry.Kind.note, title = "", content = Doc.empty, tags = emptyList()),
             )
         }
+        return entries
+    }
+
+    suspend fun attachReminderAfterSave(cardId: String, pick: ReminderPickResult) {
+        val savedCard = model.card(cardId)
+        val vid = savedCard?.vaultId ?: targetVault
+        val v = model.vault(vid)
+        val title = if (v?.isEncrypted == true) "" else savedCard?.displayTitle.orEmpty()
+        runCatching {
+            model.entryReminders.setReminder(
+                cardId = cardId,
+                vaultId = vid,
+                remindAt = pick.at,
+                scope = pick.scope,
+                title = title,
+            )
+            model.say("Sent · Reminder ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}")
+        }.onFailure { model.say(it.message ?: "Sent, but couldn’t set reminder.") }
+    }
+
+    fun send(skipTranslate: Boolean = false, afterSavedReminder: ReminderPickResult? = null) {
+        if (sending) return
+        val typed = text
+        val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
+        val added = Transcriber.fill(attached.toList())
+        val loc = location
+        if (TodoLines.isBlank(typed) && added.isEmpty() && loc == null) return
+        val wordsTrim = typed.trim()
+        // An empty checkbox: what's added with it is a todo.
+        val boxAlone = TodoLines.isBlank(typed) && TodoLines.startsTodo(wordsTrim)
+        // Pure media fast path for a single voice message / file / photo / video with empty or short caption.
+        if (added.size == 1 && "#" !in wordsTrim && "@" !in wordsTrim && !TodoLines.startsTodo(wordsTrim) && (!spaceTrCfg.sendEnabled || skipTranslate || wordsTrim.isEmpty())) {
+            val kind = MediaEntry.detectPureMediaKind(Doc.of(added))
+            val cap = if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { MediaEntry.extractShortCaption(it) }
+            if (kind != null && cap != null) {
+                val (target, reply) = currentReply()
+                sending = true
+                model.scope.launch {
+                    try {
+                        val ids = model.savePureMedia(
+                            items = listOf(Triple(kind, added[0], cap)),
+                            vaultId = filter.vaultId,
+                            tags = listOfNotNull(filter.tagId),
+                            replyTo = reply,
+                            location = loc,
+                            toastPrefix = "Sent",
+                        )
+                        if (ids.isNotEmpty()) {
+                            clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
+                            if (afterSavedReminder != null) {
+                                model.caughtUp()
+                                attachReminderAfterSave(ids.last(), afterSavedReminder)
+                            }
+                        }
+                    } finally {
+                        sending = false
+                    }
+                }
+                return
+            }
+        }
+        // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
+        // they're a note of their own, or a todo named Photo.
+        val entries = parseComposerEntries(typed, pasteChoice, added, loc, boxAlone)
         val (target, reply) = currentReply()
         val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply)
         val shouldTranslateSend = spaceTrCfg.sendEnabled && !skipTranslate && targetVault.isNotEmpty()
@@ -565,7 +601,7 @@ fun JournalBox(
                                 model.toast = Toast(
                                     message = msg,
                                     undo = false,
-                                    action = "Send as written" to { send(skipTranslate = true) },
+                                    action = "Send as written" to { send(skipTranslate = true, afterSavedReminder = afterSavedReminder) },
                                 )
                                 return@launch
                             }
@@ -578,9 +614,16 @@ fun JournalBox(
                         sendPreview = null
                         clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
                         model.caughtUp()
-                        model.lastSaved = r.ids.lastOrNull()
+                        val lastId = r.ids.lastOrNull()
+                        model.lastSaved = lastId
+                        if (afterSavedReminder != null && lastId != null) {
+                            attachReminderAfterSave(lastId, afterSavedReminder)
+                        }
                     }
-                    is SaveResult.Unlock -> unlock = model.vault(r.vaultId)
+                    is SaveResult.Unlock -> {
+                        pendingReminderAfterUnlock = afterSavedReminder
+                        unlock = model.vault(r.vaultId)
+                    }
                     SaveResult.Nothing -> {}
                 }
             } finally {
@@ -591,7 +634,12 @@ fun JournalBox(
 
     LaunchedEffect(model.lockedVaults) {
         val v = unlock
-        if (v != null && v.id !in model.lockedVaults) { unlock = null; send() }
+        if (v != null && v.id !in model.lockedVaults) {
+            unlock = null
+            val rem = pendingReminderAfterUnlock
+            pendingReminderAfterUnlock = null
+            send(afterSavedReminder = rem)
+        }
     }
 
     Box(Modifier.fillMaxWidth().background(Theme.bg).navigationBarsPadding().imePadding(), contentAlignment = Alignment.Center) {
@@ -911,11 +959,142 @@ fun JournalBox(
                 }
                 VoiceRecordButton(targetVault, recording, recordNow) { attached.add(it) }
                 if (!empty) {
-                    Box(
-                        Modifier.size(34.dp).clip(CircleShape).background(Theme.accent).clickable { send() },
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Outlined.ArrowUpward, "Save", tint = Theme.onAccent) }
+                    Box {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Theme.accent)
+                                .onRightClick("send") { sendMenuOpen = true }
+                                .combinedClickable(
+                                    onClick = { send() },
+                                    onLongClick = { sendMenuOpen = true },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Outlined.ArrowUpward, "Save", tint = Theme.onAccent) }
+                        DropdownMenu(expanded = sendMenuOpen, onDismissRequest = { sendMenuOpen = false }, containerColor = Theme.raised) {
+                            DropdownMenuItem(
+                                text = { Text("Schedule message…") },
+                                onClick = {
+                                    sendMenuOpen = false
+                                    sendDialogMode = "schedule"
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Send & set reminder…") },
+                                onClick = {
+                                    sendMenuOpen = false
+                                    sendDialogMode = "send-remind"
+                                },
+                            )
+                        }
+                    }
                 }
+            }
+            sendDialogMode?.let { mode ->
+                val v = model.vault(targetVault)
+                val canRemindEveryone = dev.notesapp.core.EntryReminders.canRemindEveryone(v)
+                ReminderDialog(
+                    title = if (mode == "schedule") "Schedule message" else "Send & set reminder",
+                    mode = if (mode == "schedule") "schedule" else "remind",
+                    canRemindEveryone = canRemindEveryone,
+                    submitLabel = if (mode == "schedule") "Schedule" else "Send",
+                    onDismiss = { sendDialogMode = null },
+                    onPick = { pick ->
+                        if (mode == "send-remind") {
+                            sendDialogMode = null
+                            send(afterSavedReminder = pick)
+                        } else {
+                            val vid = (filter.vaultId ?: targetVault).trim()
+                            if (vid.isEmpty()) throw IllegalStateException("Pick a space first")
+                            if (vid in model.lockedVaults) {
+                                unlock = model.vault(vid)
+                                sendDialogMode = null
+                                return@ReminderDialog
+                            }
+                            val typed = text
+                            val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
+                            val added = Transcriber.fill(attached.toList())
+                            val loc = location
+                            val wordsTrim = typed.trim()
+                            val boxAlone = TodoLines.isBlank(typed) && TodoLines.startsTodo(wordsTrim)
+                            val (target, reply) = currentReply()
+                            val spaceTags = dev.notesapp.core.tagsFor(model.index.tags, vid, model.sharedInto)
+                            val author = model.authorFor(vid)
+
+                            // Preserve pure-media presentation when scheduling a single attachment with empty/short caption.
+                            val pureMediaKind = if (added.size == 1 && "#" !in wordsTrim && "@" !in wordsTrim && !TodoLines.startsTodo(wordsTrim)) {
+                                MediaEntry.detectPureMediaKind(Doc.of(added))
+                            } else null
+                            val pureMediaCap = if (pureMediaKind != null) {
+                                if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { MediaEntry.extractShortCaption(it) }
+                            } else null
+
+                            if (pureMediaKind != null && pureMediaCap != null) {
+                                val blocks = mutableListOf(added[0])
+                                MediaEntry.captionParagraph(pureMediaCap)?.let(blocks::add)
+                                val payloadFields = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+                                payloadFields["type"] = dev.notesapp.core.j("note")
+                                payloadFields["title"] = dev.notesapp.core.j("")
+                                payloadFields["content"] = Doc.of(blocks)
+                                payloadFields["media"] = dev.notesapp.core.j(pureMediaKind)
+                                val tagIds = listOfNotNull(filter.tagId).distinct()
+                                payloadFields["tags"] = kotlinx.serialization.json.JsonArray(tagIds.map { dev.notesapp.core.j(it) })
+                                payloadFields["createdAt"] = dev.notesapp.core.j(pick.at)
+                                loc?.let { payloadFields["location"] = it.json }
+                                reply?.let { payloadFields["replyTo"] = it.json }
+                                author?.let { payloadFields["author"] = it.json }
+                                model.entryReminders.addScheduled(
+                                    vaultId = vid,
+                                    sendAt = pick.at,
+                                    payload = kotlinx.serialization.json.JsonObject(payloadFields),
+                                    remind = pick.remind,
+                                    remindScope = pick.scope,
+                                )
+                            } else {
+                                val parsedEntries = parseComposerEntries(typed, pasteChoice, added, loc, boxAlone)
+                                if (parsedEntries.isEmpty()) return@ReminderDialog
+                                parsedEntries.forEachIndexed { idx, entry ->
+                                    val resolvedTagIds = buildList {
+                                        filter.tagId?.let(::add)
+                                        for (tagName in entry.tags) {
+                                            spaceTags.firstOrNull { it.title.equals(tagName, ignoreCase = true) }?.id?.let(::add)
+                                        }
+                                    }.distinct()
+                                    val payloadFields = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+                                    payloadFields["type"] = dev.notesapp.core.j(if (entry.kind == Entry.Kind.todo) "todo" else "note")
+                                    payloadFields["title"] = dev.notesapp.core.j(entry.title)
+                                    payloadFields["content"] = entry.content
+                                    payloadFields["tags"] = kotlinx.serialization.json.JsonArray(resolvedTagIds.map { dev.notesapp.core.j(it) })
+                                    payloadFields["createdAt"] = dev.notesapp.core.j(pick.at)
+                                    if (entry.kind == Entry.Kind.todo) {
+                                        payloadFields["status"] = dev.notesapp.core.j(if (entry.done) "done" else "open")
+                                        if (entry.done) payloadFields["completedAt"] = dev.notesapp.core.j(pick.at)
+                                        entry.due?.let { payloadFields["due"] = dev.notesapp.core.j(it) }
+                                        entry.dueTime?.let { payloadFields["dueTime"] = dev.notesapp.core.j(it) }
+                                        entry.start?.let { payloadFields["start"] = dev.notesapp.core.j(it) }
+                                        entry.repeat?.let { rep ->
+                                            if (entry.due != null) payloadFields["repeat"] = rep.json
+                                        }
+                                    }
+                                    loc?.let { payloadFields["location"] = it.json }
+                                    if (idx == 0) reply?.let { payloadFields["replyTo"] = it.json }
+                                    author?.let { payloadFields["author"] = it.json }
+                                    model.entryReminders.addScheduled(
+                                        vaultId = vid,
+                                        sendAt = pick.at,
+                                        payload = kotlinx.serialization.json.JsonObject(payloadFields),
+                                        remind = pick.remind && idx == 0,
+                                        remindScope = pick.scope,
+                                    )
+                                }
+                            }
+                            clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
+                            sendDialogMode = null
+                            model.say("Scheduled · ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}")
+                        }
+                    },
+                )
             }
             if (stagedMedia.isNotEmpty()) {
                 MediaSendSheet(

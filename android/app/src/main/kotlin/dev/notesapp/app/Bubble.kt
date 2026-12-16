@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -179,6 +181,7 @@ private fun Modifier.bubbleLook(
     grouped: Boolean = false,
     groupedNext: Boolean = false,
 ): Modifier {
+    val sched = LocalScheduledBubble.current
     val tint = card.color?.let { Theme.tint(it) }
     val shape = bubbleCornerShape(mine, grouped, groupedNext)
     val background = when {
@@ -189,25 +192,41 @@ private fun Modifier.bubbleLook(
     }
     val border = when {
         picked || highlighted -> Theme.accent
+        sched != null -> Theme.accent.copy(alpha = 0.48f)
         tint != null -> tint.copy(alpha = 0.5f)
         mine -> Theme.accent.copy(alpha = 0.28f)
         else -> Theme.line
+    }
+    if (sched != null) {
+        val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+        return clip(shape).background(background).drawWithContent {
+            drawContent()
+            drawOutline(
+                outline = shape.createOutline(size, layoutDirection, this),
+                color = border,
+                style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash),
+            )
+        }
     }
     return clip(shape).background(background).border(if (picked || highlighted) 2.dp else 1.dp, border, shape)
 }
 
 /** A mouse's right button, as on the web on a computer. */
-private fun Modifier.onRightClick(key: Any, run: () -> Unit) = pointerInput(key) {
-    awaitPointerEventScope {
-        while (true) {
-            val e = awaitPointerEvent(PointerEventPass.Initial)
-            if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) {
-                e.changes.forEach { it.consume() }
-                run()
-                while (true) {
-                    val next = awaitPointerEvent(PointerEventPass.Initial)
-                    next.changes.forEach { it.consume() }
-                    if (next.type == PointerEventType.Release || next.changes.none { it.pressed }) break
+@Composable
+internal fun Modifier.onRightClick(key: Any, run: () -> Unit): Modifier {
+    val latestRun by androidx.compose.runtime.rememberUpdatedState(run)
+    return pointerInput(key) {
+        awaitPointerEventScope {
+            while (true) {
+                val e = awaitPointerEvent(PointerEventPass.Initial)
+                if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) {
+                    e.changes.forEach { it.consume() }
+                    latestRun()
+                    while (true) {
+                        val next = awaitPointerEvent(PointerEventPass.Initial)
+                        next.changes.forEach { it.consume() }
+                        if (next.type == PointerEventType.Release || next.changes.none { it.pressed }) break
+                    }
                 }
             }
         }
@@ -239,6 +258,7 @@ fun BubbleView(
         return
     }
     val model = LocalModel.current
+    val sched = LocalScheduledBubble.current
     var page by remember(card.id) { mutableIntStateOf(0) }
     var unfolded by remember(card.id) { mutableStateOf(false) }
     var revealed by remember(card.id) { mutableStateOf(false) }
@@ -261,8 +281,8 @@ fun BubbleView(
     val skipLangs = Translations.skipLangs
     val savedTr = Translations.savedOf(card.id)
     val workingTr = Translations.isWorking(card.id)
-    val resolvedTr = remember(card.id, card.updatedAt, page, savedTr, card.sentTranslation, trPieces, spaceTrCfg, skipLangs, mine) {
-        if (page == 0 && trPieces != null) {
+    val resolvedTr = remember(card.id, card.updatedAt, page, savedTr, card.sentTranslation, trPieces, spaceTrCfg, skipLangs, mine, sched != null) {
+        if (sched == null && page == 0 && trPieces != null) {
             dev.notesapp.core.TranslationCore.resolveBubbleTranslation(
                 sentTranslation = card.sentTranslation,
                 pieces = trPieces,
@@ -277,8 +297,8 @@ fun BubbleView(
             dev.notesapp.core.ResolvedBubbleTranslation(null, null, null, null, false, false, true)
         }
     }
-    LaunchedEffect(card.id, card.updatedAt, page, spaceTrCfg.enabled, spaceTrCfg.to, skipLangs, trPieces, resolvedTr.skipAutoRequest) {
-        if (page == 0 && spaceTrCfg.enabled && trPieces != null && !resolvedTr.skipAutoRequest) {
+    LaunchedEffect(card.id, card.updatedAt, page, spaceTrCfg.enabled, spaceTrCfg.to, skipLangs, trPieces, resolvedTr.skipAutoRequest, sched != null) {
+        if (sched == null && page == 0 && spaceTrCfg.enabled && trPieces != null && !resolvedTr.skipAutoRequest) {
             Translations.requestAutoTranslate(card, trPieces, model)
         }
     }
@@ -297,9 +317,16 @@ fun BubbleView(
         Box(Modifier.widthIn(max = maxWidth)) {
             Column(
                 Modifier
-                    .then(if (picked || highlighted) Modifier.bubbleLook(card, mine, picked, highlighted, grouped, groupedNext) else Modifier)
-                    .onRightClick(card.id) { menu = true }
-                    .combinedClickable(onClick = { if (picking) onPick() else model.openEntry = card.id }, onLongClick = onPick)
+                    .then(if (picked || highlighted || sched != null) Modifier.bubbleLook(card, mine, picked, highlighted, grouped, groupedNext) else Modifier)
+                    .onRightClick(card.id) { if (sched != null) sched.onOpenMenu() else menu = true }
+                    .combinedClickable(
+                        onClick = {
+                            if (sched != null) sched.onEdit()
+                            else if (picking) onPick()
+                            else model.openEntry = card.id
+                        },
+                        onLongClick = { if (sched != null) sched.onOpenMenu() else onPick() },
+                    )
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -312,7 +339,7 @@ fun BubbleView(
                 BubbleTags(card)
                 BubbleMeta(card, 0, 1, false, false, timePill = true) {}
             }
-            EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
+            if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
         }
         return
     }
@@ -325,9 +352,16 @@ fun BubbleView(
             Modifier
                 .testTag("journal-bubble")
                 .bubbleLook(card, mine, picked, highlighted, grouped, groupedNext)
-                .onRightClick(card.id) { menu = true }
-                // A long press picks, as on the web on a phone; the menu's actions are in the open entry and the picking bar.
-                .combinedClickable(onClick = { if (picking) onPick() else model.openEntry = card.id }, onLongClick = onPick),
+                .onRightClick(card.id) { if (sched != null) sched.onOpenMenu() else menu = true }
+                // A long press picks, as on the web on a phone; for scheduled bubbles it opens the context menu.
+                .combinedClickable(
+                    onClick = {
+                        if (sched != null) sched.onEdit()
+                        else if (picking) onPick()
+                        else model.openEntry = card.id
+                    },
+                    onLongClick = { if (sched != null) sched.onOpenMenu() else onPick() },
+                ),
         ) {
             if (showTop) {
                 Column(
@@ -446,7 +480,7 @@ fun BubbleView(
                 )
             }
         }
-        EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
+        if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
     }
 }
 
@@ -465,6 +499,7 @@ fun MediaBubbleView(
     onPick: () -> Unit = {},
 ) {
     val model = LocalModel.current
+    val sched = LocalScheduledBubble.current
     var menu by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<String?>(null) }
     val kind = remember(card.id, card.updatedAt) { dev.notesapp.core.MediaEntry.mediaKind(card) ?: "file" }
@@ -487,8 +522,8 @@ fun MediaBubbleView(
     Box(Modifier.widthIn(max = boxLimit)) {
         Column(
             Modifier
-                .then(if (!isFramelessLook || picked || highlighted) Modifier.bubbleLook(card, mine, picked, highlighted, grouped, groupedNext) else Modifier)
-                .onRightClick(card.id) { menu = true },
+                .then(if (!isFramelessLook || picked || highlighted || sched != null) Modifier.bubbleLook(card, mine, picked, highlighted, grouped, groupedNext) else Modifier)
+                .onRightClick(card.id) { if (sched != null) sched.onOpenMenu() else menu = true },
         ) {
             val oneOnOne = LocalOneOnOne.current
             val showSender = !mine && !grouped && !oneOnOne && card.author != null &&
@@ -509,8 +544,8 @@ fun MediaBubbleView(
                         val side = minOf(maxWidth, 180.dp)
                         Box(
                             Modifier.size(side).combinedClickable(
-                                onClick = { if (picking) onPick() else viewing = m.id },
-                                onLongClick = onPick,
+                                onClick = { if (sched != null) sched.onEdit() else if (picking) onPick() else viewing = m.id },
+                                onLongClick = { if (sched != null) sched.onOpenMenu() else onPick() },
                             ),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -544,8 +579,8 @@ fun MediaBubbleView(
                         val diameter = minOf(maxWidth, 240.dp)
                         Box(
                             Modifier.size(diameter).clip(CircleShape).combinedClickable(
-                                onClick = { if (picking) onPick() else viewing = m.id },
-                                onLongClick = onPick,
+                                onClick = { if (sched != null) sched.onEdit() else if (picking) onPick() else viewing = m.id },
+                                onLongClick = { if (sched != null) sched.onOpenMenu() else onPick() },
                             ),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -563,8 +598,8 @@ fun MediaBubbleView(
                         val hDp = (wDp.value / effectiveRatio).coerceIn(110f, dev.notesapp.core.PhotoLayout.MOST_TALL.toFloat()).dp
                         Box(
                             Modifier.size(wDp, hDp).combinedClickable(
-                                onClick = { if (picking) onPick() else viewing = m.id },
-                                onLongClick = onPick,
+                                onClick = { if (sched != null) sched.onEdit() else if (picking) onPick() else viewing = m.id },
+                                onLongClick = { if (sched != null) sched.onOpenMenu() else onPick() },
                             ),
                         ) {
                             FillThumb(m, card.vaultId, Modifier.fillMaxSize(), facts = facts, cornerRadius = 0.dp)
@@ -576,11 +611,11 @@ fun MediaBubbleView(
                     }
                 }
             } else if (kind == "audio" && files.isNotEmpty()) {
-                Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp).combinedClickable(onClick = { if (picking) onPick() }, onLongClick = onPick)) {
+                Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp).combinedClickable(onClick = { if (sched != null) sched.onEdit() else if (picking) onPick() }, onLongClick = { if (sched != null) sched.onOpenMenu() else onPick() })) {
                     VoicePlayer(files.first(), card.vaultId, card)
                 }
             } else if (files.isNotEmpty()) {
-                Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp).combinedClickable(onClick = { if (picking) onPick() }, onLongClick = onPick)) {
+                Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp).combinedClickable(onClick = { if (sched != null) sched.onEdit() else if (picking) onPick() }, onLongClick = { if (sched != null) sched.onOpenMenu() else onPick() })) {
                     FileChip(files.first(), card.vaultId)
                 }
             }
@@ -609,8 +644,8 @@ fun MediaBubbleView(
                     dev.notesapp.core.ResolvedBubbleTranslation(null, null, null, null, false, false, true)
                 }
             }
-            LaunchedEffect(card.id, card.updatedAt, spaceTrCfg.enabled, spaceTrCfg.to, skipLangs, trPieces, resolvedTr.skipAutoRequest) {
-                if (spaceTrCfg.enabled && trPieces != null && !resolvedTr.skipAutoRequest) {
+            LaunchedEffect(card.id, card.updatedAt, sched != null, spaceTrCfg.enabled, spaceTrCfg.to, skipLangs, trPieces, resolvedTr.skipAutoRequest) {
+                if (sched == null && spaceTrCfg.enabled && trPieces != null && !resolvedTr.skipAutoRequest) {
                     Translations.requestAutoTranslate(card, trPieces, model)
                 }
             }
@@ -651,7 +686,7 @@ fun MediaBubbleView(
                 ) {}
             }
         }
-        EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
+        if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
     }
     viewing?.let { start ->
         MediaViewer(media, start, card.vaultId, mapOf(start to card)) { viewing = null }
@@ -947,18 +982,22 @@ private fun ReplyQuote(reply: CardReply) {
 @Composable
 fun TodoCheck(card: Card) {
     val model = LocalModel.current
+    val sched = LocalScheduledBubble.current
     val accent = Theme.accent
     val onAccent = Theme.onAccent
     val muted = Theme.muted
     val isDone = card.isDone
     val isWaiting = card.waiting
     val desc = if (isDone) "Done" else "Not done"
+    val enabled = if (sched != null) (!sched.locked && !sched.readOnly && !sched.busy && sched.onToggleTodo != null) else model.canEdit(card)
     Box(
         Modifier
             .size(22.dp)
             .clip(RoundedCornerShape(5.dp))
             .semantics { contentDescription = desc }
-            .toggleable(value = isDone, enabled = model.canEdit(card), role = Role.Checkbox) { model.setDone(card, it) },
+            .toggleable(value = isDone, enabled = enabled, role = Role.Checkbox) {
+                if (sched != null) sched.onToggleTodo?.invoke() else model.setDone(card, it)
+            },
         contentAlignment = Alignment.Center,
     ) {
         Spacer(
@@ -1044,7 +1083,8 @@ private fun BubbleText(doc: JsonElement, folded: Boolean = true, foldLines: Int 
                         ) { n -> shown = if (n in shown) shown - n else shown + n }
                     }
                     val covered = styled.getStringAnnotations("hidden-cover", 0, styled.length)
-                    SelectionContainer {
+                    val isScheduled = LocalScheduledBubble.current != null
+                    val renderText: @Composable () -> Unit = {
                         if (covered.isEmpty()) {
                             Text(
                                 styled,
@@ -1059,6 +1099,7 @@ private fun BubbleText(doc: JsonElement, folded: Boolean = true, foldLines: Int 
                             DriftingHiddenText(styled, covered)
                         }
                     }
+                    if (isScheduled) renderText() else SelectionContainer { renderText() }
                 }
                 is Doc.PreviewPart.Code -> CodeSnippet(part.text, part.language)
             }
@@ -1608,7 +1649,92 @@ private fun BubbleMeta(
     fold: () -> Unit,
 ) {
     val model = LocalModel.current
+    val sched = LocalScheduledBubble.current
     val muted = Theme.muted
+    if (sched != null) {
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides muted, androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = muted)) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (long) {
+                    Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = fold).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (unfolded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown, null, Modifier.size(14.dp), tint = Theme.accent)
+                        Text(if (unfolded) "Less" else "More", color = Theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+                }
+                sched.spaceName?.let {
+                    Text(
+                        it,
+                        Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 6.dp, vertical = 1.dp),
+                        fontSize = 11.sp,
+                        color = Theme.muted,
+                    )
+                }
+                if (sched.item.remind) {
+                    Text(
+                        if (sched.item.remindScope == "everyone") "Notify everyone" else "Notify me",
+                        Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 6.dp, vertical = 1.dp),
+                        fontSize = 11.sp,
+                        color = Theme.muted,
+                    )
+                }
+                if (pages > 1) Text("${page + 1}/$pages", color = Theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                card.location?.let { loc ->
+                    Icon(
+                        Icons.Outlined.LocationOn, "Location: ${loc.displayName}",
+                        Modifier.size(16.dp), tint = Theme.muted,
+                    )
+                }
+                val tick = rememberReminderTick()
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Theme.accentSoft.copy(alpha = 0.72f))
+                        .then(if (!sched.locked && !sched.readOnly) Modifier.clickable { sched.onReschedule() } else Modifier)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Schedule, "Reschedule", Modifier.size(11.dp), tint = Theme.accent)
+                    Text(
+                        dev.notesapp.core.EntryReminders.formatReminderBadge(sched.item.sendAt, now = tick),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Theme.accent,
+                    )
+                }
+                if (!sched.locked && !sched.readOnly) {
+                    Text(
+                        "Send now",
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Theme.sunken)
+                            .clickable(enabled = !sched.busy) { sched.onSendNow() }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Theme.text,
+                    )
+                }
+                if (!sched.locked) {
+                    Icon(
+                        Icons.Outlined.MoreVert,
+                        "Scheduled entry options",
+                        Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .clickable { sched.onOpenMenu() }
+                            .padding(2.dp),
+                        tint = Theme.muted,
+                    )
+                }
+            }
+        }
+        return
+    }
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides muted, androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = muted)) {
         FlowRow(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
             if (card.isStack) {
@@ -1670,6 +1796,7 @@ private fun BubbleMeta(
                 )
             }
             translateMark?.invoke()
+            BubbleReminderBadge(card)
             card.editedAt?.let { Text("edited", Modifier.padding(start = 4.dp), fontSize = 11.sp, color = Theme.muted) }
             val timeMod = if (timePill) {
                 Modifier.padding(start = 4.dp).clip(RoundedCornerShape(999.dp)).background(Theme.text.copy(alpha = 0.08f)).padding(horizontal = 6.dp)

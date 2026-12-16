@@ -28,6 +28,8 @@ data class StreamFilter(
     val has: Contains? = null,
     val archived: Boolean = false,
     val template: Boolean = false,
+    /** Unified Scheduled messages & Reminders view (`entry_reminders` + `scheduled_cards`), shown under Type. */
+    val reminder: Boolean = false,
     /** Shown as a board: a tag group's ID, or `state`. */
     val board: String? = null,
     /** A layout across spaces (from More) that keeps its Space chip when narrowed to a space. */
@@ -44,10 +46,10 @@ data class StreamFilter(
         data class Group(val id: String) : Sort()
     }
 
-    /** Whether it mixes every space: no space, tag, status, day, Archive or templates. No stream does, as on the web. */
-    val mixesSpaces get() = vaultId == null && tagId == null && status == null && `when` == null && !archived && !template
+    /** Whether it mixes every space: no space, tag, status, day, Archive, templates, or reminders. No stream does, as on the web. */
+    val mixesSpaces get() = vaultId == null && tagId == null && status == null && `when` == null && !archived && !template && !reminder
 
-    val isFiltered get() = type != null || status != null || `when` != null || tagId != null || vaultId != null || has != null || archived || template
+    val isFiltered get() = type != null || status != null || `when` != null || tagId != null || vaultId != null || has != null || archived || template || reminder
 
     /** Whether a filter that can be taken off narrows it: a space's own page is that space, not a filter on it. */
     val isNarrowed get() = (if (across) this else copy(vaultId = null)).isFiltered
@@ -71,6 +73,7 @@ data class StreamFilter(
             vaultId?.let { items.add("vault" to it) }
             has?.let { items.add("has" to it.name) }
             if (template) items.add("template" to "1")
+            if (reminder) items.add("reminder" to "1")
             board?.let { items.add("board" to it) }
             val query = items.joinToString("&") { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }
             return (if (archived) "/archive" else "/journal") + if (query.isEmpty()) "" else "?$query"

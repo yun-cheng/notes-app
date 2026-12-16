@@ -942,9 +942,12 @@ object AttachmentKeeper {
             val vaults = model.vaults
             val cards = model.cards
             val keyring = model.repo.keyring
+            // Don't trash attachments before we've loaded pending scheduled cards, and keep any vault with pending scheduled messages out of sweep judgment.
+            if (model.accountId.isNotBlank() && !model.entryReminders.loaded) return
+            val scheduledVaults = model.entryReminders.pendingScheduledVaultIds()
             val plan = withContext(Dispatchers.Default) {
-                // A vault this device can't read all of (locked, or just encrypted elsewhere) isn't judged.
-                val unread = AttachmentSweep.unreadVaults(locked, vaults, cards) { keyring.key(it) != null }
+                // A vault this device can't read all of (locked, encrypted elsewhere, or holding pending scheduled entries) isn't judged.
+                val unread = AttachmentSweep.unreadVaults(locked, vaults, cards) { keyring.key(it) != null } + scheduledVaults
                 AttachmentSweep.plan(
                     stored, cards.filter { it.vaultId !in unread },
                     judges = { id -> vaults.firstOrNull { it.id == id }?.let { it.role != "viewer" && id !in unread } ?: false }, mayDelete = unread.isEmpty(),

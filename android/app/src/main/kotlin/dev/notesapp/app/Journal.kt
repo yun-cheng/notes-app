@@ -139,6 +139,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             if (locked != null) n else "$n · Archive"
         } else "Archive"
         f.template -> "Templates"
+        f.reminder && fVaultId == null -> "Reminders"
         fVaultId != null -> lockedDisplay?.name ?: (currentVault?.name ?: "Space")
         fTagId != null -> model.card(fTagId)?.displayTitle ?: "Tag"
         // A view across spaces is named by what it shows: Due today, Waiting, a day.
@@ -152,7 +153,78 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     // Worked out again only when the cards, the filter or the day change, not on every redraw (a pick, a keystroke).
     // Until every card is read, the newest few hundred (`AppModel.preview`); what needs them all waits for the rest.
     val partial = !model.loaded
-    val baseAll = remember(model.shown, filter, folderScope, model.today, model.sharedInto) { Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto) }
+    val scheduleView = filter.reminder
+    LaunchedEffect(scheduleView) {
+        if (scheduleView) model.entryReminders.refresh()
+    }
+    val needle = if (searching) query.trim().lowercase() else ""
+    val visibleScheduled = remember(
+        scheduleView,
+        model.entryReminders.scheduled,
+        filter,
+        folderScope,
+        model.today,
+        model.sharedInto,
+        model.vaults,
+        model.lockedVaults,
+        needle,
+    ) {
+        if (!scheduleView) emptyList()
+        else {
+            val scoped = model.scoped(filter)
+            val allowed = if (scoped.vaultId == null) scoped.vaultIds else null
+            val needsFilter = scoped.has != null || scoped.`when` != null || scoped.tagId != null || needle.isNotEmpty()
+            val matchCard = if (needsFilter) {
+                Stream.matcher(
+                    scoped.copy(`when` = null, reminder = false),
+                    model.today,
+                    model.sharedInto,
+                )
+            } else null
+            val schedRange = scoped.`when`?.let { dev.notesapp.core.EntryReminders.whenRangeForScheduled(it, model.today) }
+            val out = model.entryReminders.scheduled.filter { s ->
+                if (scoped.vaultId != null && s.vaultId != scoped.vaultId) return@filter false
+                if (scoped.vaultId == null && allowed != null && s.vaultId !in allowed) return@filter false
+                val sv = model.vault(s.vaultId)
+                if (sv != null && sv.hidden && sv.id in model.lockedVaults) return@filter false
+                if (needsFilter) {
+                    val decoded = dev.notesapp.core.EntryReminders.decodeScheduledCard(
+                        model.repo.keyring,
+                        s,
+                        s.vaultId in model.lockedVaults,
+                    ) ?: return@filter false
+                    if (matchCard != null && !matchCard(decoded, null)) return@filter false
+                    if (schedRange != null) {
+                        val d = DateKey.ofMillis(s.sendAt)
+                        if (d < schedRange.first || d > schedRange.second) return@filter false
+                    }
+                    if (needle.isNotEmpty() && !dev.notesapp.core.EntryReminders.searchableText(decoded).contains(needle)) {
+                        return@filter false
+                    }
+                }
+                true
+            }
+            if (filter.sort == StreamFilter.Sort.Newest) out.reversed() else out
+        }
+    }
+    val baseAll = remember(model.shown, filter, folderScope, model.today, model.sharedInto, model.entryReminders.reminders, model.lockedVaults) {
+        if (filter.reminder) {
+            val scoped = model.scoped(filter)
+            val allowed = if (scoped.vaultId == null) scoped.vaultIds else null
+            val remIds = HashSet<String>()
+            for (r in model.entryReminders.reminders) {
+                if (scoped.vaultId != null && r.vaultId != scoped.vaultId) continue
+                if (scoped.vaultId == null && allowed != null && r.vaultId !in allowed) continue
+                val rv = model.vault(r.vaultId)
+                if (rv != null && rv.hidden && rv.id in model.lockedVaults) continue
+                remIds.add(r.cardId)
+            }
+            val remFilter = scoped.copy(reminder = false)
+            Stream.items(model.shown, remFilter, model.today, model.sharedInto).filter { it.card.id in remIds }
+        } else {
+            Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto)
+        }
+    }
     val searchHits = if (searching && query.isNotBlank()) remember(model.index, model.readySearch, model.photoVision, model.readyPhotoText, query) {
         model.searchFor(query).map { it.card.id }.toSet()
     } else null
@@ -312,8 +384,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             else -> "" to false
         }
     }
-    val shownCount = remember(all, filter.board) {
-        if (filter.board == Board.STATE) all.count { it.card.type == CardType.todo } else all.size
+    val shownCount = remember(all, visibleScheduled, filter.board) {
+        if (filter.board == Board.STATE) all.count { it.card.type == CardType.todo } else all.size + visibleScheduled.size
     }
     LaunchedEffect(locked?.id, locked?.hidden) {
         if (locked != null) {
@@ -416,16 +488,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 end = {
                     Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         SortOrColumnsMenu(filter, setFilter, compact = compact)
-                        LayoutMenu(if (filter.board != null) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template)
+                        LayoutMenu(if (filter.board != null) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template || filter.reminder)
                     }
                 },
             )
         }
         val roomDesc = liveSharedVault?.chat?.description
-        if (roomDesc != null && !filter.archived && !filter.template) {
+        if (roomDesc != null && !filter.archived && !filter.template && !filter.reminder) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
         }
-        if (openReadableVault != null && !filter.archived && !filter.template) {
+        if (openReadableVault != null && !filter.archived && !filter.template && !filter.reminder) {
             SpaceCallBanner(openReadableVault.id)
             SpaceTranslateBar(openReadableVault, all.map { it.card })
         }
@@ -499,10 +571,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val listScope = rememberCoroutineScope()
                 val groups = remember(visible) { dayGroups(visible) }
                 val dayUnits = remember(groups) { groups.map { (day, items) -> day to MediaEntry.groupBatches(items) } }
+                val scheduledOnTop = scheduleView && visibleScheduled.isNotEmpty() && filter.sort == StreamFilter.Sort.Newest
+                val scheduledRowCount = if (scheduleView && visibleScheduled.isNotEmpty()) 1 + visibleScheduled.size else 0
                 // Rows in the list, in order, for scrolling to an entry: a header and its units (mapping every batched card ID too).
-                val rowOf = remember(dayUnits) {
+                val rowOf = remember(dayUnits, scheduledOnTop, scheduledRowCount) {
                     val m = mutableMapOf<String, Int>()
-                    var i = if (chat && all.size > visible.size) 1 else 0
+                    var i = (if (chat && all.size > visible.size) 1 else 0) + (if (scheduledOnTop) scheduledRowCount else 0)
                     for (g in dayUnits) {
                         i++
                         for (u in g.second) {
@@ -517,7 +591,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                     m
                 }
-                val rows = (if (chat && all.size > visible.size) 1 else 0) + dayUnits.sumOf { 1 + it.second.size }
+                val rows = (if (chat && all.size > visible.size) 1 else 0) + scheduledRowCount + dayUnits.sumOf { 1 + it.second.size }
                 // Opening the keyboard to write keeps the newest entries in view, as a chat does.
                 val typing = androidx.compose.foundation.layout.WindowInsets.isImeVisible
                 LaunchedEffect(typing) { if (typing && chat) list.scrollToFoot(rows) }
@@ -677,6 +751,30 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         }
                         if (chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading earlier entries…") }
                         if (chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show earlier entries") } }
+                        if (scheduledOnTop) {
+                            item(key = "hdr-scheduled") {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "Scheduled",
+                                        Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Theme.sunken)
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Theme.muted,
+                                    )
+                                }
+                            }
+                            items(visibleScheduled, key = { "sched:${it.id}" }) { schedItem ->
+                                ScheduledBubbleItem(
+                                    item = schedItem,
+                                    maxWidth = bubbleWidth,
+                                    mine = chatRoom,
+                                    showSpace = filter.vaultId == null,
+                                )
+                            }
+                        }
                         for ((day, units) in dayUnits) {
                             item(key = "day:$day:${units.first().id}") {
                                 DayBadge(day, filter.sort) { if (DateKey.isKey(it)) pickDates = it }
@@ -789,9 +887,33 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                 }
                             }
                         }
+                        if (scheduleView && visibleScheduled.isNotEmpty() && !scheduledOnTop) {
+                            item(key = "hdr-scheduled") {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "Scheduled",
+                                        Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Theme.sunken)
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Theme.muted,
+                                    )
+                                }
+                            }
+                            items(visibleScheduled, key = { "sched:${it.id}" }) { schedItem ->
+                                ScheduledBubbleItem(
+                                    item = schedItem,
+                                    maxWidth = bubbleWidth,
+                                    mine = chatRoom,
+                                    showSpace = filter.vaultId == null,
+                                )
+                            }
+                        }
                         if (!chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show more entries") } }
                         if (!chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading more entries…") }
-                        if (all.isEmpty() && model.loaded) item { EmptyJournal(filter, searching) }
+                        if (all.isEmpty() && visibleScheduled.isEmpty() && model.loaded) item { EmptyJournal(filter, searching) }
                     }
                     val railDays = remember(all) { all.map { it.day } }
                     val railIds = remember(all) { all.map { it.card.id } }
@@ -1011,6 +1133,8 @@ private fun EmptyJournal(filter: StreamFilter, searching: Boolean) {
         }
         val hint = when {
             searching -> "Try other words."
+            filter.reminder && (filter.has != null || filter.`when` != null || filter.tagId != null) -> "No scheduled messages or reminders match these filters."
+            filter.reminder -> "No scheduled messages or reminders yet. Long-press any entry to set a reminder, or long-press Send to schedule a message."
             filter.isNarrowed -> "No entries match this filter."
             else -> "Write a note below, or [] for a todo."
         }

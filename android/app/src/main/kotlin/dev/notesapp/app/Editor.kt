@@ -146,9 +146,9 @@ private fun pageOf(blocks: List<JsonElement>) = jobj("type" to j("doc"), "conten
  * page reads back in the same order. Without it, they're named in the text ([Photo], [File: name]).
  */
 @Composable
-fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> Unit, modifier: Modifier = Modifier, onTools: ((@Composable () -> Unit)?) -> Unit = {}, placeholder: String = "", card: Card? = null) {
+fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> Unit, modifier: Modifier = Modifier, onTools: ((@Composable () -> Unit)?) -> Unit = {}, placeholder: String = "", card: Card? = null, saveDelayMs: Long = 400L) {
     if (card == null || content["content"].arr.orEmpty().none(::isAttachment)) {
-        TextStretch(content, editable, onSave, modifier, onTools, placeholder)
+        TextStretch(content, editable, onSave, modifier, onTools, placeholder, saveDelayMs = saveDelayMs)
         return
     }
     val save by rememberUpdatedState(onSave)
@@ -190,6 +190,7 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
                     minHeight = if (part == parts.last()) 80.dp else 0.dp,
                     cardId = card.id,
                     vaultId = card.vaultId,
+                    saveDelayMs = saveDelayMs,
                 )
             }
         }
@@ -247,6 +248,7 @@ private fun TextStretch(
     minHeight: androidx.compose.ui.unit.Dp = 200.dp,
     cardId: String? = null,
     vaultId: String? = null,
+    saveDelayMs: Long = 400L,
 ) {
     val model = LocalModel.current
     val start = remember { DocText.from(content, model.index.titleOf) }
@@ -260,7 +262,12 @@ private fun TextStretch(
     val colors = EditorColors(Theme.accent, Theme.sunken, Theme.muted.copy(alpha = 0.3f), Theme.muted, Theme.muted.copy(alpha = 0.55f).takeIf { !showHidden })
 
     fun saveNow() { if (editable && dirty > 0) { save(DocText(rich, start.stash).doc()); dirty = 0 } }
-    LaunchedEffect(dirty) { if (dirty > 0) { delay(400); saveNow() } }
+    LaunchedEffect(dirty, saveDelayMs) {
+        if (dirty > 0) {
+            if (saveDelayMs > 0L) delay(saveDelayMs)
+            saveNow()
+        }
+    }
     DisposableEffect(Unit) { onDispose { saveNow() } }
 
     fun set(next: RichText, selection: TextRange) {

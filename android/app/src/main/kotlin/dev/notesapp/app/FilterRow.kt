@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Remove
@@ -162,13 +163,15 @@ fun FilterRow(
     val inSpace = !space && filter.vaultId != null
 
     val hasActiveFilter = leadOn ||
-        (!mode.isDated && !mode.isLibrary && (filter.effectiveType != null || filter.template)) ||
+        (!mode.isDated && !mode.isLibrary && (filter.effectiveType != null || filter.template || filter.reminder)) ||
         filter.status != null ||
         (!mode.isDated && !mode.isLibrary && filter.has != null) ||
         (mode == FilterRowMode.History && filter.archived) ||
         (!mode.isDated && filter.`when` != null) ||
         filter.tagId != null ||
         (space && filter.vaultId != null)
+    val offerSchedule = mode == FilterRowMode.Journal
+    val vaultSchedCounts = if (inSpace && offerSchedule) model.entryReminders.countsForVault(filter.vaultId) else dev.notesapp.core.VaultScheduleCounts()
 
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -180,31 +183,42 @@ fun FilterRow(
                 lead()
                 if (!mode.isDated && !mode.isLibrary) {
                     val type = filter.effectiveType
-                    val typeLabel = if (filter.template) "Templates" else type?.let { StreamLabels.type[it] } ?: "Type"
-                    val typeSet = filter.template || type != null
+                    val typeLabel = when {
+                        filter.reminder -> "Reminders"
+                        filter.template -> "Templates"
+                        type != null -> StreamLabels.type[type] ?: "Type"
+                        else -> "Type"
+                    }
+                    val typeSet = filter.reminder || filter.template || type != null
                     PickMenuChip(title = "Type", label = typeLabel, isSet = typeSet) {
                         buildList {
                             add(FilterPickItem("any", "Any type", checked = !typeSet) {
-                                set(filter.copy(type = null, status = null, template = false))
+                                set(filter.copy(type = null, status = null, template = false, reminder = false))
                             })
-                            add(FilterPickItem("note", "Notes", Icons.Outlined.Description, checked = type == StreamFilter.EntryType.note && !filter.template) {
-                                set(filter.copy(type = StreamFilter.EntryType.note, status = null, template = false))
+                            add(FilterPickItem("note", "Notes", Icons.Outlined.Description, checked = type == StreamFilter.EntryType.note && !filter.template && !filter.reminder) {
+                                set(filter.copy(type = StreamFilter.EntryType.note, status = null, template = false, reminder = false))
                             })
-                            add(FilterPickItem("todo", "Todos", Icons.Outlined.CheckCircle, checked = type == StreamFilter.EntryType.todo && !filter.template) {
-                                set(filter.copy(type = StreamFilter.EntryType.todo, template = false))
+                            add(FilterPickItem("todo", "Todos", Icons.Outlined.CheckCircle, checked = type == StreamFilter.EntryType.todo && !filter.template && !filter.reminder) {
+                                set(filter.copy(type = StreamFilter.EntryType.todo, template = false, reminder = false))
                             })
-                            add(FilterPickItem("stack", "Stacks", Icons.Outlined.Layers, checked = type == StreamFilter.EntryType.stack && !filter.template) {
-                                set(filter.copy(type = StreamFilter.EntryType.stack, status = null, template = false))
+                            add(FilterPickItem("stack", "Stacks", Icons.Outlined.Layers, checked = type == StreamFilter.EntryType.stack && !filter.template && !filter.reminder) {
+                                set(filter.copy(type = StreamFilter.EntryType.stack, status = null, template = false, reminder = false))
                             })
                             if (mode.offerTemplates && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) {
                                 add(FilterPickItem("template", "Templates", Icons.Outlined.ContentCopy, checked = filter.template) {
-                                    set(filter.copy(type = null, status = null, template = true))
+                                    set(filter.copy(type = null, status = null, template = true, reminder = false))
+                                })
+                            }
+                            if (offerSchedule) {
+                                val remLabel = if (vaultSchedCounts.total > 0) "Reminders (${vaultSchedCounts.total})" else "Reminders"
+                                add(FilterPickItem("reminder", remLabel, Icons.Outlined.Notifications, checked = filter.reminder) {
+                                    set(filter.copy(type = null, status = null, template = false, reminder = true, board = null))
                                 })
                             }
                         }
                     }
                 }
-                if (!mode.isLibrary && (mode.isDated || (filter.effectiveType == StreamFilter.EntryType.todo && !filter.template))) {
+                if (!mode.isLibrary && (mode.isDated || (filter.effectiveType == StreamFilter.EntryType.todo && !filter.template && !filter.reminder))) {
                     val statuses = StreamLabels.statusOrder.filter { !mode.isDated || it != StreamFilter.TodoStatus.undated }
                     val statusLabel = filter.status?.let { StreamLabels.status[it] } ?: "Status"
                     PickMenuChip(title = "Status", label = statusLabel, isSet = filter.status != null) {
@@ -231,6 +245,32 @@ fun FilterRow(
                                 set(filter.copy(has = c))
                             }
                         }
+                    }
+                }
+                if (offerSchedule && vaultSchedCounts.total > 0) {
+                    Row(
+                        Modifier
+                            .heightIn(min = 28.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Theme.accentSoft.copy(alpha = if (filter.reminder) 1f else 0.72f))
+                            .border(1.dp, Theme.accent.copy(alpha = if (filter.reminder) 1f else 0.28f), RoundedCornerShape(50))
+                            .clickable {
+                                set(
+                                    if (filter.reminder) filter.copy(reminder = false)
+                                    else filter.copy(type = null, status = null, template = false, reminder = true, board = null),
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (vaultSchedCounts.scheduled > 0) Icons.Outlined.Schedule else Icons.Outlined.Notifications,
+                            "Scheduled & reminders (${vaultSchedCounts.total})",
+                            Modifier.size(13.dp),
+                            tint = Theme.accent,
+                        )
+                        Text("${vaultSchedCounts.total}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
                     }
                 }
                 if (mode == FilterRowMode.History) {
@@ -326,24 +366,52 @@ private fun buildTagItems(model: AppModel, filter: StreamFilter, mode: FilterRow
     val source = if (mode == FilterRowMode.Trash) model.index.trash else model.index.live
     val near = inView?.invoke(model.scoped(filter).copy(tagId = null))
     val uses = HashMap<String, Int>()
-    for (c in source) {
-        if (!c.isEntry || (near != null && c.id !in near) || !rest(c, null)) continue
-        if (mode != FilterRowMode.History && mode != FilterRowMode.Trash) {
-            if (c.archived != filter.archived || c.template != filter.template) continue
-            if (mode == FilterRowMode.Dated && (c.type != CardType.todo || c.due == null)) continue
-            if (mode == FilterRowMode.Photos) {
-                val media = (listOf(c.content) + c.morePages).flatMap { Doc.media(it) }
-                if (media.isEmpty()) continue
-                if (range != null && media.none { m ->
-                        val (d, _) = dev.notesapp.core.PhotoInfo.shotAt(dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id), c)
-                        d >= range.first && d <= range.second
-                    }
-                ) continue
-            }
-            if (mode == FilterRowMode.Links && Doc.linkUrls(c.content).isEmpty()) continue
-            if (mode == FilterRowMode.Files && Doc.fileIds(c.content).isEmpty()) continue
+    if (filter.reminder) {
+        val scoped = model.scoped(filter)
+        val allowed = if (scoped.vaultId == null) scoped.vaultIds else null
+        val seenRem = HashSet<String>()
+        val remMatcher = Stream.matcher(scoped.copy(tagId = null, reminder = false), model.today, model.sharedInto)
+        for (r in model.entryReminders.reminders) {
+            if (scoped.vaultId != null && r.vaultId != scoped.vaultId) continue
+            if (scoped.vaultId == null && allowed != null && r.vaultId !in allowed) continue
+            if (!seenRem.add(r.cardId)) continue
+            val c = model.index.byId[r.cardId] ?: continue
+            if (!c.isEntry || c.deleted || !remMatcher(c, null)) continue
+            for (t in c.tags) uses[t] = (uses[t] ?: 0) + 1
         }
-        for (t in c.tags) uses[t] = (uses[t] ?: 0) + 1
+        val schedMatcher = Stream.matcher(scoped.copy(tagId = null, `when` = null, reminder = false), model.today, model.sharedInto)
+        val schedRange = filter.`when`?.let { dev.notesapp.core.EntryReminders.whenRangeForScheduled(it, model.today) }
+        for (s in model.entryReminders.scheduled) {
+            if (scoped.vaultId != null && s.vaultId != scoped.vaultId) continue
+            if (scoped.vaultId == null && allowed != null && s.vaultId !in allowed) continue
+            val decoded = dev.notesapp.core.EntryReminders.decodeScheduledCard(model.repo.keyring, s, s.vaultId in model.lockedVaults) ?: continue
+            if (!schedMatcher(decoded, null)) continue
+            if (schedRange != null) {
+                val d = DateKey.ofMillis(s.sendAt)
+                if (d < schedRange.first || d > schedRange.second) continue
+            }
+            for (t in decoded.tags) uses[t] = (uses[t] ?: 0) + 1
+        }
+    } else {
+        for (c in source) {
+            if (!c.isEntry || (near != null && c.id !in near) || !rest(c, null)) continue
+            if (mode != FilterRowMode.History && mode != FilterRowMode.Trash) {
+                if (c.archived != filter.archived || c.template != filter.template) continue
+                if (mode == FilterRowMode.Dated && (c.type != CardType.todo || c.due == null)) continue
+                if (mode == FilterRowMode.Photos) {
+                    val media = (listOf(c.content) + c.morePages).flatMap { Doc.media(it) }
+                    if (media.isEmpty()) continue
+                    if (range != null && media.none { m ->
+                            val (d, _) = dev.notesapp.core.PhotoInfo.shotAt(dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id), c)
+                            d >= range.first && d <= range.second
+                        }
+                    ) continue
+                }
+                if (mode == FilterRowMode.Links && Doc.linkUrls(c.content).isEmpty()) continue
+                if (mode == FilterRowMode.Files && Doc.fileIds(c.content).isEmpty()) continue
+            }
+            for (t in c.tags) uses[t] = (uses[t] ?: 0) + 1
+        }
     }
     fun keep(t: Card) = t.id in uses || filter.tagId == t.id
     val limit = 5

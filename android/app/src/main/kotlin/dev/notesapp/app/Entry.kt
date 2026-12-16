@@ -76,6 +76,8 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Delete
@@ -377,7 +379,21 @@ private fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () 
             model.index.stackOf[card.id]?.let { stack -> if (edit) tool(Icons.Outlined.Layers, "Take out of the stack") { model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) } } }
             tool(Icons.Outlined.ContentCopy, "Copy") { copyEntry(context, model, card) }
             if (!card.deleted) tool(Icons.Outlined.Link, "Copy link") { copyEntryLink(context, model, card) }
+            if (!model.viewOnly && !card.deleted && !card.archived && !card.template && !card.isService) {
+                val hasRem = model.entryReminders.remindersForCard(card.id).isNotEmpty()
+                tool(Icons.Outlined.Notifications, if (hasRem) "Edit reminder" else "Remind", on = hasRem) {
+                    model.panel = EntryPanel.Remind(card.id)
+                }
+            }
             if (model.canManage(card)) {
+                val canSched = dev.notesapp.core.EntryReminders.canScheduleExistingCard(
+                    card = card,
+                    vault = model.vault(card.vaultId),
+                    lockedVaults = model.lockedVaults,
+                    canManage = true,
+                    viewOnly = model.viewOnly,
+                )
+                if (canSched) tool(Icons.Outlined.Schedule, "Schedule for later") { model.panel = EntryPanel.ScheduleExisting(card.id) }
                 tool(Icons.Outlined.Share, "Share") { model.panel = EntryPanel.Share(card.id) }
                 tool(Icons.Outlined.Archive, if (card.archived) "Unarchive" else "Archive") { model.archive(listOf(card.id), !card.archived); close() }
                 tool(Icons.Outlined.Delete, "Move to Trash") { model.trash(listOf(card.id)); close() }
@@ -663,6 +679,22 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         }
         if (!model.viewOnly && forwardTargets.isNotEmpty()) {
             item("Forward to…") { forwarding = true }()
+        }
+        if (!model.viewOnly && !card.archived && !card.template && !card.isService) {
+            val remList = model.entryReminders.remindersForCard(card.id)
+            val activeRem = remList.firstOrNull { it.userId == model.accountId && it.scope == "me" } ?: remList.firstOrNull()
+            val remLabel = if (activeRem != null) "Reminder · ${dev.notesapp.core.EntryReminders.formatReminderTime(activeRem.remindAt)}" else "Remind…"
+            item(remLabel) { model.panel = EntryPanel.Remind(card.id) }()
+        }
+        val canScheduleLater = dev.notesapp.core.EntryReminders.canScheduleExistingCard(
+            card = card,
+            vault = vaultForCard,
+            lockedVaults = model.lockedVaults,
+            canManage = model.canManage(card),
+            viewOnly = model.viewOnly,
+        )
+        if (canScheduleLater) {
+            item("Schedule for later…") { model.panel = EntryPanel.ScheduleExisting(card.id) }()
         }
         if (model.canPin(card) && !card.archived && !card.template) {
             val pinning = card.pinnedAt == null
@@ -961,6 +993,88 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
         }
         return
     }
+    if (panel is EntryPanel.Remind) {
+        val card = model.card(panel.id)
+        if (model.viewOnly || card == null || card.deleted || card.vaultId in model.lockedVaults) {
+            LaunchedEffect(panel.id, model.viewOnly, card == null) { dismiss() }
+            return
+        }
+        val vault = model.vault(card.vaultId)
+        val canRemindEveryone = dev.notesapp.core.EntryReminders.canRemindEveryone(vault)
+        val isEncrypted = vault?.isEncrypted == true
+        val remList = model.entryReminders.remindersForCard(card.id)
+        val active = remList.firstOrNull { it.userId == model.accountId && it.scope == "me" } ?: remList.firstOrNull()
+        val editable = active?.takeIf {
+            dev.notesapp.core.EntryReminders.canEditReminder(it, model.accountId, vault, model.viewOnly)
+        }
+        val cardLabel = card.displayTitle
+        ReminderDialog(
+            title = if (editable != null) "Edit reminder" else "Remind me",
+            subtitle = cardLabel.ifBlank { null },
+            mode = "remind",
+            initialAt = editable?.remindAt,
+            initialScope = editable?.scope ?: "me",
+            canRemindEveryone = canRemindEveryone,
+            onDismiss = dismiss,
+            onPick = { pick ->
+                if (editable != null && (editable.scope == pick.scope || editable.userId == model.accountId)) {
+                    model.entryReminders.rescheduleReminder(editable.id, remindAt = pick.at, scope = pick.scope)
+                } else {
+                    model.entryReminders.setReminder(
+                        cardId = card.id,
+                        vaultId = card.vaultId,
+                        remindAt = pick.at,
+                        scope = pick.scope,
+                        title = if (isEncrypted) "" else cardLabel,
+                    )
+                }
+                model.say(
+                    if (pick.scope == "everyone") "Reminder set for everyone · ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}"
+                    else "Reminder set · ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}",
+                )
+                dismiss()
+            },
+            onClear = editable?.let { ed ->
+                {
+                    model.entryReminders.deleteReminder(ed.id)
+                    model.say("Reminder cleared")
+                    dismiss()
+                }
+            },
+        )
+        return
+    }
+    if (panel is EntryPanel.ScheduleExisting) {
+        val card = model.card(panel.id)
+        val vault = card?.let { model.vault(it.vaultId) }
+        val allowed = card != null && dev.notesapp.core.EntryReminders.canScheduleExistingCard(
+            card = card,
+            vault = vault,
+            lockedVaults = model.lockedVaults,
+            canManage = model.canManage(card),
+            viewOnly = model.viewOnly,
+        )
+        if (card == null || !allowed) {
+            LaunchedEffect(panel.id, allowed) { dismiss() }
+            return
+        }
+        val canRemindEveryone = dev.notesapp.core.EntryReminders.canRemindEveryone(vault)
+        ReminderDialog(
+            title = "Schedule for later",
+            subtitle = card.displayTitle.ifBlank { null },
+            note = "Moves this entry out of the stream until the scheduled time.",
+            mode = "schedule",
+            canRemindEveryone = canRemindEveryone,
+            submitLabel = "Schedule",
+            onDismiss = dismiss,
+            onPick = { pick ->
+                model.entryReminders.scheduleExistingEntry(card, pick.at, pick.remind, pick.scope)
+                if (model.openEntry == card.id) model.openEntry = null
+                dismiss()
+            },
+        )
+        return
+    }
     val title = when (panel) {
         is EntryPanel.Tags -> "Tags"
         is EntryPanel.Due -> "Due date"
@@ -968,6 +1082,8 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
         is EntryPanel.Vaults -> "Spaces"
         is EntryPanel.Share -> "Share “${model.card(panel.id)?.displayTitle ?: ""}”"
         is EntryPanel.History -> "History"
+        is EntryPanel.Remind -> "Remind"
+        is EntryPanel.ScheduleExisting -> "Schedule for later"
     }
     FullScreen(title, dismiss) {
         when (panel) {
@@ -977,6 +1093,8 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
             is EntryPanel.Vaults -> VaultPicker(panel.id)
             is EntryPanel.Share -> SharePanel(panel.id)
             is EntryPanel.History -> EntryHistory(panel.id, dismiss)
+            is EntryPanel.Remind -> {}
+            is EntryPanel.ScheduleExisting -> {}
         }
     }
 }

@@ -462,6 +462,97 @@ class ServerApi(
     /** Fetches resolved developer + user feature flags (`GET /api/me/features`). */
     suspend fun features(): UserFeaturesState = json(UserFeaturesState.serializer(), "/me/features")
 
+    // Entry reminders & scheduled messages
+
+    suspend fun entryReminders(vaultId: String? = null): EntryRemindersResponse {
+        val q = vaultId?.takeIf { it.isNotBlank() }?.let { "?vaultId=${part(it)}" }.orEmpty()
+        return json(EntryRemindersResponse.serializer(), "/entry-reminders$q")
+    }
+
+    suspend fun createEntryReminder(
+        cardId: String,
+        vaultId: String,
+        remindAt: Long,
+        scope: String = "me",
+        title: String = "",
+    ): EntryReminderItem =
+        json(
+            EntryReminderEnvelope.serializer(),
+            "/entry-reminders",
+            "POST",
+            jobj(
+                "cardId" to j(cardId),
+                "vaultId" to j(vaultId),
+                "remindAt" to j(remindAt),
+                "scope" to j(scope),
+                "title" to j(title),
+            ),
+        ).reminder
+
+    suspend fun updateEntryReminder(
+        id: String,
+        remindAt: Long? = null,
+        scope: String? = null,
+    ): EntryReminderItem {
+        val fields = mutableListOf<Pair<String, JsonElement>>()
+        if (remindAt != null) fields.add("remindAt" to j(remindAt))
+        if (scope != null) fields.add("scope" to j(scope))
+        return json(
+            EntryReminderEnvelope.serializer(),
+            "/entry-reminders/${part(id)}",
+            "PATCH",
+            JsonObject(fields.toMap()),
+        ).reminder
+    }
+
+    suspend fun deleteEntryReminder(id: String) {
+        ok(send("/entry-reminders/${part(id)}", "DELETE"))
+    }
+
+    suspend fun deliverDueEntryReminders(): DeliverDueResponse =
+        json(DeliverDueResponse.serializer(), "/entry-reminders/deliver-due", "POST", JsonObject(emptyMap()))
+
+    suspend fun scheduleCard(
+        vaultId: String,
+        sendAt: Long,
+        payload: String,
+        id: String? = null,
+        remind: Boolean = false,
+        remindScope: String = "me",
+    ): ScheduledCardItem {
+        val fields = mutableMapOf<String, JsonElement>(
+            "vaultId" to j(vaultId),
+            "sendAt" to j(sendAt),
+            "payload" to j(payload),
+            "remind" to j(remind),
+            "remindScope" to j(remindScope),
+        )
+        if (!id.isNullOrBlank()) fields["id"] = j(id)
+        return json(ScheduledCardEnvelope.serializer(), "/scheduled-cards", "POST", JsonObject(fields)).scheduled
+    }
+
+    suspend fun updateScheduledCard(
+        id: String,
+        sendAt: Long? = null,
+        payload: String? = null,
+        remind: Boolean? = null,
+        remindScope: String? = null,
+    ): ScheduledCardItem {
+        val fields = mutableMapOf<String, JsonElement>()
+        if (sendAt != null) fields["sendAt"] = j(sendAt)
+        if (payload != null) fields["payload"] = j(payload)
+        if (remind != null) fields["remind"] = j(remind)
+        if (remindScope != null) fields["remindScope"] = j(remindScope)
+        return json(ScheduledCardEnvelope.serializer(), "/scheduled-cards/${part(id)}", "PATCH", JsonObject(fields)).scheduled
+    }
+
+    suspend fun publishScheduledCardNow(id: String): String =
+        json(SendScheduledNowResponse.serializer(), "/scheduled-cards/${part(id)}/send-now", "POST").cardId
+
+    suspend fun cancelScheduledCard(id: String) {
+        ok(send("/scheduled-cards/${part(id)}", "DELETE"))
+    }
+
     /** Saves user feature overrides and/or usage goals (`PUT /api/me/features`). */
     suspend fun updateFeatures(
         overrides: Map<String, Boolean>? = null,

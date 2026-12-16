@@ -104,6 +104,7 @@ sealed class Page {
     data class Files(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class SpaceSettings(val vaultId: String) : Page()
     data object Tags : Page()
+    data object Reminders : Page()
     data object Vaults : Page()
     data object Settings : Page()
     data object Search : Page()
@@ -203,6 +204,8 @@ sealed class EntryPanel(open val id: String) {
     data class Vaults(override val id: String) : EntryPanel(id)
     data class Share(override val id: String) : EntryPanel(id)
     data class History(override val id: String) : EntryPanel(id)
+    data class Remind(override val id: String) : EntryPanel(id)
+    data class ScheduleExisting(override val id: String) : EntryPanel(id)
 }
 
 /** An entry being replied to in the journal box, optionally quoting a highlighted excerpt from it. */
@@ -301,6 +304,7 @@ class AppModel(private val context: Context, val site: String) {
             is Page.Files -> "/files"
             is Page.SpaceSettings -> "/vault/:id"
             Page.Tags -> "/tags"
+            Page.Reminders -> "/reminders"
             Page.Vaults -> "/vaults"
             Page.Settings -> "/settings"
             Page.Search -> "/search"
@@ -417,6 +421,8 @@ class AppModel(private val context: Context, val site: String) {
     var tgStickersEverywhere by mutableStateOf(false); private set
     /** Voice, video, and group call controller (shared spaces, Telegram invite calls, and `/call/:token` guest links). */
     val calls = CallController(this, context)
+    /** Server-backed Telegram-style entry reminders & scheduled messages. */
+    val entryReminders = EntryRemindersState(this)
     /** Shared vault IDs where at least one other member is currently online (for sidebar green dots). */
     var onlineSpaces by mutableStateOf<Set<String>>(emptySet()); private set
     private var onlinePollJob: Job? = null
@@ -796,6 +802,7 @@ class AppModel(private val context: Context, val site: String) {
     fun setLiveActive(active: Boolean) {
         liveActiveState = active
         if (active) live?.start() else live?.stop()
+        entryReminders.setActive(active)
     }
     var syncStatus by mutableStateOf(SyncEngine.Status()); private set
     var toast by mutableStateOf<Toast?>(null)
@@ -1361,6 +1368,7 @@ class AppModel(private val context: Context, val site: String) {
         trail = emptyList()
         Drafts.onRemoteChange = null
         Translations.detachAccount()
+        entryReminders.reset()
         vaultSeen = emptyMap()
         favoriteStickers = emptyList()
         stickerCollections = emptyList()
@@ -1438,6 +1446,7 @@ class AppModel(private val context: Context, val site: String) {
             getCursor = { repoRef.cursor() },
             onSync = { news ->
                 calls.refreshActive()
+                entryReminders.refresh()
                 // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's
                 // newest, there's nothing more to fetch, so it doesn't sync all over again.
                 engine.settled()
@@ -1470,6 +1479,7 @@ class AppModel(private val context: Context, val site: String) {
         loadPhotoPlacesCache()
         loadPhotoVisionCache()
         engine.sync()
+        entryReminders.refresh()
         syncStatus = engine.status.value
         ensureQuickNotes()
         autoArchiveIfDue()
@@ -1555,6 +1565,7 @@ class AppModel(private val context: Context, val site: String) {
         vaults = emptyList()
         resetSessionState()
         calls.cleanup()
+        entryReminders.reset()
         Reminders.cancelAll(context)
         DeviceUnlock.clearAccount(context, leaving.id)
         WebmStickerRenderer.clearCache(context)
@@ -1701,6 +1712,7 @@ class AppModel(private val context: Context, val site: String) {
         if (!sameLock || next.todos != prevIndex.todos) {
             Reminders.reschedule(context, next, vaults, lockedVaults)
         }
+        entryReminders.pruneDeletedCards(next.byId)
         Transcriber.apply(this)
         autoArchiveIfDue()
     }
@@ -2071,6 +2083,11 @@ class AppModel(private val context: Context, val site: String) {
     fun say(message: String, undoable: Boolean = false) {
         copyOffer = null
         toast = Toast(message, undoable)
+    }
+
+    fun showToast(t: Toast) {
+        copyOffer = null
+        toast = t
     }
 
     fun undo() = perform { if (it.undo(lockedVaults) == 0) say("Nothing to undo") }

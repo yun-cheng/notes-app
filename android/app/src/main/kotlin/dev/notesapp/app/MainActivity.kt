@@ -191,6 +191,7 @@ class MainActivity : FragmentActivity() {
         // Initial launch already runs refresh() + sync() in AppModel.begin(); avoid contending with it on first resume.
         if (model.loaded) {
             model.scope.launchSync(model)
+            model.entryReminders.refresh()
             TelegramLiveService.ensureConnected(model)
         }
     }

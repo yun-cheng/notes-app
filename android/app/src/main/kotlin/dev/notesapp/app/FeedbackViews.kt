@@ -186,6 +186,7 @@ private fun plainPage(page: Page): String {
         is Page.Files -> "Files"
         is Page.SpaceSettings -> "Space settings"
         Page.Tags -> "Tags"
+        Page.Reminders -> "Reminders"
         Page.Vaults -> "Spaces and folders"
         Page.Settings -> "Settings"
         Page.Search -> "Search"

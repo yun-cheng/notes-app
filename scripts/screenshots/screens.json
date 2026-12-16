@@ -127,8 +127,8 @@
       "title": "Space Settings (Personal)",
       "group": "Organize",
       "fullPage": true,
-      "description": "Per-space icon, default layout, auto-archive, members, invite links, and AI access.",
-      "expected": "Space name/icon/description, default layout (Journal/Board), auto-archive done todos, privacy & lock settings (PIN, E2EE, discreet lock display, hidden space), sharing/people, per-space location override, AI access policy, and delete space.",
+      "description": "Per-space icon, default layout, 3-tier privacy picker, cloud toggles, members, and AI access.",
+      "expected": "Space name/icon/description, default layout (Journal/Board), auto-archive done todos, 3-tier Privacy level picker (Standard, Screen-Locked (PIN), End-to-End Encrypted) with discreet lock display and hidden space options, per-space cloud feature toggles (Cloud translation, Photo search & OCR), sharing/people, per-space location override, AI access policy + temporary timed AI session controls, and delete space.",
       "differences": [
         "Web: Uses inline form sections with desktop max-width column; Android/Apple use native grouped FormSection/Form rows."
       ]
@@ -252,8 +252,8 @@
       "title": "Settings · Privacy & Security",
       "group": "Settings",
       "fullPage": true,
-      "description": "Read receipts, private space auto-lock, hidden spaces, and AI MCP connector access.",
-      "expected": "Share online status & Share read status toggles, Private spaces auto-lock timeout (including Leaving the space), Open a hidden space entry point, Anonymous usage & crash reports toggle, Settings history link, and AI apps / MCP connector management.",
+      "description": "Read receipts, Screen-Locked space auto-lock, hidden spaces, and AI MCP connector & timed sessions.",
+      "expected": "Share online status & Share read status toggles, Screen-Locked spaces auto-lock timeout (including Leaving the space), Open a hidden space entry point, Anonymous usage & crash reports toggle, Settings history link, and AI apps / MCP connector management (including Active temporary AI sessions with Revoke when active).",
       "differences": [
         "Web: Hosts the OAuth AI connector approval page (`/oauth/authorize`)."
       ]
@@ -300,8 +300,8 @@
       "id": "feature-space-menu",
       "title": "Space Menu (⋯)",
       "group": "Features",
-      "description": "Space-scoped menu for View only, Archive, Trash, History, Lock now (private spaces), and Space settings.",
-      "expected": "View only checkbox row, Archive, Trash, History, and Space settings (plus Lock now when inside an unlocked PIN space).",
+      "description": "Space-scoped menu for View only, Archive, Trash, History, Lock now, timed AI access, and Space settings.",
+      "expected": "View only checkbox row, Archive, Trash, History, Lock now (in unlocked Screen-Locked spaces), Allow AI for 5 min / Revoke temporary AI (when AI MCP is enabled and the space is eligible), and Space settings.",
       "differences": [
         "Mobile (Web Mobile, Android Phone, iPhone): Also lists Voice call and Video call (and Voice room only in shared spaces with Meetings enabled or an active room) because call icons are omitted from narrow phone headers."
       ]

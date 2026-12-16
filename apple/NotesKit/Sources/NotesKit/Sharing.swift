@@ -929,7 +929,7 @@ extension ServerAPI {
         var params: [String] = []
         if let since, since > 0 { params.append("since=\(since)") }
         if let vaultId, !vaultId.isEmpty, let enc = vaultId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            params.append("vaultId=\(enc)")
+            params.append("vault=\(enc)")
         }
         if let to, !to.isEmpty, let enc = to.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
             params.append("to=\(enc)")

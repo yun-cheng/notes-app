@@ -988,7 +988,11 @@ final class AppModel {
                 await engine.settled()
                 if !news.comments, await engine.state == .idle, ((try? await repoRef.cursor()) ?? 0) >= news.seq { return true }
                 await engine.sync()
-                return await engine.state == .idle
+                let ok = await engine.state == .idle
+                if ok, let self {
+                    Task { @MainActor in Translations.shared.upgradeDeviceFallbacksIfNeeded(model: self) }
+                }
+                return ok
             }
         )
         live = liveClient
@@ -1247,7 +1251,7 @@ final class AppModel {
         // Its todos remind no more; the next account's are scheduled once it opens.
         DeviceUnlock.clearAccount(leaving.id)
         Drafts.shared.clearMemory()
-        Translations.shared.forget()
+        Translations.shared.detachAccount()
         VoicePlayback.shared.stop()
         Reminders.reschedule(index, vaults: [], locked: [])
         Attachments.shared.forgetThumbnails()
@@ -1358,6 +1362,7 @@ final class AppModel {
         guard run == refreshes else { return }
         setIfChanged(\.today, DateKey.today())
         setIfChanged(\.vaults, sorted)
+        Translations.shared.purgeDisallowedVaults(sorted) { [index] id in index.byId[id]?.vaultId ?? index.lockedCards[id] }
         setIfChanged(\.shared, shared)
         setIfChanged(\.sharedInto, into)
         setIfChanged(\.commentCounts, counts)

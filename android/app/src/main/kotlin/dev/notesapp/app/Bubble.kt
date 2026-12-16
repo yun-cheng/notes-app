@@ -283,42 +283,6 @@ fun BubbleView(
     }
     val translated = resolvedTr.done
     val bilingualMode = resolvedTr.bilingual
-    val replaceMode = translated != null && !bilingualMode
-    val onToggleTr: () -> Unit = {
-        val p = trPieces
-        if (p != null) {
-            val source = p.joinToString("\n")
-            val nextShown = resolvedTr.done == null
-            if (savedTr != null && savedTr.source == source) {
-                Translations.show(card.id, nextShown, manual = true)
-            } else {
-                val active = resolvedTr.done ?: resolvedTr.kept
-                if (active != null) {
-                    Translations.seedLocal(
-                        cardId = card.id,
-                        source = source,
-                        pieces = active.pieces,
-                        from = active.from,
-                        to = active.to,
-                        shown = nextShown,
-                        auto = false,
-                        via = active.via,
-                        keep = false,
-                    )
-                }
-            }
-        }
-    }
-    val onSaveTrPage: (() -> Unit)? = if (model.canEdit(card) && translated != null) {
-        {
-            val doc = Doc.fromText(translated.pieces.filter { it.isNotBlank() }.joinToString("\n"))
-            model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
-            model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
-        }
-    } else null
-    val onTranslateSpace: (() -> Unit)? = if (!spaceTrCfg.enabled && trPieces != null) {
-        { Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) } }
-    } else null
     val oneOnOne = LocalOneOnOne.current
     val showSender = !mine && !grouped && !oneOnOne && card.author != null &&
         !dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId))
@@ -389,7 +353,7 @@ fun BubbleView(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 // In Translated (replace) mode, translated words replace the original; in Bilingual mode, original stays above a subtle bilingual block.
-                if (replaceMode && translated != null) {
+                if (translated != null && !bilingualMode) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (card.type == CardType.todo) TodoCheck(card)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -451,17 +415,7 @@ fun BubbleView(
                     long = long,
                     unfolded = unfolded,
                     translateMark = if (page == 0 && (workingTr || resolvedTr.done != null || resolvedTr.kept != null)) {
-                        {
-                            TranslateIconMark(
-                                card = card,
-                                resolved = resolvedTr,
-                                working = workingTr,
-                                autoOn = spaceTrCfg.enabled,
-                                onToggle = onToggleTr,
-                                onSavePage = onSaveTrPage,
-                                onTranslateSpace = onTranslateSpace,
-                            )
-                        }
+                        { BubbleTranslateMark(card, trPieces, resolvedTr, workingTr, spaceTrCfg) }
                     } else null,
                 ) { unfolded = !unfolded }
             }
@@ -661,7 +615,6 @@ fun MediaBubbleView(
             }
             val translatedCap = resolvedTr.done
             val capBilingual = resolvedTr.bilingual
-            val capReplace = translatedCap != null && !capBilingual
 
             Column(
                 Modifier.padding(
@@ -673,7 +626,7 @@ fun MediaBubbleView(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (caption.isNotEmpty()) {
-                    if (capReplace && translatedCap != null) {
+                    if (translatedCap != null && !capBilingual) {
                         val trCapText = translatedCap.pieces.filter { it.isNotBlank() }.joinToString("\n")
                         Text(trCapText.ifEmpty { caption }, color = Theme.text, fontSize = Theme.entrySp(15f), lineHeight = Theme.entrySp(21f))
                     } else {
@@ -692,39 +645,7 @@ fun MediaBubbleView(
                     unfolded = false,
                     timePill = isFramelessLook,
                     translateMark = if (caption.isNotEmpty() && (workingTr || resolvedTr.done != null || resolvedTr.kept != null)) {
-                        {
-                            TranslateIconMark(
-                                card = card,
-                                resolved = resolvedTr,
-                                working = workingTr,
-                                autoOn = spaceTrCfg.enabled,
-                                onToggle = {
-                                    val p = trPieces
-                                    if (p != null) {
-                                        val source = p.joinToString("\n")
-                                        val nextShown = resolvedTr.done == null
-                                        if (savedTr != null && savedTr.source == source) {
-                                            Translations.show(card.id, nextShown, manual = true)
-                                        } else {
-                                            val active = resolvedTr.done ?: resolvedTr.kept
-                                            if (active != null) {
-                                                Translations.seedLocal(card.id, source, active.pieces, active.from, active.to, shown = nextShown, auto = false, via = active.via, keep = false)
-                                            }
-                                        }
-                                    }
-                                },
-                                onSavePage = if (model.canEdit(card) && translatedCap != null) {
-                                    {
-                                        val doc = Doc.fromText(translatedCap.pieces.filter { it.isNotBlank() }.joinToString("\n"))
-                                        model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
-                                        model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
-                                    }
-                                } else null,
-                                onTranslateSpace = if (!spaceTrCfg.enabled && trPieces != null) {
-                                    { Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) } }
-                                } else null,
-                            )
-                        }
+                        { BubbleTranslateMark(card, trPieces, resolvedTr, workingTr, spaceTrCfg) }
                     } else null,
                 ) {}
             }

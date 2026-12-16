@@ -350,6 +350,16 @@ object TranslationCore {
         return if (hasTranslatableText(pieces)) pieces else null
     }
 
+    /** Extracts canonical translation pieces from an unsaved `Entry` ("Translate on send"), matching `extractCardTranslationPieces`. */
+    fun extractEntryTranslationPieces(entry: Entry, titleOf: Doc.TitleOf? = null): List<String>? {
+        val masked = Doc.previewParts(entry.content, titleOf, hidden = Doc.Hidden.mask)
+        val pieces = buildList {
+            add(entry.title.trim())
+            for (p in masked) if (p is Doc.PreviewPart.Text) add(p.lines.joinToString("\n"))
+        }
+        return if (hasTranslatableText(pieces)) pieces else null
+    }
+
     private fun leadLineOf(parts: List<Doc.PreviewPart>): String =
         (parts.firstOrNull() as? Doc.PreviewPart.Text)?.lines?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
@@ -517,27 +527,5 @@ object TranslationCore {
         val bilingual = done != null && ((autoOn && (mode == TranslateDisplayMode.bilingual || (sentMatchesFrom && mine))) || (!autoOn && usingSentTr))
         val skipAutoRequest = matched != null || sentMatchesTo || sentMatchesFrom
         return ResolvedBubbleTranslation(sentTr, matched, kept, done, bilingual, skippedByPref, skipAutoRequest)
-    }
-
-    /** Replaces `PreviewPart.Text` runs with translated pieces (`pieces[0]` is title, `pieces[1..]` are text runs). */
-    fun translatedParts(parts: List<Doc.PreviewPart>, pieces: List<String>): List<Doc.PreviewPart> {
-        var next = 1
-        return parts.map { p ->
-            when (p) {
-                is Doc.PreviewPart.Text -> {
-                    val replaced = pieces.getOrNull(next++) ?: p.lines.joinToString("\n")
-                    Doc.PreviewPart.Text(replaced.split("\n"))
-                }
-                is Doc.PreviewPart.Code -> p
-            }
-        }
-    }
-
-    /** Formats a card with `sentTranslation` for outgoing Telegram bridges (translated text + original quote). */
-    fun telegramBilingualText(original: String, translated: String): String {
-        val tr = translated.trim()
-        val orig = original.trim()
-        if (tr.isEmpty() || tr == orig) return orig
-        return "$tr\n\n$orig"
     }
 }

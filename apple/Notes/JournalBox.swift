@@ -1013,9 +1013,7 @@ struct JournalBox: View {
                 var out: [Entry] = []
                 out.reserveCapacity(entries.count)
                 for var entry in entries {
-                    let lines = Doc.previewLines(entry.content, titleOf: model.index.titleOf, hidden: .mask)
-                    let pieces = [entry.title.trimmingCharacters(in: .whitespacesAndNewlines)] + lines
-                    if !TranslationCore.hasTranslatableText(pieces) {
+                    guard let pieces = TranslationCore.extractEntryTranslationPieces(entry, titleOf: model.index.titleOf) else {
                         out.append(entry)
                         continue
                     }

@@ -471,6 +471,16 @@ public enum TranslationCore {
         return hasTranslatableText(pieces) ? pieces : nil
     }
 
+    /// Extracts canonical translation pieces from an unsaved `Entry` ("Translate on send"), matching `extractCardTranslationPieces`.
+    public static func extractEntryTranslationPieces(_ entry: Entry, titleOf: Doc.TitleOf? = nil) -> [String]? {
+        let masked = Doc.previewParts(entry.content, titleOf: titleOf, hidden: .mask)
+        var pieces = [entry.title.trimmingCharacters(in: .whitespacesAndNewlines)]
+        for p in masked {
+            if case .text(let lines) = p { pieces.append(lines.joined(separator: "\n")) }
+        }
+        return hasTranslatableText(pieces) ? pieces : nil
+    }
+
     public static func translatedSnippet(_ pieces: [String], maxLen: Int = 140) -> String {
         let parts = pieces.map { piece in
             piece.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -669,19 +679,5 @@ public enum TranslationCore {
             sentTr: sentTr, matched: matched, kept: kept, done: done,
             bilingual: bilingual, skippedByPref: skippedByPref, skipAutoRequest: skipAutoRequest
         )
-    }
-
-    public static func translatedParts(_ parts: [Doc.PreviewPart], pieces: [String]) -> [Doc.PreviewPart] {
-        var next = 1
-        return parts.map { p in
-            switch p {
-            case .text(let lines):
-                let replaced = next < pieces.count ? pieces[next] : lines.joined(separator: "\n")
-                next += 1
-                return .text(replaced.components(separatedBy: "\n"))
-            case .code:
-                return p
-            }
-        }
     }
 }

@@ -172,4 +172,38 @@ class TranslationCoreTest {
         store.deleteTranslations(listOf("c1"))
         assertTrue(store.listTranslations().isEmpty())
     }
+
+    @Test
+    fun `extractEntryTranslationPieces matches Card for multiline notes and code blocks`() {
+        val doc = Doc.of(
+            listOf(
+                jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("First line"))))),
+                jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("Second line"))))),
+                jobj("type" to j("codeBlock"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("val x = 1"))))),
+                jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("After code"))))),
+            ),
+        )
+        val entry = Entry(Entry.Kind.note, title = "", content = doc, tags = emptyList())
+        val entryPieces = TranslationCore.extractEntryTranslationPieces(entry)!!
+        assertEquals(listOf("", "First line\nSecond line", "After code"), entryPieces)
+
+        val sent = SentTranslation(
+            from = "en",
+            to = "ja",
+            pieces = listOf("", "一行目\n二行目", "コードの後"),
+            source = entryPieces.joinToString("\n"),
+            via = TranslationEngine.server,
+        )
+        val card = Card(
+            id = "c-multi",
+            vaultId = "v1",
+            updatedAt = 1000L,
+            deleted = false,
+            seq = 1L,
+            payload = jobj("type" to j("note"), "title" to j(""), "content" to doc, "createdAt" to j(1000L)),
+        ).withSentTranslation(sent)
+        val cardPieces = TranslationCore.extractCardTranslationPieces(card)!!
+        assertEquals(entryPieces, cardPieces)
+        assertEquals(sent, TranslationCore.validSentTranslation(card.sentTranslation, cardPieces))
+    }
 }

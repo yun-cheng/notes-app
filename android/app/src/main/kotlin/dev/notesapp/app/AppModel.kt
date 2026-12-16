@@ -1360,7 +1360,7 @@ class AppModel(private val context: Context, val site: String) {
         shortcutsOpen = false
         trail = emptyList()
         Drafts.onRemoteChange = null
-        Translations.bindAccount(null, "")
+        Translations.detachAccount()
         vaultSeen = emptyMap()
         favoriteStickers = emptyList()
         stickerCollections = emptyList()
@@ -1652,6 +1652,7 @@ class AppModel(private val context: Context, val site: String) {
         if (run != refreshes) return
         today = DateKey.today()
         vaults = vs.sortedWith(compareBy({ it.created_at }, { it.id }))
+        Translations.purgeDisallowedVaults(vaults) { id -> index.byId[id]?.vaultId ?: index.lockedCards[id] }
         chatFolders = folders
         notifyDefault = notifyDef
         ensureQuickNotes()

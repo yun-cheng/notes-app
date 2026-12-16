@@ -46,6 +46,7 @@ interface CardStore {
     fun trimChanges(limit: Int)
     fun listTranslations(): List<SavedTranslation> = emptyList()
     fun putTranslation(translation: SavedTranslation) {}
+    fun putTranslations(translations: List<SavedTranslation>) { translations.forEach(::putTranslation) }
     fun deleteTranslations(cardIds: List<String>) {}
     fun clear()
 }
@@ -101,6 +102,7 @@ class MemoryStore : CardStore {
     @Synchronized override fun trimChanges(limit: Int) { while (changes.size > limit) changes.remove(changes.firstKey()) }
     @Synchronized override fun listTranslations() = translations.values.toList()
     @Synchronized override fun putTranslation(translation: SavedTranslation) { translations[translation.cardId] = translation }
+    @Synchronized override fun putTranslations(translations: List<SavedTranslation>) { translations.forEach { this.translations[it.cardId] = it } }
     @Synchronized override fun deleteTranslations(cardIds: List<String>) = cardIds.forEach { translations.remove(it) }
     @Synchronized override fun clear() { cards.clear(); dirty.clear(); vaults.clear(); meta.clear(); changes.clear(); translations.clear() }
 }

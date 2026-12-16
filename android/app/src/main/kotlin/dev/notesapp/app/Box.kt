@@ -534,9 +534,8 @@ fun JournalBox(
                 if (shouldTranslateSend) {
                     val out = ArrayList<Entry>(entries.size)
                     for (entry in entries) {
-                        val lines = Doc.previewLines(entry.content, model.index.titleOf, hidden = Doc.Hidden.mask)
-                        val pieces = listOf(entry.title.trim()) + lines
-                        if (!dev.notesapp.core.TranslationCore.hasTranslatableText(pieces)) {
+                        val pieces = dev.notesapp.core.TranslationCore.extractEntryTranslationPieces(entry, model.index.titleOf)
+                        if (pieces == null) {
                             out.add(entry)
                             continue
                         }

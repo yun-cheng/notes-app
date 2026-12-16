@@ -17,6 +17,7 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.SavedTranslation
 import dev.notesapp.core.SentTranslation
 import dev.notesapp.core.StreamFilter
+import dev.notesapp.core.SyncedTranslation
 import dev.notesapp.core.TelegramToText
 import dev.notesapp.core.TranslateDisplayMode
 import dev.notesapp.core.TranslationCore
@@ -193,5 +194,33 @@ class SpaceTranslateUiTest {
         val tg = TelegramToText.fromCard(card)
         assertEquals("おはようございます\nGood morning", tg.text)
         assertTrue(tg.entities.any { it.type == "messageEntityBlockquote" && it.offset == "おはようございます\n".length && it.length == "Good morning".length })
+    }
+
+    @Test
+    fun hydrateSyncedKeepsActiveSpaceTargetAndPurgeDropsCloudOffServerRows() {
+        val vaultId = "notes-u-demo"
+        Translations.updateSpaceConfig(vaultId) { it.copy(enabled = true, to = "zh-Hant") }
+
+        // First hydrate our space's target language (zh-Hant).
+        Translations.hydrateSynced(
+            listOf(SyncedTranslation("c-shared", "\nHello", "en", "zh-Hant", listOf("", "你好"), 100L)),
+            vaultOf = { vaultId },
+        )
+        assertEquals("zh-Hant", Translations.savedOf("c-shared")?.to)
+
+        // Another shared-space member's Japanese D1 row must NOT overwrite our active zh-Hant translation.
+        Translations.hydrateSynced(
+            listOf(SyncedTranslation("c-shared", "\nHello", "en", "ja", listOf("", "こんにちは"), 200L)),
+            vaultOf = { vaultId },
+        )
+        assertEquals("zh-Hant", Translations.savedOf("c-shared")?.to)
+
+        // Seed an on-device translation in the same space, then turn cloud_translate off.
+        Translations.seedLocal("c-dev", "\nHi", listOf("", "嗨"), "en", "zh-Hant", via = TranslationEngine.device, keep = true)
+        val cloudOffVault = Vault(id = vaultId, name = "Demo", owner_id = server.account.id, cloud_translate = false)
+        Translations.purgeDisallowedVaults(listOf(cloudOffVault)) { vaultId }
+
+        assertEquals(null, Translations.savedOf("c-shared"))
+        assertEquals(TranslationEngine.device, Translations.savedOf("c-dev")?.via)
     }
 }

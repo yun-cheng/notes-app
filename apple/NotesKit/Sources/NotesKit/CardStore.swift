@@ -168,7 +168,16 @@ final class CardStore {
     }
 
     func putTranslation(_ t: SavedTranslation) throws {
-        try db.execute("INSERT OR REPLACE INTO translations (card_id, json) VALUES (?, ?)", [.text(t.cardId), .text(try JSON.string(t))])
+        try putTranslations([t])
+    }
+
+    func putTranslations(_ items: [SavedTranslation]) throws {
+        guard !items.isEmpty else { return }
+        try db.transaction {
+            for t in items {
+                try db.execute("INSERT OR REPLACE INTO translations (card_id, json) VALUES (?, ?)", [.text(t.cardId), .text(try JSON.string(t))])
+            }
+        }
     }
 
     func deleteTranslations(_ ids: [String]) throws {

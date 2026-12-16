@@ -753,7 +753,7 @@ class ServerApi(
     suspend fun fetchTranslations(since: Long? = null, vaultId: String? = null, to: String? = null, limit: Int? = null): TranslationsPage? {
         val params = mutableListOf<String>()
         if (since != null && since > 0) params.add("since=$since")
-        if (!vaultId.isNullOrBlank()) params.add("vaultId=${part(vaultId)}")
+        if (!vaultId.isNullOrBlank()) params.add("vault=${part(vaultId)}")
         if (!to.isNullOrBlank()) params.add("to=${part(to)}")
         if (limit != null && limit > 0) params.add("limit=$limit")
         val path = if (params.isEmpty()) "/translations" else "/translations?${params.joinToString("&")}"

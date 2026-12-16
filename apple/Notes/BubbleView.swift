@@ -104,32 +104,7 @@ struct BubbleView: View {
         }()
         let hasTrMark = page == 0 && (workingTr || onDeviceTr != nil || resolvedTr.done != nil || resolvedTr.kept != nil)
         let translateMarkView: AnyView? = hasTrMark ? AnyView(
-            TranslateIconMark(
-                card: card,
-                resolved: resolvedTr,
-                working: workingTr,
-                onDeviceState: onDeviceTr,
-                autoOn: spaceTrCfg.enabled,
-                onToggle: {
-                    guard let pieces = trPieces else { return }
-                    let source = pieces.joined(separator: "\n")
-                    let nextShown = resolvedTr.done == nil
-                    if let saved = tr.savedOf(card.id), saved.source == source {
-                        tr.show(card.id, nextShown, manual: true)
-                    } else if let active = resolvedTr.done ?? resolvedTr.kept {
-                        tr.seedLocal(cardId: card.id, source: source, pieces: active.pieces, from: active.from, to: active.to, shown: nextShown, auto: false, via: active.via, keep: false)
-                    }
-                },
-                onSavePage: (model.canEdit(card) && resolvedTr.done != nil) ? {
-                    guard let done = resolvedTr.done else { return }
-                    let doc = Doc.fromText(done.pieces.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n"))
-                    model.update(card.id) { c in c.morePages = c.morePages.filter { !Doc.isBlank($0) } + [doc] }
-                    model.say("Saved as page \(card.turnPages.count + 2)", undoable: true)
-                } : nil,
-                onTranslateSpace: (!spaceTrCfg.enabled && trPieces != nil) ? {
-                    tr.updateSpaceConfig(card.vaultId) { $0.enabled = true }
-                } : nil
-            )
+            BubbleTranslateMark(card: card, trPieces: trPieces, resolved: resolvedTr, working: workingTr, onDeviceState: onDeviceTr, spaceConfig: spaceTrCfg)
         ) : nil
         let autoTrTaskId = "\(card.id):\(card.updatedAt):\(page):\(spaceTrCfg.enabled):\(spaceTrCfg.to):\(tr.skipLangs.joined(separator: ",")):\(resolvedTr.skipAutoRequest)"
 
@@ -703,32 +678,7 @@ struct MediaBubbleView: View {
         }()
         let hasCapTrMark = !caption.isEmpty && (workingTr || onDeviceTr != nil || resolvedTr.done != nil || resolvedTr.kept != nil)
         let capTrMarkView: AnyView? = hasCapTrMark ? AnyView(
-            TranslateIconMark(
-                card: card,
-                resolved: resolvedTr,
-                working: workingTr,
-                onDeviceState: onDeviceTr,
-                autoOn: spaceTrCfg.enabled,
-                onToggle: {
-                    guard let pieces = trPieces else { return }
-                    let source = pieces.joined(separator: "\n")
-                    let nextShown = resolvedTr.done == nil
-                    if let saved = tr.savedOf(card.id), saved.source == source {
-                        tr.show(card.id, nextShown, manual: true)
-                    } else if let active = resolvedTr.done ?? resolvedTr.kept {
-                        tr.seedLocal(cardId: card.id, source: source, pieces: active.pieces, from: active.from, to: active.to, shown: nextShown, auto: false, via: active.via, keep: false)
-                    }
-                },
-                onSavePage: (model.canEdit(card) && resolvedTr.done != nil) ? {
-                    guard let done = resolvedTr.done else { return }
-                    let doc = Doc.fromText(done.pieces.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n"))
-                    model.update(card.id) { c in c.morePages = c.morePages.filter { !Doc.isBlank($0) } + [doc] }
-                    model.say("Saved as page \(card.turnPages.count + 2)", undoable: true)
-                } : nil,
-                onTranslateSpace: (!spaceTrCfg.enabled && trPieces != nil) ? {
-                    tr.updateSpaceConfig(card.vaultId) { $0.enabled = true }
-                } : nil
-            )
+            BubbleTranslateMark(card: card, trPieces: trPieces, resolved: resolvedTr, working: workingTr, onDeviceState: onDeviceTr, spaceConfig: spaceTrCfg)
         ) : nil
         let capAutoTaskId = "\(card.id):\(card.updatedAt):\(spaceTrCfg.enabled):\(spaceTrCfg.to):\(tr.skipLangs.joined(separator: ",")):\(resolvedTr.skipAutoRequest)"
 

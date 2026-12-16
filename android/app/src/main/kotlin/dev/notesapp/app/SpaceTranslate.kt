@@ -71,8 +71,10 @@ import dev.notesapp.core.TranslationCore
 import dev.notesapp.core.TranslationEngine
 import dev.notesapp.core.Vault
 import dev.notesapp.core.translationEngineLabel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -147,15 +149,16 @@ object Translations {
     private var boundStore: CardStore? = null
     private var boundAccountId: String = ""
     private var forgetGen: Int = 0
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun bump() {
         revision++
     }
 
-    /** Binds to the active account's SQLite store, hydrates persisted translations and synced translate drafts. */
-    fun bindAccount(store: CardStore?, accountId: String) {
-        boundStore = store
-        boundAccountId = accountId
+    /** Synchronously clears in-memory translation state on sign-out or account switch. */
+    fun detachAccount() {
+        boundStore = null
+        boundAccountId = ""
         forgetGen++
         drainJobs.values.forEach { it.cancel() }
         drainJobs.clear()
@@ -169,9 +172,20 @@ object Translations {
         states.clear()
         sameCache.clear()
         usage = null
+        spaceConfigs.clear()
+        skipLangs = emptyList()
+        bump()
+    }
+
+    /** Binds to the active account's SQLite store, hydrating persisted translations off the main thread. */
+    suspend fun bindAccount(store: CardStore?, accountId: String) {
+        detachAccount()
+        boundStore = store
+        boundAccountId = accountId
         loadDraftConfigs()
         if (store != null) {
-            val saved = runCatching { store.listTranslations() }.getOrDefault(emptyList())
+            val saved = withContext(Dispatchers.IO) { runCatching { store.listTranslations() }.getOrDefault(emptyList()) }
+            if (boundStore !== store || boundAccountId != accountId) return
             for (t in saved) {
                 if (t.same || t.pieces.isEmpty()) {
                     sameCache[t.cardId] = SameMemo(t.source, t.to, t.from, t.skipKey)
@@ -179,8 +193,8 @@ object Translations {
                     states[t.cardId] = State.Done(t)
                 }
             }
+            bump()
         }
-        bump()
     }
 
     /** Loads per-space translation configs and `skipLangs` from `Drafts`. */
@@ -226,6 +240,7 @@ object Translations {
         } else if (next.to != current.to) {
             haltedVaults.remove(vaultId)
             failedByVault.remove(vaultId)
+            prefetchedSpace.remove("$boundAccountId:$vaultId:${next.to}")
         }
         bump()
     }
@@ -262,28 +277,32 @@ object Translations {
 
     private fun persist(t: SavedTranslation, keep: Boolean) {
         if (!keep) return
-        runCatching { boundStore?.putTranslation(t) }
+        val store = boundStore ?: return
+        ioScope.launch { runCatching { store.putTranslation(t) } }
+    }
+
+    private fun persistBatch(items: List<SavedTranslation>) {
+        if (items.isEmpty()) return
+        val store = boundStore ?: return
+        ioScope.launch { runCatching { store.putTranslations(items) } }
     }
 
     private fun saveSame(cardId: String, memo: SameMemo, keep: Boolean) {
         sameCache[cardId] = memo
         if (!keep) return
-        runCatching {
-            boundStore?.putTranslation(
-                SavedTranslation(
-                    cardId = cardId,
-                    source = memo.source,
-                    pieces = emptyList(),
-                    from = memo.from,
-                    to = memo.to,
-                    shown = false,
-                    auto = true,
-                    same = true,
-                    skipKey = memo.skipKey,
-                    savedAt = System.currentTimeMillis(),
-                ),
-            )
-        }
+        val row = SavedTranslation(
+            cardId = cardId,
+            source = memo.source,
+            pieces = emptyList(),
+            from = memo.from,
+            to = memo.to,
+            shown = false,
+            auto = true,
+            same = true,
+            skipKey = memo.skipKey,
+            savedAt = System.currentTimeMillis(),
+        )
+        persist(row, keep = true)
     }
 
     fun show(cardId: String, shown: Boolean, manual: Boolean = false) {
@@ -341,26 +360,90 @@ object Translations {
         if (gone.isNotEmpty() || diskGone.isNotEmpty()) {
             forgetGen++
             gone.forEach { states.remove(it) }
-            if (diskGone.isNotEmpty()) runCatching { boundStore?.deleteTranslations(diskGone.distinct()) }
+            val store = boundStore
+            if (diskGone.isNotEmpty() && store != null) {
+                val unique = diskGone.distinct()
+                ioScope.launch { runCatching { store.deleteTranslations(unique) } }
+            }
             bump()
         }
     }
 
-    /** Merges durable Gemma 4 translations pulled from D1 into memory and SQLite. */
-    fun hydrateSynced(items: List<SyncedTranslation>, auto: Boolean = true): Int {
+    /**
+     * Purges disallowed persisted translations when space privacy settings change:
+     * encrypted spaces never keep disk rows; cloud-translate-off spaces drop cached server rows while keeping on-device ones.
+     */
+    fun purgeDisallowedVaults(vaults: List<Vault>, vaultOf: (String) -> String?) {
+        val encryptedIds = vaults.filter { it.isEncrypted }.map { it.id }.toSet()
+        val cloudOffIds = vaults.filter { !it.isEncrypted && !it.allowsCloudTranslate }.map { it.id }.toSet()
+        if (encryptedIds.isEmpty() && cloudOffIds.isEmpty()) return
+        val memGone = mutableListOf<String>()
+        val diskGone = mutableListOf<String>()
+        for ((id, st) in states.entries.toList()) {
+            val vid = vaultOf(id) ?: continue
+            val saved = (st as? State.Done)?.kept ?: continue
+            if (vid in encryptedIds && saved.savedAt > 0L) {
+                diskGone.add(id)
+                states[id] = State.Done(saved.copy(savedAt = 0L))
+            } else if (vid in cloudOffIds && saved.via == TranslationEngine.server) {
+                memGone.add(id)
+                if (saved.savedAt > 0L) diskGone.add(id)
+            }
+        }
+        for (id in sameCache.keys.toList()) {
+            val vid = vaultOf(id) ?: continue
+            if (vid in encryptedIds) diskGone.add(id)
+        }
+        if (memGone.isNotEmpty() || diskGone.isNotEmpty()) {
+            memGone.forEach { states.remove(it) }
+            val store = boundStore
+            if (diskGone.isNotEmpty() && store != null) {
+                val unique = diskGone.distinct()
+                ioScope.launch { runCatching { store.deleteTranslations(unique) } }
+            }
+            bump()
+        }
+    }
+
+    /** Merges durable Gemma 4 translations pulled from D1 into memory and SQLite (batched in one transaction). */
+    fun hydrateSynced(items: List<SyncedTranslation>, auto: Boolean = true, vaultOf: (String) -> String? = { null }): Int {
         if (items.isEmpty()) return 0
         var updated = 0
+        val toPersist = mutableListOf<SavedTranslation>()
+        val nowMs = System.currentTimeMillis()
         for (item in items) {
             if (item.pieces.isEmpty()) {
                 val prev = sameCache[item.cardId]
                 if (prev == null || prev.source != item.source || prev.to != item.to || prev.from != item.from) {
-                    saveSame(item.cardId, SameMemo(item.source, item.to, item.from, ""), keep = true)
+                    val memo = SameMemo(item.source, item.to, item.from, "")
+                    sameCache[item.cardId] = memo
+                    toPersist.add(
+                        SavedTranslation(
+                            cardId = item.cardId,
+                            source = memo.source,
+                            pieces = emptyList(),
+                            from = memo.from,
+                            to = memo.to,
+                            shown = false,
+                            auto = true,
+                            same = true,
+                            skipKey = "",
+                            savedAt = nowMs,
+                        ),
+                    )
                     updated++
                 }
                 continue
             }
             if (states[item.cardId] is State.Working) continue
             val existing = savedOf(item.cardId)
+            // In shared spaces where another member translates into a different language, keep our space's active target.
+            if (existing != null && existing.source == item.source) {
+                val activeTarget = vaultOf(item.cardId)?.let { spaceConfigs[it] }?.takeIf { it.enabled }?.to
+                if (activeTarget != null && TranslationCore.sameLanguageCode(existing.to, activeTarget) && !TranslationCore.sameLanguageCode(item.to, activeTarget)) {
+                    continue
+                }
+            }
             val sameTarget = existing != null && existing.source == item.source && TranslationCore.sameLanguageCode(existing.to, item.to)
             val next = SavedTranslation(
                 cardId = item.cardId,
@@ -371,7 +454,7 @@ object Translations {
                 shown = if (sameTarget) existing!!.shown else true,
                 auto = if (sameTarget) existing!!.auto else auto,
                 via = TranslationEngine.server,
-                savedAt = System.currentTimeMillis(),
+                savedAt = nowMs,
             )
             if (existing != null &&
                 existing.source == next.source &&
@@ -383,9 +466,10 @@ object Translations {
                 existing.pieces == next.pieces
             ) continue
             states[item.cardId] = State.Done(next)
-            persist(next, keep = true)
+            toPersist.add(next)
             updated++
         }
+        persistBatch(toPersist)
         if (updated > 0) bump()
         return updated
     }
@@ -395,14 +479,14 @@ object Translations {
         val acc = boundAccountId
         val store = boundStore ?: return
         if (acc.isEmpty() || model.api.token == null) return
-        var since = store.getMeta(CURSOR_KEY)?.toLongOrNull() ?: 0L
+        var since = withContext(Dispatchers.IO) { runCatching { store.getMeta(CURSOR_KEY)?.toLongOrNull() }.getOrNull() } ?: 0L
         for (page in 0 until 5) {
             val res = withContext(Dispatchers.IO) { model.api.fetchTranslations(since = since) } ?: break
             if (boundAccountId != acc || boundStore !== store) return
-            hydrateSynced(res.translations, auto = true)
+            hydrateSynced(res.translations, auto = true, vaultOf = { model.card(it)?.vaultId })
             if (res.next > since) {
                 since = res.next
-                runCatching { store.setMeta(CURSOR_KEY, since.toString()) }
+                withContext(Dispatchers.IO) { runCatching { store.setMeta(CURSOR_KEY, since.toString()) } }
             }
             if (!res.more) break
         }
@@ -416,7 +500,7 @@ object Translations {
         if (!vault.allowsCloudTranslate) return
         val res = withContext(Dispatchers.IO) { model.api.fetchTranslations(vaultId = vaultId, to = to) } ?: return
         if (boundAccountId != acc) return
-        hydrateSynced(res.translations, auto = true)
+        hydrateSynced(res.translations, auto = true, vaultOf = { model.card(it)?.vaultId })
     }
 
     suspend fun refreshUsage(model: AppModel) {
@@ -903,8 +987,9 @@ object Translations {
             same -> if (TranslationCore.sameLanguageCode(to, "en")) return DeviceOut(from, to, emptyList(), same = true) else "en"
             else -> to
         }
-        val source = TranslateLanguage.fromLanguageTag(from) ?: return null
+        val source = TranslateLanguage.fromLanguageTag(from.substringBefore("-")) ?: return null
         val target = TranslateLanguage.fromLanguageTag(actualTo.substringBefore("-")) ?: return null
+        if (source == target) return DeviceOut(from, to, emptyList(), same = true)
         val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build())
         return try {
             val ready = suspendCancellableCoroutine<Boolean> { c ->
@@ -1339,6 +1424,51 @@ fun TranslateIconMark(
             }
         }
     }
+}
+
+/** Shared wiring wrapper around `TranslateIconMark` used by both text bubbles and media caption bubbles. */
+@Composable
+fun BubbleTranslateMark(
+    card: Card,
+    trPieces: List<String>?,
+    resolved: ResolvedBubbleTranslation,
+    working: Boolean,
+    spaceConfig: SpaceTranslateConfig,
+) {
+    val model = LocalModel.current
+    TranslateIconMark(
+        card = card,
+        resolved = resolved,
+        working = working,
+        autoOn = spaceConfig.enabled,
+        onToggle = {
+            val p = trPieces
+            if (p != null) {
+                val source = p.joinToString("\n")
+                val nextShown = resolved.done == null
+                val saved = Translations.savedOf(card.id)
+                if (saved != null && saved.source == source) {
+                    Translations.show(card.id, nextShown, manual = true)
+                } else {
+                    val active = resolved.done ?: resolved.kept
+                    if (active != null) {
+                        Translations.seedLocal(card.id, source, active.pieces, active.from, active.to, shown = nextShown, auto = false, via = active.via, keep = false)
+                    }
+                }
+            }
+        },
+        onSavePage = if (model.canEdit(card) && resolved.done != null) {
+            {
+                val done = resolved.done!!
+                val doc = Doc.fromText(done.pieces.filter { it.isNotBlank() }.joinToString("\n"))
+                model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
+                model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
+            }
+        } else null,
+        onTranslateSpace = if (!spaceConfig.enabled && trPieces != null) {
+            { Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) } }
+        } else null,
+    )
 }
 
 /** Compact "Translate on send" bar above the composer, with Auto detection, localized picker, and non-destructive Preview. */

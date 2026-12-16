@@ -769,6 +769,7 @@ public actor Repository {
 
     public func listTranslations() throws -> [SavedTranslation] { try store.listTranslations() }
     public func putTranslation(_ t: SavedTranslation) throws { try store.putTranslation(t) }
+    public func putTranslations(_ items: [SavedTranslation]) throws { try store.putTranslations(items) }
     public func deleteTranslations(_ ids: [String]) throws { try store.deleteTranslations(ids) }
 
     /// This device's ID, made once, sent with each push so the History page can tell this device's changes apart.

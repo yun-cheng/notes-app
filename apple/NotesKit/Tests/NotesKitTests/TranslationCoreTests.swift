@@ -106,7 +106,7 @@ import Testing
             via: .server,
             savedAt: 1234
         )
-        try await repo.putTranslation(saved)
+        try await repo.putTranslations([saved])
         let listed = try await repo.listTranslations()
         #expect(listed == [saved])
 
@@ -124,6 +124,40 @@ import Testing
         }
         let stored = try await repo.card(id)
         #expect(stored?.sentTranslation == sent)
+    }
+
+    @Test func extractEntryTranslationPiecesMatchesCardForMultilineAndCodeBlocks() {
+        let doc: JSONValue = .object([
+            "type": .string("doc"),
+            "content": .array([
+                .object(["type": .string("paragraph"), "content": .array([.object(["type": .string("text"), "text": .string("First line")])])]),
+                .object(["type": .string("paragraph"), "content": .array([.object(["type": .string("text"), "text": .string("Second line")])])]),
+                .object(["type": .string("codeBlock"), "content": .array([.object(["type": .string("text"), "text": .string("let x = 1")])])]),
+                .object(["type": .string("paragraph"), "content": .array([.object(["type": .string("text"), "text": .string("After code")])])]),
+            ]),
+        ])
+        let entry = Entry(kind: .note, title: "", content: doc, tags: [])
+        let entryPieces = TranslationCore.extractEntryTranslationPieces(entry)
+        #expect(entryPieces == ["", "First line\nSecond line", "After code"])
+
+        let sent = SentTranslation(
+            from: "en",
+            to: "ja",
+            pieces: ["", "一行目\n二行目", "コードの後"],
+            source: (entryPieces ?? []).joined(separator: "\n"),
+            via: .server
+        )
+        let card = Card(
+            id: "c-multi",
+            vaultId: "v1",
+            updatedAt: 1000,
+            deleted: false,
+            seq: 1,
+            payload: ["type": .string("note"), "title": .string(""), "content": doc, "createdAt": .int(1000), "sentTranslation": sent.json]
+        )
+        let cardPieces = TranslationCore.extractCardTranslationPieces(card)
+        #expect(cardPieces == entryPieces)
+        #expect(TranslationCore.validSentTranslation(card.sentTranslation, pieces: cardPieces) == sent)
     }
 
     @Test func telegramToTextFormatsBilingualSentTranslation() {

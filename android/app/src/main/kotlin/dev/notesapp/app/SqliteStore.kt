@@ -192,15 +192,24 @@ class SqliteStore(context: Context, name: String) : CardStore {
         query("SELECT json FROM translations").mapNotNull { runCatching { json.decodeFromString(SavedTranslation.serializer(), it[0] as String) }.getOrNull() }
 
     override fun putTranslation(translation: SavedTranslation) {
-        db.insertWithOnConflict(
-            "translations",
-            null,
-            ContentValues().apply {
-                put("card_id", translation.cardId)
-                put("json", json.encodeToString(SavedTranslation.serializer(), translation))
-            },
-            SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        putTranslations(listOf(translation))
+    }
+
+    override fun putTranslations(translations: List<SavedTranslation>) {
+        if (translations.isEmpty()) return
+        tx {
+            for (translation in translations) {
+                insertWithOnConflict(
+                    "translations",
+                    null,
+                    ContentValues().apply {
+                        put("card_id", translation.cardId)
+                        put("json", json.encodeToString(SavedTranslation.serializer(), translation))
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+        }
     }
 
     override fun deleteTranslations(cardIds: List<String>) {

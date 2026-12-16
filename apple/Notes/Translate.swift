@@ -79,10 +79,10 @@ final class Translations {
         revision &+= 1
     }
 
-    /// Binds to the active account's SQLite repository, hydrates persisted translations and synced translate drafts.
-    func bindAccount(repo: Repository?, accountId: String) async {
-        boundRepo = repo
-        boundAccountId = accountId
+    /// Synchronously clears all account-scoped translation state on sign-out or account switch.
+    func detachAccount() {
+        boundRepo = nil
+        boundAccountId = ""
         forgetGen &+= 1
         for t in drainTasks.values { t.cancel() }
         drainTasks.removeAll()
@@ -95,7 +95,17 @@ final class Translations {
         spaceTranslatingAll.removeAll()
         states.removeAll()
         sameCache.removeAll()
+        spaceConfigs.removeAll()
+        skipLangs = []
         usage = nil
+        bump()
+    }
+
+    /// Binds to the active account's SQLite repository, hydrates persisted translations and synced translate drafts.
+    func bindAccount(repo: Repository?, accountId: String) async {
+        detachAccount()
+        boundRepo = repo
+        boundAccountId = accountId
         loadDraftConfigs()
         if let repo {
             let saved = (try? await repo.listTranslations()) ?? []
@@ -107,8 +117,8 @@ final class Translations {
                     states[t.cardId] = .done(t)
                 }
             }
+            bump()
         }
-        bump()
     }
 
     /// Loads per-space translation configs and `skipLangs` from `Drafts`.
@@ -156,6 +166,7 @@ final class Translations {
         } else if next.to != current.to {
             haltedVaults.remove(vaultId)
             failedByVault.removeValue(forKey: vaultId)
+            prefetchedSpace.remove("\(boundAccountId):\(vaultId):\(next.to)")
         }
         bump()
     }
@@ -207,6 +218,11 @@ final class Translations {
     private func persist(_ t: SavedTranslation, keep: Bool) {
         guard keep, let repo = boundRepo else { return }
         Task { try? await repo.putTranslation(t) }
+    }
+
+    private func persistBatch(_ items: [SavedTranslation]) {
+        guard !items.isEmpty, let repo = boundRepo else { return }
+        Task { try? await repo.putTranslations(items) }
     }
 
     private func saveSame(cardId: String, memo: SameMemo, keep: Bool) {
@@ -316,23 +332,68 @@ final class Translations {
         }
     }
 
-    /// Merges durable Gemma 4 translations pulled from D1 into memory and SQLite.
+    /// Purges disallowed persisted translations when space privacy settings change:
+    /// encrypted spaces never keep disk rows; cloud-translate-off spaces drop cached server rows while keeping on-device ones.
+    func purgeDisallowedVaults(_ vaults: [Vault], vaultOf: (String) -> String?) {
+        let encryptedIds = Set(vaults.filter(\.isEncrypted).map(\.id))
+        let cloudOffIds = Set(vaults.filter { !$0.isEncrypted && !$0.allowsCloudTranslate }.map(\.id))
+        guard !encryptedIds.isEmpty || !cloudOffIds.isEmpty else { return }
+        var memGone: [String] = []
+        var diskGone: [String] = []
+        for (id, st) in states {
+            guard let vid = vaultOf(id), case .done(var saved) = st else { continue }
+            if encryptedIds.contains(vid) && saved.savedAt > 0 {
+                diskGone.append(id)
+                saved.savedAt = 0
+                states[id] = .done(saved)
+            } else if cloudOffIds.contains(vid) && saved.via == .server {
+                memGone.append(id)
+                if saved.savedAt > 0 { diskGone.append(id) }
+            }
+        }
+        for id in sameCache.keys where vaultOf(id).map({ encryptedIds.contains($0) }) == true {
+            diskGone.append(id)
+        }
+        if !memGone.isEmpty || !diskGone.isEmpty {
+            for id in memGone { states.removeValue(forKey: id) }
+            if !diskGone.isEmpty, let repo = boundRepo {
+                let unique = Array(Set(diskGone))
+                Task { try? await repo.deleteTranslations(unique) }
+            }
+            bump()
+        }
+    }
+
+    /// Merges durable Gemma 4 translations pulled from D1 into memory and SQLite (batched in one transaction).
     @discardableResult
-    func hydrateSynced(_ items: [SyncedTranslation], auto: Bool = true) -> Int {
+    func hydrateSynced(_ items: [SyncedTranslation], auto: Bool = true, vaultOf: (String) -> String? = { _ in nil }) -> Int {
         guard !items.isEmpty else { return 0 }
         var updated = 0
+        var toPersist: [SavedTranslation] = []
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         for item in items {
             if item.pieces.isEmpty {
                 let prev = sameCache[item.cardId]
                 if prev == nil || prev?.source != item.source || prev?.to != item.to || prev?.from != item.from {
-                    saveSame(cardId: item.cardId, memo: SameMemo(source: item.source, to: item.to, from: item.from, skipKey: ""), keep: true)
+                    sameCache[item.cardId] = SameMemo(source: item.source, to: item.to, from: item.from, skipKey: "")
+                    toPersist.append(SavedTranslation(
+                        cardId: item.cardId, source: item.source, pieces: [], from: item.from, to: item.to,
+                        shown: false, auto: true, same: true, skipKey: "", via: nil, savedAt: nowMs
+                    ))
                     updated += 1
                 }
                 continue
             }
             if case .working? = states[item.cardId] { continue }
             let existing = savedOf(item.cardId)
+            // In shared spaces where another member translates into a different language, keep our space's active target.
+            if let existing, existing.source == item.source,
+               let vid = vaultOf(item.cardId),
+               let cfg = spaceConfigs[vid], cfg.enabled,
+               TranslationCore.sameLanguageCode(existing.to, cfg.to),
+               !TranslationCore.sameLanguageCode(item.to, cfg.to) {
+                continue
+            }
             let sameTarget = existing != nil && existing?.source == item.source && TranslationCore.sameLanguageCode(existing?.to ?? "", item.to)
             let next = SavedTranslation(
                 cardId: item.cardId,
@@ -356,9 +417,10 @@ final class Translations {
                 continue
             }
             states[item.cardId] = .done(next)
-            persist(next, keep: true)
+            toPersist.append(next)
             updated += 1
         }
+        persistBatch(toPersist)
         if updated > 0 { bump() }
         return updated
     }
@@ -371,7 +433,7 @@ final class Translations {
         for _ in 0..<5 {
             guard let res = await model.api.fetchTranslations(since: since) else { break }
             guard boundAccountId == acc else { return }
-            hydrateSynced(res.translations, auto: true)
+            hydrateSynced(res.translations, auto: true, vaultOf: { model.card($0)?.vaultId })
             if res.next > since {
                 since = res.next
                 try? await repo.setMeta(Self.cursorKey, since)
@@ -387,7 +449,7 @@ final class Translations {
         guard let vault = model.vault(vaultId), vault.allowsCloudTranslate else { return }
         guard let res = await model.api.fetchTranslations(vaultId: vaultId, to: to) else { return }
         guard boundAccountId == acc else { return }
-        hydrateSynced(res.translations, auto: true)
+        hydrateSynced(res.translations, auto: true, vaultOf: { model.card($0)?.vaultId })
     }
 
     func refreshUsage(model: AppModel) async {
@@ -411,7 +473,6 @@ final class Translations {
         bump()
 
         Task {
-            var hitLimit = false
             if allowCloud && model.api.token != nil {
                 switch await model.api.translate(cardId: card.id, pieces: pieces, to: target, otherwise: otherwise, vaultId: card.vaultId) {
                 case .done(let from, let to, let out, _, let u):
@@ -436,7 +497,6 @@ final class Translations {
                     return
                 case .limit(let u):
                     if let u { usage = u }
-                    hitLimit = true
                 case .failed:
                     break
                 }
@@ -456,12 +516,7 @@ final class Translations {
                 return
             }
             guard boundAccountId == acc && forgetGen == startGen else { return }
-            if hitLimit && allowCloud {
-                // Still offer Apple on-device via `.translationTask` so user can translate even past daily server quota.
-                states[card.id] = .onDevice(pieces: pieces, to: target, auto: false, persist: persistDevice)
-            } else {
-                states[card.id] = .onDevice(pieces: pieces, to: target, auto: false, persist: persistDevice)
-            }
+            states[card.id] = .onDevice(pieces: pieces, to: target, auto: false, persist: persistDevice)
             bump()
         }
     }
@@ -1332,6 +1387,47 @@ struct TranslateIconMark: View {
                 .presentationCompactAdaptation(.popover)
             }
         }
+    }
+}
+
+/// Shared wiring wrapper around `TranslateIconMark` used by both text bubbles and media caption bubbles.
+struct BubbleTranslateMark: View {
+    @Environment(AppModel.self) private var model
+    let card: Card
+    let trPieces: [String]?
+    let resolved: ResolvedBubbleTranslation
+    let working: Bool
+    let onDeviceState: (pieces: [String], to: String, auto: Bool, persist: Bool)?
+    let spaceConfig: SpaceTranslateConfig
+
+    var body: some View {
+        let tr = Translations.shared
+        TranslateIconMark(
+            card: card,
+            resolved: resolved,
+            working: working,
+            onDeviceState: onDeviceState,
+            autoOn: spaceConfig.enabled,
+            onToggle: {
+                guard let pieces = trPieces else { return }
+                let source = pieces.joined(separator: "\n")
+                let nextShown = resolved.done == nil
+                if let saved = tr.savedOf(card.id), saved.source == source {
+                    tr.show(card.id, nextShown, manual: true)
+                } else if let active = resolved.done ?? resolved.kept {
+                    tr.seedLocal(cardId: card.id, source: source, pieces: active.pieces, from: active.from, to: active.to, shown: nextShown, auto: false, via: active.via, keep: false)
+                }
+            },
+            onSavePage: (model.canEdit(card) && resolved.done != nil) ? {
+                guard let done = resolved.done else { return }
+                let doc = Doc.fromText(done.pieces.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n"))
+                model.update(card.id) { c in c.morePages = c.morePages.filter { !Doc.isBlank($0) } + [doc] }
+                model.say("Saved as page \(card.turnPages.count + 2)", undoable: true)
+            } : nil,
+            onTranslateSpace: (!spaceConfig.enabled && trPieces != nil) ? {
+                tr.updateSpaceConfig(card.vaultId) { $0.enabled = true }
+            } : nil
+        )
     }
 }
 

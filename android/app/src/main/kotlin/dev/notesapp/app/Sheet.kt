@@ -2,6 +2,7 @@ package dev.notesapp.app
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -16,6 +17,7 @@ fun Sheet(dismiss: () -> Unit, full: Boolean = false, content: @Composable Colum
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = full)
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = state, containerColor = Theme.bg, contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0) }) {
         SyncDialogSystemBars()
-        Column(Modifier.navigationBarsPadding(), content = content)
+        // Lift sheet inputs above the soft keyboard while keeping bottom inset clearance when the IME is closed.
+        Column(Modifier.navigationBarsPadding().imePadding(), content = content)
     }
 }

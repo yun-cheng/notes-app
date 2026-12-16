@@ -1850,7 +1850,7 @@ private fun GuestCallLobbyDialog(
             if (loading || lobby == null) {
                 Text("Connecting to call invite…", color = Theme.muted, fontSize = 14.sp)
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val count = lobby.participants.count { it.state == "joined" }
                     Text(
                         if (count > 0) "$count ${if (count == 1) "person" else "people"} in the call right now."

@@ -499,7 +499,7 @@ private fun PickMenuSheet(
             }
             val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
             val maxMenuHeight = if (windowHeight > 0.dp) (windowHeight * MENU_MAX_HEIGHT_FRACTION).coerceAtLeast(MenuMinHeight) else MenuFallbackHeight
-            Column(Modifier.heightIn(max = maxMenuHeight).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+            Column(Modifier.weight(1f, fill = false).heightIn(max = maxMenuHeight).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
                 if (nonAnyCount == 0 && emptyText != null) {
                     Text(emptyText, Modifier.padding(18.dp), color = Theme.muted, fontSize = 14.sp)
                 } else if (q.isNotEmpty()) {

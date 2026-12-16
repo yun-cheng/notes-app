@@ -191,7 +191,7 @@ fun Root() {
 }
 
 /** Whether `SessionBanner` or `UpdateBanner` is over the page, under the status bar in its place. */
-private val LocalUnderBanner = androidx.compose.runtime.staticCompositionLocalOf { false }
+internal val LocalUnderBanner = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** Shown once the account's session has ended, as the web's `SessionBanner`. */
 @Composable
@@ -260,7 +260,7 @@ private fun SpacesHome() {
                 }
                 if (!onAccount) IconButton(onClick = { model.page = Page.Search }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
-            Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true, onInside = { inside = it }) }
+            Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true, inside = inside, onInside = { inside = it }) }
         }
         if (!onAccount) androidx.compose.material3.FloatingActionButton(
             onClick = { model.newNote() },
@@ -409,6 +409,8 @@ private fun Sidebar(
     onPick: () -> Unit, phone: Boolean = false,
     /** The phone's first page, its list of spaces: the switch between Spaces, Views and Tags as its tabs, a page for each folder, and no Done. */
     home: Boolean = false,
+    /** Whether a sub-page inside the Account tab is currently open. */
+    inside: Boolean = false,
     /** Told as a page of the Account tab's settings opens, and as it closes. */
     onInside: (Boolean) -> Unit = {},
 ) {
@@ -631,12 +633,16 @@ private fun Sidebar(
                 }
             }
         }
-        HorizontalDivider(color = Theme.line)
         // At the foot everywhere: on the phone's list of spaces, its tabs, over the system's navigation bar.
+        // Hide the tab bar when drilled into an Account sub-page so sub-page forms & IME don't sit above a ~108dp bar.
         if (home) {
-            Box(Modifier.fillMaxWidth().background(Theme.surface).navigationBarsPadding()) { tabsRow() }
+            if (activeTab != "account" || !inside) {
+                HorizontalDivider(color = Theme.line)
+                Box(Modifier.fillMaxWidth().background(Theme.surface).navigationBarsPadding()) { tabsRow() }
+            }
             return@Column
         }
+        HorizontalDivider(color = Theme.line)
         tabsRow()
         if (phone) {
             HorizontalDivider(color = Theme.line)

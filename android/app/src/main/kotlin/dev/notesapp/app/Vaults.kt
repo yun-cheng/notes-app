@@ -459,7 +459,7 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
                 }
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
+        FormScrollColumn {
             if (tab == VaultsTab.Spaces) {
                 SpacesTabContent(query, onQuery = { query = it }, onOpen = { route = it })
             } else {
@@ -827,7 +827,7 @@ private fun NewSpacePage(back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("New space", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
+        FormScrollColumn {
             FormSection {
                 FormField(name, { name = it }, "Space name")
                 if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)) {
@@ -898,7 +898,7 @@ fun HiddenSpacePage(back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Open a hidden space", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
+        FormScrollColumn {
             if (!recovering) {
                 FormSection(footer = "A hidden space stays out of the app until its PIN is entered here.") {
                     PinField(pin, { pin = it }, onDone = ::open)
@@ -959,7 +959,7 @@ private fun FolderPage(id: String?, back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(folder?.name ?: "New folder", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
+        FormScrollColumn {
             FormSection { FormField(name, { name = it.take(40) }, "Folder name (e.g. Work, Family)…") }
             ListSearch(query) { query = it }
             FormSection("Spaces in it (${picked.size})") {
@@ -1082,7 +1082,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 model.say("Location access is turned off. Allow it in Android's settings.")
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
+        FormScrollColumn {
             if (!vault.isWithheld) {
                 val chat = vault.chat ?: VaultChatSettings()
                 val isRoom = (vault.members ?: 1) > 1 || chat.hasRoomSettings
@@ -1439,7 +1439,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 onDismissRequest = { confirmStop = false; stopPin = "" },
                 title = { Text("Stop encrypting ${vault.name}?") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Its cards, photos and files will be stored readable again, still locked by a PIN.")
                         if (needsStopPin) {
                             PinField(stopPin, { stopPin = it }, "PIN to keep locking it")
@@ -1843,7 +1843,7 @@ private fun LetInSheet(vault: Vault, person: VaultMember, dismiss: () -> Unit, d
     var pin by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = dismiss) {
-        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(Theme.bg).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(Theme.bg).verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Let ${person.name} in?", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Theme.text)
             person.key?.let { key ->
                 Text("Ask them to read you the code they see. It should be:", color = Theme.muted, textAlign = TextAlign.Center)
@@ -2058,7 +2058,7 @@ fun JoinInviteDialog(initialToken: String, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text(preview?.vaultName ?: "Join shared space", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val p = preview
                 if (p == null) {
                     Text("Paste an invite link from a space admin to preview and join.", fontSize = 13.sp, color = Theme.muted)

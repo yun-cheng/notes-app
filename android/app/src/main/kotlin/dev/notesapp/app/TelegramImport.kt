@@ -924,7 +924,7 @@ fun TelegramImportDialog(onClose: () -> Unit) {
                         Text("No chats called “${query.trim()}”.", fontSize = 13.sp, color = Theme.muted)
                     } else {
                         LazyColumn(
-                            Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                            Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 280.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             items(shown, key = { it.id }) { chat ->

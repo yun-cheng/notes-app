@@ -783,7 +783,7 @@ fun ForwardSpaceDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                Column(Modifier.weight(1f, fill = false).heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                     for (dest in shown) {
                         val icon = when {
                             dest.isPrivate -> Icons.Outlined.Lock
@@ -830,7 +830,7 @@ private fun ReplyQuoteDialog(
         onDismissRequest = onDismiss,
         title = { Text("Reply to selection", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Edit or tap a line below to quote part of this entry:", fontSize = 13.sp, color = Theme.muted)
                 OutlinedTextField(
                     value = excerpt,

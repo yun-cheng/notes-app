@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useBackToClose } from './backStack';
+import { currentVisualViewport, isEditableElement, onVisualViewportChange } from './useVisualViewport';
 import { endOf, offerWordStyles, styledWords } from './bubbleWords';
 import type { ChipAnchor } from './clipboardChoice';
 import { clipboardPrefs } from './clipboardPrefs';
@@ -1153,7 +1154,7 @@ export function Item({ icon, onClick, children, hint, checked, danger }: ItemPro
  */
 export function ContextMenu({ at, label, onClose, children, wide, layout }: { at: Point; label: string; onClose: () => void; children: ReactNode; wide?: boolean; layout?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
   useBackToClose(() => close.current());
@@ -1162,18 +1163,30 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
   const backVisible = useRef(!!document.activeElement?.matches(':focus-visible'));
 
   useLayoutEffect(() => {
+    const place = () => {
+      const el = ref.current;
+      if (!el) return;
+      const { width, height } = el.getBoundingClientRect();
+      const vv = currentVisualViewport();
+      const maxHeight = Math.max(120, Math.round(vv.height - 16));
+      const clampedHeight = Math.min(height, maxHeight);
+      const left = Math.round(Math.max(8, Math.min(at.x, vv.width - width - 8)));
+      const minTop = vv.top + 8;
+      const maxTop = Math.max(minTop, vv.bottom - clampedHeight - 8);
+      const preferredTop = at.y + clampedHeight > vv.bottom - 8 ? at.y - clampedHeight : at.y;
+      const top = Math.round(Math.max(minTop, Math.min(preferredTop, maxTop)));
+      setPos((prev) => (prev && prev.left === left && prev.top === top && prev.maxHeight === maxHeight ? prev : { left, top, maxHeight }));
+    };
+    place();
     const el = ref.current;
-    if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    const left = Math.max(8, Math.min(at.x, window.innerWidth - width - 8));
-    const top = at.y + height > window.innerHeight - 8 ? Math.max(8, at.y - height) : at.y;
-    setPos({ left, top });
     // A panel with a field of its own (`autoFocus`) keeps it.
-    if (!el.contains(document.activeElement)) el.focus();
+    if (el && !el.contains(document.activeElement)) el.focus();
+    return onVisualViewportChange(place);
     // Placed again when it shows a panel instead, which is bigger.
   }, [at.x, at.y, layout]);
 
   useEffect(() => {
+    let width = window.innerWidth;
     const shut = () => close.current();
     const away = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || !ref.current?.contains(e.target)) shut();
@@ -1185,20 +1198,30 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
       shut();
       if (back.current instanceof HTMLElement) back.current.focus({ focusVisible: backVisible.current });
     };
+    const hasFocusedInput = () => isEditableElement(document.activeElement) && !!ref.current?.contains(document.activeElement);
     document.addEventListener('pointerdown', away, true);
     window.addEventListener('keydown', onKey, true);
-    // Scrolling the page closes it; scrolling a list inside it doesn't.
+    // Scrolling the page closes it; scrolling a list inside it or iOS keyboard reveal scroll while typing doesn't.
     const onScroll = (e: Event) => {
+      if (hasFocusedInput()) return;
       if (!(e.target instanceof Node) || !ref.current?.contains(e.target)) shut();
     };
+    // Height-only resizes while an input inside the menu is focused come from Android's soft keyboard opening.
+    const onResize = () => {
+      const nextWidth = window.innerWidth;
+      const widthChanged = nextWidth !== width;
+      width = nextWidth;
+      if (!widthChanged && hasFocusedInput()) return;
+      shut();
+    };
     window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', shut);
+    window.addEventListener('resize', onResize);
     window.addEventListener('blur', shut);
     return () => {
       document.removeEventListener('pointerdown', away, true);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', shut);
+      window.removeEventListener('resize', onResize);
       window.removeEventListener('blur', shut);
     };
   }, []);
@@ -1220,8 +1243,15 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
       role="menu"
       aria-label={label}
       tabIndex={-1}
-      // Placed before it's painted, so it never shows off the screen first.
-      style={{ position: 'fixed', left: pos?.left ?? at.x, top: pos?.top ?? at.y, right: 'auto', bottom: 'auto' }}
+      // Placed before it's painted, so it never shows off the screen first; maxHeight + scroll keep tall panels above the keyboard.
+      style={{
+        position: 'fixed',
+        left: pos?.left ?? at.x,
+        top: pos?.top ?? at.y,
+        right: 'auto',
+        bottom: 'auto',
+        ...(pos ? { maxHeight: pos.maxHeight, overflowY: 'auto' } : {}),
+      }}
       onKeyDown={onKeyDown}
     >
       {children}

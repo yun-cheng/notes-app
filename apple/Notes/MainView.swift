@@ -53,6 +53,14 @@ struct MainView: View {
         }
         #if os(iOS)
         .quickLookPreview($window.preview)
+        // Reserve top safe area for the minimized call pill on iOS so it never covers the nav bar or bottom composer.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.calls.isInCall && model.calls.minimized {
+                CallPipBar()
+                    .padding(.vertical, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         #endif
         .overlay(alignment: .top) {
             if let incoming = model.calls.incomingCall(for: model.accountId, model: model) {
@@ -62,10 +70,12 @@ struct MainView: View {
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
+                #if os(macOS)
                 if model.calls.isInCall && model.calls.minimized {
                     CallPipBar()
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+                #endif
                 ToastView()
             }
         }
@@ -239,7 +249,7 @@ struct PhoneFrame: View {
             Group {
                 // Words typed in the search field show what they find in the list's place.
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Sidebar(phone: true, home: true)
+                    Sidebar(phone: true, home: true, hideBottomBar: searching)
                 } else {
                     SearchResults(query: query).navigationTitle("Spaces")
                 }
@@ -491,6 +501,8 @@ struct Sidebar: View {
     /// The phone's first page, its list of spaces, as the web's `SpacesHome`: no Done, and a swipe across the list of
     /// spaces moves between its folders.
     var home = false
+    /// Hides the bottom tab bar while search is active on iPhone so it doesn't float on top of the software keyboard.
+    var hideBottomBar = false
 
     private func go(_ page: Page) {
         #if os(macOS)
@@ -634,31 +646,33 @@ struct Sidebar: View {
             .background(.bar)
         }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 0) {
-                // At the foot everywhere: on the phone's list of spaces, its tabs.
-                Divider()
-                sidebarTabs(tab: tab, totalUnread: totalUnread)
-                if !phone {
+            if !hideBottomBar {
+                VStack(spacing: 0) {
+                    // At the foot everywhere: on the phone's list of spaces, its tabs.
                     Divider()
-                    HStack(spacing: 4) {
-                        AccountBadge(onPick: onPick)
-                        Button {
-                            go(.settings)
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 15))
-                                .foregroundStyle(window.page == .settings ? Theme.accent : Theme.muted)
-                                .frame(width: 32, height: 32)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(window.page == .settings ? Theme.accentSoft : .clear))
+                    sidebarTabs(tab: tab, totalUnread: totalUnread)
+                    if !phone {
+                        Divider()
+                        HStack(spacing: 4) {
+                            AccountBadge(onPick: onPick)
+                            Button {
+                                go(.settings)
+                            } label: {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(window.page == .settings ? Theme.accent : Theme.muted)
+                                    .frame(width: 32, height: 32)
+                                    .background(RoundedRectangle(cornerRadius: 8).fill(window.page == .settings ? Theme.accentSoft : .clear))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Settings")
+                            .accessibilityLabel("Settings")
+                            .padding(.trailing, 8)
                         }
-                        .buttonStyle(.plain)
-                        .help("Settings")
-                        .accessibilityLabel("Settings")
-                        .padding(.trailing, 8)
                     }
                 }
+                .background(.bar)
             }
-            .background(.bar)
         }
     }
 

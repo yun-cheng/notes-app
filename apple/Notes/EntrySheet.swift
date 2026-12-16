@@ -194,8 +194,9 @@ struct EntrySheet: View {
             .frame(height: min(max(contentHeight, 140), maxScrollHeight))
             #endif
             #if os(iOS)
-            // As tall as what's in it, as the web's sheet on a phone, up to most of the screen.
-            .presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720))])
+            .scrollDismissesKeyboard(.interactively)
+            // As tall as what's in it, plus .large so iOS can auto-expand the sheet when an input opens the keyboard.
+            .presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720)), .large])
             #endif
             VStack(spacing: 0) {
                 if edit && tools {

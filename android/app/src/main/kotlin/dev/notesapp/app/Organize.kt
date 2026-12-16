@@ -26,9 +26,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -166,7 +166,7 @@ fun TagsPage(openDrawer: (() -> Unit)?) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Tags", openDrawer, filters = false)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        FormScrollColumn {
             FormSection("Groups", footer = null) {
                 FormText("A group gathers tags under a name. In a group of one choice, like Priority, an entry takes one of its tags, and adding another swaps it. An ordered group can sort the journal.")
             }
@@ -471,7 +471,7 @@ fun HistoryPage(
         }
         FilterRow(filter, { filter = it }, mode = FilterRowMode.History, space = initialVaultId == null || filter.across)
         // Lazy, as the history can be long: only the rows on screen are laid out.
-        androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f).imePadding(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
             item { Text("What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.", Modifier.padding(vertical = 8.dp), color = Theme.muted) }
             if (offline) item { Text("Connect to the internet to see changes made elsewhere.", color = Theme.muted) }
             if (rows.isEmpty()) item { Text(if (filter.isNarrowed) "No changes here match. Take a filter off above, or pick another." else "Nothing has been changed yet.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }

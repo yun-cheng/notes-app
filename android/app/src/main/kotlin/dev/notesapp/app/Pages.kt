@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -122,7 +124,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
         }
         androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
         FilterRow(filter, { filter = it }, mode = FilterRowMode.Trash, space = filter.vaultId == null || filter.across)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().imePadding()) {
             val width = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
             val list = androidx.compose.foundation.lazy.rememberLazyListState()
             val attachmentsShown = !filter.copy(vaultId = null).isFiltered
@@ -239,7 +241,7 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
             Text("In ${scope.first.label} only. ", fontSize = 13.sp, color = Theme.muted)
             Text("Search every space", Modifier.clickable { Settings.chatFolderAs(FolderTab.ALL) }, fontSize = 13.sp, color = Theme.accent)
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (trimmed.isEmpty()) {
                 item {
                     val quick = buildList<Pair<String, () -> Unit>> {

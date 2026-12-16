@@ -594,7 +594,7 @@ fun JournalBox(
         if (v != null && v.id !in model.lockedVaults) { unlock = null; send() }
     }
 
-    Box(Modifier.fillMaxWidth().background(Theme.bg).imePadding(), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().background(Theme.bg).navigationBarsPadding().imePadding(), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             unlock?.let { UnlockView(it, Modifier.heightIn(max = 300.dp)) }
             // What's typed after a / that starts the last line, while the menu of things to add is open.

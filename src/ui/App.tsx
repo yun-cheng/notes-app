@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useBubbleWordsCopy } from './bubbleWords';
 import { useNoBrowserMenu } from './browserMenu';
+import { useVisualViewport } from './useVisualViewport';
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { applyAppUpdate, startAppUpdates } from './appUpdate';
 import { AuthGate, useAccount } from '../auth/AuthContext';
@@ -277,6 +278,7 @@ function PageTrail() {
 export function App() {
   useBubbleWordsCopy();
   useNoBrowserMenu();
+  useVisualViewport();
   return (
     <ToastProvider>
       <PageTrail />

@@ -7,6 +7,7 @@ import { useCards } from '../state/CardsContext';
 import { Icon } from './Icon';
 import { PinInput } from './PinInput';
 import { usePopover } from './usePopover';
+import { useKeyboardLift } from './useKeyboardLift';
 import { useVaultEncryption } from './useVaultEncryption';
 
 /**
@@ -24,6 +25,7 @@ type Step = 'pin' | 'key' | 'newPin';
 export function LockedVault({ vault, compact = false }: { vault: Vault; compact?: boolean }) {
   const { locks, repo } = useCards();
   const crypt = useVaultEncryption();
+  useKeyboardLift(!compact);
   const [step, setStep] = useState<Step>('pin');
   const [value, setValue] = useState('');
   // The recovery key typed, kept until a new PIN goes with it.

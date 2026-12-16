@@ -2202,7 +2202,14 @@ struct MediaSendSheet: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                #if os(macOS)
                 .frame(minHeight: 220, maxHeight: 340)
+                #else
+                // Allow the stage to shrink when the iOS software keyboard opens for caption input.
+                .frame(minHeight: 60, maxHeight: 340)
+                .layoutPriority(-1)
+                #endif
+                .clipped()
                 .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
                     guard items.count > 1, !sending, abs(v.translation.width) > abs(v.translation.height), abs(v.translation.width) > 50 else { return }
                     active = (idx + (v.translation.width < 0 ? 1 : -1) + items.count) % items.count

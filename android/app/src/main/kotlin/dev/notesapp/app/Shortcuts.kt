@@ -367,7 +367,7 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(
-            Modifier.fillMaxSize().background(Theme.text.copy(alpha = 0.25f)).clickable(onClick = onDismiss).padding(horizontal = 20.dp, vertical = 56.dp),
+            Modifier.fillMaxSize().background(Theme.text.copy(alpha = 0.25f)).clickable(onClick = onDismiss).padding(horizontal = 20.dp, vertical = 16.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
             Surface(
@@ -433,7 +433,7 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
                     if (results.isEmpty()) {
                         Text("No matching commands or notes.", Modifier.padding(16.dp), color = Theme.muted, fontSize = 14.sp)
                     } else {
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(vertical = 6.dp)) {
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp).padding(vertical = 6.dp)) {
                             itemsIndexed(results, key = { _, cmd -> cmd.id }) { idx, cmd ->
                                 val showGroup = idx == 0 || results[idx - 1].group != cmd.group
                                 if (showGroup) {

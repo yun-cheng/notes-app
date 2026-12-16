@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { reportHere } from './reportHere';
 import { Icon } from './Icon';
+import { currentVisualViewport } from './useVisualViewport';
 
 /** Where the button sits: at which edge, how far down (0 to 1), or not at all. Kept on this device. */
 interface Place {
@@ -93,8 +94,10 @@ export function FeedbackButton() {
       from = null;
       setDrag(null);
       if (e.type === 'pointercancel') return;
-      if (moved) setPlace({ side: e.clientX < window.innerWidth / 2 ? 'left' : 'right', y: within(e.clientY / window.innerHeight) });
-      else {
+      if (moved) {
+        const vv = currentVisualViewport();
+        setPlace({ side: e.clientX < vv.width / 2 ? 'left' : 'right', y: within((e.clientY - vv.top) / Math.max(1, vv.height)) });
+      } else {
         swallowClick();
         reportHere('bug');
       }
@@ -125,7 +128,9 @@ export function FeedbackButton() {
   }, []);
 
   if (off) return null;
-  const style: CSSProperties = drag ? { left: drag.x, top: drag.y, translate: '-50% -50%' } : { [side]: 0, top: `${y * 100}%`, translate: '0 -50%' };
+  const style: CSSProperties = drag
+    ? { left: drag.x, top: drag.y, translate: '-50% -50%' }
+    : { [side]: 0, top: `calc(var(--vv-top, 0px) + var(--vvh, 100dvh) * ${y})`, translate: '0 -50%' };
   return (
     <button ref={button} type="button" className={`feedback-tab no-snapshot${drag ? ' is-dragged' : ` is-${side}`}`} style={style} aria-label="Report a problem or suggest something" title="Report a problem or suggest something (!). Drag to move.">
       <Icon name="feedback" size={18} />

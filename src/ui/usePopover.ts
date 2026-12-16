@@ -1,5 +1,46 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { useBackToClose } from './backStack';
+import { currentVisualViewport, onVisualViewportChange, type VisualViewportSnapshot } from './useVisualViewport';
+
+const EDGE_GAP = 8;
+const ANCHOR_GAP = 6;
+const MIN_HEIGHT = 80;
+const CLAMP_FOOTROOM = MIN_HEIGHT + EDGE_GAP * 2;
+const FLIP_UP_RATIO = 0.55;
+
+export function popoverDirection(rect: Pick<DOMRect, 'bottom'>, vv: Pick<VisualViewportSnapshot, 'top' | 'height'>): 'up' | 'down' {
+  return rect.bottom > vv.top + vv.height * FLIP_UP_RATIO ? 'up' : 'down';
+}
+
+export type PopoverStyle = CSSProperties & { '--popover-max-h': string };
+
+/** Computes viewport-clamped fixed coordinates and `--popover-max-h` for a popover anchored beside `anchor`. */
+export function computePopoverStyle(
+  anchor: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>,
+  open: 'up' | 'down',
+  width: number,
+  end: boolean,
+  vv: VisualViewportSnapshot,
+): PopoverStyle {
+  const spaceUp = Math.max(MIN_HEIGHT, anchor.top - vv.top - (EDGE_GAP + ANCHOR_GAP));
+  const spaceDown = Math.max(MIN_HEIGHT, vv.bottom - anchor.bottom - (EDGE_GAP + ANCHOR_GAP));
+  const openUp = open === 'up';
+  const maxHeight = Math.round(Math.max(MIN_HEIGHT, Math.min(vv.height - EDGE_GAP * 2 - 4, openUp ? spaceUp : spaceDown)));
+  const minBottom = vv.innerHeight - vv.bottom + EDGE_GAP;
+  const maxBottom = vv.innerHeight - vv.top - CLAMP_FOOTROOM;
+  const bottom = Math.max(minBottom, Math.min(vv.innerHeight - anchor.top + ANCHOR_GAP, maxBottom));
+  const top = Math.max(vv.top + EDGE_GAP, Math.min(anchor.bottom + ANCHOR_GAP, vv.bottom - CLAMP_FOOTROOM));
+  return {
+    position: 'fixed',
+    // Pass as a CSS custom property so `.style-menu.pick-menu` keeps its tighter desktop max-height via `min(...)`.
+    '--popover-max-h': `${maxHeight}px`,
+    overflowY: 'auto',
+    ...(end
+      ? { right: Math.max(EDGE_GAP, vv.width - anchor.right), left: 'auto' }
+      : { left: Math.max(EDGE_GAP, Math.min(anchor.left, vv.width - width - EDGE_GAP)) }),
+    ...(openUp ? { top: 'auto', bottom } : { top, bottom: 'auto' }),
+  };
+}
 
 /**
  * A small menu that opens from a button: below it, or above it in the lower part of the screen so it clears the
@@ -13,14 +54,17 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>(
   const escape = useRef(onEscape);
   escape.current = onEscape;
   const [open, setOpen] = useState<'down' | 'up' | null>(null);
-  // Where the button was when it opened, for a menu that has to sit outside a scrolling box (`fixedStyle`).
+  // Where the button and visual viewport were when opened (refreshed on visualViewport changes), for `fixedStyle`.
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [viewport, setViewport] = useState<VisualViewportSnapshot | null>(null);
+  const triggerEl = useRef<HTMLElement | null>(null);
   const root = useRef<T>(null);
   // On a phone, back closes it before anything under it.
-  useBackToClose(() => setOpen(null), !!open);
+  const isOpen = !!open;
+  useBackToClose(() => setOpen(null), isOpen);
 
   useEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
     const away = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || !root.current?.contains(e.target)) setOpen(null);
     };
@@ -30,28 +74,47 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>(
       e.stopImmediatePropagation();
       if (!escape.current?.()) setOpen(null);
     };
+    const reposition = () => {
+      const el = triggerEl.current;
+      if (!el?.isConnected) return;
+      const rect = el.getBoundingClientRect();
+      const vv = currentVisualViewport();
+      setAnchor((prev) =>
+        prev && prev.top === rect.top && prev.bottom === rect.bottom && prev.left === rect.left && prev.right === rect.right ? prev : rect,
+      );
+      setViewport((prev) =>
+        prev &&
+        prev.innerHeight === vv.innerHeight &&
+        prev.width === vv.width &&
+        prev.height === vv.height &&
+        prev.top === vv.top &&
+        prev.bottom === vv.bottom
+          ? prev
+          : vv,
+      );
+      // Direction stays as opened, so the menu doesn't flip sides midway through a keyboard animation.
+    };
     document.addEventListener('pointerdown', away, true);
     window.addEventListener('keydown', onKey, true);
+    const unsubVv = onVisualViewportChange(reposition);
     return () => {
       document.removeEventListener('pointerdown', away, true);
       window.removeEventListener('keydown', onKey, true);
+      unsubVv();
     };
-  }, [open]);
+  }, [isOpen]);
 
   const toggle = (e: MouseEvent<HTMLElement>) => {
+    triggerEl.current = e.currentTarget;
     const rect = e.currentTarget.getBoundingClientRect();
+    const vv = currentVisualViewport();
     setAnchor(rect);
-    setOpen(open ? null : rect.bottom > window.innerHeight * 0.55 ? 'up' : 'down');
+    setViewport(vv);
+    setOpen(open ? null : popoverDirection(rect, vv));
   };
   /** A fixed position beside the button, for a menu inside a box that would clip it, like a sheet that scrolls. */
   // `end`: lined up with the button's right edge, for a button at the right of its row.
-  const fixedStyle = (width: number, end = false): CSSProperties | undefined =>
-    anchor
-      ? {
-          position: 'fixed',
-          ...(end ? { right: Math.max(8, window.innerWidth - anchor.right), left: 'auto' } : { left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)) }),
-          ...(open === 'up' ? { top: 'auto', bottom: window.innerHeight - anchor.top + 6 } : { top: anchor.bottom + 6, bottom: 'auto' }),
-        }
-      : undefined;
+  const fixedStyle = (width: number, end = false): PopoverStyle | undefined =>
+    anchor && open && viewport ? computePopoverStyle(anchor, open, width, end, viewport) : undefined;
   return { open, root, toggle, fixedStyle, close: () => setOpen(null) };
 }

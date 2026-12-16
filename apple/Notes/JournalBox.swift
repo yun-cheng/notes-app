@@ -39,7 +39,12 @@ struct JournalBox: View {
     @State private var previewingSend = false
     @State private var sending = false
     @Environment(\.fontResolutionContext) private var fontContext
+    // iOS drives a UIKit text view through a Binding, which FocusState can't reach.
+    #if os(macOS)
     @FocusState private var focused: Bool
+    #else
+    @State private var focused = false
+    #endif
 
     private struct BoxPaste {
         let clip: PastedClip
@@ -91,9 +96,6 @@ struct JournalBox: View {
     private func toggleTodo() {
         put(TodoLines.toggled(text, at: cursor))
         focused = true
-        #if os(iOS)
-        window.focusBox += 1
-        #endif
     }
 
     /// A draft bound for a private or encrypted vault stays on this device, in memory only.
@@ -333,8 +335,8 @@ struct JournalBox: View {
                 #else
                 IOSBoxTextView(
                     text: $text,
-                    focusTrigger: window.focusBox,
-                    onFocusChange: { focused = $0 },
+                    isFocused: $focused,
+                    onBeginEditing: { if showEmojiTray { showEmojiTray = false } },
                     onPasteImage: { addImageData($0) },
                     onPasteImageUrls: { urls, fallback in
                         for (i, url) in urls.enumerated() {
@@ -414,6 +416,10 @@ struct JournalBox: View {
         .background(Theme.bg)
         .onAppear {
             text = Drafts.shared.get("journal", draftKey).map(Drafts.text) ?? start
+            if window.focusBox > 0 {
+                window.focusBox = 0
+                focused = true
+            }
         }
         .onChange(of: text) { old, new in
             #if os(macOS)
@@ -464,7 +470,11 @@ struct JournalBox: View {
             // From another device: taken in while the box here is empty.
             if TodoLines.isBlank(text), let doc = Drafts.shared.get("journal", draftKey) { text = Drafts.text(doc) }
         }
-        .onChange(of: window.focusBox) { focused = true }
+        .onChange(of: window.focusBox) { _, count in
+            guard count > 0 else { return }
+            window.focusBox = 0
+            focused = true
+        }
         #if os(macOS)
         // A field taking the keyboard selects all it holds, so the first key would replace the draft or the checkbox.
         .onChange(of: focused) { _, on in
@@ -1208,19 +1218,22 @@ struct BatchBar: View {
         let exact = offered.first { $0.title.lowercased() == q }
         return VStack(alignment: .leading, spacing: 8) {
             if !present.isEmpty {
-                FlowLayout(spacing: 6) {
-                    ForEach(present) { tag in
-                        HStack(spacing: 4) {
-                            Text("#" + tag.displayTitle)
-                            if let n = counts[tag.id], n < cards.count { Text("\(n)").foregroundStyle(Theme.muted) }
-                            Button { removeTag(tag, from: cards) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Remove #\(tag.displayTitle) from the selected entries")
+                CappedScrollView(maxHeight: 96) {
+                    FlowLayout(spacing: 6) {
+                        ForEach(present) { tag in
+                            HStack(spacing: 4) {
+                                Text("#" + tag.displayTitle)
+                                if let n = counts[tag.id], n < cards.count { Text("\(n)").foregroundStyle(Theme.muted) }
+                                Button { removeTag(tag, from: cards) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Remove #\(tag.displayTitle) from the selected entries")
+                            }
+                            .font(.system(size: 13))
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Capsule().fill(tag.color.map { Theme.tint($0).opacity(0.24) } ?? Theme.sunken))
                         }
-                        .font(.system(size: 13))
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(Capsule().fill(tag.color.map { Theme.tint($0).opacity(0.24) } ?? Theme.sunken))
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             TextField("Add a tag to all", text: $query)
@@ -1345,6 +1358,21 @@ struct AttachedThumb: View {
     }
 }
 
+/// ScrollView sized to its content up to `maxHeight`, preventing menus/tag panels from pushing the composer behind the keyboard.
+struct CappedScrollView<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: () -> Content
+    @State private var contentHeight: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            content()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .frame(maxHeight: contentHeight > 0 ? min(contentHeight, maxHeight) : maxHeight)
+    }
+}
+
 /// A menu that opens while a `#` or `@` word is typed in the box, as the web's: tags, or dates, times and repeats.
 struct TypeaheadMenu: View {
     struct Item: Identifiable {
@@ -1362,18 +1390,22 @@ struct TypeaheadMenu: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted).padding(.horizontal, 10).padding(.top, 6)
-            ForEach(items) { item in
-                Button { pick(item) } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: item.icon).frame(width: 20).foregroundStyle(Theme.muted)
-                        Text(item.label)
-                        Spacer()
-                        if let hint = item.hint { Text(hint).font(.caption).foregroundStyle(Theme.muted) }
+            CappedScrollView(maxHeight: 180) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { item in
+                        Button { pick(item) } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: item.icon).frame(width: 20).foregroundStyle(Theme.muted)
+                                Text(item.label)
+                                Spacer()
+                                if let hint = item.hint { Text(hint).font(.caption).foregroundStyle(Theme.muted) }
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(.bottom, 4)
@@ -1416,18 +1448,22 @@ struct SlashMenu: View {
         if !shown.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Add").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted).padding(.horizontal, 10).padding(.top, 6)
-                ForEach(shown) { item in
-                    Button { pick(item) } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.icon).frame(width: 20).foregroundStyle(Theme.muted)
-                            Text(item.label)
-                            Spacer()
-                            if let hint = item.hint { Text(hint).font(.caption.monospaced()).foregroundStyle(Theme.muted) }
+                CappedScrollView(maxHeight: 180) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(shown) { item in
+                            Button { pick(item) } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: item.icon).frame(width: 20).foregroundStyle(Theme.muted)
+                                    Text(item.label)
+                                    Spacer()
+                                    if let hint = item.hint { Text(hint).font(.caption.monospaced()).foregroundStyle(Theme.muted) }
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.bottom, 4)
@@ -1446,8 +1482,8 @@ import UIKit
 /// URLs without prompting the clipboard until the user explicitly chooses Paste, keeping focus so typing goes on.
 private struct IOSBoxTextView: UIViewRepresentable {
     @Binding var text: String
-    let focusTrigger: Int
-    let onFocusChange: (Bool) -> Void
+    @Binding var isFocused: Bool
+    let onBeginEditing: () -> Void
     let onPasteImage: (Data) -> Void
     let onPasteImageUrls: ([String], String?) -> Void
     let onPasteClip: (PastedClip) -> Void
@@ -1470,40 +1506,85 @@ private struct IOSBoxTextView: UIViewRepresentable {
         view.onPaste = { [weak coordinator = context.coordinator] in
             coordinator?.handlePaste(in: view) ?? false
         }
+        view.onMoveToWindow = { [weak coordinator = context.coordinator, weak view] in
+            guard let coordinator, let view, coordinator.parent.isFocused, !view.isFirstResponder else { return }
+            if !view.becomeFirstResponder() { coordinator.parent.isFocused = false }
+        }
         view.text = text
         return view
     }
 
     func updateUIView(_ view: PasteAwareTextView, context: Context) {
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        coordinator.parent = self
         if view.text != text {
             view.setTextKeepingTail(text)
             view.invalidateIntrinsicContentSize()
+            if view.isScrollEnabled { view.scrollRangeToVisible(view.selectedRange) }
         }
-        if context.coordinator.lastFocusTrigger != focusTrigger {
-            context.coordinator.lastFocusTrigger = focusTrigger
-            if focusTrigger > 0 && !view.isFirstResponder { view.becomeFirstResponder() }
+        if isFocused != view.isFirstResponder {
+            // Defer responder changes out of updateUIView to avoid re-entrant SwiftUI state mutations.
+            coordinator.focusTask?.cancel()
+            coordinator.focusTask = Task { @MainActor in
+                guard !Task.isCancelled else { return }
+                let wantFocus = coordinator.parent.isFocused
+                if wantFocus && !view.isFirstResponder {
+                    // Not in a window yet: `didMoveToWindow` retries once it is.
+                    guard view.window != nil else { return }
+                    if !view.becomeFirstResponder() {
+                        coordinator.parent.isFocused = false
+                    }
+                } else if !wantFocus && view.isFirstResponder {
+                    view.resignFirstResponder()
+                }
+            }
         }
     }
 
+    static func dismantleUIView(_ uiView: PasteAwareTextView, coordinator: Coordinator) {
+        coordinator.focusTask?.cancel()
+        coordinator.scrollTask?.cancel()
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: PasteAwareTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? uiView.bounds.width
-        guard width > 0 else { return nil }
+        let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? uiView.bounds.width
+        guard width.isFinite && width > 0 else { return nil }
         let lineHeight = uiView.font?.lineHeight ?? 20
         let maxHeight = ceil(lineHeight * 8) + uiView.textContainerInset.top + uiView.textContainerInset.bottom
         let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        uiView.isScrollEnabled = fitted.height > maxHeight
+        let needsScroll = fitted.height > maxHeight
+        if uiView.isScrollEnabled != needsScroll {
+            // Defer isScrollEnabled out of layout probes and re-measure against the real laid-out width.
+            let coordinator = context.coordinator
+            coordinator.scrollTask?.cancel()
+            coordinator.scrollTask = Task { @MainActor in
+                guard !Task.isCancelled else { return }
+                let realWidth = uiView.bounds.width
+                guard realWidth.isFinite && realWidth > 0 else { return }
+                let realHeight = uiView.sizeThatFits(CGSize(width: realWidth, height: .greatestFiniteMagnitude)).height
+                let shouldScroll = realHeight > maxHeight
+                if uiView.isScrollEnabled != shouldScroll { uiView.isScrollEnabled = shouldScroll }
+                if shouldScroll { uiView.scrollRangeToVisible(uiView.selectedRange) }
+            }
+        }
         return CGSize(width: width, height: min(max(fitted.height, ceil(lineHeight) + 12), maxHeight))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: IOSBoxTextView
-        var lastFocusTrigger = 0
+        var focusTask: Task<Void, Never>?
+        var scrollTask: Task<Void, Never>?
 
         init(_ parent: IOSBoxTextView) { self.parent = parent }
 
-        func textViewDidBeginEditing(_ textView: UITextView) { parent.onFocusChange(true) }
-        func textViewDidEndEditing(_ textView: UITextView) { parent.onFocusChange(false) }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused { parent.isFocused = true }
+            parent.onBeginEditing()
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused { parent.isFocused = false }
+        }
 
         func textViewDidChange(_ textView: UITextView) {
             var value = textView.text ?? ""
@@ -1557,6 +1638,12 @@ private extension UITextView {
 
 private final class PasteAwareTextView: UITextView {
     var onPaste: (() -> Bool)?
+    var onMoveToWindow: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { onMoveToWindow?() }
+    }
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)

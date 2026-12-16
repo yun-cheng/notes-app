@@ -1677,7 +1677,7 @@ struct LetInSheet: View {
     @State private var wrong = false
 
     var body: some View {
-        VStack(spacing: 14) {
+        let content = VStack(spacing: 14) {
             Text("Let \(person.name) in?").font(.title3.bold())
             if let key = person.key {
                 Text("Ask them to read you the code they see. It should be:").foregroundStyle(Theme.muted)
@@ -1710,7 +1710,13 @@ struct LetInSheet: View {
             }
         }
         .padding(24)
-        .frame(minWidth: 360)
+
+        #if os(macOS)
+        content.frame(minWidth: 360)
+        #else
+        ScrollView { content.frame(maxWidth: .infinity) }
+            .scrollDismissesKeyboard(.interactively)
+        #endif
     }
 }
 

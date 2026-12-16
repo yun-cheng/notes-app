@@ -2,12 +2,17 @@ package dev.notesapp.app
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertIsDisplayed
@@ -331,29 +336,68 @@ class VaultLockUiTest {
         assertTrue(model.eligibleVisionMedia().none { it.vaultId == lockedVault.id })
     }
 
-    @Test
-    fun unlockViewMovesPinInputUpWhenKeyboardOpens() {
-        var imeBottomPx by mutableIntStateOf(0)
+    /** Window insets with a bottom navigation bar of [navPx] and a soft keyboard of [imePx]. */
+    private fun insets(imePx: Int, navPx: Int = 0): WindowInsetsCompat = WindowInsetsCompat.Builder()
+        .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, navPx))
+        .setVisible(WindowInsetsCompat.Type.navigationBars(), navPx > 0)
+        .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, imePx))
+        .setVisible(WindowInsetsCompat.Type.ime(), imePx > 0)
+        .build()
+
+    /** Only vertical scrollers, so a horizontal chip row added later doesn't make the match ambiguous. */
+    private val verticalScroller = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+
+    /** Bottom edge of the node [matcher] finds with the keyboard closed, then with it open, around [content]. */
+    private fun bottomsAroundKeyboard(matcher: SemanticsMatcher, navPx: Int = 0, content: @Composable () -> Unit): Pair<Float, Float> {
+        var imePx by mutableIntStateOf(0)
         composeRule.setContent {
-            val insets = WindowInsetsCompat.Builder()
-                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, imeBottomPx))
-                .setVisible(WindowInsetsCompat.Type.ime(), imeBottomPx > 0)
-                .build()
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model) {
-                    DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) {
-                        UnlockView(lockedVault, Modifier.fillMaxSize())
-                    }
+                    DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets(imePx, navPx))) { content() }
                 }
             }
         }
         composeRule.waitForIdle()
-        val beforeBottom = composeRule.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot.bottom
-
-        imeBottomPx = 300
+        val before = composeRule.onNode(matcher).fetchSemanticsNode().boundsInRoot.bottom
+        imePx = IME_PX
         composeRule.waitForIdle()
+        return before to composeRule.onNode(matcher).fetchSemanticsNode().boundsInRoot.bottom
+    }
 
-        val afterBottom = composeRule.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot.bottom
-        assertEquals(beforeBottom - 300f, afterBottom, 1f)
+    @Test
+    fun unlockViewMovesPinInputUpWhenKeyboardOpens() {
+        val (before, after) = bottomsAroundKeyboard(hasSetTextAction()) { UnlockView(lockedVault, Modifier.fillMaxSize()) }
+        assertEquals(before - IME_PX, after, 1f)
+    }
+
+    @Test
+    fun spaceFormViewportShrinksAboveKeyboardWhenImeOpens() {
+        val (before, after) = bottomsAroundKeyboard(verticalScroller, navPx = NAV_PX) {
+            VaultDetail(id = "vault-${server.account.id}", back = {})
+        }
+        assertEquals(before - IME_PX, after, 1f)
+    }
+
+    @Test
+    fun journalBoxClearsNavBarWhenClosedAndLiftsWithoutDoublePaddingWhenImeOpens() {
+        val (before, after) = bottomsAroundKeyboard(hasSetTextAction(), navPx = NAV_PX) {
+            Column(Modifier.fillMaxSize()) {
+                Spacer(Modifier.weight(1f))
+                JournalBox(StreamFilter(vaultId = "vault-${server.account.id}"))
+            }
+        }
+        // Already clear of the navigation bar while closed, so the keyboard lifts it only by the difference.
+        assertEquals(before - (IME_PX - NAV_PX), after, 1f)
+    }
+
+    @Test
+    fun tagsPageViewportShrinksAboveKeyboardWhenImeOpens() {
+        val (before, after) = bottomsAroundKeyboard(verticalScroller) { TagsPage(openDrawer = null) }
+        assertEquals(before - IME_PX, after, 1f)
+    }
+
+    private companion object {
+        const val IME_PX = 300
+        const val NAV_PX = 48
     }
 }

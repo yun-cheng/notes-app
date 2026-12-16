@@ -26,7 +26,8 @@ import { FileBlock } from './file';
 import { Photo } from './photo';
 import { usePhotoInput } from './photoInput';
 import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuItem } from './suggest';
-import { computeLinkMenuPosition, type LinkMenuPosition, type LinkMenuViewport } from './linkMenuPosition';
+import { computeLinkMenuPosition, linkMenuViewport, sameLinkMenuPosition, type LinkMenuPosition } from './linkMenuPosition';
+import { onVisualViewportChange } from '../useVisualViewport';
 
 interface EditorProps {
   content: JSONNode;
@@ -208,6 +209,7 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
   ).current;
   const textMenu = useEditorMenu({ paste: clipboard.paste, addFiles: (files) => void photoInput.add(files), vaultId: () => latest.current.vaultId });
   const command = useRef<((item: LinkOption) => void) | null>(null);
+  const lastLinkClientRect = useRef<(() => DOMRect | null) | null>(null);
   const pending = useRef<JSONNode | null>(null);
   const echoes = useRef(new Echoes()).current;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -228,15 +230,9 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
 
   const showMenu = (props: SuggestionProps<LinkOption, LinkOption>) => {
     command.current = props.command;
+    lastLinkClientRect.current = props.clientRect ?? null;
     const rect = props.clientRect?.();
-    const vv = window.visualViewport;
-    const viewport: LinkMenuViewport = {
-      innerWidth: window.innerWidth,
-      innerHeight: window.innerHeight,
-      visualWidth: vv?.width,
-      visualHeight: vv?.height,
-      visualOffsetTop: vv?.offsetTop,
-    };
+    const viewport = linkMenuViewport();
     if (!rect) {
       setMenu((prev) =>
         prev
@@ -248,6 +244,23 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
     const pos = computeLinkMenuPosition(rect, props.items.length, viewport);
     setMenu({ items: props.items, selected: 0, ...pos });
   };
+
+  const linkMenuOpen = !!menu;
+  useEffect(() => {
+    if (!linkMenuOpen) return;
+    return onVisualViewportChange(() => {
+      const current = latest.current.menu;
+      const rect = lastLinkClientRect.current?.();
+      if (!current || !rect) return;
+      const pos = computeLinkMenuPosition(rect, current.items.length, linkMenuViewport());
+      setMenu((prev) => {
+        if (!prev) return prev;
+        if (sameLinkMenuPosition(prev, pos)) return prev;
+        // Built afresh rather than `{ ...prev, ...pos }`: a flip between `top` and `bottom` would keep the old one.
+        return { items: prev.items, selected: prev.selected, ...pos };
+      });
+    });
+  }, [linkMenuOpen]);
 
   /** What `/` offers: blocks, a photo, or a link to another card. */
   const slashItems = (query: string): MenuItem[] => {
@@ -332,7 +345,10 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
               }
               return false;
             },
-            onExit: () => setMenu(null),
+            onExit: () => {
+              lastLinkClientRect.current = null;
+              setMenu(null);
+            },
           }),
         },
       }),

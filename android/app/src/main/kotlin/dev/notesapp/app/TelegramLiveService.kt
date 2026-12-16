@@ -3178,7 +3178,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                 }) { Text(if (allPicked) "Select none" else "Select all", fontSize = 12.sp) }
                             }
                         }
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(shown, key = { it.chat.id }) { c ->
                                 val link = linked[c.chat.id]
                                 val can = TelegramImport.canBringIn(c.chat.type)

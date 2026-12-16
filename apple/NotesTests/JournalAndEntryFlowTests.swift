@@ -165,3 +165,36 @@ final class JournalAndEntryFlowTests: XCTestCase {
         model.viewOnly = false
     }
 }
+
+@MainActor
+final class BottomPinStateTests: XCTestCase {
+    /// One frame of a 1200pt chat stream: `d` from the bottom in a viewport `v` tall.
+    private func step(_ state: BottomPinState, d: CGFloat, v: CGFloat, scrolling: Bool = false) -> Bool {
+        state.step(
+            metrics: BottomPinMetrics(distanceFromBottom: d, contentHeight: 1200, visibleHeight: v),
+            chat: true, settled: true, isScrolling: scrolling, tolerance: 44, minGrowth: 4
+        )
+    }
+
+    func testBottomPinStateHandlesMultiFrameKeyboardShrink() {
+        let state = BottomPinState()
+        // First layout, at the bottom: nothing to pin yet.
+        XCTAssertFalse(step(state, d: 0, v: 700))
+        XCTAssertTrue(state.pinnedToBottom)
+
+        // Two frames of a keyboard animation shrink the viewport before the deferred scroll catches up.
+        XCTAssertTrue(step(state, d: 120, v: 580))
+        XCTAssertTrue(state.pinnedToBottom)
+        XCTAssertTrue(step(state, d: 240, v: 460))
+        XCTAssertTrue(state.pinnedToBottom)
+
+        // The deferred scroll reaches the bottom: pendingDelta clears.
+        XCTAssertFalse(step(state, d: 0, v: 460))
+        XCTAssertEqual(state.pendingDelta, 0)
+
+        // Scrolled away by the user: a later keyboard shrink must not pull the stream back down.
+        XCTAssertFalse(step(state, d: 300, v: 460, scrolling: true))
+        XCTAssertFalse(state.pinnedToBottom)
+        XCTAssertFalse(step(state, d: 380, v: 380))
+    }
+}

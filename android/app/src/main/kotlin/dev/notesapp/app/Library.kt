@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -216,7 +217,7 @@ private fun <T> HeldList(
                     androidx.compose.material3.Button(onClick = onAdd) { Text(addLabel) }
                 }
             }
-        } else Box(Modifier.fillMaxSize()) {
+        } else Box(Modifier.fillMaxSize().imePadding()) {
             val list = androidx.compose.foundation.lazy.rememberLazyListState()
             // Each one's key in the list, the thing and its entry (a link can be in two), and its row there.
             val keyOf = { t: T, card: Card -> "held:${id(t)}:${card.id}" }
@@ -723,7 +724,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             if (importingLibrary) PhotoLibraryImportDialog(defaultVaultId = filter.vaultId) { importingLibrary = false }
             return@Column
         }
-        PhotoScroll("${model.accountId} photos", stackedDays, Modifier.weight(1f), nearDays = { nearDays = it }, head = { day, modifier ->
+        PhotoScroll("${model.accountId} photos", stackedDays, Modifier.weight(1f).imePadding(), nearDays = { nearDays = it }, head = { day, modifier ->
             Text(DateKey.relativeDay(day, model.today), modifier.clickable {
                 if (picked.isNotEmpty()) {
                     val ids = days.first { it.day == day }.items.map { it.first.id }

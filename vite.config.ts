@@ -263,8 +263,10 @@ function faceModels(): Plugin {
   };
 }
 
-/** The commit being built, for reports to name: Cloudflare's builds say it, this computer's git does. "dev" on the dev server. */
+/** The version being built: `APP_VERSION` from web-release.yml (`YYYY.MM.DD[.N]`), else commit SHA, or "dev" on the dev server. */
 function appVersion(): string {
+  const explicit = process.env.APP_VERSION?.trim();
+  if (explicit) return explicit;
   if (process.env.WORKERS_CI_COMMIT_SHA) return process.env.WORKERS_CI_COMMIT_SHA.slice(0, 12);
   try {
     return execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();

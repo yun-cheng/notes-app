@@ -99,7 +99,7 @@ Telegram live sync runs directly in the browser/device against Telegram's server
 
 1. Create a Web application at https://my.telegram.org/apps to obtain an `api_id` and `api_hash`.
 2. Run `sh scripts/telegram-keys.sh` to write `VITE_TELEGRAM_API_ID` and `VITE_TELEGRAM_API_HASH` into `.env.local` (gitignored).
-3. For production, add both as Cloudflare Workers build environment variables.
+3. For production, add both as GitHub repository secrets (`VITE_TELEGRAM_API_ID`, `VITE_TELEGRAM_API_HASH`) — used by `web-release.yml`, `android-release.yml`, and `mac-release.yml`.
 
 ### 4. Live Notion Sync
 - Works out of the box with a personal Notion integration token (`ntn_...`).
@@ -125,7 +125,10 @@ Telegram live sync runs directly in the browser/device against Telegram's server
 
 ## Deployment (Cloudflare Workers + D1)
 
-- **Automatic deploys:** Pushing to `main` triggers **Cloudflare Workers Builds**, which runs `npm run check` (tests, typecheck, build) followed by `npm run release` (applies new D1 migrations to production and deploys the Worker + static assets). Non-`main` branches get preview URLs.
+- **Automatic deploys (GitHub Actions):** Pushing Web, Worker, or D1 migration changes to `main` triggers [`.github/workflows/web-release.yml`](../.github/workflows/web-release.yml), which computes the date-based release version (`YYYY.MM.DD[.N]`, matching Android and Mac), runs `npm run check` with `APP_VERSION`, runs `npm run release` (applies remote D1 migrations and deploys the Worker + static assets), and pushes a `web-v<version>` git tag.
+  - Required GitHub Actions secret: `CLOUDFLARE_API_TOKEN` (Cloudflare API token with **Workers Scripts: Edit** and **D1: Edit** permissions).
+  - Optional GitHub Actions secret: `CLOUDFLARE_ACCOUNT_ID` (required if the token can access more than one Cloudflare account).
+  - Disable **Cloudflare Workers Builds** automatic git builds in the Cloudflare dashboard so Cloudflare and GitHub Actions do not both deploy on every push to `main`.
 - **Manual deploy:** Run `npx wrangler login` once, then `npm run deploy`.
 
 ## Testing & Verification Commands

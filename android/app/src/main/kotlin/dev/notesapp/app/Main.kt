@@ -562,68 +562,72 @@ private fun Sidebar(
                     spaceItems(folderTabs[page].id)
                 }
             }
-        } else LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+        } else {
             // On a phone, New note is the floating button and the account/settings live in the Account tab.
-            if (!phone) item {
-                Row(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Notes", Modifier.weight(1f), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
-                    IconButton(onClick = { Settings.sidebarHiddenAs(true) }) {
-                        Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Hide sidebar", tint = Theme.muted)
+            if (!phone) {
+                Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 12.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Notes", Modifier.weight(1f), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
+                        IconButton(onClick = { Settings.sidebarHiddenAs(true) }) {
+                            Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Hide sidebar", tint = Theme.muted)
+                        }
                     }
+                    Button(onClick = { model.newNote(); onPick() }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
                 }
-                Button(onClick = { model.newNote(); onPick() }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
             }
-            when (activeTab) {
-                "views" -> {
-                    val planningOn = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)
-                    val middle = buildList {
-                        if (planningOn) {
-                            add("calendar")
-                            add("timeline")
-                        }
-                        add("map")
-                        add("photos")
-                        add("links")
-                        add("files")
-                    }
-                    val groups = listOf(
-                        listOf("today", "history"),
-                        middle,
-                        listOf("archive", "trash"),
-                    )
-                    groups.forEachIndexed { gi, keys ->
-                        if (gi > 0) item(key = "more-div-$gi") {
-                            HorizontalDivider(Modifier.padding(vertical = 6.dp, horizontal = 8.dp), color = Theme.line)
-                        }
-                        items(keys.map(::destination), key = { "p:${it.key}" }) { d ->
-                            val count = when (d.key) {
-                                "archive" -> archived
-                                "trash" -> index.trash.size
-                                else -> null
+            LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = PaddingValues(top = if (phone) 12.dp else 4.dp, bottom = 12.dp)) {
+                when (activeTab) {
+                    "views" -> {
+                        val planningOn = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)
+                        val middle = buildList {
+                            if (planningOn) {
+                                add("calendar")
+                                add("timeline")
                             }
-                            val selected = if (d.key == "archive") filter?.archived == true else model.page == d.page
-                            if (home) {
-                                Row(
-                                    Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(10.dp)).clickable { go(d.page) }.padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                ) {
-                                    Icon(d.icon, null, Modifier.size(22.dp), tint = Theme.muted)
-                                    Text(d.title, Modifier.weight(1f), fontSize = 17.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (count != null && count > 0) Text("$count", color = Theme.muted, fontSize = 14.sp)
-                                    Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted.copy(alpha = 0.6f))
+                            add("map")
+                            add("photos")
+                            add("links")
+                            add("files")
+                        }
+                        val groups = listOf(
+                            listOf("today", "history"),
+                            middle,
+                            listOf("archive", "trash"),
+                        )
+                        groups.forEachIndexed { gi, keys ->
+                            if (gi > 0) item(key = "more-div-$gi") {
+                                HorizontalDivider(Modifier.padding(vertical = 6.dp, horizontal = 8.dp), color = Theme.line)
+                            }
+                            items(keys.map(::destination), key = { "p:${it.key}" }) { d ->
+                                val count = when (d.key) {
+                                    "archive" -> archived
+                                    "trash" -> index.trash.size
+                                    else -> null
                                 }
-                            } else {
-                                SideRow(d.title, d.icon, selected, count) { go(d.page) }
+                                val selected = if (d.key == "archive") filter?.archived == true else model.page == d.page
+                                if (home) {
+                                    Row(
+                                        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(10.dp)).clickable { go(d.page) }.padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        Icon(d.icon, null, Modifier.size(22.dp), tint = Theme.muted)
+                                        Text(d.title, Modifier.weight(1f), fontSize = 17.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (count != null && count > 0) Text("$count", color = Theme.muted, fontSize = 14.sp)
+                                        Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted.copy(alpha = 0.6f))
+                                    }
+                                } else {
+                                    SideRow(d.title, d.icon, selected, count) { go(d.page) }
+                                }
                             }
                         }
                     }
-                }
-                else -> {
-                    // Spaces tab: the folder tabs, pinned at the top as the list scrolls so another folder is a press away,
-                    // then the spaces, pinned first and then by activity, chat-style.
-                    stickyHeader(key = "folder-tabs") { folderTabsRow() }
-                    spaceItems(validFolder)
+                    else -> {
+                        // Spaces tab: the folder tabs, pinned at the top as the list scrolls so another folder is a press away,
+                        // then the spaces, pinned first and then by activity, chat-style.
+                        stickyHeader(key = "folder-tabs") { folderTabsRow() }
+                        spaceItems(validFolder)
+                    }
                 }
             }
         }

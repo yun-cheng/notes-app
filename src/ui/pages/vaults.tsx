@@ -1216,9 +1216,11 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
       <div className="vault-gap">
         <ArchiveDoneField vault={vault} />
       </div>
-      <div className="vault-gap">
-        <SharePlacesField vault={vault} />
-      </div>
+      {((vault.members ?? 1) > 1 || !!vault.chat?.sharePlaces) && (
+        <div className="vault-gap">
+          <SharePlacesField vault={vault} />
+        </div>
+      )}
     </Section>
   );
 }

@@ -1,5 +1,4 @@
-import { useMemo } from 'react';
-import { canWriteIn } from '../domain/access';
+import { useId, useMemo } from 'react';
 import { displayPhotoId, mediaItems } from '../domain/content';
 import { onEveryPage } from '../domain/library';
 import type { RailSpacingChoice } from '../domain/rail';
@@ -10,8 +9,6 @@ import {
   LINK_STYLES,
   LOCK_AFTERS,
   MAP_STYLES,
-  PHOTO_SEARCH,
-  PHOTO_STACKS,
   PHOTO_STYLES,
   RAIL_SPACINGS,
   setDisplayPrefs,
@@ -22,18 +19,14 @@ import {
   type LinkStyle,
   type LockAfter,
   type MapStylePref,
-  type PhotoSearchPref,
-  type PhotoStacksPref,
   type PhotoStyle,
   type TextSize,
   type Theme,
   type WeekStart,
 } from './displayPrefs';
 import { usePhotoPeople, usePhotoPeopleProgress } from './photoPeople';
-import { usePhotoVision, usePhotoVisionProgress } from './photoVision';
+import { eligibleVisionPhotos, usePhotoVision, usePhotoVisionProgress } from './photoVision';
 import { setViewOnly, useViewOnly } from './viewOnly';
-
-const VIEW_ONLY_OPTIONS = { off: 'Off', on: 'On' } as const;
 
 /** Settings, Appearance: theme, text size, view-only mode, journal previews and rail, photo stacks, map style, and calendar weeks. */
 export function LookSection() {
@@ -47,24 +40,34 @@ export function LookSection() {
         <Choice label="Theme" options={THEMES} value={prefs.theme} onPick={(theme: Theme) => setDisplayPrefs({ theme })} />
         <Choice label="Text size" options={TEXT_SIZES} value={prefs.textSize} onPick={(textSize: TextSize) => setDisplayPrefs({ textSize })} />
         <p className="prose-note">The size of entries' text, in the journal and an open entry.</p>
-        <Choice label="View only" options={VIEW_ONLY_OPTIONS} value={viewOnly ? 'on' : 'off'} onPick={(v) => setViewOnly(v === 'on')} />
-        <p className="prose-note">Prevents accidental edits while reading; tap the eye in the header to turn it off.</p>
+        <div className="setting-toggles vault-gap">
+          <SettingToggle
+            label="View only"
+            note="Prevents accidental edits while reading; tap the eye in the header to turn it off."
+            checked={viewOnly}
+            onChange={setViewOnly}
+          />
+        </div>
       </Section>
       <DisplaySection />
       <Section title="Photos">
-        <Choice label="Stack similar photos" options={PHOTO_STACKS} value={prefs.photoStacks} onPick={(photoStacks: PhotoStacksPref) => setDisplayPrefs({ photoStacks })} />
-        <p className="prose-note">
-          Automatically group similar shots taken close together into a single tile on the Photos page, showing the top pick first.
-        </p>
-        {photoAiOn && (
-          <>
-            <Choice label="Search inside photos" options={PHOTO_SEARCH} value={prefs.photoSearch} onPick={(photoSearch: PhotoSearchPref) => setDisplayPrefs({ photoSearch })} />
-            <p className="prose-note">
-              Off by default. Sends new photos to server AI so search can match objects, scenes, and text (never for PIN-locked or encrypted spaces).
-            </p>
-            <PhotoSearchStatus enabled={prefs.photoSearch === 'on'} />
-          </>
-        )}
+        <div className="setting-toggles">
+          <SettingToggle
+            label="Stack similar photos"
+            note="Automatically group similar shots taken close together into a single tile on the Photos page, showing the top pick first."
+            checked={prefs.photoStacks === 'on'}
+            onChange={(on) => setDisplayPrefs({ photoStacks: on ? 'on' : 'off' })}
+          />
+          {photoAiOn && (
+            <SettingToggle
+              label="Search inside photos"
+              note="Off by default. Sends new photos to server AI so search can match objects, scenes, and text (never for encrypted spaces, or spaces with Photo search & OCR turned off)."
+              checked={prefs.photoSearch === 'on'}
+              onChange={(on) => setDisplayPrefs({ photoSearch: on ? 'on' : 'off' })}
+            />
+          )}
+        </div>
+        {photoAiOn && <PhotoSearchStatus enabled={prefs.photoSearch === 'on'} />}
         <PeopleScanStatus />
       </Section>
       <Section title="Map">
@@ -102,22 +105,7 @@ function PhotoSearchStatus({ enabled }: { enabled: boolean }) {
   const vision = usePhotoVision();
   const progress = usePhotoVisionProgress();
 
-  const eligible = useMemo(() => {
-    const writableOpen = new Set(vaults.filter((v) => !v.encryption && v.lock !== 'pin' && canWriteIn(v, locked)).map((v) => v.id));
-    const seen = new Set<string>();
-    const out: { id: string; displayId: string; vaultId: string }[] = [];
-    for (const card of index.live) {
-      if (card.type === 'tag' || !writableOpen.has(card.vaultId)) continue;
-      for (const m of onEveryPage(card, mediaItems)) {
-        if (seen.has(m.id)) continue;
-        const displayId = m.video ? (m.video.poster ?? '') : displayPhotoId(m.id, m.facts);
-        if (!displayId) continue;
-        seen.add(m.id);
-        out.push({ id: m.id, displayId, vaultId: card.vaultId });
-      }
-    }
-    return out;
-  }, [index, vaults, locked]);
+  const eligible = useMemo(() => eligibleVisionPhotos(index.live, vaults, locked), [index.live, vaults, locked]);
 
   if (!eligible.length) return null;
   const indexed = eligible.filter((item) => vision.has(item.id)).length;
@@ -223,14 +211,14 @@ function PeopleScanStatus() {
   );
 }
 
-/** Settings, Privacy and security: how long private spaces stay open on this device. */
+/** Settings, Privacy and security: how long Screen-Locked spaces stay open on this device. */
 export function PrivacyDeviceSection() {
   const prefs = useDisplayPrefs();
   return (
-    <Section title="Private spaces">
+    <Section title="Screen-Locked spaces">
       <Choice label="Lock after" options={LOCK_AFTERS} value={prefs.lockAfter} onPick={(lockAfter: LockAfter) => setDisplayPrefs({ lockAfter })} />
       <p className="prose-note">
-        How long a private space stays open while idle on this device. “Leaving the space” locks immediately when you switch away; all private spaces lock on reload or background.
+        How long a Screen-Locked space stays open while idle on this device. “Leaving the space” locks immediately when you switch away; all Screen-Locked spaces lock on reload or background.
       </p>
     </Section>
   );
@@ -264,5 +252,42 @@ export function Choice<T extends string>({ label, options, value, onPick }: { la
         ))}
       </div>
     </div>
+  );
+}
+
+export function SettingToggle({
+  label,
+  note,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  note?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    <label className="setting-toggle">
+      <input
+        type="checkbox"
+        role="switch"
+        checked={checked}
+        disabled={disabled}
+        aria-labelledby={`${id}-label`}
+        aria-describedby={note ? `${id}-note` : undefined}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span>
+        <strong id={`${id}-label`}>{label}</strong>
+        {note && (
+          <span id={`${id}-note`} className="prose-note">
+            {note}
+          </span>
+        )}
+      </span>
+    </label>
   );
 }

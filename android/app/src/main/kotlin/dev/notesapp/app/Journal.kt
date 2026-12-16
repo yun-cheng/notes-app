@@ -811,7 +811,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             } else list.firstVisibleItemIndex * rowSize + list.firstVisibleItemScrollOffset > awayPx
                         }
                     }
-                    if (away) ScrollJump(chat, Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp).zIndex(11f)) {
+                    // end = 48.dp clears the LazyRail drawn along the end edge.
+                    if (away) ScrollJump(chat, Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 10.dp).zIndex(11f)) {
                         listScope.launch { if (chat) list.scrollToFoot(rows) else list.scrollToItem(0) }
                     }
                 }

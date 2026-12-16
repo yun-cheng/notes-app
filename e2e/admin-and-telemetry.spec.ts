@@ -50,20 +50,20 @@ test('monitoring & analytics: owner /admin dashboard, non-owner 403 gating, and 
 
     // 2. Privacy diagnostics opt-out toggle persists across reload.
     await demoPage.goto('/settings/privacy');
-    const diagGroup = demoPage.getByRole('group', { name: 'Share anonymous diagnostics' });
-    await expect(diagGroup).toBeVisible({ timeout: 10_000 });
-    await expect(diagGroup.getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true');
+    const diagToggle = demoPage.getByRole('switch', { name: 'Share anonymous diagnostics' });
+    await expect(diagToggle).toBeVisible({ timeout: 10_000 });
+    await expect(diagToggle).toBeChecked();
 
-    await diagGroup.getByRole('button', { name: 'Off' }).click();
-    await expect(diagGroup.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
+    await diagToggle.uncheck();
+    await expect(diagToggle).not.toBeChecked();
 
     await demoPage.reload();
-    const diagGroupAfter = demoPage.getByRole('group', { name: 'Share anonymous diagnostics' });
-    await expect(diagGroupAfter.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    const diagToggleAfter = demoPage.getByRole('switch', { name: 'Share anonymous diagnostics' });
+    await expect(diagToggleAfter).not.toBeChecked({ timeout: 10_000 });
 
     // Restore default On.
-    await diagGroupAfter.getByRole('button', { name: 'On' }).click();
-    await expect(diagGroupAfter.getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true');
+    await diagToggleAfter.check();
+    await expect(diagToggleAfter).toBeChecked();
 
     // 2b. Settings -> Features: picking Simple notes & chat turns off specialized toggles and persists; restoring brings them back.
     await demoPage.goto('/settings/features');

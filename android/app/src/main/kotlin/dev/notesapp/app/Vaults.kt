@@ -733,25 +733,34 @@ private fun AiTemporarySessionControls(vault: Vault) {
                 fontSize = 13.sp,
                 color = Theme.muted,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (k in choices) {
-                    val picked = access == k
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (picked) Theme.accent.copy(alpha = 0.14f) else Theme.sunken)
-                            .border(1.dp, if (picked) Theme.accent else Theme.line, RoundedCornerShape(8.dp))
-                            .selectable(selected = picked, enabled = !busy, role = Role.RadioButton) { chosen = k }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            AI_ACCESS_LABELS[k] ?: k,
-                            fontSize = 13.sp,
-                            fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (picked) Theme.accent else Theme.text,
-                        )
+            if (choices.size > 1) {
+                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (k in choices) {
+                        val picked = access == k
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (picked) Theme.accent.copy(alpha = 0.14f) else Theme.sunken)
+                                .border(1.dp, if (picked) Theme.accent else Theme.line, RoundedCornerShape(8.dp))
+                                .selectable(selected = picked, enabled = !busy, role = Role.RadioButton) { chosen = k }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                AI_ACCESS_LABELS[k] ?: k,
+                                fontSize = 13.sp,
+                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (picked) Theme.accent else Theme.text,
+                            )
+                        }
                     }
                 }
+            } else {
+                Text(
+                    "Temporarily grant ${AI_ACCESS_LABELS[access] ?: access}:",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Theme.text,
+                )
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (mins in AI_SESSION_DURATIONS) {
@@ -1195,7 +1204,8 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
             }
             VaultPeopleSection(vault)
-            val showLockControls = vault.isPrivate || vault.isEncrypted || vault.isWithheld || model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)
+            val showLockControls = vault.isPrivate || vault.isEncrypted ||
+                (!isDefault && (vault.isWithheld || model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)))
             val showCloudToggles = owner && !vault.isEncrypted
             val showAiAccess = owner && !vault.isEncrypted && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.AI_MCP)
             if (showLockControls || showCloudToggles || showAiAccess) FormSection("Privacy") {

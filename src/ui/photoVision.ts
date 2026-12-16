@@ -1,9 +1,37 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { canWriteIn } from '../domain/access';
+import { displayPhotoId, mediaItems } from '../domain/content';
+import { onEveryPage } from '../domain/library';
 import type { PhotoVision } from '../domain/photoVision';
 import { vaultAllowsPhotoOcr } from '../domain/privacyTiers';
+import type { Card, Vault } from '../domain/types';
 import type { VisionProgress } from '../photos/vision';
 import { useCards, useServices } from '../state/CardsContext';
 import { useDisplayPrefs } from './displayPrefs';
+
+export interface EligibleVisionPhoto {
+  id: string;
+  displayId: string;
+  vaultId: string;
+}
+
+/** Photos in unlocked writable spaces whose privacy settings allow server Photo search & OCR. */
+export function eligibleVisionPhotos(liveCards: readonly Card[], vaults: readonly Vault[], locked: ReadonlySet<string>): EligibleVisionPhoto[] {
+  const eligibleVaultIds = new Set(vaults.filter((v) => vaultAllowsPhotoOcr(v) && canWriteIn(v, locked)).map((v) => v.id));
+  const seen = new Set<string>();
+  const out: EligibleVisionPhoto[] = [];
+  for (const card of liveCards) {
+    if (card.type === 'tag' || !eligibleVaultIds.has(card.vaultId)) continue;
+    for (const m of onEveryPage(card, mediaItems)) {
+      if (seen.has(m.id)) continue;
+      const displayId = m.video ? (m.video.poster ?? '') : displayPhotoId(m.id, m.facts);
+      if (!displayId) continue;
+      seen.add(m.id);
+      out.push({ id: m.id, displayId, vaultId: card.vaultId });
+    }
+  }
+  return out;
+}
 
 const NONE: ReadonlyMap<string, PhotoVision> = new Map();
 const NO_HITS: ReadonlyMap<string, number> = new Map();

@@ -18,7 +18,7 @@ import { Page, Section } from '../components';
 import { AccountSwitcher } from '../AccountBadge';
 import { ClipboardSection } from '../ClipboardSection';
 import { LocationSection } from '../LocationSection';
-import { Choice, LookSection, PrivacyDeviceSection } from '../DisplaySection';
+import { Choice, LookSection, PrivacyDeviceSection, SettingToggle } from '../DisplaySection';
 import { Icon, type IconName } from '../Icon';
 import { NotHere } from '../NotHere';
 import { RemindersSection } from '../RemindersSection';
@@ -513,16 +513,14 @@ function DiagnosticsSection() {
   const enabled = useTelemetryEnabled();
   return (
     <Section title="Anonymous usage & crash reports">
-      <Choice
-        label="Share anonymous diagnostics"
-        options={{ on: 'On', off: 'Off' }}
-        value={enabled ? 'on' : 'off'}
-        onPick={(v) => setTelemetryEnabled(v === 'on')}
-      />
-      <p className="prose-note">
-        Counts pages visited, features used, and scrubbed crash errors on this device so we can fix bugs and improve the app. Never includes your
-        notes, titles, search words, space names, or personal data.
-      </p>
+      <div className="setting-toggles">
+        <SettingToggle
+          label="Share anonymous diagnostics"
+          note="Counts pages visited, features used, and scrubbed crash errors on this device so we can fix bugs and improve the app. Never includes your notes, titles, search words, space names, or personal data."
+          checked={enabled}
+          onChange={setTelemetryEnabled}
+        />
+      </div>
     </Section>
   );
 }
@@ -828,7 +826,7 @@ function DataSettings() {
         </p>
       </Section>
       <Section title="Backup & export">
-        <p className="prose-note">Download a local copy or export. Unlock a private space first to include it.</p>
+        <p className="prose-note">Download a local copy or export. Unlock a Screen-Locked space first to include it.</p>
         <div className="button-row">
           <button type="button" className="btn btn--primary" onClick={() => setModal('export-dialog')}>
             Rich export & calendar feed…

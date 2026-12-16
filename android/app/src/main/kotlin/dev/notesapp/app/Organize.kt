@@ -63,6 +63,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.outlined.CheckBox
@@ -525,12 +526,12 @@ private fun ChangeRow(change: Change, current: Card?) {
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).then(if (undone) Modifier.alpha(0.6f) else Modifier), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(icon, null, Modifier.size(20.dp), tint = Theme.muted)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(Changes.describe(change), color = Theme.muted)
                 Text(
                     if (change.sealed) "Locked entry" else (card ?: change.after).displayTitle,
                     if (card != null && !card.deleted && !change.sealed) Modifier.clickable { model.openEntry = card.id } else Modifier,
-                    fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 1,
+                    fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {

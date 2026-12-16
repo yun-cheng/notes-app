@@ -44,8 +44,8 @@ export const TEXT_SIZES: Record<TextSize, string> = { small: 'Smaller', default:
 export const WEEK_STARTS: Record<WeekStart, string> = { auto: 'As the language', sunday: 'Sunday', monday: 'Monday' };
 export const LOCK_AFTERS: Record<LockAfter, string> = { space: 'Leaving the space', '1': '1 minute', '5': '5 minutes', '15': '15 minutes', leave: 'Leaving the app' };
 export const ADD_PLACES: Record<AddPlace, string> = { off: 'Off', on: 'On' };
-export const PHOTO_STACKS: Record<PhotoStacksPref, string> = { on: 'On', off: 'Off' };
-export const PHOTO_SEARCH: Record<PhotoSearchPref, string> = { on: 'On', off: 'Off' };
+const PHOTO_STACKS: Record<PhotoStacksPref, string> = { on: 'On', off: 'Off' };
+const PHOTO_SEARCH: Record<PhotoSearchPref, string> = { on: 'On', off: 'Off' };
 export const MAP_STYLES: Record<MapStylePref, string> = {
   auto: 'Auto (light or dark)',
   bright: 'Bright',

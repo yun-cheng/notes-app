@@ -1189,7 +1189,14 @@ struct BubbleText: View {
                 case .text(let lines):
                     let text = Self.attributed(lines.joined(separator: "\n"), revealed: revealed, shown: shown, from: starts[i], mentions: mentionMap)
                     #if os(macOS)
-                    BubbleWords(text: text, toggleHidden: toggle)
+                    // BubbleWords (NSTextView) doesn't honor SwiftUI .lineLimit; use Text for clamped previews without hidden spans.
+                    if folded && clampVisual && Self.hiddenCount(part) == 0 {
+                        Text(text)
+                            .lineLimit(maxLines)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        BubbleWords(text: text, toggleHidden: toggle)
+                    }
                     #else
                     if Self.hiddenCount(part) > 0 {
                         IOSBubbleWords(text: text, card: memo?.card, toggleHidden: toggle)

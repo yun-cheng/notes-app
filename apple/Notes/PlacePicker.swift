@@ -33,80 +33,104 @@ struct PlacePicker: View {
 
     var body: some View {
         let found = PlaceNames.shared.ready?.find(query, limit: 5) ?? []
-        NavigationStack {
-            VStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                    TextField("Find a town or city", text: $query).textFieldStyle(.plain).autocorrectionDisabled()
-                        .onSubmit { if let first = found.first { pick(first) } }
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(Theme.muted).accessibilityLabel("Clear")
-                    }
-                }
-                .padding(.horizontal, 12).frame(minHeight: 38)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(Theme.line))
-                PickerMap(at: $at, go: go, look: DisplayPrefs.shared.mapLook)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line))
-                    .overlay(alignment: .top) {
-                        if !found.isEmpty {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(found, id: \.rank) { town in
-                                    Button { pick(town) } label: {
-                                        Text(town.label()).lineLimit(1).foregroundStyle(Theme.text).frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(4)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(Theme.line).shadow(color: .black.opacity(0.16), radius: 8, y: 4))
-                            .padding(8)
-                        }
-                    }
-                HStack(spacing: 6) {
-                    if let at {
-                        Text(PlaceNames.shared.name(at) ?? at.coordsLabel).lineLimit(1)
-                        if let url = at.googleMapsURL {
-                            Text("·")
-                            Link("Open in Google Maps", destination: url).tint(Theme.accent).fixedSize()
-                        }
-                    } else {
-                        Text(prompt)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .font(.subheadline).foregroundStyle(Theme.muted)
-                HStack {
-                    Button(action: here) { Label(finding ? "Finding…" : "Use current location", systemImage: "location") }.disabled(finding)
-                    Spacer()
-                    if initial != nil { Button("Remove", role: .destructive) { save(nil); dismiss() } }
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding(16)
-            .background(Theme.bg)
-            .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        if let at { save(PhotoPlace(lat: (at.lat * 1e6).rounded() / 1e6, lng: (at.lng * 1e6).rounded() / 1e6)) }
-                        dismiss()
-                    }
-                    .disabled(!moved)
-                }
-            }
-        }
         #if os(macOS)
+        VStack(spacing: 0) {
+            HStack {
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Text(title).font(.headline).foregroundStyle(Theme.text)
+                Spacer()
+                Button("Save", action: commit)
+                    .prominentOnAccent()
+                    .controlSize(.small)
+                    .disabled(!moved)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Theme.surface)
+            Divider()
+            pickerContent(found: found)
+        }
         .frame(minWidth: 560, idealWidth: 640, minHeight: 520, idealHeight: 600)
         #else
+        NavigationStack {
+            pickerContent(found: found)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save", action: commit)
+                            .disabled(!moved)
+                    }
+                }
+        }
         // A drag on the map moves the map, not the sheet.
         .interactiveDismissDisabled(moved)
         #endif
+    }
+
+    private func pickerContent(found: [Town]) -> some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
+                TextField("Find a town or city", text: $query).textFieldStyle(.plain).autocorrectionDisabled()
+                    .onSubmit { if let first = found.first { pick(first) } }
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(Theme.muted).accessibilityLabel("Clear")
+                }
+            }
+            .padding(.horizontal, 12).frame(minHeight: 38)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(Theme.line))
+            PickerMap(at: $at, go: go, look: DisplayPrefs.shared.mapLook)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line))
+                .overlay(alignment: .top) {
+                    if !found.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(found, id: \.rank) { town in
+                                Button { pick(town) } label: {
+                                    Text(town.label()).lineLimit(1).foregroundStyle(Theme.text).frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(4)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(Theme.line).shadow(color: .black.opacity(0.16), radius: 8, y: 4))
+                        .padding(8)
+                    }
+                }
+            HStack(spacing: 6) {
+                if let at {
+                    Text(PlaceNames.shared.name(at) ?? at.coordsLabel).lineLimit(1)
+                    if let url = at.googleMapsURL {
+                        Text("·")
+                        Link("Open in Google Maps", destination: url).tint(Theme.accent).fixedSize()
+                    }
+                } else {
+                    Text(prompt)
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.subheadline).foregroundStyle(Theme.muted)
+            HStack {
+                Button(action: here) { Label(finding ? "Finding…" : "Use current location", systemImage: "location") }.disabled(finding)
+                Spacer()
+                if initial != nil { Button("Remove", role: .destructive) { save(nil); dismiss() } }
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(16)
+        .background(Theme.bg)
+    }
+
+    private func commit() {
+        if let at { save(PhotoPlace(lat: (at.lat * 1e6).rounded() / 1e6, lng: (at.lng * 1e6).rounded() / 1e6)) }
+        dismiss()
     }
 
     private func pick(_ town: Town) {

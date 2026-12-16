@@ -22,6 +22,12 @@ let place: Place = (() => {
   }
 })();
 const listeners = new Set<() => void>();
+export function subscribeFeedbackPlace(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 function setPlace(next: Place) {
   place = next;
   try {
@@ -31,11 +37,8 @@ function setPlace(next: Place) {
   }
   listeners.forEach((l) => l());
 }
-const usePlace = () =>
-  useSyncExternalStore(
-    (l) => (listeners.add(l), () => void listeners.delete(l)),
-    () => place,
-  );
+const getPlace = () => place;
+const usePlace = () => useSyncExternalStore(subscribeFeedbackPlace, getPlace);
 
 export function FeedbackButtonSetting() {
   const { off } = usePlace();

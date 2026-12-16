@@ -76,7 +76,7 @@ struct SettingsPage: View {
                 }
             }
             Section {
-                OpenRow(title: "Account and sync", icon: "gearshape", detail: "Sync now, storage, sign out") { route = .account }
+                OpenRow(title: "Account and sync", icon: "gearshape", detail: "Profile photo, sync now, storage, sign out") { route = .account }
                 OpenRow(title: "Features", icon: "slider.horizontal.3", detail: "Choose which specialized tools to show — boards, timeline, meeting tools, templates, locks") { route = .features }
                 OpenRow(title: "Spaces and folders", icon: "square.stack.3d.up", detail: "Who can see a note, locks, people; the folder tabs and their order") { route = .vaults }
                 OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
@@ -84,7 +84,7 @@ struct SettingsPage: View {
                 OpenRow(title: "Appearance", icon: "photo", detail: "Theme, text size, previews, calendar") { route = .appearance }
                 OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as, location") { route = .writing }
                 OpenRow(title: "Stickers", icon: "face.smiling", detail: "Favorites, collections, photo cutouts and Telegram packs") { route = .stickers }
-                OpenRow(title: "Privacy and security", icon: "lock", detail: "When private spaces lock, hidden spaces, AI apps") { route = .privacy }
+                OpenRow(title: "Privacy and security", icon: "lock", detail: "Online & read status, locks, hidden spaces, AI apps") { route = .privacy }
                 OpenRow(title: "Your data", icon: "archivebox", detail: "Backup, restore, export, import, Google Drive") { route = .data }
             }
             Section {
@@ -216,7 +216,7 @@ private struct SettingsFeaturesPage: View {
                         } label: {
                             Text(goal.label)
                                 .font(.subheadline.weight(active ? .semibold : .medium))
-                                .foregroundStyle(active ? Color.white : Theme.text)
+                                .foregroundStyle(active ? Theme.onAccent : Theme.text)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
                                 .background(Capsule().fill(active ? Theme.accent : Theme.sunken))
@@ -570,7 +570,7 @@ private struct SettingsAppearancePage: View {
             } header: {
                 Text("Photos")
             } footer: {
-                Text("Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos is off unless you turn it on. Photos you add are then read by AI on the app's server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.")
+                Text("Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos is off unless you turn it on. Photos you add are then read by AI on the app's server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for encrypted spaces, or spaces with Photo search & OCR turned off.")
             }
             Section {
                 Picker("Map style", selection: $prefs.mapLook) {
@@ -815,9 +815,13 @@ private struct SettingsPrivacyPage: View {
                         ForEach(DisplayPrefs.lockAfters, id: \.0) { Text($0.1).tag($0.0) }
                     }
                 } header: {
-                    Text("Private spaces")
+                    Text("Screen-Locked spaces")
                 } footer: {
-                    Text("How long a private space stays open on this device with nothing done. Leaving the space locks it as soon as you switch away or leave the window; it always locks when the app goes to the background.")
+                    #if os(macOS)
+                    Text("How long a Screen-Locked space stays open on this device with nothing done. Leaving the space locks it as soon as you switch away or leave the window; it always locks when the app goes to the background.")
+                    #else
+                    Text("How long a Screen-Locked space stays open on this device with nothing done. Leaving the space locks it as soon as you switch away; it always locks when the app goes to the background.")
+                    #endif
                 }
                 Section {
                     OpenRow(title: "Open a hidden space", icon: "lock") { openHidden = true }
@@ -870,7 +874,7 @@ private struct SettingsPrivacyPage: View {
                 let shownVaults = q.isEmpty ? ownedConfigurable : ownedConfigurable.filter { $0.name.lowercased().contains(q) }
                 ForEach(shownVaults) { vault in
                     if vault.isPrivate {
-                        Picker("\(vault.name) (Private)", selection: Binding(
+                        Picker("\(vault.name) (Screen-Locked)", selection: Binding(
                             get: { vault.ai_access },
                             set: { next in Task { await changeVaultAi(vault, next == .off ? .default : Vault.AIAccessSetting(rawValue: next.rawValue) ?? .default) } }
                         )) {
@@ -892,7 +896,7 @@ private struct SettingsPrivacyPage: View {
                 }
                 let lockedPrivateCount = model.vaults.filter { $0.isOwner && $0.isPrivate && !$0.isEncrypted && model.lockedVaults.contains($0.id) && !$0.hidden }.count
                 if lockedPrivateCount > 0 {
-                    Text("\(lockedPrivateCount) \(lockedPrivateCount == 1 ? "locked private space" : "locked private spaces") — unlock \(lockedPrivateCount == 1 ? "it" : "them") first to change AI access (off by default).")
+                    Text("\(lockedPrivateCount) Screen-Locked \(lockedPrivateCount == 1 ? "space is locked" : "spaces are locked") — unlock \(lockedPrivateCount == 1 ? "it" : "them") first to change AI access (off by default).")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
                 let encryptedCount = model.vaults.filter { $0.isEncrypted && !($0.hidden && model.lockedVaults.contains($0.id)) }.count
@@ -1085,7 +1089,7 @@ private struct SettingsDataPage: View {
             Section {
                 #if os(macOS)
                 HStack {
-                    Button("Rich export & calendar feed…") { exportingRich = true }.buttonStyle(.borderedProminent)
+                    Button("Rich export & calendar feed…") { exportingRich = true }.buttonStyle(.borderedProminent).foregroundStyle(Theme.onAccent)
                     Button("Download backup") { exportBackup() }.buttonStyle(.bordered)
                     Button("Restore from backup") { restoring = true }.buttonStyle(.bordered)
                     Button("Quick Markdown") { exportMarkdown() }.buttonStyle(.bordered)
@@ -1099,16 +1103,21 @@ private struct SettingsDataPage: View {
             } header: {
                 Text("Backup & export")
             } footer: {
-                Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
+                Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a Screen-Locked space first to include it.")
             }
             Section {
-                HStack(spacing: 10) {
-                    Button("Open Quick Capture…") { capturingQuick = true }.buttonStyle(.bordered)
-                }
+                Button("Open Quick Capture…") { capturingQuick = true }
+                #if os(macOS)
+                    .buttonStyle(.bordered)
+                #endif
             } header: {
                 Text("Quick capture & Shortcuts")
             } footer: {
+                #if os(macOS)
                 Text("Use Siri or Apple Shortcuts (“Save to Notes”), the macOS menu bar icon, or notesapp://capture links to save notes, todos, and web links from anywhere.")
+                #else
+                Text("Use Siri or Apple Shortcuts (“Save to Notes”) or notesapp://capture links to save notes, todos, and web links from anywhere.")
+                #endif
             }
             let showTelegram = model.isFeatureEnabled(FeatureFlags.telegramSync)
             let showIntegrations = model.isFeatureEnabled(FeatureFlags.integrations)
@@ -1122,26 +1131,43 @@ private struct SettingsDataPage: View {
                                 Text("\(activeCount) linked \(activeCount == 1 ? "chat" : "chats") syncing on this device.")
                                     .font(.caption).foregroundStyle(Theme.muted)
                             }
+                            #if os(macOS)
                             HStack(spacing: 10) {
                                 Button("Manage Telegram chats…") { connectingTelegram = true }.buttonStyle(.bordered)
                                 Button("Sign out of Telegram", role: .destructive) { confirmTelegramSignOut = true }
                             }
+                            #else
+                            Button("Manage Telegram chats…") { connectingTelegram = true }
+                            Button("Sign out of Telegram", role: .destructive) { confirmTelegramSignOut = true }
+                            #endif
                         } else if model.telegram.hasSavedSession {
                             if case .error(let msg) = model.telegram.state {
                                 LabeledContent("Telegram", value: "Connection paused")
                                 Text(msg)
                                     .font(.caption).foregroundStyle(Theme.alert)
+                                #if os(macOS)
                                 HStack(spacing: 10) {
-                                    Button("Retry connection") { model.telegram.retryReconnectNow() }.buttonStyle(.borderedProminent)
+                                    Button("Retry connection") { model.telegram.retryReconnectNow() }.buttonStyle(.borderedProminent).foregroundStyle(Theme.onAccent)
                                     Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
                                     Button("Sign out", role: .destructive) { confirmTelegramSignOut = true }.buttonStyle(.bordered)
                                 }
+                                #else
+                                Button("Retry connection") { model.telegram.retryReconnectNow() }.fontWeight(.semibold)
+                                Button("Manage Telegram…") { connectingTelegram = true }
+                                Button("Sign out", role: .destructive) { confirmTelegramSignOut = true }
+                                #endif
                             } else {
                                 LabeledContent("Telegram", value: "Connecting…")
-                                Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                                Button("Manage Telegram…") { connectingTelegram = true }
+                                #if os(macOS)
+                                    .buttonStyle(.bordered)
+                                #endif
                             }
                         } else {
-                            Button("Connect Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                            Button("Connect Telegram…") { connectingTelegram = true }
+                            #if os(macOS)
+                                .buttonStyle(.bordered)
+                            #endif
                         }
                     }
                     if showIntegrations {

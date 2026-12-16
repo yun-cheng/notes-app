@@ -391,11 +391,17 @@ private struct AiTemporarySessionControls: View {
                 Text("Open this space to your AI app for a few minutes without leaving permanent access on.")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
-                Picker("Temporary AI level", selection: Binding(get: { access }, set: { chosen = $0 })) {
-                    ForEach(choices, id: \.self) { a in Text(a.label).tag(a) }
+                if choices.count > 1 {
+                    Picker("Temporary AI level", selection: Binding(get: { access }, set: { chosen = $0 })) {
+                        ForEach(choices, id: \.self) { a in Text(a.label).tag(a) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                } else {
+                    Text("Temporarily grant \(access.label):")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.text)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
                 HStack(spacing: 10) {
                     ForEach(PrivacyTiers.aiSessionDurations, id: \.self) { mins in
                         Button("Allow \(mins) min") { change(access, minutes: mins) }

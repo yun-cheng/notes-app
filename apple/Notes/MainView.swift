@@ -752,6 +752,7 @@ struct Sidebar: View {
                 Text("New note").frame(maxWidth: .infinity).padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
+            .foregroundStyle(Theme.onAccent)
             Button {
                 window.showPalette = true
                 onPick()

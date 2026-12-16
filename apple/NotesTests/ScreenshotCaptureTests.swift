@@ -62,6 +62,11 @@ final class ScreenshotCaptureTests: XCTestCase {
         let window: WindowState
         let host: CaptureHostState
 
+        #if os(macOS)
+        private static let macSidebarWidth: CGFloat = 248
+        private static let macSidebarSpan: CGFloat = macSidebarWidth + 1
+        #endif
+
         @ViewBuilder
         private var mainContent: some View {
             #if os(macOS)
@@ -71,7 +76,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                 Sidebar()
                     .scrollContentBackground(.hidden)
                     .background(Theme.surface)
-                    .frame(width: 248)
+                    .frame(width: Self.macSidebarWidth)
                 Divider()
                 NavigationStack {
                     PageView(page: window.page, tabId: window.activeTabId)
@@ -112,24 +117,6 @@ final class ScreenshotCaptureTests: XCTestCase {
                 }
         }
 
-        private func spaceMenuItems(includeCalls: Bool) -> [FilterPickItem] {
-            var items: [FilterPickItem] = []
-            if includeCalls {
-                items.append(FilterPickItem(id: "call-voice", label: "Voice call", icon: "phone", headingId: "calls", headingTitle: "Call", checked: false) {})
-                items.append(FilterPickItem(id: "call-video", label: "Video call", icon: "video", headingId: "calls", headingTitle: "Call", checked: false) {})
-            }
-            let spaceHeadingId = includeCalls ? "space" : nil
-            let spaceHeadingTitle = includeCalls ? "Space" : nil
-            items.append(contentsOf: [
-                FilterPickItem(id: "view-only", label: "View only", icon: "eye", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
-                FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
-                FilterPickItem(id: "trash", label: "Trash", icon: "trash", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
-                FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false) {},
-                FilterPickItem(id: "settings", label: "Space settings", icon: "slider.horizontal.3", headingId: "settings", headingTitle: "Settings", checked: false) {},
-            ])
-            return items
-        }
-
         private static let contextMenuMoreItems: [FilterPickItem] = [
             FilterPickItem(id: "retype", label: "Make it a todo", icon: "checkmark.square", headingId: "org", headingTitle: "Organize", checked: false) {},
             FilterPickItem(id: "spaces", label: "Spaces…", icon: "tray.2", headingId: "org", headingTitle: "Organize", checked: false) {},
@@ -153,9 +140,18 @@ final class ScreenshotCaptureTests: XCTestCase {
             ZStack {
                 switch host.mode {
                 case .signIn:
+                    #if os(macOS)
+                    NavigationStack {
+                        SignInView()
+                            .navigationTitle("Notes")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.bg)
+                    #else
                     SignInView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.bg)
+                    #endif
                 case .main:
                     mainContent
                 case .macSearchOverlay:
@@ -188,7 +184,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                             .listStyle(.sidebar)
                             #endif
                             .scrollContentBackground(.hidden)
-                            .frame(maxWidth: 320, maxHeight: 540)
+                            .frame(maxWidth: 320, maxHeight: 680)
                         }
                     }
                 case .contextMenuMoreOverlay:
@@ -204,8 +200,14 @@ final class ScreenshotCaptureTests: XCTestCase {
                         cardPadding: EdgeInsets(top: 56, leading: 16, bottom: 16, trailing: 16)
                     ) {
                         if let vault = model.vault(vaultId) {
-                            PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: spaceMenuItems(includeCalls: includeCalls), close: {})
-                                .frame(width: 260, height: includeCalls ? 380 : 280)
+                            let items = SpaceMenuButton.menuItems(
+                                vault: vault,
+                                model: model,
+                                window: window,
+                                includeCalls: includeCalls
+                            )
+                            PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: items, close: {})
+                                .frame(width: 260, height: includeCalls ? 460 : 340)
                         }
                     }
                 case .multiSelectOverlay(let ids):
@@ -214,6 +216,9 @@ final class ScreenshotCaptureTests: XCTestCase {
                             BatchBar(picked: .constant(Set(ids)), all: ids)
                                 .background(Theme.surface)
                                 .shadow(color: Color.black.opacity(0.18), radius: 14, y: -4)
+                                #if os(macOS)
+                                .padding(.leading, Self.macSidebarSpan)
+                                #endif
                         }
                 case .editorFormattingOverlay(let cardId):
                     #if os(macOS)
@@ -238,13 +243,18 @@ final class ScreenshotCaptureTests: XCTestCase {
                     }()
                     modalCardOverlay {
                         // PlacePicker specifies minWidth 560 / idealWidth 640 on macOS.
+                        #if os(macOS)
                         EntryPanelView(panel: panel)
-                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 600 : 560)
+                            .frame(maxWidth: isPlace ? 640 : 460, maxHeight: isPlace ? 620 : 580)
+                        #else
+                        EntryPanelView(panel: panel)
+                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 680 : 660)
+                        #endif
                     }
                 case .datePickerOverlay(let vaultId):
                     modalCardOverlay {
                         DatesDialog(filter: .constant(StreamFilter(vaultId: vaultId)))
-                            .frame(maxWidth: 480, maxHeight: 540)
+                            .frame(maxWidth: 480, maxHeight: 620)
                     }
                 case .photoEditorOverlay(let photoId, let cardId):
                     #if os(macOS)
@@ -269,11 +279,26 @@ final class ScreenshotCaptureTests: XCTestCase {
                             .frame(maxWidth: 460, maxHeight: 620)
                     }
                 case .settingsHistory:
+                    #if os(macOS)
+                    HStack(spacing: 0) {
+                        Sidebar()
+                            .scrollContentBackground(.hidden)
+                            .background(Theme.surface)
+                            .frame(width: Self.macSidebarWidth)
+                        Divider()
+                        NavigationStack {
+                            HistoryPage(initialSettings: true)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .tint(Theme.accent)
+                    #else
                     NavigationStack {
-                        SettingsHistoryView(vaultId: nil)
+                        HistoryPage(initialSettings: true)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.bg)
+                    #endif
                 case .stickerPickerOverlay(let vaultId):
                     mainContent
                         .overlay(alignment: .bottomTrailing) {
@@ -293,11 +318,17 @@ final class ScreenshotCaptureTests: XCTestCase {
                             }
                         }
                 case .composerAddOverlay:
+                    #if os(macOS)
+                    // 31pt past the sidebar lines the menu up with the composer's + button in the detail column.
+                    let addPadding = EdgeInsets(top: 16, leading: Self.macSidebarSpan + 31, bottom: 66, trailing: 16)
+                    #else
+                    let addPadding = EdgeInsets(top: 16, leading: 16, bottom: 66, trailing: 16)
+                    #endif
                     modalCardOverlay(
                         scrim: 0.18,
                         cornerRadius: 14,
                         alignment: .bottomLeading,
-                        cardPadding: EdgeInsets(top: 16, leading: 16, bottom: 66, trailing: 16)
+                        cardPadding: addPadding
                     ) {
                         PickMenuContent(title: "Add to entry", searchNoun: nil, emptyText: nil, items: Self.composerAddItems, close: {})
                             .frame(width: 240, height: 270)
@@ -1109,6 +1140,12 @@ final class ScreenshotCaptureTests: XCTestCase {
                 guard let self else {
                     throw NSError(domain: "ScreenshotCaptureTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Test deallocated"])
                 }
+                // Dismiss any auto-focused software keyboard before snapshotting hostWindow so UIRemoteKeyboardWindow
+                // does not leave a blank 300pt inset at the bottom of the captured frame. endEditing covers hostWindow;
+                // the responder-chain action also catches a first responder hosted outside it (e.g. a presented sheet).
+                hostWindow.endEditing(true)
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                await self.pumpRunLoop(milliseconds: 120)
                 if !fullPage {
                     let image = renderFrame()
                     guard let data = image.pngData() else {

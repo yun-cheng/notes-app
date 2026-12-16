@@ -16,6 +16,7 @@ import { Empty, Section } from '../components';
 import { useToast } from '../Toast';
 import { AI_ACCESS_LABEL, AiAccessField } from '../AiAccessField';
 import { ActiveAiSessions } from '../AiSession';
+import { SettingToggle } from '../DisplaySection';
 
 export const mcpUrl = () => `${location.origin}/api/mcp`;
 
@@ -296,10 +297,14 @@ export function AiAppsSection() {
 
       {/* Off unless turned on (since 2026-12-05): what they may change, and what never, said where it's allowed. */}
       <div className="ai-field vault-gap">
-        <label className="check-row">
-          <input type="checkbox" checked={!!settingsAllowed} disabled={settingsAllowed === null} onChange={(e) => void allowSettings(e.target.checked)} />
-          <span>Let AI apps change settings</span>
-        </label>
+        <div className="setting-toggles">
+          <SettingToggle
+            label="Let AI apps change settings"
+            checked={!!settingsAllowed}
+            disabled={settingsAllowed === null}
+            onChange={(on) => void allowSettings(on)}
+          />
+        </div>
         <p className="prose-note">
           In spaces they may read and write: a space’s name, description, rules and archiving (where you’re its owner or an admin), your notifications for it, and
           pinning it; your sidebar folders; and your default for shared spaces’ notifications. Never AI access, PINs, encryption, hidden spaces or people. Each change is kept in
@@ -353,7 +358,7 @@ export function AiAppsSection() {
 
       {lockedPrivateCount > 0 && (
         <p className="prose-note vault-gap">
-          {plural(lockedPrivateCount, 'locked private space')} — unlock {lockedPrivateCount === 1 ? 'it' : 'them'} first to change AI access (off by default).
+          {lockedPrivateCount} Screen-Locked {lockedPrivateCount === 1 ? 'space is locked' : 'spaces are locked'} — unlock {lockedPrivateCount === 1 ? 'it' : 'them'} first to change AI access (off by default).
         </p>
       )}
       {encryptedCount > 0 && (

@@ -659,14 +659,22 @@ private object AndroidScreenshotFixtures {
 
     private fun findDetailScrollNode(
         composeRule: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>,
+        screenWidthPx: Int,
     ): SemanticsNode? {
         val nodes = runCatching {
             composeRule.onAllNodes(verticalScrollMatcher, useUnmergedTree = true).fetchSemanticsNodes()
         }.getOrDefault(emptyList())
+        // On wide/tablet screens (>= 840dp) the persistent 280dp left Sidebar is also vertically scrollable;
+        // exclude it so short detail pages like Settings -> Feedback never scroll the sidebar.
+        val wideScreenDp = 840f
+        val minDetailLeftDp = 240f
+        val density = composeRule.activity.resources.displayMetrics.density
+        val isWide = density > 0f && (screenWidthPx / density) >= wideScreenDp && !Settings.sidebarHidden
+        val minDetailLeftPx = if (isWide) minDetailLeftDp * density else Float.NEGATIVE_INFINITY
         return nodes
             .filter { node ->
                 val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
-                range.maxValue() > 12f && node.boundsInWindow.height > 80f
+                range.maxValue() > 12f && node.boundsInWindow.height > 80f && node.boundsInWindow.left >= minDetailLeftPx
             }
             .maxWithOrNull(
                 compareBy<SemanticsNode> { it.boundsInWindow.right }
@@ -678,7 +686,7 @@ private object AndroidScreenshotFixtures {
         composeRule: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>,
     ): Bitmap {
         val first = renderActivity(composeRule, includeDialog = false)
-        val initialNode = findDetailScrollNode(composeRule) ?: return first
+        val initialNode = findDetailScrollNode(composeRule, first.width) ?: return first
         val w = first.width
         val h = first.height
         val bounds = initialNode.boundsInWindow
@@ -699,7 +707,7 @@ private object AndroidScreenshotFixtures {
         }
 
         for (stepIdx in 0 until 8) {
-            val node = findDetailScrollNode(composeRule) ?: break
+            val node = findDetailScrollNode(composeRule, w) ?: break
             val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
             val max = range.maxValue()
             val remaining = (max - cur).coerceAtMost((maxExtraPx - totalExtraPx).toFloat())
@@ -711,7 +719,7 @@ private object AndroidScreenshotFixtures {
             }
             if (!scrolled) break
             pumpAndSettle(composeRule, 1)
-            val afterNode = findDetailScrollNode(composeRule) ?: break
+            val afterNode = findDetailScrollNode(composeRule, w) ?: break
             val newCur = afterNode.config[SemanticsProperties.VerticalScrollAxisRange].value()
             val delta = (newCur - cur).roundToInt()
             if (delta <= 2) break

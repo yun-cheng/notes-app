@@ -295,6 +295,16 @@ extension View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
     }
+
+    /// `.borderedProminent` with `Theme.onAccent` text, muted while disabled (the outer `.disabled` reaches `isEnabled`).
+    func prominentOnAccent() -> some View { modifier(ProminentOnAccent()) }
+}
+
+private struct ProminentOnAccent: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    func body(content: Content) -> some View {
+        content.buttonStyle(.borderedProminent).foregroundStyle(isEnabled ? Theme.onAccent : Theme.muted)
+    }
 }
 
 /// A PIN typed in, hidden, that the system doesn't take for an account's password: no strong-password offer, no

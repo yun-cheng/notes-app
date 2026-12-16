@@ -902,8 +902,7 @@ private struct CompactPillMeta: View {
             Reactions(card: card)
             HStack(spacing: 4) {
                 if model.unsynced.contains(card.id) { SyncMark() }
-                if let translateMark { translateMark }
-            if card.editedAt != nil { Text("edited").italic() }
+                if card.editedAt != nil { Text("edited").italic() }
                 Text(Date(ms: card.createdAt), format: .dateTime.hour().minute())
                 ReadReceiptMark(card: card)
             }

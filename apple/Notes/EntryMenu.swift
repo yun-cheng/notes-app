@@ -59,7 +59,7 @@ struct EntryMenu: View {
         let _ = tr.revision
         let trPieces = TranslationCore.extractCardTranslationPieces(card, titleOf: model.index.titleOf)
         let spaceTrCfg = tr.configFor(card.vaultId)
-        let isOwnCard = SpacePresence.isOwnAuthor(card.author?.id, accountId: model.accountId, vault: model.vault(card.vaultId))
+        let isOwnCard = Presence.isOwnAuthor(card.author?.id, accountId: model.accountId, vault: model.vault(card.vaultId))
         let resolvedTr: ResolvedBubbleTranslation = {
             guard let trPieces else { return ResolvedBubbleTranslation(skipAutoRequest: true) }
             return TranslationCore.resolveBubbleTranslation(

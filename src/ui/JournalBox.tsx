@@ -30,7 +30,7 @@ import { cardPayloadTitle, formatReminderTime } from '../domain/entryReminders';
 import { EMPTY_DOC, type CardLocation, type CardPayload, type CardReply, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
 import type { EntryReminderScope } from '../sync/protocol';
 import { addScheduledCard, setEntryReminder } from '../state/entryReminders';
-import { ReminderPicker } from './ReminderPicker';
+import { ReminderDialog } from './ReminderPicker';
 import { authorForVault } from './spaceMembers';
 import { useAuthor } from './useSaveEntry';
 import { getCurrentLocation, warmPlace } from './location';
@@ -271,7 +271,7 @@ export function JournalBox({
   }, [plusOpen]);
 
   useEffect(() => {
-    if (!sendMenuMode) return;
+    if (sendMenuMode !== 'choices') return;
     const onDown = (e: PointerEvent) => {
       if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) setSendMenuMode(null);
     };
@@ -466,16 +466,10 @@ export function JournalBox({
   ) => {
     const editor = editorRef.current;
     if (!editor || submittingRef.current || latest.current.saving || latest.current.translatingDraft) return;
-    // In `Type: Scheduled` or `Type: Reminders`, submitting opens the matching time picker directly.
-    if (!afterSaveReminder && !skipOutgoingTranslate) {
-      if (latest.current.filter.scheduled) {
-        setSendMenuMode('schedule');
-        return;
-      }
-      if (latest.current.filter.reminder) {
-        setSendMenuMode('remind');
-        return;
-      }
+    // In `Type: Reminders`, submitting opens the Schedule / Send & remind choice menu directly.
+    if (!afterSaveReminder && !skipOutgoingTranslate && latest.current.filter.reminder) {
+      setSendMenuMode('choices');
+      return;
     }
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
@@ -1465,24 +1459,20 @@ export function JournalBox({
               type="submit"
               className="composer__send"
               aria-label={
-                filter.scheduled
-                  ? 'Schedule message'
-                  : filter.reminder
-                    ? 'Send and set reminder'
-                    : spaceTranslate?.sendEnabled && !filter.template
-                      ? `Translate to ${languageName(effectiveSendTo)} and send`
-                      : 'Save'
+                filter.reminder
+                  ? 'Schedule or set reminder'
+                  : spaceTranslate?.sendEnabled && !filter.template
+                    ? `Translate to ${languageName(effectiveSendTo)} and send`
+                    : 'Save'
               }
               title={
                 filter.template
                   ? 'Save template'
-                  : filter.scheduled
-                    ? 'Schedule message'
-                    : filter.reminder
-                      ? 'Send & set reminder'
-                      : spaceTranslate?.sendEnabled
-                        ? `Translate to ${languageName(effectiveSendTo)} and send (right-click to schedule)`
-                        : 'Send (right-click or hold to schedule / remind)'
+                  : filter.reminder
+                    ? 'Schedule message or send with reminder'
+                    : spaceTranslate?.sendEnabled
+                      ? `Translate to ${languageName(effectiveSendTo)} and send (right-click to schedule)`
+                      : 'Send (right-click or hold to schedule / remind)'
               }
               disabled={saving || translatingDraft}
               onContextMenu={(e) => {
@@ -1518,51 +1508,44 @@ export function JournalBox({
                 }
               }}
             >
-              <Icon name={filter.scheduled ? 'clock' : filter.reminder ? 'bell' : 'send'} size={20} />
+              <Icon name={filter.reminder ? 'clock' : 'send'} size={20} />
             </button>
-            {sendMenuMode && !filter.template && (
-              <div className={`composer__send-menu${sendMenuMode !== 'choices' ? ' is-picker' : ''}`} role="dialog" aria-label="Schedule or set reminder">
-                {sendMenuMode === 'choices' ? (
-                  <div className="style-menu__group">
-                    <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('schedule')}>
-                      <Icon name="clock" size={16} />
-                      <span>Schedule message…</span>
-                    </button>
-                    <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('remind')}>
-                      <Icon name="bell" size={16} />
-                      <span>Send &amp; set reminder…</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="composer__send-picker">
-                    <div className="composer__send-picker-head">
-                      <span>{sendMenuMode === 'schedule' ? 'Schedule message' : 'Send & set reminder'}</span>
-                      <button type="button" className="icon-btn" aria-label="Close" onClick={() => setSendMenuMode(null)}>
-                        <Icon name="close" size={14} />
-                      </button>
-                    </div>
-                    <ReminderPicker
-                      key={sendMenuMode}
-                      mode={sendMenuMode === 'schedule' ? 'schedule' : 'remind'}
-                      canRemindEveryone={canRemindEveryoneHere}
-                      submitLabel={sendMenuMode === 'schedule' ? 'Schedule' : 'Send & remind'}
-                      note={
-                        sendMenuMode === 'schedule' && scheduleVault?.chat?.telegram
-                          ? 'Publishes to Notes at the scheduled time; bridges to Telegram while this app is open.'
-                          : undefined
-                      }
-                      onPick={async (picked) => {
-                        if (sendMenuMode === 'schedule') {
-                          await scheduleDraft(picked);
-                        } else {
-                          setSendMenuMode(null);
-                          await submit(false, { at: picked.at, scope: picked.scope });
-                        }
-                      }}
-                    />
-                  </div>
-                )}
+            {sendMenuMode === 'choices' && !filter.template && (
+              <div className="composer__send-menu" role="dialog" aria-label="Schedule or set reminder">
+                <div className="style-menu__group">
+                  <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('schedule')}>
+                    <Icon name="clock" size={16} />
+                    <span>Schedule message…</span>
+                  </button>
+                  <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('remind')}>
+                    <Icon name="bell" size={16} />
+                    <span>Send &amp; set reminder…</span>
+                  </button>
+                </div>
               </div>
+            )}
+            {(sendMenuMode === 'schedule' || sendMenuMode === 'remind') && !filter.template && (
+              <ReminderDialog
+                key={sendMenuMode}
+                title={sendMenuMode === 'schedule' ? 'Schedule message' : 'Send & set reminder'}
+                onClose={() => setSendMenuMode(null)}
+                mode={sendMenuMode === 'schedule' ? 'schedule' : 'remind'}
+                canRemindEveryone={canRemindEveryoneHere}
+                submitLabel={sendMenuMode === 'schedule' ? 'Schedule' : 'Send & remind'}
+                note={
+                  sendMenuMode === 'schedule' && scheduleVault?.chat?.telegram
+                    ? 'Publishes to Notes at the scheduled time; bridges to Telegram while this app is open.'
+                    : undefined
+                }
+                onPick={async (picked) => {
+                  if (sendMenuMode === 'schedule') {
+                    await scheduleDraft(picked);
+                  } else {
+                    setSendMenuMode(null);
+                    await submit(false, { at: picked.at, scope: picked.scope });
+                  }
+                }}
+              />
             )}
           </div>
         )}

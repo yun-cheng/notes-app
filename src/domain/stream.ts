@@ -61,9 +61,7 @@ export interface StreamFilter {
   archived?: boolean;
   /** Templates instead of the rest (`templates.ts`): entries kept to start new ones from. The journal leaves them out otherwise. */
   template?: boolean;
-  /** Scheduled messages waiting to be published (`scheduled_cards`). Shown as a Type filter in the journal. */
-  scheduled?: boolean;
-  /** Entries with active upcoming reminders (`entry_reminders`). Shown as a Type filter in the journal. */
+  /** Unified Scheduled messages & Reminders view (`entry_reminders` + `scheduled_cards`), shown under Type in the journal. */
   reminder?: boolean;
   /**
    * Shown as a board, with a tag group's tags as columns (`board.ts`): the group's ID, or `pick` to choose one.
@@ -101,8 +99,7 @@ export function parseFilter(params: URLSearchParams): StreamFilter {
     has: pick<Contains>('has', CONTAINS),
     archived: params.get('archived') === '1' || undefined,
     template: params.get('template') === '1' || undefined,
-    scheduled: params.get('scheduled') === '1' || undefined,
-    reminder: params.get('reminder') === '1' || undefined,
+    reminder: params.get('reminder') === '1' || params.get('scheduled') === '1' || undefined,
     board: params.get('board') || undefined,
     across: params.get('across') === '1' || undefined,
   };
@@ -129,14 +126,13 @@ export function filterParams(filter: StreamFilter): URLSearchParams {
   if (filter.has) params.set('has', filter.has);
   if (filter.archived) params.set('archived', '1');
   if (filter.template) params.set('template', '1');
-  if (filter.scheduled) params.set('scheduled', '1');
   if (filter.reminder) params.set('reminder', '1');
   if (filter.board) params.set('board', filter.board);
   if (filter.across) params.set('across', '1');
   return params;
 }
 
-export const isFiltered = (f: StreamFilter) => !!(f.type || f.status || f.when || f.tagId || f.vaultId || f.has || f.archived || f.template || f.scheduled || f.reminder);
+export const isFiltered = (f: StreamFilter) => !!(f.type || f.status || f.when || f.tagId || f.vaultId || f.has || f.archived || f.template || f.reminder);
 
 /** Whether a filter that can be taken off narrows it: a space's own page is that space, not a filter on it. */
 export const isNarrowed = (f: StreamFilter) => isFiltered(f.across ? f : { ...f, vaultId: undefined });
@@ -147,12 +143,12 @@ export const isNarrowed = (f: StreamFilter) => isFiltered(f.across ? f : { ...f,
  * with no date, templates, the archive), which is the journal's.
  */
 export function datedFilter(f: StreamFilter): StreamFilter | null {
-  if (f.type === 'note' || f.type === 'stack' || f.when || f.has || f.status === 'undated' || f.template || f.archived || f.scheduled || f.reminder) return null;
+  if (f.type === 'note' || f.type === 'stack' || f.when || f.has || f.status === 'undated' || f.template || f.archived || f.reminder) return null;
   return { status: f.status, tagId: f.tagId, vaultId: f.vaultId, across: f.across };
 }
 
 /** One part of a filter, as a chip names it. */
-export type FilterPart = 'type' | 'status' | 'when' | 'tagId' | 'vaultId' | 'has' | 'archived' | 'template' | 'scheduled' | 'reminder';
+export type FilterPart = 'type' | 'status' | 'when' | 'tagId' | 'vaultId' | 'has' | 'archived' | 'template' | 'reminder';
 
 /**
  * The parts a filter is made of, in the order they're named, each with the filter that's left without it (same
@@ -164,7 +160,7 @@ export function filterParts(f: StreamFilter): { part: FilterPart; without: Strea
   const parts: { part: FilterPart; without: StreamFilter }[] = [];
   if (type) parts.push({ part: 'type', without: { ...f, type: undefined, status: undefined } });
   if (f.status) parts.push({ part: 'status', without: { ...f, type, status: undefined } });
-  for (const part of ['when', 'tagId', 'vaultId', 'has', 'archived', 'template', 'scheduled', 'reminder'] as const) if (f[part]) parts.push({ part, without: { ...f, [part]: undefined } });
+  for (const part of ['when', 'tagId', 'vaultId', 'has', 'archived', 'template', 'reminder'] as const) if (f[part]) parts.push({ part, without: { ...f, [part]: undefined } });
   return parts;
 }
 
@@ -267,9 +263,9 @@ export function contains(card: Card, has: Contains): boolean {
   const content = card.content;
   switch (has) {
     case 'link':
-      return linkUrls(content).length > 0;
+      return linkUrls(content).length > 0 || (card.type !== 'tag' && !!card.feed?.url);
     case 'photo':
-      return hasPhoto(content);
+      return hasPhoto(content) || (card.type !== 'tag' && !!card.feed?.images?.length);
     case 'video':
       return fileAttachments(content).some(isVideo);
     case 'audio':

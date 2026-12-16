@@ -11,6 +11,8 @@ import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
 import { useFeature } from '../../state/features';
+import { scheduledPayloadPreview } from '../../domain/entryReminders';
+import { useEntryRemindersState } from '../../state/entryReminders';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ACTIVE_DOCK, PAGE_HEAD, ScrollRail } from '../ScrollRail';
@@ -40,7 +42,7 @@ import { Board, BoardSetup, useBoardKind } from './board';
 
 const AccountTab = lazy(() => import('./SettingsPage').then((m) => ({ default: m.AccountTab })));
 const SetOwnPin = lazy(() => import('./vaults').then((m) => ({ default: m.SetOwnPin })));
-const ScheduledAndRemindersBody = lazy(() => import('../ScheduledDrawer').then((m) => ({ default: m.ScheduledAndRemindersBody })));
+const ScheduledStreamGroup = lazy(() => import('../ScheduledDrawer').then((m) => ({ default: m.ScheduledStreamGroup })));
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
@@ -86,7 +88,7 @@ function SpaceOrSpaces() {
   const { vaults, locked, accountId, index } = useCards();
   const sync = useSyncStatus();
   const wide = useWide();
-  const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.scheduled && !filter.reminder && !filter.when;
+  const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.reminder && !filter.when;
   if (!mixed) return <JournalStream />;
   const open = (id: string | null | undefined) => vaults.find((v) => v.id === id && !(v.hidden && locked.has(v.id)));
   const entryId = pathname.startsWith('/journal/') ? decodeURIComponent(pathname.slice('/journal/'.length)) : null;
@@ -180,7 +182,7 @@ function JournalStream() {
   const filtered = isFiltered(filter);
   const vaultLocked = !!vault && locked.has(vault.id);
   const lockedDisplay = vault ? resolveLockedDisplay(vault, vaultLocked) : null;
-  const scheduleView = !!(filter.scheduled || filter.reminder);
+  const scheduleView = !!filter.reminder;
   const pinnedEntries = useMemo(() => {
     if (!vault || vaultLocked || vault.withheld || filter.archived || filter.template || scheduleView || filter.board) return [];
     return index.live
@@ -194,11 +196,43 @@ function JournalStream() {
   // The field takes the title's place, so it names the space it searches.
   const search = usePageSearch({ placeholder: vault && !filter.archived && !filter.template ? `Search ${vault.name}` : 'Search entries', fromFoot: (filter.sort ?? 'written') === 'written' && !filter.board, off: vaultLocked });
   const { words, found } = search;
+  const { reminders: activeReminders, scheduled: activeScheduled } = useEntryRemindersState();
+  const remindedCardIds = useMemo(() => {
+    if (!scheduleView) return null;
+    const allowedVaults = filter.vaultIds ? new Set(filter.vaultIds) : null;
+    const set = new Set<string>();
+    for (const r of activeReminders) {
+      if (filter.vaultId && r.vaultId !== filter.vaultId) continue;
+      if (!filter.vaultId && allowedVaults && !allowedVaults.has(r.vaultId)) continue;
+      const rv = vaults.find((v) => v.id === r.vaultId);
+      if (rv?.hidden && locked.has(rv.id)) continue;
+      set.add(r.cardId);
+    }
+    return set;
+  }, [scheduleView, activeReminders, filter.vaultId, filter.vaultIds, vaults, locked]);
+  const visibleScheduled = useMemo(() => {
+    if (!scheduleView) return [];
+    const allowedVaults = filter.vaultIds ? new Set(filter.vaultIds) : null;
+    const needle = words.trim().toLowerCase();
+    return activeScheduled.filter((s) => {
+      if (filter.vaultId && s.vaultId !== filter.vaultId) return false;
+      if (!filter.vaultId && allowedVaults && !allowedVaults.has(s.vaultId)) return false;
+      const sv = vaults.find((v) => v.id === s.vaultId);
+      if (sv?.hidden && locked.has(sv.id)) return false;
+      if (needle && !locked.has(s.vaultId) && !scheduledPayloadPreview(s.payload).toLowerCase().includes(needle)) return false;
+      return true;
+    });
+  }, [scheduleView, activeScheduled, filter.vaultId, filter.vaultIds, vaults, locked, words]);
   // Worked out again only when the cards, the filter, the day or what's found change: not on every redraw, a
   // keystroke in the search field that finds the same entries or a pick included.
   const filterKey = JSON.stringify(filter);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const listed = useMemo(() => streamItems(index, filter, today, sharedInto), [index, filterKey, today, sharedInto]);
+  const listed = useMemo(() => {
+    if (scheduleView && remindedCardIds) {
+      return streamItems(index, { ...filter, reminder: undefined }, today, sharedInto).filter((i) => remindedCardIds.has(i.card.id));
+    }
+    return streamItems(index, filter, today, sharedInto);
+  }, [index, filterKey, today, sharedInto, scheduleView, remindedCardIds]);
   // A shared space's comings and goings, as lines among its entries, as a chat shows them: only in the whole space
   // in the order written, not narrowed or searched.
   const eventsShown = !!vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !isNarrowed(filter) && (filter.sort ?? 'written') === 'written' && !filter.board && !found;
@@ -291,7 +325,7 @@ function JournalStream() {
         let count = 0;
         for (const item of items) {
           if (isEventLine(item.card.id) || item.card.service) continue;
-          if (!item.card.author || isOwnAuthor(item.card.author.id, accountId, vault)) continue;
+          if (!item.card.feed && (!item.card.author || isOwnAuthor(item.card.author.id, accountId, vault))) continue;
           if (item.card.createdAt > prevSeen) {
             if (!beforeId) beforeId = item.card.id;
             count++;
@@ -531,8 +565,6 @@ function JournalStream() {
                     ? 'Templates'
                     : vault
                       ? vault.name
-                    : filter.scheduled
-                      ? 'Scheduled'
                     : filter.reminder
                       ? 'Reminders'
                     : tag
@@ -570,12 +602,10 @@ function JournalStream() {
               <FilterBar
                 filter={filter}
                 end={
-                  !scheduleView && (
-                    <>
-                      {filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />}
-                      <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />
-                    </>
-                  )
+                  <>
+                    {filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />}
+                    {!scheduleView && <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />}
+                  </>
                 }
               />
               {vault && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && !scheduleView && (
@@ -608,18 +638,6 @@ function JournalStream() {
             <SpaceMembersProvider members={spaceMembers}>
             <SpacePresenceProvider value={spacePresence}>
             <OneOnOneProvider value={effectiveOneOnOne}>
-            {scheduleView ? (
-              <div className="stream sched-stream">
-                <Suspense fallback={null}>
-                  <ScheduledAndRemindersBody
-                    mode={filter.scheduled ? 'scheduled' : 'reminders'}
-                    vaultId={filter.vaultId}
-                    vaultIds={filter.vaultIds}
-                    search={words}
-                  />
-                </Suspense>
-              </div>
-            ) : (
             <Stream
               key={`stream:${journalPath(filter)}`}
               place={`stream:${journalPath(filter)}`}
@@ -631,11 +649,20 @@ function JournalStream() {
               unreadDivider={activeUnreadDivider}
               telegramChat={vault?.chat?.telegram?.chat}
               telegramVault={vault?.chat?.telegram && !words && !isFiltered({ ...filter, vaultId: undefined }) ? vault.id : undefined}
+              tail={
+                scheduleView && visibleScheduled.length > 0 ? (
+                  <Suspense fallback={null}>
+                    <ScheduledStreamGroup items={visibleScheduled} chatRoom={chatRoom} showSpace={!filter.vaultId} />
+                  </Suspense>
+                ) : undefined
+              }
               empty={
                 words
                   ? `Nothing here has “${words}” in it.`
                   : filter.archived
                   ? 'Nothing archived here. Archive an entry from its menu to put it away without trashing it.'
+                  : filter.reminder
+                    ? 'No scheduled messages or reminders here yet. Right-click any entry to set a reminder, or right-click Send below to schedule a message.'
                   : filter.type === 'stack'
                     ? 'No stacks here yet. Pick two or more entries and press Stack in the bar at the bottom to make one.'
                   : filter.template
@@ -645,7 +672,6 @@ function JournalStream() {
                     : 'Nothing written yet. Write a note below, or start with [] for a todo.'
               }
             />
-            )}
             {/* The bars at the foot of the journal, on a ground of their own, so entries scroll away behind them, not under and past them. */}
             {filter.archived ? (
               // Archived entries are only put away, not written: no box, so the bars float.
@@ -734,6 +760,7 @@ export function Stream({
   unreadDivider = null,
   telegramVault,
   telegramChat,
+  tail,
 }: {
   items: StreamItem[];
   empty: string;
@@ -747,6 +774,8 @@ export function Stream({
   telegramVault?: string;
   /** A space from Telegram: its chat, whose photos and files on screen are brought in first (`useTelegramOnScreen`). */
   telegramChat?: string;
+  /** Extra group appended inside the stream (used for pending scheduled bubbles under `Type: Reminders`). */
+  tail?: ReactNode;
 }) {
   const today = useToday();
   const chat = sort === 'written';
@@ -869,7 +898,7 @@ export function Stream({
   }
   return (
     <div ref={root} className={`stream${chat ? '' : ' stream--top'}${chatRoom ? ' stream--chat' : ''}${selection?.selecting ? ' stream--selecting' : ''}`}>
-      {items.length === 0 && <Empty>{empty}</Empty>}
+      {items.length === 0 && !tail && <Empty>{empty}</Empty>}
       {/* At the top of what's drawn, in the order it was written: asks for earlier messages before they're reached. */}
       {chat && telegramVault && <TelegramEarlier vaultId={telegramVault} hiddenAbove={first} />}
       {before}
@@ -902,7 +931,7 @@ export function Stream({
               const mine = chatRoom && !service && isOwnAuthor(firstItem.card.author?.id, accountId, vaultAliasId ? { my_alias_id: vaultAliasId } : undefined);
               // Written within 5 minutes of the one before, by the same person (or both one's own), it joins it, as
               // a chat app groups a run of messages: closer, and with the corner between them smaller.
-              const grouped = !isUnreadStart && pickable && !!prev && !service && !prev.card.service && prev.card.author?.id === firstItem.card.author?.id && Math.abs(firstItem.at - prev.at) <= GROUP_WITHIN;
+              const grouped = !isUnreadStart && pickable && !!prev && !service && !prev.card.service && !firstItem.card.feed && !prev.card.feed && prev.card.author?.id === firstItem.card.author?.id && Math.abs(firstItem.at - prev.at) <= GROUP_WITHIN;
               if (unit.kind === 'batch') {
                 return (
                   <Fragment key={`batch:${unit.batch}:${firstItem.card.id}`}>
@@ -933,6 +962,7 @@ export function Stream({
         </section>
       ))}
       {after}
+      {tail}
       {box}
       <ScrollRail keys={keys} name={label} root={root} reveal={reveal} />
       {dates.dialog}

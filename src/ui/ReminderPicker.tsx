@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   buildReminderPresets,
   parseLocalDateTime,
@@ -7,11 +8,26 @@ import {
 } from '../domain/entryReminders';
 import type { EntryReminderScope } from '../sync/protocol';
 import { Icon } from './Icon';
+import { useBackToClose } from './backStack';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 
 export interface ReminderPickerResult {
   at: number;
   scope: EntryReminderScope;
   remind?: boolean;
+}
+
+export interface ReminderPickerProps {
+  mode?: 'remind' | 'schedule';
+  initialAt?: number;
+  initialScope?: EntryReminderScope;
+  initialRemind?: boolean;
+  canRemindEveryone?: boolean;
+  submitLabel?: string;
+  note?: string;
+  onPick: (result: ReminderPickerResult) => Promise<void> | void;
+  onClear?: () => Promise<void> | void;
 }
 
 /**
@@ -28,17 +44,7 @@ export function ReminderPicker({
   note,
   onPick,
   onClear,
-}: {
-  mode?: 'remind' | 'schedule';
-  initialAt?: number;
-  initialScope?: EntryReminderScope;
-  initialRemind?: boolean;
-  canRemindEveryone?: boolean;
-  submitLabel?: string;
-  note?: string;
-  onPick: (result: ReminderPickerResult) => Promise<void> | void;
-  onClear?: () => Promise<void> | void;
-}) {
+}: ReminderPickerProps) {
   // Refresh preset timestamps every 30s while open so "In 20 minutes" never goes stale.
   const [minuteTick, setMinuteTick] = useState(() => Math.floor(Date.now() / 30_000));
   useEffect(() => {
@@ -205,5 +211,75 @@ export function ReminderPicker({
         {note && <p className="rem-picker__note">{note}</p>}
       </div>
     </div>
+  );
+}
+
+/** Centered modal dialog wrapping `ReminderPicker` so date/time picking is roomy and accessible on desktop & mobile. */
+export function ReminderDialog({
+  title,
+  subtitle,
+  onClose,
+  ...picker
+}: ReminderPickerProps & {
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdrop = useBackdropClose(onClose);
+  useDialogFocus(dialogRef);
+  useBackToClose(onClose);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
+  return createPortal(
+    <div
+      className="dialog-backdrop"
+      role="presentation"
+      {...backdrop}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        backdrop.onPointerDown(e);
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        backdrop.onClick(e);
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="dialog rem-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="rem-dialog__head">
+          <div className="rem-dialog__title-wrap">
+            <h2 className="rem-dialog__title">
+              <Icon name={picker.mode === 'schedule' ? 'clock' : 'bell'} size={17} />
+              <span>{title}</span>
+            </h2>
+            {subtitle && <p className="rem-dialog__sub">{subtitle}</p>}
+          </div>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+        <ReminderPicker {...picker} />
+      </div>
+    </div>,
+    document.body,
   );
 }

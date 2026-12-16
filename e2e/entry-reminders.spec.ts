@@ -37,8 +37,10 @@ test('Telegram-style entry reminders and scheduled messages: Remind menu, bubble
 
     await firstBubble.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Remind…' }).click();
-    await expect(page.getByRole('button', { name: /In 1 hour/ })).toBeVisible();
-    await page.getByRole('button', { name: /In 1 hour/ }).click();
+    const remindDialog = page.getByRole('dialog', { name: 'Remind me' });
+    await expect(remindDialog).toBeVisible();
+    await remindDialog.getByRole('button', { name: /In 1 hour/ }).click();
+    await expect(remindDialog).toHaveCount(0);
 
     // Subtle bell badge appears inside BubbleMeta; clicking opens Snooze / Change time / Clear popover.
     const remBtn = firstBubble.locator('.bubble__rem-btn');
@@ -50,7 +52,7 @@ test('Telegram-style entry reminders and scheduled messages: Remind menu, bubble
     await remMenu.getByRole('button', { name: 'Clear reminder' }).click();
     await expect(remBtn).toHaveCount(0);
 
-    // 2. Right-click Send button -> Schedule message… -> appears in composer schedule drawer -> Send now publishes it!
+    // 2. Right-click Send button -> Schedule message… -> opens ReminderDialog -> appears as compact icon+count chip in FilterBar.
     const schedMsg = `Scheduled release note ${stamp}`;
     await composer.click();
     await composer.fill(schedMsg);
@@ -58,39 +60,48 @@ test('Telegram-style entry reminders and scheduled messages: Remind menu, bubble
     await expect(sendBtn).toBeVisible();
     await sendBtn.click({ button: 'right' });
     await page.getByRole('button', { name: 'Schedule message…' }).click();
-    await page.locator('.composer__send-menu').getByRole('button', { name: /In 3 hours/ }).click();
+    const schedDialog = page.getByRole('dialog', { name: 'Schedule message' });
+    await expect(schedDialog).toBeVisible();
+    await schedDialog.getByRole('button', { name: /In 3 hours/ }).click();
+    await expect(schedDialog).toHaveCount(0);
 
-    // Message is NOT in the stream yet; the Scheduled chip appears in the FilterBar (not the input box).
+    // Message is NOT in the stream yet; compact icon+count chip ("1", no text) appears in FilterBar (not in composer).
     await expect(page.locator('.bubble', { hasText: schedMsg })).toHaveCount(0);
     await expect(page.locator('.composer__sched-btn')).toHaveCount(0);
-    const schedChip = page.locator('.filter-bar').getByRole('switch', { name: /Scheduled · 1/ });
+    const schedChip = page.locator('.filter-bar').getByRole('switch', { name: /Scheduled & reminders \(1\)/ });
     await expect(schedChip).toBeVisible();
+    await expect(schedChip).toHaveText('1');
 
-    // Click the FilterBar chip -> switches journal to Type: Scheduled inline -> click "Send now" -> publishes straight into the chat stream.
+    // Click the FilterBar chip -> switches to unified Type: Reminders view preserving native .bubble style -> Send now publishes it!
     await schedChip.click();
-    await page.waitForURL((u) => u.searchParams.get('scheduled') === '1');
-    const schedList = page.locator('.sched-stream');
-    await expect(schedList).toBeVisible();
-    await expect(schedList).toContainText(schedMsg);
-    await schedList.getByRole('button', { name: 'Send now' }).click();
+    await page.waitForURL((u) => u.searchParams.get('reminder') === '1');
+    const schedBubble = page.locator('.bubble--scheduled', { hasText: schedMsg });
+    await expect(schedBubble).toBeVisible();
+    await schedBubble.getByRole('button', { name: 'Send now' }).click();
     await page.locator('.filter-bar').getByRole('link', { name: 'Clear all' }).click();
     await expect(page.locator('.bubble', { hasText: schedMsg })).toBeVisible({ timeout: 15_000 });
 
-    // 3. Send & set reminder… via composer right-click Send menu -> sends immediately, attaches reminder badge, and shows Reminders chip in FilterBar.
+    // 3. Send & set reminder… via composer right-click Send menu -> opens ReminderDialog -> sends & attaches badge; unified view shows real EntryBubble!
     const sendRemMsg = `Pay invoice ${stamp}`;
     await composer.click();
     await composer.fill(sendRemMsg);
     await sendBtn.click({ button: 'right' });
     await page.getByRole('button', { name: 'Send & set reminder…' }).click();
-    await page.locator('.composer__send-menu').getByRole('button', { name: /In 20 minutes/ }).click();
+    const sendRemDialog = page.getByRole('dialog', { name: 'Send & set reminder' });
+    await expect(sendRemDialog).toBeVisible();
+    await sendRemDialog.getByRole('button', { name: /In 20 minutes/ }).click();
     const sendRemBubble = page.locator('.bubble', { hasText: sendRemMsg });
     await expect(sendRemBubble).toBeVisible();
     await expect(sendRemBubble.locator('.bubble__rem-btn')).toBeVisible({ timeout: 10_000 });
-    const remChip = page.locator('.filter-bar').getByRole('switch', { name: /Reminders · 1/ });
+
+    // FilterBar compact chip toggles into the unified view showing the real reminded EntryBubble with its bell badge!
+    const remChip = page.locator('.filter-bar').getByRole('switch', { name: /Scheduled & reminders \(1\)/ });
     await expect(remChip).toBeVisible();
+    await expect(remChip).toHaveText('1');
     await remChip.click();
     await page.waitForURL((u) => u.searchParams.get('reminder') === '1');
-    await expect(page.locator('.sched-stream')).toContainText(sendRemMsg);
+    await expect(page.locator('.bubble', { hasText: sendRemMsg })).toBeVisible();
+    await expect(page.locator('.bubble', { hasText: sendRemMsg }).locator('.bubble__rem-btn')).toBeVisible();
 
     // 4. Global /reminders page lists the active reminder and renders cleanly.
     await page.goto('/reminders');

@@ -28,7 +28,7 @@ import { feedPlatformLabel } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import { deleteEntryReminder, rescheduleEntryReminder, useCardReminders } from '../state/entryReminders';
-import { ReminderPicker } from './ReminderPicker';
+import { ReminderDialog } from './ReminderPicker';
 import type { StreamItem } from '../domain/stream';
 import { withTranscript } from '../domain/voice';
 import { usePhotoUrl } from './editor/photo';
@@ -915,8 +915,8 @@ function ReminderMark({ card }: { card: NoteCard | TodoCard }) {
       const rect = btnRef.current.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const menuW = menuRef.current?.offsetWidth ?? (editing ? 284 : 184);
-      const menuH = menuRef.current?.offsetHeight ?? (editing ? 340 : 180);
+      const menuW = menuRef.current?.offsetWidth ?? 184;
+      const menuH = menuRef.current?.offsetHeight ?? 180;
       const left = Math.max(12, Math.min(rect.right - menuW, vw - menuW - 12));
       const aboveTop = rect.top - menuH - 6;
       const belowTop = rect.bottom + 6;
@@ -1005,7 +1005,7 @@ function ReminderMark({ card }: { card: NoteCard | TodoCard }) {
         createPortal(
           <div
             ref={menuRef}
-            className={`bubble__rem-menu${editing ? ' is-wide' : ''}`}
+            className="bubble__rem-menu"
             role="dialog"
             aria-label="Entry reminder"
             style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: -9999 }}
@@ -1013,7 +1013,7 @@ function ReminderMark({ card }: { card: NoteCard | TodoCard }) {
             onClick={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
           >
-            {reminders.length > 1 && !editing && (
+            {reminders.length > 1 && (
               <div className="bubble__rem-tabs" role="tablist" aria-label="Reminders on this entry">
                 {reminders.map((r) => (
                   <button
@@ -1029,63 +1029,67 @@ function ReminderMark({ card }: { card: NoteCard | TodoCard }) {
                 ))}
               </div>
             )}
-            {editing && canEdit ? (
-              <ReminderPicker
-                key={active.id}
-                mode="remind"
-                initialAt={active.remindAt}
-                initialScope={active.scope}
-                canRemindEveryone={canRemindEveryone && (active.scope === 'me' || active.userId === accountId)}
-                submitLabel="Save"
-                onPick={async ({ at, scope }) => {
-                  await rescheduleEntryReminder(active.id, { remindAt: at, scope });
-                  toast(`Reminder updated · ${formatReminderTime(at)}`);
-                  setOpen(false);
-                  setEditing(false);
-                }}
-                onClear={async () => {
-                  await deleteEntryReminder(active.id);
-                  toast('Reminder cleared');
-                  setOpen(false);
-                  setEditing(false);
-                }}
-              />
-            ) : (
+            <span className="bubble__tr-info">
+              <span>{formatReminderTime(active.remindAt)}</span>
+              <span className="bubble__tr-engine">{active.scope === 'everyone' ? 'For everyone in space' : 'Only for you'}</span>
+            </span>
+            {canEdit && (
               <>
-                <span className="bubble__tr-info">
-                  <span>{formatReminderTime(active.remindAt)}</span>
-                  <span className="bubble__tr-engine">{active.scope === 'everyone' ? 'For everyone in space' : 'Only for you'}</span>
-                </span>
-                {canEdit && (
-                  <>
-                    <button type="button" onClick={() => snooze(15)}>
-                      Snooze 15 min
-                    </button>
-                    <button type="button" onClick={() => snooze(60)}>
-                      Snooze 1 hour
-                    </button>
-                    <button type="button" onClick={() => setEditing(true)}>
-                      Change time…
-                    </button>
-                    <button
-                      type="button"
-                      className="is-danger"
-                      onClick={() => {
-                        setOpen(false);
-                        void deleteEntryReminder(active.id)
-                          .then(() => toast('Reminder cleared'))
-                          .catch(() => toast('Couldn’t clear reminder'));
-                      }}
-                    >
-                      Clear reminder
-                    </button>
-                  </>
-                )}
+                <button type="button" onClick={() => snooze(15)}>
+                  Snooze 15 min
+                </button>
+                <button type="button" onClick={() => snooze(60)}>
+                  Snooze 1 hour
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    setEditing(true);
+                  }}
+                >
+                  Change time…
+                </button>
+                <button
+                  type="button"
+                  className="is-danger"
+                  onClick={() => {
+                    setOpen(false);
+                    void deleteEntryReminder(active.id)
+                      .then(() => toast('Reminder cleared'))
+                      .catch(() => toast('Couldn’t clear reminder'));
+                  }}
+                >
+                  Clear reminder
+                </button>
               </>
             )}
           </div>,
           document.body,
         )}
+      {editing && canEdit && (
+        <ReminderDialog
+          key={active.id}
+          title="Edit reminder"
+          subtitle={displayTitle(card) || undefined}
+          onClose={() => setEditing(false)}
+          mode="remind"
+          initialAt={active.remindAt}
+          initialScope={active.scope}
+          canRemindEveryone={canRemindEveryone && (active.scope === 'me' || active.userId === accountId)}
+          submitLabel="Save"
+          onPick={async ({ at, scope }) => {
+            await rescheduleEntryReminder(active.id, { remindAt: at, scope });
+            toast(`Reminder updated · ${formatReminderTime(at)}`);
+            setEditing(false);
+          }}
+          onClear={async () => {
+            await deleteEntryReminder(active.id);
+            toast('Reminder cleared');
+            setEditing(false);
+          }}
+        />
+      )}
     </span>
   );
 }

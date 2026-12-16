@@ -222,18 +222,18 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
   const templatesOn = useFeature('templates');
   // A todo status means todos, so the kind says Todos with it, and taking Todos off (or picking Notes) takes the status off too.
   const type = effectiveType(filter);
-  // Templates, Scheduled messages, and Reminders are selectable under Type on the journal (kept out of Archive/Trash/History).
+  // Templates and the unified Reminders/Scheduled view are selectable under Type on the journal.
   const offerTemplates = templatesOn && !onArchive && !onTrash;
   const offerScheduleTypes = pathname === '/journal' && !onArchive && !onTrash && !onHistory;
   const vaultScheduleCounts = useVaultScheduleCounts(inSpace && offerScheduleTypes ? filter.vaultId : undefined);
-  const clearSpecialTypes = { template: undefined, scheduled: undefined, reminder: undefined };
+  const clearSpecialTypes = { template: undefined, reminder: undefined };
   const kinds: PickItem[] = [
-    { key: 'all', label: 'Any type', checked: !type && !filter.template && !filter.scheduled && !filter.reminder, next: { ...filter, type: undefined, status: undefined, ...clearSpecialTypes } },
+    { key: 'all', label: 'Any type', checked: !type && !filter.template && !filter.reminder, next: { ...filter, type: undefined, status: undefined, ...clearSpecialTypes } },
     ...(['note', 'todo', 'stack'] as const).map((t) => ({
       key: t,
       label: TYPE_LABEL[t],
       icon: TYPE_ICON[t],
-      checked: type === t && !filter.template && !filter.scheduled && !filter.reminder,
+      checked: type === t && !filter.template && !filter.reminder,
       next: { ...filter, type: t, status: t === 'todo' ? filter.status : undefined, ...clearSpecialTypes },
     })),
     ...(offerTemplates
@@ -242,15 +242,8 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
     ...(offerScheduleTypes
       ? [
           {
-            key: 'scheduled',
-            label: vaultScheduleCounts.scheduled > 0 ? `Scheduled (${vaultScheduleCounts.scheduled})` : 'Scheduled',
-            icon: 'clock' as const,
-            checked: !!filter.scheduled,
-            next: { ...filter, type: undefined, status: undefined, ...clearSpecialTypes, scheduled: true, board: undefined },
-          },
-          {
             key: 'reminder',
-            label: vaultScheduleCounts.reminders > 0 ? `Reminders (${vaultScheduleCounts.reminders})` : 'Reminders',
+            label: vaultScheduleCounts.total > 0 ? `Reminders (${vaultScheduleCounts.total})` : 'Reminders',
             icon: 'bell' as const,
             checked: !!filter.reminder,
             next: { ...filter, type: undefined, status: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
@@ -258,7 +251,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
         ]
       : []),
   ];
-  const kind = filter.scheduled ? 'Scheduled' : filter.reminder ? 'Reminders' : filter.template ? 'Templates' : type ? TYPE_LABEL[type] : undefined;
+  const kind = filter.reminder ? 'Reminders' : filter.template ? 'Templates' : type ? TYPE_LABEL[type] : undefined;
   const tag = index.tags.find((t) => t.id === filter.tagId);
   const group = index.tagGroups.groupOf.get(filter.tagId ?? '');
   const tagTitle = group ? `${group.title}: ${tag?.title ?? 'tag'}` : (tag?.title ?? 'Tag');
@@ -338,7 +331,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
   const cleared: StreamFilter = { sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined, across: filter.across };
   const clearTo = onLibrary ? libraryPath(pathname, cleared) : path(cleared);
   // A todo's status narrows Todos, so it's offered once Todos is picked (on the calendar, where everything is a todo, always).
-  const showTodoStatus = !onLibrary && (dated || (type === 'todo' && !filter.template && !filter.scheduled && !filter.reminder));
+  const showTodoStatus = !onLibrary && (dated || (type === 'todo' && !filter.template && !filter.reminder));
 
   return (
     <div className="filter-bar">
@@ -363,7 +356,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
           items={() => [any('status', 'Any status', { type: 'todo' }), ...STATUSES.filter((s) => !dated || s !== 'undated').map((s) => option('status', s, STATUS_LABEL[s], STATUS_ICON[s], { type: 'todo' }))]}
         />
       )}
-      {!dated && !onLibrary && !filter.scheduled && !filter.reminder && (
+      {!dated && !onLibrary && !filter.reminder && (
         <PickMenu
           name="Contains"
           label="What it holds"
@@ -372,30 +365,22 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
           items={() => [any('has', 'Anything'), ...(Object.keys(CONTAINS_CHOICE) as Contains[]).map((h) => option('has', h, CONTAINS_CHOICE[h], CONTAINS_ICON[h]))]}
         />
       )}
-      {offerScheduleTypes && vaultScheduleCounts.scheduled > 0 && !filter.scheduled && (
+      {offerScheduleTypes && vaultScheduleCounts.total > 0 && (
         <Link
           replace
           role="switch"
-          aria-checked={false}
-          className="chip filter-chip filter-chip--toggle filter-chip--sched"
-          to={path({ ...filter, type: undefined, status: undefined, ...clearSpecialTypes, scheduled: true, board: undefined })}
-          title={`Show ${vaultScheduleCounts.scheduled} scheduled message${vaultScheduleCounts.scheduled === 1 ? '' : 's'} in this space`}
+          aria-checked={!!filter.reminder}
+          className={`chip filter-chip filter-chip--toggle filter-chip--sched${filter.reminder ? ' is-set' : ''}`}
+          to={path(
+            filter.reminder
+              ? without('reminder')
+              : { ...filter, type: undefined, status: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
+          )}
+          aria-label={`Scheduled & reminders (${vaultScheduleCounts.total})`}
+          title={`Scheduled & reminders (${vaultScheduleCounts.total})`}
         >
-          <Icon name="clock" size={12} />
-          <span>Scheduled · {vaultScheduleCounts.scheduled}</span>
-        </Link>
-      )}
-      {offerScheduleTypes && vaultScheduleCounts.reminders > 0 && !filter.reminder && (
-        <Link
-          replace
-          role="switch"
-          aria-checked={false}
-          className="chip filter-chip filter-chip--toggle filter-chip--sched"
-          to={path({ ...filter, type: undefined, status: undefined, ...clearSpecialTypes, reminder: true, board: undefined })}
-          title={`Show ${vaultScheduleCounts.reminders} upcoming reminder${vaultScheduleCounts.reminders === 1 ? '' : 's'} in this space`}
-        >
-          <Icon name="bell" size={12} />
-          <span>Reminders · {vaultScheduleCounts.reminders}</span>
+          <Icon name={vaultScheduleCounts.scheduled > 0 ? 'clock' : 'bell'} size={13} />
+          <span>{vaultScheduleCounts.total}</span>
         </Link>
       )}
       {/* A switch: pressed again, it's off. */}
@@ -413,7 +398,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
         </Link>
       )}
       {/* When entries were written: the date picker, which a day's heading opens too, at that day. */}
-      {!dated && !filter.scheduled && !filter.reminder && (
+      {!dated && !filter.reminder && (
         <span className={`chip filter-chip${filter.when ? ' is-set' : ''}`}>
           <button
             type="button"
@@ -428,7 +413,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
           </button>
         </span>
       )}
-      {!filter.scheduled && !filter.reminder && (
+      {!filter.reminder && (
         <PickMenu
           name="Tag"
           label="Tag"

@@ -172,7 +172,36 @@ public enum TelegramToText {
             guard len > 0 else { return nil }
             return TelegramEntity(type: e.type, offset: e.offset, length: len, url: e.url, language: e.language)
         }
-        return TelegramText(text: trimmed, entities: mergeEntities(clamped))
+        let origEntities = mergeEntities(clamped)
+
+        // When sent with "Translate on send", external Telegram recipients don't have our app's native bilingual UI,
+        // so send the translated text on top with the original quoted neatly underneath (when it still matches & fits).
+        if let sentTr = card.sentTranslation, !trimmed.isEmpty,
+           let origPieces = TranslationCore.extractCardTranslationPieces(card),
+           let valid = TranslationCore.validSentTranslation(sentTr, pieces: origPieces) {
+            let trTitle = valid.pieces.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trBody = valid.pieces.dropFirst().filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let trLines: [String]
+            if card.type == .todo {
+                trLines = ["\(card.isDone ? "☑" : "☐") \(trTitle.isEmpty ? card.title.trimmingCharacters(in: .whitespacesAndNewlines) : trTitle)"] + trBody
+            } else {
+                trLines = (trTitle.isEmpty ? [] : [trTitle]) + trBody
+            }
+            var trText = trLines.joined(separator: "\n")
+            while let last = trText.last, last.isWhitespace { trText.removeLast() }
+            if !trText.isEmpty && trText != trimmed {
+                let combined = "\(trText)\n\(trimmed)"
+                if combined.utf16.count <= 4096 {
+                    let shift = trText.utf16.count + 1
+                    let shifted = origEntities.map { TelegramEntity(type: $0.type, offset: $0.offset + shift, length: $0.length, url: $0.url, language: $0.language) }
+                    let quote = TelegramEntity(type: "messageEntityBlockquote", offset: shift, length: trimmed.utf16.count)
+                    return TelegramText(text: combined, entities: mergeEntities(shifted + [quote]))
+                }
+                return TelegramText(text: trText, entities: [])
+            }
+        }
+
+        return TelegramText(text: trimmed, entities: origEntities)
     }
 
     private static func mergeEntities(_ entities: [TelegramEntity]) -> [TelegramEntity] {

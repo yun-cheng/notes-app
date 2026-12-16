@@ -28,11 +28,14 @@ public struct Entry: Sendable, Hashable {
     public var createdAt: Int64? = nil
     /// An imported template.
     public var template = false
+    /// Optional sender-attached translation from "Translate on send".
+    public var sentTranslation: SentTranslation? = nil
 
     public init(
         kind: Kind, diary: Bool = false, title: String, content: JSONValue, tags: [String],
         due: String? = nil, dueTime: String? = nil, repeat rule: Repeat? = nil, done: Bool = false,
-        id: String? = nil, pages: [JSONValue] = [], start: String? = nil, createdAt: Int64? = nil, template: Bool = false
+        id: String? = nil, pages: [JSONValue] = [], start: String? = nil, createdAt: Int64? = nil, template: Bool = false,
+        sentTranslation: SentTranslation? = nil
     ) {
         self.kind = kind
         self.diary = diary
@@ -48,6 +51,7 @@ public struct Entry: Sendable, Hashable {
         self.start = start
         self.createdAt = createdAt
         self.template = template
+        self.sentTranslation = sentTranslation
     }
 }
 

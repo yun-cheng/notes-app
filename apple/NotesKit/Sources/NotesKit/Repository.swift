@@ -765,6 +765,12 @@ public actor Repository {
     public func meta<T: Decodable>(_ key: String, as type: T.Type) throws -> T? { try store.getMeta(key, as: type) }
     public func setMeta<T: Encodable>(_ key: String, _ value: T) throws { try store.setMeta(key, value) }
 
+    // MARK: Translations
+
+    public func listTranslations() throws -> [SavedTranslation] { try store.listTranslations() }
+    public func putTranslation(_ t: SavedTranslation) throws { try store.putTranslation(t) }
+    public func deleteTranslations(_ ids: [String]) throws { try store.deleteTranslations(ids) }
+
     /// This device's ID, made once, sent with each push so the History page can tell this device's changes apart.
     public func deviceId() throws -> String {
         if let id = try store.getMeta("deviceId", as: String.self) { return id }

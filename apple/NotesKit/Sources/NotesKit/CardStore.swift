@@ -15,6 +15,7 @@ final class CardStore {
         try db.execute("CREATE TABLE IF NOT EXISTS vaults (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
         try db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         try db.execute("CREATE TABLE IF NOT EXISTS changes (n INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL)")
+        try db.execute("CREATE TABLE IF NOT EXISTS translations (card_id TEXT PRIMARY KEY, json TEXT NOT NULL)")
     }
 
     // MARK: The change log
@@ -160,10 +161,27 @@ final class CardStore {
         try db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [.text(key), .text(try JSON.string(value))])
     }
 
+    // MARK: Translations
+
+    func listTranslations() throws -> [SavedTranslation] {
+        try db.query("SELECT json FROM translations").compactMap { try? JSON.decode(SavedTranslation.self, from: $0[0] as! String) }
+    }
+
+    func putTranslation(_ t: SavedTranslation) throws {
+        try db.execute("INSERT OR REPLACE INTO translations (card_id, json) VALUES (?, ?)", [.text(t.cardId), .text(try JSON.string(t))])
+    }
+
+    func deleteTranslations(_ ids: [String]) throws {
+        guard !ids.isEmpty else { return }
+        try db.transaction {
+            for id in ids { try db.execute("DELETE FROM translations WHERE card_id = ?", [.text(id)]) }
+        }
+    }
+
     /// Everything, for signing out.
     func clear() throws {
         try db.transaction {
-            for table in ["cards", "dirty", "vaults", "meta", "changes"] { try db.execute("DELETE FROM \(table)") }
+            for table in ["cards", "dirty", "vaults", "meta", "changes", "translations"] { try db.execute("DELETE FROM \(table)") }
         }
     }
 }

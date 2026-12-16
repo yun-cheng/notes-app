@@ -371,6 +371,14 @@ public struct Card: Identifiable, Sendable, Hashable {
         set { payload["replyTo"] = newValue?.json ?? .null }
     }
 
+    /// Sender-attached translation created by "Translate on send" (preserves exact original text).
+    public var sentTranslation: SentTranslation? {
+        get { SentTranslation(payload["sentTranslation"]) }
+        set {
+            if let newValue { payload["sentTranslation"] = newValue.json } else { payload.removeValue(forKey: "sentTranslation") }
+        }
+    }
+
     /// Epoch ms when pinned inside its vault, shown in the pinned banner at the top of the vault.
     public var pinnedAt: Int64? {
         get { payload["pinnedAt"]?.intValue }

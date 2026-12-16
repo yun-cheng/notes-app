@@ -1335,7 +1335,11 @@ struct SpaceMenuButton: View {
         if let onRoomInfo {
             items.append(FilterPickItem(id: "room-info", label: "About this space", icon: "info.circle", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false, onPick: onRoomInfo))
         }
+        let translateEnabled = Translations.shared.configFor(vault.id).enabled
         items.append(contentsOf: [
+            FilterPickItem(id: "translate-space", label: "Translate space", icon: "translate", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: translateEnabled) {
+                Translations.shared.updateSpaceConfig(vault.id) { $0.enabled.toggle() }
+            },
             FilterPickItem(id: "view-only", label: "View only", icon: model.viewOnly ? "eye.fill" : "eye", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: model.viewOnly) {
                 model.viewOnly.toggle()
             },

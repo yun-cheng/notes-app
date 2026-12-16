@@ -835,18 +835,114 @@ extension ServerAPI {
 }
 
 extension ServerAPI {
-    public enum Translated: Sendable { case done(from: String, to: String, pieces: [String]), same(from: String), limit, failed }
+    public enum Translated: Sendable {
+        case done(from: String, to: String, pieces: [String], sig: String? = nil, usage: TranslateUsage? = nil)
+        case same(from: String, usage: TranslateUsage? = nil)
+        case limit(usage: TranslateUsage? = nil)
+        case failed
+    }
+
+    public struct BatchTranslateInput: Encodable, Sendable {
+        public var cardId: String
+        public var pieces: [String]
+        public init(cardId: String, pieces: [String]) {
+            self.cardId = cardId
+            self.pieces = pieces
+        }
+    }
+
+    public enum BatchTranslateItem: Sendable {
+        case done(cardId: String, from: String, to: String, pieces: [String])
+        case same(cardId: String, from: String)
+        case skipped(cardId: String, reason: String)
+    }
+
+    public enum BatchTranslateResult: Sendable {
+        case ok(results: [BatchTranslateItem], usage: TranslateUsage? = nil)
+        case limit(usage: TranslateUsage? = nil)
+        case failed
+    }
+
+    public struct TranslationsPage: Decodable, Sendable {
+        public var translations: [SyncedTranslation]
+        public var next: Int64
+        public var more: Bool
+        public init(translations: [SyncedTranslation], next: Int64, more: Bool) {
+            self.translations = translations
+            self.next = next
+            self.more = more
+        }
+    }
 
     /// An entry's pieces translated by the server into `to`, or into `otherwise` when they're in `to` already.
-    public func translate(cardId: String, pieces: [String], to: String, otherwise: String?) async -> Translated {
-        struct Body: Encodable { let cardId: String; let pieces: [String]; let to: String; let otherwise: String? }
-        struct R: Decodable { let kind: String; let from: String?; let to: String?; let pieces: [String]? }
-        guard let (data, status) = try? await send("/translate", method: "POST", body: Body(cardId: cardId, pieces: pieces, to: to, otherwise: otherwise)) else { return .failed }
-        if status == 429 { return .limit }
-        guard (200..<300).contains(status), let r = try? JSONDecoder().decode(R.self, from: data) else { return .failed }
-        if r.kind == "same" { return .same(from: r.from ?? "") }
+    public func translate(cardId: String, pieces: [String], to: String, otherwise: String?, vaultId: String? = nil) async -> Translated {
+        struct Body: Encodable { let cardId: String; let pieces: [String]; let to: String; let otherwise: String?; let vaultId: String? }
+        struct R: Decodable { let kind: String?; let from: String?; let to: String?; let pieces: [String]?; let sig: String?; let usage: TranslateUsage? }
+        guard let (data, status) = try? await send("/translate", method: "POST", body: Body(cardId: cardId, pieces: pieces, to: to, otherwise: otherwise, vaultId: vaultId)) else { return .failed }
+        let decoded = try? JSONDecoder().decode(R.self, from: data)
+        if status == 429 { return .limit(usage: decoded?.usage) }
+        guard (200..<300).contains(status), let r = decoded else { return .failed }
+        if r.kind == "same" { return .same(from: r.from ?? "", usage: r.usage) }
         guard let pieces = r.pieces, let from = r.from else { return .failed }
-        return .done(from: from, to: r.to ?? to, pieces: pieces)
+        return .done(from: from, to: r.to ?? to, pieces: pieces, sig: r.sig, usage: r.usage)
+    }
+
+    /// Batch-translates multiple entries in a single server Gemma 4 call (`POST /api/translate/batch`).
+    public func translateBatch(items: [BatchTranslateInput], to: String, vaultId: String? = nil, skipLangs: [String] = []) async -> BatchTranslateResult {
+        struct Body: Encodable { let to: String; let items: [BatchTranslateInput]; let vaultId: String?; let skipLangs: [String]? }
+        struct Row: Decodable { let cardId: String; let kind: String; let from: String?; let to: String?; let pieces: [String]?; let reason: String? }
+        struct R: Decodable { let results: [Row]?; let usage: TranslateUsage? }
+        let body = Body(to: to, items: items, vaultId: vaultId, skipLangs: skipLangs.isEmpty ? nil : skipLangs)
+        guard let (data, status) = try? await send("/translate/batch", method: "POST", body: body) else { return .failed }
+        let decoded = try? JSONDecoder().decode(R.self, from: data)
+        if status == 429 { return .limit(usage: decoded?.usage) }
+        guard (200..<300).contains(status), let rows = decoded?.results else { return .failed }
+        let mapped: [BatchTranslateItem] = rows.compactMap { row in
+            switch row.kind {
+            case "done":
+                guard let pieces = row.pieces else { return nil }
+                return .done(cardId: row.cardId, from: row.from ?? "und", to: row.to ?? to, pieces: pieces)
+            case "same":
+                return .same(cardId: row.cardId, from: row.from ?? "und")
+            default:
+                return .skipped(cardId: row.cardId, reason: row.reason ?? "skipped")
+            }
+        }
+        return .ok(results: mapped, usage: decoded?.usage)
+    }
+
+    /// Translates unsaved composer text ("Translate on send"), returning server Gemma 4 signature `sig`.
+    public func translateText(pieces: [String], to: String) async -> Translated {
+        struct Body: Encodable { let pieces: [String]; let to: String }
+        struct R: Decodable { let kind: String?; let from: String?; let to: String?; let pieces: [String]?; let sig: String?; let usage: TranslateUsage? }
+        guard let (data, status) = try? await send("/translate/text", method: "POST", body: Body(pieces: pieces, to: to)) else { return .failed }
+        let decoded = try? JSONDecoder().decode(R.self, from: data)
+        if status == 429 { return .limit(usage: decoded?.usage) }
+        guard (200..<300).contains(status), let r = decoded else { return .failed }
+        if r.kind == "same" { return .same(from: r.from ?? "", usage: r.usage) }
+        guard let pieces = r.pieces, let from = r.from else { return .failed }
+        return .done(from: from, to: r.to ?? to, pieces: pieces, sig: r.sig, usage: r.usage)
+    }
+
+    /// Pulls durable Gemma 4 translations from D1 incrementally (`since`) or for a specific space & target language.
+    public func fetchTranslations(since: Int64? = nil, vaultId: String? = nil, to: String? = nil) async -> TranslationsPage? {
+        var params: [String] = []
+        if let since, since > 0 { params.append("since=\(since)") }
+        if let vaultId, !vaultId.isEmpty, let enc = vaultId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            params.append("vaultId=\(enc)")
+        }
+        if let to, !to.isEmpty, let enc = to.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            params.append("to=\(enc)")
+        }
+        let path = params.isEmpty ? "/translations" : "/translations?\(params.joined(separator: "&"))"
+        guard let (data, status) = try? await send(path, method: "GET"), (200..<300).contains(status) else { return nil }
+        return try? JSONDecoder().decode(TranslationsPage.self, from: data)
+    }
+
+    /// Fetches the user's daily server Gemma 4 translation quota (`used / limit`).
+    public func fetchTranslateUsage() async -> TranslateUsage? {
+        guard let (data, status) = try? await send("/translate/usage", method: "GET"), (200..<300).contains(status) else { return nil }
+        return try? JSONDecoder().decode(TranslateUsage.self, from: data)
     }
 }
 

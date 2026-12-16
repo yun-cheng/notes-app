@@ -55,11 +55,34 @@ struct EntryMenu: View {
     @ViewBuilder
     private var menu: some View {
         let edit = model.canEdit(card)
-        let translationState = Translations.shared.states[card.id]
-        let isTranslated: Bool = {
-            if case .done(let kept)? = translationState { return kept.shown }
-            return false
+        let tr = Translations.shared
+        let _ = tr.revision
+        let trPieces = TranslationCore.extractCardTranslationPieces(card, titleOf: model.index.titleOf)
+        let spaceTrCfg = tr.configFor(card.vaultId)
+        let isOwnCard = SpacePresence.isOwnAuthor(card.author?.id, accountId: model.accountId, vault: model.vault(card.vaultId))
+        let resolvedTr: ResolvedBubbleTranslation = {
+            guard let trPieces else { return ResolvedBubbleTranslation(skipAutoRequest: true) }
+            return TranslationCore.resolveBubbleTranslation(
+                sentTranslation: card.sentTranslation,
+                pieces: trPieces,
+                translation: tr.savedOf(card.id),
+                autoOn: spaceTrCfg.enabled,
+                targetTo: spaceTrCfg.enabled ? spaceTrCfg.to : nil,
+                mode: spaceTrCfg.enabled ? spaceTrCfg.mode : nil,
+                skipLangs: tr.skipLangs,
+                mine: isOwnCard
+            )
         }()
+        let isTranslated = resolvedTr.done != nil
+        let setTranslationShown: (Bool) -> Void = { show in
+            guard let pieces = trPieces else { return }
+            let source = pieces.joined(separator: "\n")
+            if let saved = tr.savedOf(card.id), saved.source == source {
+                tr.show(card.id, show, manual: true)
+            } else if let active = resolvedTr.done ?? resolvedTr.kept {
+                tr.seedLocal(cardId: card.id, source: source, pieces: active.pieces, from: active.from, to: active.to, shown: show, auto: false, via: active.via, keep: false)
+            }
+        }
         let currentStack = model.index.stackOf[card.id]
         let targetStacks = (!card.isStack && !card.deleted && !model.viewOnly)
             ? model.index.live.filter { $0.isStack && !$0.archived && $0.id != currentStack && model.canEdit($0) }
@@ -98,9 +121,28 @@ struct EntryMenu: View {
             if card.template && !model.viewOnly {
                 Button { model.startFrom(card, window: window) } label: { Label("Use this template", systemImage: "doc.on.doc") }
             }
-            if isTranslated {
-                Button { Translations.shared.show(card.id, false) } label: {
-                    Label("Show original", systemImage: "translate")
+            if let done = resolvedTr.done {
+                let from = (!done.from.isEmpty && done.from != "und") ? TranslationCore.languageName(done.from) : nil
+                let engine = translationEngineLabel(done.via, deviceLabel: "Apple (on-device)")
+                let detail = [from, engine].compactMap { $0 }.joined(separator: " · ")
+                Button { setTranslationShown(false) } label: {
+                    Label(detail.isEmpty ? "Show original" : "Show original (\(detail))", systemImage: "translate")
+                }
+                if edit {
+                    Button {
+                        let doc = Doc.fromText(done.pieces.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n"))
+                        model.update(card.id) { c in c.morePages = c.morePages.filter { !Doc.isBlank($0) } + [doc] }
+                        model.say("Saved as page \(card.turnPages.count + 2)", undoable: true)
+                    } label: {
+                        Label("Save translation as page", systemImage: "doc.badge.plus")
+                    }
+                }
+                if !spaceTrCfg.enabled {
+                    Button {
+                        tr.updateSpaceConfig(card.vaultId) { $0.enabled = true }
+                    } label: {
+                        Label("Translate whole space", systemImage: "translate")
+                    }
                 }
             }
             if Doc.previewLines(card.content, hidden: .mark).joined().contains(Doc.hideOpen) {
@@ -181,14 +223,21 @@ struct EntryMenu: View {
                     LocationItems(place: at.place, cardId: card.id, photoId: at.photoId)
                 }
                 Section {
-                    if !isTranslated {
-                        if case .done(let kept)? = translationState {
-                            Button { Translations.shared.show(card.id, true) } label: {
-                                Label("Show in \(Locale.current.localizedString(forLanguageCode: kept.to) ?? kept.to)", systemImage: "translate")
+                    if !isTranslated, trPieces != nil {
+                        if let hidden = resolvedTr.kept {
+                            Button { setTranslationShown(true) } label: {
+                                Label("Show in \(TranslationCore.languageName(hidden.to))", systemImage: "translate")
                             }
                         } else {
-                            Button { Translations.shared.translate(card, model: model) } label: { Label("Translate", systemImage: "translate") }
+                            Button {
+                                tr.translate(card, model: model, explicitTo: spaceTrCfg.enabled ? spaceTrCfg.to : nil)
+                            } label: { Label("Translate", systemImage: "translate") }
                         }
+                    }
+                    if !spaceTrCfg.enabled, trPieces != nil {
+                        Button {
+                            tr.updateSpaceConfig(card.vaultId) { $0.enabled = true }
+                        } label: { Label("Translate whole space", systemImage: "translate") }
                     }
                     if model.canManage(card) { Button { window.panel = .share(card.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") } }
                     Button { model.copyEntryLink(card) } label: { Label("Copy link", systemImage: "link") }

@@ -296,9 +296,11 @@ struct JournalView: View {
 
     @ViewBuilder
     private func pinnedBanner(_ pinned: [Card], hideSender: Bool) -> some View {
+        let _ = Translations.shared.revision
         let safeIdx = pinnedIndex % max(1, pinned.count)
         let current = pinned[safeIdx]
-        let preview = (!hideSender ? current.author.map { "\($0.name): \(current.displayTitle)" } : nil) ?? current.displayTitle
+        let pinText = Translations.shared.translatedSnippetForCard(current, model: model) ?? current.displayTitle
+        let preview = (!hideSender ? current.author.map { "\($0.name): \(pinText)" } : nil) ?? pinText
         HStack(spacing: 8) {
             Button {
                 window.jumpToEntry = (current.id, (window.jumpToEntry?.n ?? 0) + 1)
@@ -391,6 +393,9 @@ struct JournalView: View {
                 ForEach(model.calls.activeCalls(inVault: vault.id)) { activeCall in
                     SpaceCallBanner(call: activeCall)
                 }
+            }
+            if let vault = openReadableVault, !filter.archived, !filter.template {
+                SpaceTranslateBar(vault: vault, cards: all.map(\.card))
             }
             VoiceBar()
             if let locked {
@@ -953,7 +958,7 @@ struct JournalView: View {
                 highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
                 picking: isPicking, selection: selection, stopPicking: stopPicking
             )
-        } else if let big = BigEmoji.of(card), TranslatedText.shown(card) == nil {
+        } else if let big = BigEmoji.of(card), Translations.shared.savedOf(card.id)?.shown != true {
             BigEmojiBubbleView(
                 card: card, match: big, mine: mine, grouped: grouped, hideSender: hideSender,
                 highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,

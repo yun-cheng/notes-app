@@ -35,6 +35,9 @@ struct JournalBox: View {
     @State private var showEmojiTray = false
     /// Organize-sticker sheet target from the tray.
     @State private var organizingSticker: Stickers.FavoriteSticker?
+    @State private var sendPreview: (text: String, engine: TranslationEngine?)? = nil
+    @State private var previewingSend = false
+    @State private var sending = false
     @Environment(\.fontResolutionContext) private var fontContext
     @FocusState private var focused: Bool
 
@@ -99,7 +102,32 @@ struct JournalBox: View {
         return v?.isEncrypted == true || v?.isPrivate == true
     }
 
+    private func effectiveSendTarget(for cfg: SpaceTranslateConfig) -> InferredSendLanguage {
+        if cfg.sendTo != TranslationCore.sendLangAuto {
+            return InferredSendLanguage(code: cfg.sendTo, inferred: false, source: "manual")
+        }
+        guard cfg.sendEnabled, !targetVault.isEmpty else {
+            return InferredSendLanguage(code: TranslationCore.defaultSendLanguage(readingTo: cfg.to), inferred: false, source: "fallback")
+        }
+        let spaceCards = model.index.live.filter { $0.vaultId == targetVault && $0.isEntry && !$0.archived && !$0.template }
+        return TranslationCore.inferSendLanguage(
+            cards: spaceCards,
+            replyToId: window.replyingTo?.card.id,
+            accountId: model.accountId,
+            myAliasId: model.vault(targetVault)?.my_alias_id,
+            readingTo: cfg.to,
+            detectedFrom: { Translations.shared.detectedFromOf($0) },
+            fallback: TranslationCore.defaultSendLanguage(readingTo: cfg.to),
+            titleOf: model.index.titleOf
+        )
+    }
+
     var body: some View {
+        let tr = Translations.shared
+        let _ = tr.revision
+        let spaceTrCfg = tr.configFor(targetVault)
+        let allowCloudTranslate = model.vault(targetVault)?.allowsCloudTranslate != false
+        let sendTarget = effectiveSendTarget(for: spaceTrCfg)
         VStack(spacing: 6) {
             if let unlock {
                 UnlockView(vault: unlock).frame(maxHeight: 260)
@@ -161,7 +189,7 @@ struct JournalBox: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Theme.accent)
                             .lineLimit(1)
-                        Text(target.quote.map { "“\($0)”" } ?? target.card.displayTitle)
+                        Text(Translations.shared.translatedSnippetForReply(CardReply(id: target.card.id, quote: target.quote), live: target.card, model: model))
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
@@ -210,6 +238,45 @@ struct JournalBox: View {
                     Spacer()
                 }
             }
+            if spaceTrCfg.sendEnabled && !targetVault.isEmpty {
+                ComposerTranslateBar(
+                    sendTo: spaceTrCfg.sendTo,
+                    effectiveTarget: sendTarget,
+                    previewText: sendPreview?.text,
+                    previewEngine: sendPreview?.engine,
+                    previewing: previewingSend,
+                    canPreview: !TodoLines.isBlank(text) && !sending,
+                    onPickTarget: { next in
+                        tr.updateSpaceConfig(targetVault) { $0.sendTo = next }
+                        sendPreview = nil
+                    },
+                    onPreview: {
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, !previewingSend else { return }
+                        previewingSend = true
+                        let toLang = sendTarget.code
+                        Task {
+                            defer { previewingSend = false }
+                            let res = await Translations.shared.translateDraftText(pieces: ["", trimmed], to: toLang, allowCloud: allowCloudTranslate, model: model)
+                            switch res.kind {
+                            case "done":
+                                sendPreview = (res.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n"), res.via)
+                            case "same":
+                                model.say("Already in \(TranslationCore.languageName(toLang)).")
+                            case "limit":
+                                model.say("Daily translation limit reached. More tomorrow.")
+                            default:
+                                model.say("Couldn’t preview translation just now.")
+                            }
+                        }
+                    },
+                    onDismissPreview: { sendPreview = nil },
+                    onTurnOff: {
+                        tr.updateSpaceConfig(targetVault) { $0.sendEnabled = false }
+                        sendPreview = nil
+                    }
+                )
+            }
             let empty = TodoLines.isBlank(text) && attached.isEmpty && location == nil
             HStack(alignment: .bottom, spacing: 6) {
                 Menu {
@@ -218,6 +285,13 @@ struct JournalBox: View {
                     Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip") }
                     Button { attachLocation() } label: { Label(location == nil ? "Current location" : "Update location", systemImage: "mappin.and.ellipse") }
                     Button { placing = true } label: { Label("Choose on map", systemImage: "map") }
+                    if !targetVault.isEmpty {
+                        Divider()
+                        Toggle(isOn: Binding(
+                            get: { spaceTrCfg.sendEnabled },
+                            set: { on in tr.updateSpaceConfig(targetVault) { $0.sendEnabled = on } }
+                        )) { Label("Translate on send", systemImage: "translate") }
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.body.weight(.semibold))
@@ -430,6 +504,9 @@ struct JournalBox: View {
                 onCancel: { if !sendingStaged { stagedMedia = [] } }
             )
             .interactiveDismissDisabled(sendingStaged)
+        }
+        .onChange(of: text) { _, _ in
+            if sendPreview != nil { sendPreview = nil }
         }
         .onChange(of: model.lockedVaults) { _, locked in
             if let v = unlock, !locked.contains(v.id) {
@@ -854,23 +931,28 @@ struct JournalBox: View {
         }
     }
 
-    private func send() {
+    private func send(skipTranslate: Bool = false) {
+        guard !sending else { return }
         let typed = text
         let pasteChoice = pastedBox?.textSnapshot == typed ? pastedBox : nil
         let added = Transcriber.shared.fill(attached)
         let loc = location
         guard !TodoLines.isBlank(typed) || !added.isEmpty || loc != nil else { return }
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spaceTrCfg = Translations.shared.configFor(targetVault)
         // An empty checkbox: what's added with it is a todo.
         let boxAlone = TodoLines.isBlank(typed) && Self.startsTodo(words)
         // Pure media fast path: a single attached file/voice/photo/video with empty or short caption creates a pure media entry.
         if added.count == 1,
            let kind = MediaEntry.detectPureMediaKind(["type": "doc", "content": .array(added)]),
            !words.contains("#"), !words.contains("@"), !Self.startsTodo(words),
+           (!spaceTrCfg.sendEnabled || skipTranslate || words.isEmpty),
            let cap = words.isEmpty ? "" : Drafts.doc(words).flatMap({ MediaEntry.extractShortCaption($0) }) {
             let target = window.replyingTo
             let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
+            sending = true
             Task {
+                defer { sending = false }
                 let ids = await model.savePureMedia(
                     items: [(kind, added[0], cap)],
                     vaultId: filter.vaultId,
@@ -920,10 +1002,55 @@ struct JournalBox: View {
         let target = window.replyingTo
         let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
         let opts = SaveOptions(journal: filter, today: model.today, location: loc, replyTo: reply)
+        let shouldTranslateSend = spaceTrCfg.sendEnabled && !skipTranslate && !targetVault.isEmpty
+        let sendToLang = effectiveSendTarget(for: spaceTrCfg).code
+        let allowCloud = model.vault(targetVault)?.allowsCloudTranslate != false
+        sending = true
         Task {
-            switch await model.save(entries, opts) {
+            defer { sending = false }
+            var finalEntries = entries
+            if shouldTranslateSend {
+                var out: [Entry] = []
+                out.reserveCapacity(entries.count)
+                for var entry in entries {
+                    let lines = Doc.previewLines(entry.content, titleOf: model.index.titleOf, hidden: .mask)
+                    let pieces = [entry.title.trimmingCharacters(in: .whitespacesAndNewlines)] + lines
+                    if !TranslationCore.hasTranslatableText(pieces) {
+                        out.append(entry)
+                        continue
+                    }
+                    let tr = await Translations.shared.translateDraftText(pieces: pieces, to: sendToLang, allowCloud: allowCloud, model: model)
+                    switch tr.kind {
+                    case "done":
+                        entry.sentTranslation = SentTranslation(
+                            from: tr.from,
+                            to: tr.to,
+                            pieces: tr.pieces,
+                            source: pieces.joined(separator: "\n"),
+                            via: tr.via,
+                            sig: tr.sig
+                        )
+                        out.append(entry)
+                    case "same":
+                        out.append(entry)
+                    default:
+                        let msg = tr.kind == "limit"
+                            ? "Daily translation limit reached. Draft kept."
+                            : "Couldn’t translate before sending. Draft kept."
+                        model.toast = Toast(
+                            message: msg,
+                            undo: false,
+                            action: Toast.Action(name: "Send as written") { send(skipTranslate: true) }
+                        )
+                        return
+                    }
+                }
+                finalEntries = out
+            }
+            switch await model.save(finalEntries, opts) {
             case .saved(let ids, _):
-                if text == typed { text = start; pastedBox = nil }
+                sendPreview = nil
+                if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
                 if location == loc { location = nil }
                 didSend(replyingTo: target)
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })

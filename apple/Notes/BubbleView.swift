@@ -80,6 +80,58 @@ struct BubbleView: View {
         let widthFraction: CGFloat = 0.85
         #endif
         let shape = BubbleLook.shape(mine: mine, groupedBefore: grouped)
+        let tr = Translations.shared
+        let _ = tr.revision
+        let trPieces: [String]? = page == 0
+            ? BubbleMemo.value(model, card, "trPieces") { TranslationCore.extractCardTranslationPieces(card, titleOf: model.index.titleOf) }
+            : nil
+        let spaceTrCfg = tr.configFor(card.vaultId)
+        let savedTr = tr.savedOf(card.id)
+        let workingTr = tr.isWorking(card.id)
+        let onDeviceTr = tr.onDeviceStateOf(card.id)
+        let resolvedTr: ResolvedBubbleTranslation = {
+            guard page == 0, let trPieces else { return ResolvedBubbleTranslation(skipAutoRequest: true) }
+            return TranslationCore.resolveBubbleTranslation(
+                sentTranslation: card.sentTranslation,
+                pieces: trPieces,
+                translation: savedTr,
+                autoOn: spaceTrCfg.enabled,
+                targetTo: spaceTrCfg.enabled ? spaceTrCfg.to : nil,
+                mode: spaceTrCfg.enabled ? spaceTrCfg.mode : nil,
+                skipLangs: tr.skipLangs,
+                mine: mine
+            )
+        }()
+        let hasTrMark = page == 0 && (workingTr || onDeviceTr != nil || resolvedTr.done != nil || resolvedTr.kept != nil)
+        let translateMarkView: AnyView? = hasTrMark ? AnyView(
+            TranslateIconMark(
+                card: card,
+                resolved: resolvedTr,
+                working: workingTr,
+                onDeviceState: onDeviceTr,
+                autoOn: spaceTrCfg.enabled,
+                onToggle: {
+                    guard let pieces = trPieces else { return }
+                    let source = pieces.joined(separator: "\n")
+                    let nextShown = resolvedTr.done == nil
+                    if let saved = tr.savedOf(card.id), saved.source == source {
+                        tr.show(card.id, nextShown, manual: true)
+                    } else if let active = resolvedTr.done ?? resolvedTr.kept {
+                        tr.seedLocal(cardId: card.id, source: source, pieces: active.pieces, from: active.from, to: active.to, shown: nextShown, auto: false, via: active.via, keep: false)
+                    }
+                },
+                onSavePage: (model.canEdit(card) && resolvedTr.done != nil) ? {
+                    guard let done = resolvedTr.done else { return }
+                    let doc = Doc.fromText(done.pieces.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n"))
+                    model.update(card.id) { c in c.morePages = c.morePages.filter { !Doc.isBlank($0) } + [doc] }
+                    model.say("Saved as page \(card.turnPages.count + 2)", undoable: true)
+                } : nil,
+                onTranslateSpace: (!spaceTrCfg.enabled && trPieces != nil) ? {
+                    tr.updateSpaceConfig(card.vaultId) { $0.enabled = true }
+                } : nil
+            )
+        ) : nil
+        let autoTrTaskId = "\(card.id):\(card.updatedAt):\(page):\(spaceTrCfg.enabled):\(spaceTrCfg.to):\(tr.skipLangs.joined(separator: ",")):\(resolvedTr.skipAutoRequest)"
 
         MaxWidth(fraction: fullWidth ? 1 : widthFraction) {
             BubbleColumn(spacing: 0, fillProposal: fullWidth) {
@@ -98,12 +150,12 @@ struct BubbleView: View {
                             ComingMediaPreview(tg: tg, coming: coming)
                                 .padding(.bottom, 4)
                         }
-                        textBody(doc: doc, shown: shown)
+                        textBody(doc: doc, shown: shown, resolvedTr: resolvedTr)
                         inlineMedia(media: media, facts: facts, style: photoStyle)
                         attachments(voices: voices, files: files)
                     }
                     BubbleTags(card: card)
-                    BubbleMeta(card: card, page: page, pages: pages.count, fold: fold)
+                    BubbleMeta(card: card, page: page, pages: pages.count, fold: fold, translateMark: translateMarkView)
                 }
                 .font(Theme.bodyFont)
                 .padding(.leading, pages.count > 1 ? (card.type == .todo ? 22 : 24) : 12)
@@ -144,6 +196,11 @@ struct BubbleView: View {
             guard let turn = window.turnPage, turn.id == card.id, pages.count > 1 else { return }
             withAnimation(.easeOut(duration: 0.2)) { page = (page + turn.by + pages.count) % pages.count }
         }
+        .task(id: autoTrTaskId) {
+            if page == 0 && spaceTrCfg.enabled && !resolvedTr.skipAutoRequest, let pieces = trPieces {
+                Translations.shared.requestAutoTranslate(card: card, pieces: pieces, model: model)
+            }
+        }
         .accessibilityElement(children: .combine)
         // Opening is what pressing it does, as on the web; ticking a todo is one of its named actions.
         .accessibilityAction { window.openEntry = card.id }
@@ -151,17 +208,31 @@ struct BubbleView: View {
     }
 
     @ViewBuilder
-    private func textBody(doc: JSONValue, shown: Int) -> some View {
-        if page == 0 { BubbleTranslation(card: card) }
-        if page == 0, let kept = TranslatedText.shown(card) {
+    private func textBody(doc: JSONValue, shown: Int, resolvedTr: ResolvedBubbleTranslation) -> some View {
+        if page == 0, let translated = resolvedTr.done, !resolvedTr.bilingual {
             HStack(alignment: .top, spacing: 6) {
                 if card.type == .todo { TodoCheck(card: card) }
-                TranslatedText(kept: kept)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let title = translated.pieces.first?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                        Text(title).fontWeight(.semibold)
+                    }
+                    let bodyText = translated.pieces.dropFirst().joined(separator: "\n")
+                    if !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(bodyText)
+                            .lineLimit((!unfolded && compact) ? foldLineLimit : nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
-        } else if card.type == .todo {
-            todoBody(doc: doc, shown: shown)
         } else {
-            noteBody(doc: doc, shown: shown)
+            if card.type == .todo {
+                todoBody(doc: doc, shown: shown)
+            } else {
+                noteBody(doc: doc, shown: shown)
+            }
+            if page == 0, let translated = resolvedTr.done, resolvedTr.bilingual {
+                BilingualBlock(pieces: translated.pieces, maxLines: (!unfolded && compact) ? foldLineLimit : nil)
+            }
         }
     }
 
@@ -608,6 +679,59 @@ struct MediaBubbleView: View {
             ? CGFloat(alone?.width ?? StreamPhotoLayout.mostWide)
             : Self.nonVisualBubbleWidth
 
+        let tr = Translations.shared
+        let _ = tr.revision
+        let trPieces: [String]? = !caption.isEmpty
+            ? TranslationCore.extractCardTranslationPieces(card, titleOf: model.index.titleOf)
+            : nil
+        let spaceTrCfg = tr.configFor(card.vaultId)
+        let savedTr = tr.savedOf(card.id)
+        let workingTr = tr.isWorking(card.id)
+        let onDeviceTr = tr.onDeviceStateOf(card.id)
+        let resolvedTr: ResolvedBubbleTranslation = {
+            guard let trPieces else { return ResolvedBubbleTranslation(skipAutoRequest: true) }
+            return TranslationCore.resolveBubbleTranslation(
+                sentTranslation: card.sentTranslation,
+                pieces: trPieces,
+                translation: savedTr,
+                autoOn: spaceTrCfg.enabled,
+                targetTo: spaceTrCfg.enabled ? spaceTrCfg.to : nil,
+                mode: spaceTrCfg.enabled ? spaceTrCfg.mode : nil,
+                skipLangs: tr.skipLangs,
+                mine: mine
+            )
+        }()
+        let hasCapTrMark = !caption.isEmpty && (workingTr || onDeviceTr != nil || resolvedTr.done != nil || resolvedTr.kept != nil)
+        let capTrMarkView: AnyView? = hasCapTrMark ? AnyView(
+            TranslateIconMark(
+                card: card,
+                resolved: resolvedTr,
+                working: workingTr,
+                onDeviceState: onDeviceTr,
+                autoOn: spaceTrCfg.enabled,
+                onToggle: {
+                    guard let pieces = trPieces else { return }
+                    let source = pieces.joined(separator: "\n")
+                    let nextShown = resolvedTr.done == nil
+                    if let saved = tr.savedOf(card.id), saved.source == source {
+                        tr.show(card.id, nextShown, manual: true)
+                    } else if let active = resolvedTr.done ?? resolvedTr.kept {
+                        tr.seedLocal(cardId: card.id, source: source, pieces: active.pieces, from: active.from, to: active.to, shown: nextShown, auto: false, via: active.via, keep: false)
+                    }
+                },
+                onSavePage: (model.canEdit(card) && resolvedTr.done != nil) ? {
+                    guard let done = resolvedTr.done else { return }
+                    let doc = Doc.fromText(done.pieces.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n"))
+                    model.update(card.id) { c in c.morePages = c.morePages.filter { !Doc.isBlank($0) } + [doc] }
+                    model.say("Saved as page \(card.turnPages.count + 2)", undoable: true)
+                } : nil,
+                onTranslateSpace: (!spaceTrCfg.enabled && trPieces != nil) ? {
+                    tr.updateSpaceConfig(card.vaultId) { $0.enabled = true }
+                } : nil
+            )
+        ) : nil
+        let capAutoTaskId = "\(card.id):\(card.updatedAt):\(spaceTrCfg.enabled):\(spaceTrCfg.to):\(tr.skipLangs.joined(separator: ",")):\(resolvedTr.skipAutoRequest)"
+
         VStack(alignment: .leading, spacing: 0) {
             BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
             framedMediaContent(
@@ -621,12 +745,25 @@ struct MediaBubbleView: View {
             )
             VStack(alignment: .leading, spacing: 2) {
                 if !caption.isEmpty {
-                    Text(caption).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                    if let translated = resolvedTr.done, !resolvedTr.bilingual {
+                        let trCap = translated.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+                        Text(trCap.isEmpty ? caption : trCap).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                    } else {
+                        Text(caption).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                        if let translated = resolvedTr.done, resolvedTr.bilingual {
+                            BilingualBlock(pieces: translated.pieces)
+                        }
+                    }
                 }
                 BubbleTags(card: card)
-                BubbleMeta(card: card, page: 0, pages: 1, fold: fold)
+                BubbleMeta(card: card, page: 0, pages: 1, fold: fold, translateMark: capTrMarkView)
             }
             .padding(.horizontal, 12).padding(.top, caption.isEmpty ? 4 : 6).padding(.bottom, 6)
+        }
+        .task(id: capAutoTaskId) {
+            if spaceTrCfg.enabled && !resolvedTr.skipAutoRequest, let pieces = trPieces {
+                Translations.shared.requestAutoTranslate(card: card, pieces: pieces, model: model)
+            }
         }
         .frame(maxWidth: targetWidth, alignment: .leading)
         .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped))
@@ -815,7 +952,8 @@ private struct CompactPillMeta: View {
             Reactions(card: card)
             HStack(spacing: 4) {
                 if model.unsynced.contains(card.id) { SyncMark() }
-                if card.editedAt != nil { Text("edited").italic() }
+                if let translateMark { translateMark }
+            if card.editedAt != nil { Text("edited").italic() }
                 Text(Date(ms: card.createdAt), format: .dateTime.hour().minute())
                 ReadReceiptMark(card: card)
             }
@@ -991,7 +1129,8 @@ private struct ReplyQuoteView: View {
             }
             return Theme.accent
         }()
-        let snippet = reply.displaySnippet(live: live)
+        let _ = Translations.shared.revision
+        let snippet = Translations.shared.translatedSnippetForReply(reply, live: live, model: model)
         Button {
             window.jump(to: reply.id)
         } label: {
@@ -1684,6 +1823,7 @@ struct BubbleMeta: View {
     let page: Int
     let pages: Int
     let fold: BubbleFold
+    var translateMark: AnyView? = nil
 
     var body: some View {
         FlowLayout(spacing: 6, fills: true) {
@@ -1747,6 +1887,7 @@ struct BubbleMeta: View {
             VaultLabel(card: card)
             if model.unsynced.contains(card.id) { SyncMark() }
             if let loc = card.location { BubblePlace(cardId: card.id, location: loc) }
+            if let translateMark { translateMark }
             if card.editedAt != nil { Text("edited").italic() }
             Text(Date(ms: card.createdAt), format: .dateTime.hour().minute()).padding(.leading, 4)
             ReadReceiptMark(card: card)

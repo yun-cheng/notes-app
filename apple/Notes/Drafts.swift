@@ -43,7 +43,7 @@ final class Drafts {
 
     /// How long a sent draft is kept; read watermarks and sticker metadata are kept for good.
     private static let retention: TimeInterval = 30 * 86_400
-    private static let keptForeverKinds: Set<String> = ["seen", Stickers.draftsKind]
+    private static let keptForeverKinds: Set<String> = ["seen", Stickers.draftsKind, TranslationCore.draftKind]
 
     private static func isExpired(_ entry: Entry, kind: String, now: Date) -> Bool {
         entry.dirty != true && !keptForeverKinds.contains(kind) && now.timeIntervalSince(entry.at) >= retention

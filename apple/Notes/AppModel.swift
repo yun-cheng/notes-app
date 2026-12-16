@@ -164,7 +164,7 @@ final class AppModel {
         let index: Int, sharedInto: SharedInto, seen: [String: SeenEntry], locked: Set<String>, vaults: [Vault]
     }
     private struct PreviewsKey: Equatable {
-        let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String
+        let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String, translationRev: Int
     }
     @ObservationIgnored private var unreadMemo: (key: SidebarKey, counts: [String: Int])?
     @ObservationIgnored private var previewsMemo: (key: PreviewsKey, previews: [String: VaultPreview], othersCount: [String: Int])?
@@ -176,7 +176,7 @@ final class AppModel {
     private var previewsKey: PreviewsKey {
         // `index` is read so a view asking redraws when it changes; its version is what's compared.
         _ = index
-        return PreviewsKey(index: indexVersion, sharedInto: sharedInto, locked: lockedVaults, vaults: vaults, accountId: accountId)
+        return PreviewsKey(index: indexVersion, sharedInto: sharedInto, locked: lockedVaults, vaults: vaults, accountId: accountId, translationRev: Translations.shared.revision)
     }
 
     /// How many entries other members wrote in each shared or visited Telegram chat space since it was last seen,
@@ -603,7 +603,7 @@ final class AppModel {
                 if last.type == .note && last.serviceKind == .pinned && last.author?.id == accountId {
                     text = SpaceEvents.pinLine(who: "You", quote: last.replyTo?.preview)
                 } else {
-                    text = last.displayTitle
+                    text = Translations.shared.translatedSnippetForCard(last, model: self) ?? last.displayTitle
                 }
                 let others = othersByVault[v.id]?.count ?? 0
                 let showPrefix = v.isChatSpace && !v.isSavedMessages && !v.isOneOnOne(others: others) && !last.isService
@@ -998,10 +998,13 @@ final class AppModel {
                 self?.applyRemoteSeen(vaultId: key, raw: value)
             } else if kind == "stickers" {
                 self?.stickers.applyRemoteDraft(key: key, value: value)
+            } else if kind == TranslationCore.draftKind {
+                Translations.shared.applyRemoteDraft(key: key, value: value)
             }
         }
         hydrateSeenFromDrafts()
         stickers.hydrateFromCachedDrafts()
+        await Translations.shared.bindAccount(repo: repo, accountId: account.id)
         phase = .signedIn
         await refresh()
         await loadPhotoPlacesCache()
@@ -1024,6 +1027,9 @@ final class AppModel {
             }
             await self.syncPhotoPlaces()
             await self.syncPhotoVision()
+            await Translations.shared.syncFromServer(model: self)
+            await Translations.shared.refreshUsage(model: self)
+            Translations.shared.upgradeDeviceFallbacksIfNeeded(model: self)
         }
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
         if engine.state != .signedOut, liveActive {
@@ -1510,7 +1516,10 @@ final class AppModel {
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
         Drafts.shared.clearMemory()
-        Translations.shared.forget()
+        Translations.shared.forget { [index] id in
+            let vid = index.byId[id]?.vaultId ?? index.lockedCards[id]
+            return vid.map { lockedIds.contains($0) } ?? false
+        }
         if let vid = VoicePlayback.shared.item?.vaultId, lockedIds.contains(vid) { VoicePlayback.shared.stop() }
         setCopyOffer(nil)
         searchTask?.cancel()
@@ -2876,6 +2885,8 @@ extension AppModel {
             await AttachmentKeeper.shared.sweep(model: self)
             await syncPhotoPlaces()
             await syncPhotoVision()
+            await Translations.shared.syncFromServer(model: self)
+            Translations.shared.upgradeDeviceFallbacksIfNeeded(model: self)
             try? await Task.sleep(for: .seconds(60))
             await sync?.sync()
             autoArchiveIfDue()

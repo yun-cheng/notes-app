@@ -119,6 +119,7 @@ extension Repository {
             if let loc = opts.location { extra["location"] = loc.json }
             if let author = opts.author { extra["author"] = author.json }
             if i == 0, let replyTo = opts.replyTo { extra["replyTo"] = replyTo.json }
+            if let sentTr = entry.sentTranslation { extra["sentTranslation"] = sentTr.json }
             let card = try createEntry(
                 todo: entry.kind == .todo, id: entry.id, title: entry.title, content: entry.content, pages: entry.pages, tags: tags, vaultId: vault,
                 due: entry.due ?? opts.due, dueTime: entry.dueTime, start: entry.start, repeat: entry.repeat, done: entry.done, waiting: opts.waiting,

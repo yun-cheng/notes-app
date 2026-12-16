@@ -6257,22 +6257,15 @@ body:has(.viewer) .feedback-tab { display: none; }
   color: var(--text);
   border: 1px solid var(--line);
 }
-.bubble__feed-badge--instagram { background: color-mix(in srgb, #e1306c 14%, var(--surface)); color: #c1255d; border-color: color-mix(in srgb, #e1306c 30%, var(--line)); }
-.bubble__feed-badge--threads { background: color-mix(in srgb, #111 10%, var(--surface)); }
-.bubble__feed-badge--x { background: color-mix(in srgb, #0f1419 10%, var(--surface)); }
-.bubble__feed-badge--facebook { background: color-mix(in srgb, #1877f2 14%, var(--surface)); color: #1666cf; border-color: color-mix(in srgb, #1877f2 30%, var(--line)); }
-.bubble__feed-badge--youtube { background: color-mix(in srgb, #ff0000 12%, var(--surface)); color: #c41414; border-color: color-mix(in srgb, #ff0000 26%, var(--line)); }
-.bubble__feed-badge--reddit { background: color-mix(in srgb, #ff4500 12%, var(--surface)); color: #c93700; border-color: color-mix(in srgb, #ff4500 28%, var(--line)); }
-.bubble__feed-badge--bluesky { background: color-mix(in srgb, #0085ff 14%, var(--surface)); color: #006ad1; border-color: color-mix(in srgb, #0085ff 28%, var(--line)); }
-.bubble__feed-badge--mastodon { background: color-mix(in srgb, #6364ff 14%, var(--surface)); color: #4d4ee0; border-color: color-mix(in srgb, #6364ff 28%, var(--line)); }
-.bubble__feed-badge--rss { background: color-mix(in srgb, #f26522 14%, var(--surface)); color: #c44f15; border-color: color-mix(in srgb, #f26522 28%, var(--line)); }
-[data-theme='dark'] .bubble__feed-badge--instagram { color: #ff7ba9; }
-[data-theme='dark'] .bubble__feed-badge--facebook { color: #69a7ff; }
-[data-theme='dark'] .bubble__feed-badge--youtube { color: #ff7a7a; }
-[data-theme='dark'] .bubble__feed-badge--reddit { color: #ff8c66; }
-[data-theme='dark'] .bubble__feed-badge--bluesky { color: #66b8ff; }
-[data-theme='dark'] .bubble__feed-badge--mastodon { color: #9c9dff; }
-[data-theme='dark'] .bubble__feed-badge--rss { color: #ff9c66; }
+.bubble__feed-badge--instagram { background: color-mix(in srgb, #e1306c 14%, var(--surface)); color: light-dark(#c1255d, #ff7ba9); border-color: color-mix(in srgb, #e1306c 30%, var(--line)); }
+.bubble__feed-badge--threads { background: color-mix(in srgb, var(--text) 10%, var(--surface)); color: var(--text); }
+.bubble__feed-badge--x { background: color-mix(in srgb, var(--text) 10%, var(--surface)); color: var(--text); }
+.bubble__feed-badge--facebook { background: color-mix(in srgb, #1877f2 14%, var(--surface)); color: light-dark(#1666cf, #69a7ff); border-color: color-mix(in srgb, #1877f2 30%, var(--line)); }
+.bubble__feed-badge--youtube { background: color-mix(in srgb, #ff0000 12%, var(--surface)); color: light-dark(#c41414, #ff7a7a); border-color: color-mix(in srgb, #ff0000 26%, var(--line)); }
+.bubble__feed-badge--reddit { background: color-mix(in srgb, #ff4500 12%, var(--surface)); color: light-dark(#c93700, #ff8c66); border-color: color-mix(in srgb, #ff4500 28%, var(--line)); }
+.bubble__feed-badge--bluesky { background: color-mix(in srgb, #0085ff 14%, var(--surface)); color: light-dark(#006ad1, #66b8ff); border-color: color-mix(in srgb, #0085ff 28%, var(--line)); }
+.bubble__feed-badge--mastodon { background: color-mix(in srgb, #6364ff 14%, var(--surface)); color: light-dark(#4d4ee0, #9c9dff); border-color: color-mix(in srgb, #6364ff 28%, var(--line)); }
+.bubble__feed-badge--rss { background: color-mix(in srgb, #f26522 14%, var(--surface)); color: light-dark(#c44f15, #ff9c66); border-color: color-mix(in srgb, #f26522 28%, var(--line)); }
 .bubble__feed-author { font-weight: 600; color: var(--text); }
 .bubble__feed-source { color: var(--muted); }
 .bubble__feed-link {
@@ -6284,6 +6277,37 @@ body:has(.viewer) .feedback-tab { display: none; }
   white-space: nowrap;
 }
 .bubble__feed-link:hover { text-decoration: underline; }
+.bubble__feed-expired {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin: 4px 0 6px;
+  border-radius: 8px;
+  background: var(--sunken);
+  border: 1px dashed var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.bubble__feed-expired a { color: var(--accent); text-decoration: none; font-weight: 500; }
+.bubble__feed-expired a:hover { text-decoration: underline; }
+.note-sheet__feed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.feed-cfg__load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+}
 
 .bubble__feed-media {
   display: grid;

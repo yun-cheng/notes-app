@@ -24,7 +24,7 @@ import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
-import { feedPlatformLabel } from '../domain/feedParser';
+import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import { deleteEntryReminder, rescheduleEntryReminder, useCardReminders } from '../state/entryReminders';
@@ -175,23 +175,28 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   );
 }
 
+const SAFE_HTTP_URL = /^https?:\/\//i;
+const SAFE_HTTPS_URL = /^https:\/\//i;
+
 /** Social / RSS feed attribution bar (platform pill, author/source, and external link). */
-function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
+export function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
   const feed = card.feed;
   if (!feed) return null;
+  const platform = isFeedPlatform(feed.platform) ? feed.platform : 'web';
+  const safeUrl = feed.url && SAFE_HTTP_URL.test(feed.url) ? feed.url : undefined;
   const who = feed.author || feed.source;
   const secondary = feed.author && feed.source && feed.source !== feed.author ? feed.source : null;
   return (
     <div className="bubble__feed-head">
-      <span className={`bubble__feed-badge bubble__feed-badge--${feed.platform}`}>
-        {feedPlatformLabel(feed.platform)}
+      <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>
+        {feedPlatformLabel(platform)}
       </span>
       {who && <span className="bubble__feed-author">{who}</span>}
       {secondary && <span className="bubble__feed-source">· {secondary}</span>}
-      {feed.url && (
+      {safeUrl && (
         <a
           className="bubble__feed-link"
-          href={feed.url}
+          href={safeUrl}
           target="_blank"
           rel="noopener noreferrer"
           title="Open original post"
@@ -205,19 +210,40 @@ function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
 }
 
 /** Responsive media strip for external preview images imported from a connected feed. */
-function FeedMedia({ card }: { card: NoteCard }) {
-  const images = card.feed?.images;
+export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
+  const rawImages = card.feed?.images;
+  const images = useMemo(
+    () => (rawImages ? rawImages.filter((src) => typeof src === 'string' && SAFE_HTTPS_URL.test(src)) : []),
+    [rawImages],
+  );
+  const imagesKey = `${card.id}:${images.join('\n')}`;
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
-  if (!images || !images.length) return null;
+  useEffect(() => {
+    setBroken(new Set());
+  }, [imagesKey]);
+
+  if (!images.length) return null;
+  const safePostUrl = card.feed?.url && SAFE_HTTP_URL.test(card.feed.url) ? card.feed.url : undefined;
   const visible = images.filter((src) => !broken.has(src));
-  if (!visible.length) return null;
+  if (!visible.length) {
+    return (
+      <div className="bubble__feed-expired">
+        <span>Preview image unavailable</span>
+        {safePostUrl && (
+          <a href={safePostUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+            Open original ↗
+          </a>
+        )}
+      </div>
+    );
+  }
   const layoutClass = visible.length === 1 ? 'bubble__feed-media--1' : visible.length === 2 ? 'bubble__feed-media--2' : 'bubble__feed-media--multi';
   return (
     <div className={`bubble__feed-media ${layoutClass}`}>
       {visible.map((src, idx) => (
         <a
-          key={src}
-          href={card.feed?.url || src}
+          key={`${idx}-${src}`}
+          href={safePostUrl || src}
           target="_blank"
           rel="noopener noreferrer"
           className="bubble__feed-img-link"
@@ -2425,6 +2451,7 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
         {text.view}
         {bilingualView}
         <AttachedPhotos card={todo} />
+        <FeedMedia card={todo} />
         <AttachedFiles card={todo} />
         <BubbleMeta card={todo} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} />
       </div>

@@ -1,4 +1,4 @@
-# Chat & Collaboration — Ideas & Roadmap (Telegram, Discord, Slack, Signal, Line)
+# Chat & Collaboration Roadmap (Telegram, Discord, Slack, Signal, Line)
 
 See [`docs/telegram.md`](telegram.md) for the core Telegram parity matrix and what is already shipped (live SSE sync, replies/quotes, forwarding, reactions, pins, unread dividers, `@mentions`, read receipts, typing/online presence, scheduled messages, entry reminders, whole-space translation, and live two-way Telegram bridge).
 

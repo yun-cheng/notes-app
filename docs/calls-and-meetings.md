@@ -1,4 +1,4 @@
-# Calls & Meetings — Ideas & Roadmap
+# Calls & Meetings Roadmap
 
 `notes-app` already includes built-in **WebRTC 1:1 and group voice/video calls**, screen sharing, docked side-by-side mode (take notes while on a call), push-to-talk, per-participant volume, network signal indicators, live captions & translation, call history cards, and shareable guest `/call/:token` links.
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   buildReminderPresets,
   parseLocalDateTime,
@@ -25,6 +25,7 @@ export function ReminderPicker({
   initialRemind = true,
   canRemindEveryone = false,
   submitLabel,
+  note,
   onPick,
   onClear,
 }: {
@@ -34,10 +35,18 @@ export function ReminderPicker({
   initialRemind?: boolean;
   canRemindEveryone?: boolean;
   submitLabel?: string;
+  note?: string;
   onPick: (result: ReminderPickerResult) => Promise<void> | void;
   onClear?: () => Promise<void> | void;
 }) {
-  const presets = useMemo(() => buildReminderPresets(Date.now()), []);
+  // Refresh preset timestamps every 30s while open so "In 20 minutes" never goes stale.
+  const [minuteTick, setMinuteTick] = useState(() => Math.floor(Date.now() / 30_000));
+  useEffect(() => {
+    const id = window.setInterval(() => setMinuteTick(Math.floor(Date.now() / 30_000)), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const presets = useMemo(() => buildReminderPresets(Date.now()), [minuteTick]);
+
   const defaultAt = initialAt && initialAt > Date.now() ? initialAt : Date.now() + 60 * 60_000;
   const [dateStr, setDateStr] = useState(() => toLocalDateInput(defaultAt));
   const [timeStr, setTimeStr] = useState(() => toLocalTimeInput(defaultAt));
@@ -67,6 +76,12 @@ export function ReminderPicker({
     }
   };
 
+  const commitPreset = (presetId: string, fallbackAt: number) => {
+    // Recompute freshly on click so relative offsets stay exact even right before the 30s tick.
+    const fresh = buildReminderPresets(Date.now()).find((p) => p.id === presetId)?.at ?? fallbackAt;
+    void commit(fresh);
+  };
+
   const submitCustom = () => {
     const parsed = parseLocalDateTime(dateStr, timeStr);
     if (!parsed) {
@@ -74,6 +89,19 @@ export function ReminderPicker({
       return;
     }
     void commit(parsed);
+  };
+
+  const handleClear = async () => {
+    if (!onClear || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await onClear();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Couldn’t clear reminder.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -120,7 +148,7 @@ export function ReminderPicker({
             type="button"
             className="rem-picker__preset"
             disabled={busy}
-            onClick={() => void commit(p.at)}
+            onClick={() => commitPreset(p.id, p.at)}
           >
             <span>{p.label}</span>
             <span className="rem-picker__hint">{p.hint}</span>
@@ -169,19 +197,12 @@ export function ReminderPicker({
             <span>{submitLabel ?? (mode === 'schedule' ? 'Schedule' : 'Set reminder')}</span>
           </button>
           {onClear && (
-            <button
-              type="button"
-              className="btn rem-picker__clear"
-              disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                void Promise.resolve(onClear()).finally(() => setBusy(false));
-              }}
-            >
+            <button type="button" className="btn rem-picker__clear" disabled={busy} onClick={() => void handleClear()}>
               Clear
             </button>
           )}
         </div>
+        {note && <p className="rem-picker__note">{note}</p>}
       </div>
     </div>
   );

@@ -1408,7 +1408,7 @@ export const FilterPanel = memo(function FilterPanel({
           <nav aria-label="More">
             {/* Open todos due by today, across the spaces in the folder picked: the most used view, so first. */}
             {link('today', 'Today', journalPath({ sort: filter.sort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
-            {link('reminders', 'Reminders', '/reminders', pathname === '/reminders', 'bell', visibleUpcomingCount)}
+            {link('reminders', 'Reminders', '/reminders', pathname === '/reminders', 'bell', visibleUpcomingCount || undefined)}
             {link('history', 'History', historyPath({ ...(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), across: true }), onHistory && across, 'history')}
             {/* Across every space (the folder picked): the calendar, the timeline, Photos, Links and Files, whose Space
                 chip narrows them. A space's own are in its Layout menu (`LayoutMenu`). */}

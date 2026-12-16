@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { cardPayloadTitle, formatReminderTime, scheduledPayloadPreview } from '../domain/entryReminders';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { useCardsSelect, useServices } from '../state/CardsContext';
@@ -18,6 +18,9 @@ import { Icon } from './Icon';
 import { entryPath } from './paths';
 import { ReminderPicker } from './ReminderPicker';
 import { useToast } from './Toast';
+import { useBackToClose } from './backStack';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 
 function useDecodedScheduledPreview(item: ScheduledCardItem, locked: boolean): string {
   const { keyring } = useServices();
@@ -246,6 +249,7 @@ function ScheduledAndRemindersBody({
   const locked = useCardsSelect((v) => v.locked);
   const { reminders, scheduled } = useEntryRemindersState();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const vaultById = new Map(vaults.map((v) => [v.id, v]));
   const visibleScheduled = scheduled.filter((s) => {
@@ -270,7 +274,7 @@ function ScheduledAndRemindersBody({
 
   const jump = (cardId: string) => {
     onClose?.();
-    void navigate(entryPath(cardId));
+    void navigate(entryPath(cardId), { state: { background: location } });
   };
 
   if (!visibleScheduled.length && !visibleReminders.length) {
@@ -335,17 +339,26 @@ function ScheduledAndRemindersBody({
 
 /** Modal drawer opened from the composer's Telegram-style schedule badge button for one space. */
 export function ScheduledDrawer({ vaultId, onClose }: { vaultId: string; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdrop = useBackdropClose(onClose);
+  useDialogFocus(dialogRef);
+  useBackToClose(onClose);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
   return createPortal(
-    <div className="dialog-backdrop" role="presentation" onClick={onClose}>
-      <div className="dialog sched-dialog" role="dialog" aria-modal="true" aria-label="Scheduled & reminders" onClick={(e) => e.stopPropagation()}>
+    <div className="dialog-backdrop" role="presentation" {...backdrop}>
+      <div ref={dialogRef} className="dialog sched-dialog" role="dialog" aria-modal="true" aria-label="Scheduled & reminders" tabIndex={-1}>
         <div className="sched-dialog__head">
           <h2>Scheduled &amp; reminders</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>

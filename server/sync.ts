@@ -249,7 +249,13 @@ export async function pushRecords(
       const from = existing.get(r.id)?.vault_id;
       if (!from || from === r.vault_id) return;
       const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${writes.length - 1 - i}`;
-      statements.push(db.prepare(`INSERT INTO card_moves (card_id, vault_id, seq) SELECT id, ?, seq FROM cards WHERE id = ? AND seq = ${seq}`).bind(from, r.id));
+      statements.push(
+        db.prepare(`INSERT INTO card_moves (card_id, vault_id, seq) SELECT id, ?, seq FROM cards WHERE id = ? AND seq = ${seq}`).bind(from, r.id),
+        // Drop pending entry reminders bound to the old space so former members never receive notifications after a card moves.
+        db
+          .prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND sent_at IS NULL AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
+          .bind(r.id, from, r.id),
+      );
       // Moved into an encrypted vault, a card stops being shared, drops server translations, and purges plaintext version history.
       if (encrypted.has(r.vault_id)) {
         statements.push(...unshare(db, `SELECT id FROM cards WHERE id = ? AND seq = ${seq}`, r.id));

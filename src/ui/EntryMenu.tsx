@@ -17,7 +17,7 @@ import { PlacePicker } from './PlacePicker';
 import { DuePanel } from './TodoDue';
 import { ReminderPicker } from './ReminderPicker';
 import { formatReminderTime } from '../domain/entryReminders';
-import { deleteEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
+import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
 import { TagPicker } from './components';
 import { useCanRestore, useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
@@ -805,23 +805,31 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     const remVault = vaults.find((v) => v.id === card.vaultId);
     const canRemindEveryone = !!remVault && (remVault.members ?? 1) > 1 && remVault.role !== 'viewer';
     const isEncrypted = !!remVault?.encryption;
+    const canEditActive =
+      !!activeReminder &&
+      (activeReminder.userId === accountId || (activeReminder.scope === 'everyone' && !!remVault && remVault.role !== 'viewer'));
+    const editableReminder = canEditActive ? activeReminder : null;
     return (
       <ContextMenu at={at} label="Set reminder" onClose={onClose} wide layout={panel}>
-        <PanelHeader title={activeReminder ? 'Edit reminder' : 'Remind me'} onBack={() => setPanel(null)} />
+        <PanelHeader title={editableReminder ? 'Edit reminder' : 'Remind me'} onBack={() => setPanel(null)} />
         <div className="context-menu__panel">
           <ReminderPicker
             mode="remind"
-            initialAt={activeReminder?.remindAt}
-            initialScope={activeReminder?.scope ?? 'me'}
+            initialAt={editableReminder?.remindAt}
+            initialScope={editableReminder?.scope ?? 'me'}
             canRemindEveryone={canRemindEveryone}
             onPick={async ({ at: remindAt, scope }) => {
-              await setEntryReminder({
-                cardId: card.id,
-                vaultId: card.vaultId,
-                remindAt,
-                scope,
-                title: isEncrypted ? '' : displayTitle(card),
-              });
+              if (editableReminder && (editableReminder.scope === scope || editableReminder.userId === accountId)) {
+                await rescheduleEntryReminder(editableReminder.id, { remindAt, scope });
+              } else {
+                await setEntryReminder({
+                  cardId: card.id,
+                  vaultId: card.vaultId,
+                  remindAt,
+                  scope,
+                  title: isEncrypted ? '' : displayTitle(card),
+                });
+              }
               toast(
                 scope === 'everyone'
                   ? `Reminder set for everyone · ${formatReminderTime(remindAt)}`
@@ -830,9 +838,9 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               onClose();
             }}
             onClear={
-              activeReminder
+              editableReminder
                 ? async () => {
-                    await deleteEntryReminder(activeReminder.id);
+                    await deleteEntryReminder(editableReminder.id);
                     toast('Reminder cleared');
                     onClose();
                   }

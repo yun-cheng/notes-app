@@ -386,9 +386,17 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   }
   // Dropping the PIN of an encrypted vault must say the encryption goes too, after the device decrypted its cards.
   if (update.pin === null && encryption && update.encryption === undefined) return { error: 'encrypted_open' };
-  // Never clear the vault's encryption key while any card on the server is still ciphertext (`e1:`).
+  // Never clear the vault's encryption key while any card or pending scheduled message on the server is still ciphertext (`e1:`).
   if (!encryption && current.encryption) {
-    const remaining = await db.prepare(`SELECT 1 AS yes FROM cards WHERE vault_id = ? AND payload LIKE 'e1:%' LIMIT 1`).bind(id).first();
+    const remaining = await db
+      .prepare(
+        `SELECT 1 AS yes FROM cards WHERE vault_id = ? AND payload LIKE 'e1:%'
+         UNION ALL
+         SELECT 1 AS yes FROM scheduled_cards WHERE vault_id = ? AND sent_at IS NULL AND payload LIKE 'e1:%'
+         LIMIT 1`,
+      )
+      .bind(id, id)
+      .first();
     if (remaining) return { error: 'sealed_cards_remain' };
   }
   // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
@@ -465,6 +473,8 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
           )`,
         )
         .bind(at, `%?vault=${escaped}`, `%?vault=${escaped}&%`, `%&vault=${escaped}`, `%&vault=${escaped}&%`),
+      db.prepare(`UPDATE entry_reminders SET title = '' WHERE vault_id = ? AND title != ''`).bind(id),
+      db.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND payload NOT LIKE 'e1:%'`).bind(id),
     );
   }
   // Drop what AI read in its photos when encryption turns on or photo_ocr turns off.
@@ -780,11 +790,11 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
   app.post('/vaults/:id/purge-plaintext', async (c) => {
     const vault = await getVault(c.env.DB, c.get('user').id, c.req.param('id'));
     if (!vault || vault.owner_id !== c.get('user').id || !vault.encryption) return c.json({ error: 'Space not found' }, 404);
-    await c.env.DB.prepare(
-      `DELETE FROM card_versions WHERE payload NOT LIKE 'e1:%' AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`,
-    )
-      .bind(vault.id)
-      .run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(`DELETE FROM card_versions WHERE payload NOT LIKE 'e1:%' AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(vault.id),
+      c.env.DB.prepare(`UPDATE entry_reminders SET title = '' WHERE vault_id = ? AND title != ''`).bind(vault.id),
+      c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND payload NOT LIKE 'e1:%'`).bind(vault.id),
+    ]);
     return c.json({ ok: true });
   });
 

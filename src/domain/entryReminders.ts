@@ -55,7 +55,12 @@ export function buildReminderPresets(now = Date.now(), locale?: string): Reminde
   const daysToMon = ((8 - base.getDay()) % 7) || 7;
   if (daysToMon > 1) {
     const nextMon = new Date(base.getFullYear(), base.getMonth(), base.getDate() + daysToMon, 9, 0, 0, 0);
-    const dayLabel = new Intl.DateTimeFormat(locale, { weekday: 'short', month: 'short', day: 'numeric' }).format(nextMon);
+    let dayLabel: string;
+    try {
+      dayLabel = new Intl.DateTimeFormat(locale, { weekday: 'short', month: 'short', day: 'numeric' }).format(nextMon);
+    } catch {
+      dayLabel = `${nextMon.getMonth() + 1}/${nextMon.getDate()}`;
+    }
     presets.push({ id: 'next-mon', label: 'Next Monday', hint: `${dayLabel}, ${formatClock(nextMon.getTime(), locale)}`, at: nextMon.getTime() });
   }
 

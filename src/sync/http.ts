@@ -1175,9 +1175,19 @@ export async function sendTelemetryEvents(payload: {
   }).catch(() => undefined);
 }
 
-/** Telegram-style per-entry reminders & scheduled messages API. */
+/** Telegram-style per-entry reminders & scheduled messages API (surfaces server error copy verbatim). */
+async function reminderRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await rawRequest(path, {
+    ...init,
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+  });
+  if (res.ok) return (await res.json()) as T;
+  const error = ((await res.json().catch(() => ({}))) as { error?: string }).error;
+  throw new SyncHttpError(res.status, error ?? 'Something went wrong. Try again.');
+}
+
 export const fetchEntryReminders = (vaultId?: string) =>
-  request<EntryRemindersResponse>(vaultId ? `/entry-reminders?vaultId=${encodeURIComponent(vaultId)}` : '/entry-reminders');
+  reminderRequest<EntryRemindersResponse>(vaultId ? `/entry-reminders?vaultId=${encodeURIComponent(vaultId)}` : '/entry-reminders');
 
 export const createEntryReminder = (body: {
   cardId: string;
@@ -1185,13 +1195,13 @@ export const createEntryReminder = (body: {
   remindAt: number;
   scope?: EntryReminderScope;
   title?: string;
-}) => request<{ reminder: EntryReminderItem }>('/entry-reminders', { method: 'POST', body: JSON.stringify(body) });
+}) => reminderRequest<{ reminder: EntryReminderItem }>('/entry-reminders', { method: 'POST', body: JSON.stringify(body) });
 
 export const updateEntryReminder = (id: string, patch: { remindAt?: number; scope?: EntryReminderScope }) =>
-  request<{ reminder: EntryReminderItem }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  reminderRequest<{ reminder: EntryReminderItem }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
 
 export const removeEntryReminder = (id: string) =>
-  request<{ ok: true }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  reminderRequest<{ ok: true }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export const scheduleCard = (body: {
   id?: string;
@@ -1200,21 +1210,21 @@ export const scheduleCard = (body: {
   payload: string;
   remind?: boolean;
   remindScope?: EntryReminderScope;
-}) => request<{ scheduled: ScheduledCardItem }>('/scheduled-cards', { method: 'POST', body: JSON.stringify(body) });
+}) => reminderRequest<{ scheduled: ScheduledCardItem }>('/scheduled-cards', { method: 'POST', body: JSON.stringify(body) });
 
 export const updateScheduledCard = (
   id: string,
   patch: { sendAt?: number; payload?: string; remind?: boolean; remindScope?: EntryReminderScope },
-) => request<{ scheduled: ScheduledCardItem }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+) => reminderRequest<{ scheduled: ScheduledCardItem }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
 
 export const publishScheduledCardNow = (id: string) =>
-  request<{ ok: true; cardId: string }>(`/scheduled-cards/${encodeURIComponent(id)}/send-now`, { method: 'POST' });
+  reminderRequest<{ ok: true; cardId: string }>(`/scheduled-cards/${encodeURIComponent(id)}/send-now`, { method: 'POST' });
 
 export const cancelScheduledCard = (id: string) =>
-  request<{ ok: true }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  reminderRequest<{ ok: true }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export const deliverDueEntryReminders = () =>
-  request<{ published: number; reminded: number }>('/entry-reminders/deliver-due', { method: 'POST' });
+  reminderRequest<{ published: number; reminded: number }>('/entry-reminders/deliver-due', { method: 'POST' });
 
 /** Sends a scrubbed client crash/error summary when signed in (best-effort, never throws). */
 export async function sendTelemetryError(payload: {

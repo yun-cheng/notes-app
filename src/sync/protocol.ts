@@ -298,6 +298,8 @@ export interface ScheduledCardItem {
 export interface EntryRemindersResponse {
   reminders: EntryReminderItem[];
   scheduled: ScheduledCardItem[];
+  /** Server epoch ms when this snapshot was built (used by clients to avoid clock-skew delivery loops). */
+  serverNow?: number;
 }
 
 /** What the server heard in one piece of a voice message: its words, their language, and when each stretch starts, in seconds. */

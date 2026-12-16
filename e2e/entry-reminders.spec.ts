@@ -44,9 +44,10 @@ test('Telegram-style entry reminders and scheduled messages: Remind menu, bubble
     const remBtn = firstBubble.locator('.bubble__rem-btn');
     await expect(remBtn).toBeVisible();
     await remBtn.click();
-    await expect(firstBubble.locator('.bubble__rem-menu')).toContainText('Only for you');
-    await expect(firstBubble.locator('.bubble__rem-menu').getByRole('button', { name: 'Snooze 15 min' })).toBeVisible();
-    await firstBubble.locator('.bubble__rem-menu').getByRole('button', { name: 'Clear reminder' }).click();
+    const remMenu = page.locator('.bubble__rem-menu');
+    await expect(remMenu).toContainText('Only for you');
+    await expect(remMenu.getByRole('button', { name: 'Snooze 15 min' })).toBeVisible();
+    await remMenu.getByRole('button', { name: 'Clear reminder' }).click();
     await expect(remBtn).toHaveCount(0);
 
     // 2. Right-click Send button -> Schedule message… -> appears in composer schedule drawer -> Send now publishes it!

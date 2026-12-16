@@ -119,9 +119,11 @@ const MAX_STATE_CHANGES = 500;
  * can't be read here, so devices, which can, decide for those. Only cards that could: those in a vault of anyone in
  * the attachment's vault, as a card moves only between vaults its mover is in.
  */
-const IN_A_CARD = `EXISTS (SELECT 1 FROM cards c WHERE c.vault_id IN (
+const IN_A_CARD = `(EXISTS (SELECT 1 FROM cards c WHERE c.vault_id IN (
   SELECT theirs.vault_id FROM vault_members ours JOIN vault_members theirs ON theirs.user_id = ours.user_id WHERE ours.vault_id = attachments.vault_id
-) AND instr(c.payload, attachments.id) > 0)`;
+) AND instr(c.payload, attachments.id) > 0) OR EXISTS (
+  SELECT 1 FROM scheduled_cards sc WHERE sc.sent_at IS NULL AND sc.vault_id = attachments.vault_id AND instr(sc.payload, attachments.id) > 0
+))`;
 
 interface AttachmentRow {
   id: string;

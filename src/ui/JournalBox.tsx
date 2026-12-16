@@ -20,14 +20,14 @@ import { DUE, dueWord, entriesFromDoc, parseDue, TAG, type Entry } from '../doma
 import { captionParagraph, extractShortCaption, splitPureMediaEntries } from '../domain/mediaEntry';
 import { count as plural } from '../domain/plural';
 import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/repeat';
-import { isGroupName } from '../domain/tagGroups';
+import { isGroupName, settleTags } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
 import { displayTitle, formatLocation, previewParts } from '../domain/content';
 import { applyEntriesPieces, extractEntriesPieces } from '../domain/translateDoc';
 import { trackEvent } from '../state/telemetry';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { cardPayloadTitle, formatReminderTime } from '../domain/entryReminders';
-import type { CardLocation, CardPayload, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
+import { EMPTY_DOC, type CardLocation, type CardPayload, type CardReply, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
 import type { EntryReminderScope } from '../sync/protocol';
 import { addScheduledCard, setEntryReminder, useVaultScheduleCounts } from '../state/entryReminders';
 import { ReminderPicker } from './ReminderPicker';
@@ -59,7 +59,7 @@ import { useUndo } from './useUndo';
 import { BOX_PASTE, type ForwardedPaste } from './useEntryShortcuts';
 import { journalDefaults, useSaveEntries } from './useSaveEntry';
 import { journalPath } from './paths';
-import { tagsFor } from '../domain/tagScope';
+import { tagNamedIn, tagsFor } from '../domain/tagScope';
 import type { SpaceMemberItem } from './spaceMembers';
 import { sendVaultTyping } from '../sync/http';
 import { sendTelegramTyping } from '../telegram/presence';
@@ -224,6 +224,15 @@ export function JournalBox({
   const sendMenuRef = useRef<HTMLDivElement>(null);
   const longPressRef = useRef<number | null>(null);
   const longPressedRef = useRef(false);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const clearLongPress = () => {
+    if (longPressRef.current) {
+      window.clearTimeout(longPressRef.current);
+      longPressRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+  useEffect(() => clearLongPress, []);
 
   const activeVault = filter.vaultId ? vaults.find((v) => v.id === filter.vaultId) : undefined;
   const slowSeconds = activeVault ? slowSecondsFor(activeVault.role, activeVault.chat) : 0;
@@ -378,7 +387,7 @@ export function JournalBox({
   photoInputRef.current = photoInput;
 
   /** What was in the box is saved: it's empty again, and the journal shows its end. */
-  const sent = (f: StreamFilter, clearReply?: () => void) => {
+  const sent = (f: StreamFilter, clearReply?: () => void, { triggerSlow = true }: { triggerSlow?: boolean } = {}) => {
     stopTyping();
     editorRef.current?.commands.setContent(start, { emitUpdate: false });
     setDraftPreview(null);
@@ -386,7 +395,7 @@ export function JournalBox({
     clearReply?.();
     latest.current.onSent?.();
     drafts.set('journal', draftKey, null);
-    if (latest.current.slowSeconds > 0) {
+    if (triggerSlow && latest.current.slowSeconds > 0) {
       const t = Date.now();
       setNowSec(t);
       setSlowUntil(t + latest.current.slowSeconds * 1000);
@@ -526,7 +535,7 @@ export function JournalBox({
                   : res.kind === 'unavailable'
                     ? 'Encrypted spaces translate on-device only (supported in Chrome).'
                     : "Couldn't translate before sending.";
-              toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true) } });
+              toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true, afterSaveReminder) } });
               return;
             }
           }
@@ -607,63 +616,163 @@ export function JournalBox({
   const scheduleDraft = async ({ at: sendAt, scope, remind = true }: { at: number; scope: EntryReminderScope; remind?: boolean }) => {
     const editor = editorRef.current;
     if (!editor || submittingRef.current || latest.current.saving) return;
-    const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply, vaults: vs, photoVault: fallbackVault } = latest.current;
+    const {
+      filter: f,
+      today: day,
+      location: loc,
+      replyTo: target,
+      onClearReply: clearReply,
+      vaults: vs,
+      photoVault: fallbackVault,
+      index: curIndex,
+      sharedInto: curSharedInto,
+      spaceTranslate: st,
+    } = latest.current;
     const docJsonObj = editor.getJSON() as JSONNode;
-    const entries = entriesFromDoc(docJsonObj, day);
+    const docJson = JSON.stringify(docJsonObj);
+    const read = entriesFromDoc(docJsonObj, day);
+    let entries: Entry[] = f.template ? read : splitPureMediaEntries(read, () => crypto.randomUUID());
+    if (!entries.length && loc) {
+      entries = [{ kind: 'note', title: '', content: EMPTY_DOC, tags: [], due: null, done: false, diary: false }];
+    }
     if (!entries.length) {
       toast('Type a message first to schedule it.');
       return;
     }
-    const entry = entries[0];
-    const targetVaultId = targetVaultIds([entry], f, vs)[0] ?? fallbackVault;
-    if (!targetVaultId) return;
-    if (latest.current.locked.has(targetVaultId)) {
-      setUnlock(targetVaultId);
+
+    const targets = entries.map((e) => targetVaultIds([e], f, vs)[0] ?? fallbackVault);
+    const lockedTarget = targets.find((vid) => vid && latest.current.locked.has(vid));
+    if (lockedTarget) {
+      setUnlock(lockedTarget);
       setSendMenuMode(null);
       return;
     }
-    const targetVaultObj = vs.find((v) => v.id === targetVaultId);
-    const cardId = crypto.randomUUID();
-    const common = {
-      createdAt: sendAt,
-      title: entry.title,
-      content: entry.content,
-      tags: f.tagId ? [f.tagId] : [],
-      ...(loc ? { location: loc } : {}),
-      ...(authorForVault(author, targetVaultObj) ? { author: authorForVault(author, targetVaultObj) } : {}),
-      ...(target ? { replyTo: replyOf(target) } : {}),
+
+    const defaults = journalDefaults(f, day);
+    const { groups, groupOf } = curIndex.tagGroups;
+    const resolveTagIds = (names: string[], vaultId: string) => {
+      const ids = [...new Set([...(defaults.tagId ? [defaults.tagId] : []), ...(defaults.tags ?? [])])];
+      for (const name of names) {
+        if (isGroupName(name, groups)) continue;
+        const found = tagNamedIn(curIndex.tags, name, vaultId, curSharedInto)?.id;
+        if (found && !ids.includes(found)) ids.push(found);
+      }
+      return settleTags(ids, groupOf);
     };
-    const cardPayload: CardPayload =
-      entry.kind === 'todo'
-        ? {
-            ...common,
-            type: 'todo',
-            status: entry.done ? 'done' : 'open',
-            due: entry.due ?? null,
-            completedAt: entry.done ? sendAt : null,
-            ...(entry.start ? { start: entry.start } : {}),
-            ...(entry.dueTime ? { dueTime: entry.dueTime } : {}),
-            ...(entry.repeat ? { repeat: entry.repeat } : {}),
-          }
-        : {
-            ...common,
-            type: 'note',
-          };
+
     submittingRef.current = true;
     setSaving(true);
     try {
-      const encoded = await keyring.encode(cardPayload, { id: cardId, vaultId: targetVaultId });
-      await addScheduledCard({
-        id: cardId,
-        vaultId: targetVaultId,
-        sendAt,
-        payload: encoded,
-        remind,
-        remindScope: scope,
-      });
-      setSendMenuMode(null);
-      sent(f, clearReply);
-      toast(`Scheduled · ${formatReminderTime(sendAt)}`);
+      // Preserve Translate-on-send parity for scheduled drafts when enabled in this space.
+      if (st?.sendEnabled && !f.template) {
+        const pieces = extractEntriesPieces(entries);
+        const targetTo = latest.current.effectiveSendTo;
+        if (hasTranslatableText(pieces)) {
+          const cached = latest.current.draftPreview;
+          let translatedPieces: string[] | null = null;
+          let detectedFrom = 'und';
+          let translatedVia: 'server' | 'device' | undefined;
+          let translatedSig: string | undefined;
+          if (cached && cached.docJson === docJson && cached.to === targetTo && cached.pieces.length === pieces.length) {
+            translatedPieces = cached.pieces;
+            detectedFrom = cached.from;
+            translatedVia = cached.via;
+            translatedSig = cached.sig;
+          } else {
+            const server = cloudTranslates(entries, f, vs);
+            const res = await translateDraftText(pieces, { to: targetTo, server });
+            if (res.kind === 'done' && res.pieces) {
+              translatedPieces = res.pieces;
+              detectedFrom = res.from ?? 'und';
+              translatedVia = res.via;
+              translatedSig = res.sig;
+            }
+          }
+          if (translatedPieces) {
+            const translatedEntries = applyEntriesPieces(entries, translatedPieces);
+            entries = entries.map((orig, i) => {
+              const trEntry = translatedEntries[i];
+              if (!trEntry) return orig;
+              const origBubble = bubblePiecesOf(orig);
+              const trBubble = bubblePiecesOf(trEntry);
+              if (origBubble.length !== trBubble.length || !trBubble.some((p, k) => p.trim() !== origBubble[k].trim())) {
+                return orig;
+              }
+              return {
+                ...orig,
+                sentTranslation: {
+                  from: detectedFrom,
+                  to: targetTo,
+                  pieces: trBubble,
+                  source: origBubble.join('\n'),
+                  ...(translatedVia ? { via: translatedVia } : {}),
+                  ...(translatedSig ? { sig: translatedSig } : {}),
+                },
+              };
+            });
+          }
+        }
+      }
+
+      let scheduledCount = 0;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const targetVaultId = targets[i];
+        if (!targetVaultId) continue;
+        const targetVaultObj = vs.find((v) => v.id === targetVaultId);
+        const cardId = entry.id ?? crypto.randomUUID();
+        const entryAt = sendAt + i;
+        const common = {
+          createdAt: entryAt,
+          title: entry.title,
+          content: entry.content,
+          tags: resolveTagIds(entry.tags, targetVaultId),
+          ...(entry.pages?.length ? { pages: entry.pages } : {}),
+          ...(loc ? { location: loc } : {}),
+          ...(authorForVault(author, targetVaultObj) ? { author: authorForVault(author, targetVaultObj) } : {}),
+          ...(i === 0 && target ? { replyTo: replyOf(target) } : {}),
+          ...(entry.sentTranslation ? { sentTranslation: entry.sentTranslation } : {}),
+        };
+        const cardPayload: CardPayload =
+          entry.kind === 'todo'
+            ? {
+                ...common,
+                type: 'todo',
+                status: entry.done ? 'done' : 'open',
+                due: entry.due ?? defaults.due ?? null,
+                completedAt: entry.done ? entryAt : null,
+                ...(entry.start ? { start: entry.start } : {}),
+                ...(entry.dueTime ? { dueTime: entry.dueTime } : {}),
+                ...(entry.repeat ? { repeat: entry.repeat } : {}),
+                ...(defaults.waiting ? { waiting: true } : {}),
+              }
+            : {
+                ...common,
+                type: 'note',
+                ...(entry.media ? { media: entry.media } : {}),
+                ...(entry.batch ? { batch: entry.batch } : {}),
+              };
+        const encoded = await keyring.encode(cardPayload, { id: cardId, vaultId: targetVaultId });
+        await addScheduledCard({
+          id: cardId,
+          vaultId: targetVaultId,
+          sendAt: entryAt,
+          payload: encoded,
+          // Only trigger the reminder notification once on multi-entry drafts.
+          remind: remind && i === 0,
+          remindScope: scope,
+        });
+        scheduledCount++;
+      }
+      if (scheduledCount > 0) {
+        setSendMenuMode(null);
+        sent(f, clearReply, { triggerSlow: false });
+        toast(
+          scheduledCount > 1
+            ? `Scheduled ${scheduledCount} entries · ${formatReminderTime(sendAt)}`
+            : `Scheduled · ${formatReminderTime(sendAt)}`,
+        );
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Couldn’t schedule message.');
     } finally {
@@ -1025,6 +1134,9 @@ export function JournalBox({
 
 
   const empty = (!editor || entriesFromDoc(editor.getJSON() as JSONNode, today).length === 0) && !location;
+  useEffect(() => {
+    if (empty) setSendMenuMode(null);
+  }, [empty]);
   const todo = !!editor?.isActive('taskList');
   return (
     <>
@@ -1369,29 +1481,29 @@ export function JournalBox({
               onContextMenu={(e) => {
                 if (filter.template) return;
                 e.preventDefault();
+                clearLongPress();
+                longPressedRef.current = false;
                 setSendMenuMode('choices');
               }}
               onPointerDown={(e) => {
                 if (filter.template || e.pointerType === 'mouse') return;
                 longPressedRef.current = false;
-                if (longPressRef.current) window.clearTimeout(longPressRef.current);
+                clearLongPress();
+                longPressOriginRef.current = { x: e.clientX, y: e.clientY };
                 longPressRef.current = window.setTimeout(() => {
+                  longPressRef.current = null;
                   longPressedRef.current = true;
                   setSendMenuMode('choices');
                 }, 450);
               }}
-              onPointerUp={() => {
-                if (longPressRef.current) {
-                  window.clearTimeout(longPressRef.current);
-                  longPressRef.current = null;
-                }
+              onPointerMove={(e) => {
+                const origin = longPressOriginRef.current;
+                if (!origin || !longPressRef.current) return;
+                if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) clearLongPress();
               }}
-              onPointerCancel={() => {
-                if (longPressRef.current) {
-                  window.clearTimeout(longPressRef.current);
-                  longPressRef.current = null;
-                }
-              }}
+              onPointerLeave={clearLongPress}
+              onPointerUp={clearLongPress}
+              onPointerCancel={clearLongPress}
               onClick={(e) => {
                 if (longPressedRef.current) {
                   longPressedRef.current = false;
@@ -1423,9 +1535,15 @@ export function JournalBox({
                       </button>
                     </div>
                     <ReminderPicker
+                      key={sendMenuMode}
                       mode={sendMenuMode === 'schedule' ? 'schedule' : 'remind'}
                       canRemindEveryone={canRemindEveryoneHere}
                       submitLabel={sendMenuMode === 'schedule' ? 'Schedule' : 'Send & remind'}
+                      note={
+                        sendMenuMode === 'schedule' && scheduleVault?.chat?.telegram
+                          ? 'Publishes to Notes at the scheduled time; bridges to Telegram while this app is open.'
+                          : undefined
+                      }
                       onPick={async (picked) => {
                         if (sendMenuMode === 'schedule') {
                           await scheduleDraft(picked);

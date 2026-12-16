@@ -255,7 +255,11 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!mine) return c.json({ error: 'Member not found' }, 404);
     const canRemove = target === me || canManageRole(mine, resolved.role);
     if (!canRemove) return c.json({ error: 'Member not found' }, 404);
-    await c.env.DB.prepare(`DELETE FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(vaultId, target).run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(`DELETE FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(vaultId, target),
+      c.env.DB.prepare(`DELETE FROM entry_reminders WHERE vault_id = ? AND user_id = ? AND sent_at IS NULL`).bind(vaultId, target),
+      c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND user_id = ? AND sent_at IS NULL`).bind(vaultId, target),
+    ]);
     await logSettings(c.env.DB, { id: me }, now(), [
       peopleChange(vaultId, me, resolved.alias ?? resolved.email, resolved.role, null),
     ]);

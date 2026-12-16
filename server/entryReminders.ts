@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
+import { parseVaultChatSettings } from '../src/domain/chatSettings';
 import { cardPayloadTitle } from '../src/domain/entryReminders';
+import { parseLockedDisplay } from '../src/domain/lockedDisplay';
 import { parsePayload } from '../src/domain/payload';
 import { LATE } from '../src/domain/reminders';
 import type { CardRecord } from '../src/domain/types';
@@ -10,9 +12,10 @@ import {
   type EntryRemindersResponse,
   type ScheduledCardItem,
 } from '../src/sync/protocol';
-import { allows, cardAccess, SHARED_WITH, writableVault } from './access';
+import { allows, CAN_WRITE_ACCESS, cardAccess, SHARED_WITH, writableVault } from './access';
 import { notifyNewMessages } from './chatNotify';
-import type { AppEnv, Bindings, Database } from './db';
+import { jsonColumn, type AppEnv, type Bindings, type Database } from './db';
+import { notifyVaultMembers, wakeUsers } from './live';
 import { pushSubject, vapidKeys } from './reminders';
 import { pushRecords } from './sync';
 import { webPushSender, type PushTarget, type SendPush } from './webpush';
@@ -24,9 +27,9 @@ import { webPushSender, type PushTarget, type SendPush } from './webpush';
  *   people's messages in shared or Telegram-linked chats, without mutating the card itself.
  * - Writers in a shared space can also set a reminder for `everyone`, notifying all space members.
  * - Scheduled messages hold a draft card payload until `send_at`, then atomically publish it through `pushRecords`
- *   (so it gets a normal `seq`, version history, live SSE wake, and chat notifications).
+ *   (so it gets a normal `seq`, version history, live SSE wake, auto-translation, and chat notifications).
  * - Encrypted spaces never store plaintext reminder titles on the server and require `e1:` ciphertext for scheduled
- *   card payloads; PIN-locked / hidden / disguised spaces redact notification titles to "Private reminder".
+ *   card payloads; PIN-locked / hidden / disguised spaces redact notification titles and tags per recipient.
  */
 
 const MAX_ACTIVE_REMINDERS_PER_USER = 200;
@@ -35,6 +38,8 @@ const MAX_TITLE_CHARS = 180;
 /** Allow up to 10 years ahead and 1 minute of clock skew in the past when scheduling. */
 const MAX_FUTURE_MS = 10 * 365 * 86_400_000;
 const PAST_GRACE_MS = 60_000;
+const CRON_BATCH_LIMIT = 25;
+const USER_DELIVER_LIMIT = 10;
 
 interface EntryReminderRow {
   id: string;
@@ -58,6 +63,15 @@ interface ScheduledCardRow {
   remind_scope: EntryReminderScope;
   created_at: number;
   updated_at: number;
+}
+
+interface PushRecipientRow extends PushTarget {
+  id: string;
+  encrypted: number;
+  lock: string;
+  member_pinned: number;
+  is_hidden: number;
+  locked_display: string | null;
 }
 
 const toReminderItem = (r: EntryReminderRow): EntryReminderItem => ({
@@ -89,6 +103,13 @@ const isScope = (v: unknown): v is EntryReminderScope => v === 'me' || v === 'ev
 const isValidFutureTime = (v: unknown, now: number): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= now - PAST_GRACE_MS && v <= now + MAX_FUTURE_MS;
 
+const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+
+function isConstraintError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('SQLITE_CONSTRAINT') || msg.includes('UNIQUE constraint failed') || msg.includes('PRIMARY KEY');
+}
+
 function titleFromPayload(payload: string): string {
   if (!payload || payload.startsWith('e1:')) return '';
   try {
@@ -100,7 +121,7 @@ function titleFromPayload(payload: string): string {
   }
 }
 
-/** Stamps a plaintext scheduled card's createdAt/updatedAt to its real publish time; leaves E2EE payloads untouched. */
+/** Stamps a plaintext scheduled card's createdAt to its real publish time; leaves E2EE payloads untouched. */
 function stampScheduledPayload(payload: string, at: number): string {
   if (payload.startsWith('e1:')) return payload;
   try {
@@ -117,7 +138,7 @@ function stampScheduledPayload(payload: string, at: number): string {
 async function vaultPrivacyInfo(db: Database, vaultId: string) {
   return db
     .prepare(
-      `SELECT id, name, (encryption IS NOT NULL) AS encrypted, lock, hidden, locked_display,
+      `SELECT id, name, (encryption IS NOT NULL) AS encrypted,
               (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = vaults.id) AS members
        FROM vaults WHERE id = ?`,
     )
@@ -126,17 +147,64 @@ async function vaultPrivacyInfo(db: Database, vaultId: string) {
       id: string;
       name: string;
       encrypted: number;
-      lock: string;
-      hidden: number;
-      locked_display: string | null;
       members: number;
     }>();
 }
 
-/** Removes pending entry reminders for deleted cards (called alongside `syncReminders`). */
-export async function clearDeletedEntryReminders(db: Database, deletedCardIds: string[]): Promise<void> {
-  if (!deletedCardIds.length) return;
-  await db.batch(deletedCardIds.map((id) => db.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND sent_at IS NULL`).bind(id)));
+/** Checks whether `userId` currently has read access to `cardId` in `vaultId` (without accepting moved/deleted cards). */
+async function hasCurrentCardReadAccess(db: Database, userId: string, cardId: string, vaultId: string): Promise<boolean> {
+  const card = await db
+    .prepare(`SELECT vault_id, deleted FROM cards WHERE id = ?`)
+    .bind(cardId)
+    .first<{ vault_id: string; deleted: number }>();
+  if (card) {
+    if (card.deleted || card.vault_id !== vaultId) return false;
+    return allows(await cardAccess(db, userId, cardId), 'read');
+  }
+  const mem = await db
+    .prepare(`SELECT 1 AS ok FROM vault_access WHERE vault_id = ? AND user_id = ? LIMIT 1`)
+    .bind(vaultId, userId)
+    .first<{ ok: number }>();
+  return !!mem;
+}
+
+/**
+ * Checks whether posting a new message in `vaultId` by `userId` is currently blocked by slow mode.
+ * Returns the next allowed epoch ms if blocked, or null if clear.
+ */
+async function slowModeBlockedUntil(db: Database, vaultId: string, userId: string, now: number): Promise<number | null> {
+  const row = await db
+    .prepare(
+      `SELECT v.chat_settings, m.last_posted_at, (m.role = 'owner' OR (m.role = 'editor' AND m.is_admin = 1)) AS is_admin
+       FROM vaults v
+       JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?
+       WHERE v.id = ?`,
+    )
+    .bind(userId, vaultId)
+    .first<{ chat_settings: string | null; last_posted_at: number | null; is_admin: number }>();
+  if (!row || row.is_admin) return null;
+  const slowSec = jsonColumn(row.chat_settings, parseVaultChatSettings)?.slowModeSeconds ?? 0;
+  if (slowSec <= 0 || row.last_posted_at == null) return null;
+  const readyAt = row.last_posted_at + slowSec * 1000;
+  return now < readyAt ? readyAt : null;
+}
+
+/** Formats a push payload with per-recipient PIN / E2EE / hidden / disguised space redaction (matching `chatNotify.ts`). */
+function formatRedactedPush(
+  sub: PushRecipientRow,
+  { title, body, url, tag }: { title: string; body: string; url: string; tag: string },
+) {
+  const isPrivate = !!sub.encrypted || sub.lock === 'pin' || !!sub.member_pinned;
+  if (!isPrivate) return { title, body, url, tag };
+  const isHidden = !!sub.is_hidden;
+  if (isHidden) {
+    return { title: 'Notes', body: 'Reminder', url: '/vaults/hidden', tag: 'erem:private' };
+  }
+  const ld = jsonColumn(sub.locked_display, parseLockedDisplay);
+  if (ld?.style === 'disguise' && ld.name) {
+    return { title: ld.name, body: ld.preview || 'Reminder', url: '/journal', tag: 'erem:private' };
+  }
+  return { title: 'Private reminder', body: 'Open Notes to view.', url: '/journal', tag: 'erem:private' };
 }
 
 /** Sends a push notification to either one user (`me`) or every member of `vaultId` (`everyone`). */
@@ -145,6 +213,7 @@ async function pushToTargets(
   send: SendPush | null,
   {
     vaultId,
+    cardId,
     userId,
     scope,
     title,
@@ -153,6 +222,7 @@ async function pushToTargets(
     tag,
   }: {
     vaultId: string;
+    cardId?: string;
     userId: string;
     scope: EntryReminderScope;
     title: string;
@@ -160,51 +230,70 @@ async function pushToTargets(
     url: string;
     tag: string;
   },
-): Promise<number> {
-  if (!send) return 0;
+): Promise<{ attempted: number; sent: number; failed: number }> {
+  if (!send) return { attempted: 0, sent: 0, failed: 0 };
   const { results: subs } =
     scope === 'everyone'
       ? await db
           .prepare(
-            `SELECT s.id, s.endpoint, s.p256dh, s.auth, (v.encryption IS NOT NULL OR v.lock = 'pin' OR v.hidden = 1 OR vm.pin_hash IS NOT NULL) AS redact
+            `SELECT s.id, s.endpoint, s.p256dh, s.auth,
+                    (v.encryption IS NOT NULL) AS encrypted, v.lock,
+                    (vm.pin_hash IS NOT NULL OR vm.encryption IS NOT NULL) AS member_pinned,
+                    (CASE WHEN vm.role = 'owner' THEN v.hidden ELSE COALESCE(vm.hidden, 0) END) AS is_hidden,
+                    (CASE WHEN vm.role = 'owner' THEN v.locked_display ELSE vm.locked_display END) AS locked_display
              FROM vault_access a
              JOIN vaults v ON v.id = a.vault_id
-             LEFT JOIN vault_members vm ON vm.vault_id = a.vault_id AND vm.user_id = a.user_id
+             JOIN vault_members vm ON vm.vault_id = a.vault_id AND vm.user_id = a.user_id
              JOIN push_subscriptions s ON s.user_id = a.user_id
              WHERE a.vault_id = ?`,
           )
           .bind(vaultId)
-          .all<PushTarget & { id: string; redact: number }>()
+          .all<PushRecipientRow>()
       : await db
           .prepare(
-            `SELECT s.id, s.endpoint, s.p256dh, s.auth, (v.encryption IS NOT NULL OR v.lock = 'pin' OR v.hidden = 1 OR vm.pin_hash IS NOT NULL) AS redact
+            `SELECT s.id, s.endpoint, s.p256dh, s.auth,
+                    (v.encryption IS NOT NULL) AS encrypted, v.lock,
+                    (vm.pin_hash IS NOT NULL OR vm.encryption IS NOT NULL) AS member_pinned,
+                    (CASE WHEN vm.role = 'owner' THEN v.hidden ELSE COALESCE(vm.hidden, 0) END) AS is_hidden,
+                    (CASE WHEN vm.role = 'owner' THEN v.locked_display ELSE vm.locked_display END) AS locked_display
              FROM push_subscriptions s
              JOIN vaults v ON v.id = ?
+             LEFT JOIN vault_access a ON a.vault_id = v.id AND a.user_id = s.user_id
              LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = s.user_id
-             WHERE s.user_id = ?`,
+             WHERE s.user_id = ?
+               AND (
+                 a.vault_id IS NOT NULL
+                 ${cardId ? `OR EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = ? AND ((cs.target_type = 'user' AND cs.target_id = s.user_id) OR (cs.target_type = 'vault' AND cs.target_id IN (SELECT vault_id FROM vault_access WHERE user_id = s.user_id))))` : ''}
+               )`,
           )
-          .bind(vaultId, userId)
-          .all<PushTarget & { id: string; redact: number }>();
+          .bind(...(cardId ? [vaultId, userId, cardId] : [vaultId, userId]))
+          .all<PushRecipientRow>();
 
+  let attempted = 0;
   let sent = 0;
+  let failed = 0;
   const gone = new Set<string>();
   for (const sub of subs) {
     if (gone.has(sub.id)) continue;
-    const payload = sub.redact
-      ? { title: 'Private reminder', body: 'Open Notes to view.', url: '/journal', tag }
-      : { title, body, url, tag };
+    attempted++;
+    const payload = formatRedactedPush(sub, { title, body, url, tag });
     const outcome = await send(sub, payload);
     if (outcome === 'gone') {
       gone.add(sub.id);
       continue;
     }
     if (outcome === 'sent') sent++;
+    else failed++;
   }
   if (gone.size) {
     await db.batch([...gone].map((id) => db.prepare(`DELETE FROM push_subscriptions WHERE id = ?`).bind(id)));
   }
-  return sent;
+  return { attempted, sent, failed };
 }
+
+type PublishResult =
+  | { published: true; cardId: string }
+  | { published: false; reason: 'already_sent' | 'conflict' | 'forbidden' | 'slow_mode' | 'retry'; retryAfterMs?: number };
 
 /** Publishes one scheduled card atomically (safe under concurrent cron + client deliver-due). */
 async function publishScheduledRow(
@@ -213,12 +302,40 @@ async function publishScheduledRow(
   row: ScheduledCardRow,
   now: number,
   send: SendPush | null,
-): Promise<{ published: boolean; cardId?: string }> {
+  { deferOnSlowMode = true }: { deferOnSlowMode?: boolean } = {},
+): Promise<PublishResult> {
+  // Never overwrite an existing card if a client somehow scheduled a colliding ID.
+  const collision = await db.prepare(`SELECT 1 AS yes FROM cards WHERE id = ? LIMIT 1`).bind(row.id).first<{ yes: number }>();
+  if (collision) {
+    await db.prepare(`UPDATE scheduled_cards SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
+    return { published: false, reason: 'conflict' };
+  }
+
+  // Re-verify write access and encryption compatibility before claiming.
+  const writable = await writableVault(db, row.vault_id, row.user_id);
+  const isCipher = row.payload.startsWith('e1:');
+  if (!writable || writable.encrypted !== isCipher) {
+    await db.prepare(`UPDATE scheduled_cards SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
+    return { published: false, reason: 'forbidden' };
+  }
+
+  // Respect slow mode without losing the scheduled message.
+  const blockedUntil = await slowModeBlockedUntil(db, row.vault_id, row.user_id, now);
+  if (blockedUntil !== null) {
+    if (deferOnSlowMode) {
+      await db
+        .prepare(`UPDATE scheduled_cards SET send_at = MAX(send_at, ?), updated_at = ? WHERE id = ? AND sent_at IS NULL`)
+        .bind(blockedUntil, now, row.id)
+        .run();
+    }
+    return { published: false, reason: 'slow_mode', retryAfterMs: Math.max(1000, blockedUntil - now) };
+  }
+
   const claimed = await db
     .prepare(`UPDATE scheduled_cards SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`)
     .bind(now, now, row.id)
     .first<{ id: string }>();
-  if (!claimed) return { published: false };
+  if (!claimed) return { published: false, reason: 'already_sent' };
 
   const cardId = row.id;
   const payload = stampScheduledPayload(row.payload, now);
@@ -233,20 +350,36 @@ async function publishScheduledRow(
   const sender =
     (await db.prepare(`SELECT id, name FROM users WHERE id = ?`).bind(row.user_id).first<{ id: string; name: string }>()) ??
     { id: row.user_id, name: 'Someone' };
-  const onWritten = send
-    ? (written: Parameters<typeof notifyNewMessages>[3]) => notifyNewMessages(db, env, sender, written, now, send).then(() => undefined)
-    : undefined;
-  const [res] = await pushRecords(db, row.user_id, [record], now, null, null, onWritten);
-  if (res?.status !== 'ok') {
-    // Permission lost or vault gone: leave marked sent so it doesn't loop forever.
-    return { published: false };
+  // Always wire notifyNewMessages so incoming auto-translation and chat pushes run on publish.
+  const onWritten = (written: Parameters<typeof notifyNewMessages>[3]) =>
+    notifyNewMessages(db, env, sender, written, now, send ?? undefined).then(() => undefined);
+
+  let res: Awaited<ReturnType<typeof pushRecords>>[number] | undefined;
+  try {
+    [res] = await pushRecords(db, row.user_id, [record], now, null, null, onWritten);
+  } catch {
+    // Transient D1 error: unclaim so the next cron or client retry publishes it instead of losing data.
+    await db.prepare(`UPDATE scheduled_cards SET sent_at = NULL WHERE id = ? AND sent_at = ?`).bind(row.id, now).run().catch(() => undefined);
+    return { published: false, reason: 'retry' };
   }
+
+  if (res?.status === 'retry') {
+    await db.prepare(`UPDATE scheduled_cards SET sent_at = NULL WHERE id = ? AND sent_at = ?`).bind(row.id, now).run().catch(() => undefined);
+    return { published: false, reason: 'retry' };
+  }
+  if (res?.status !== 'ok') {
+    return { published: false, reason: 'forbidden' };
+  }
+
   if (row.remind && send) {
+    // `notifyNewMessages` already notifies other space members (with their mute/disguise/translation prefs);
+    // send the sender's own reminder push here so nobody gets double-notified.
     const title = titleFromPayload(payload) || 'Scheduled reminder';
     await pushToTargets(db, send, {
       vaultId: row.vault_id,
+      cardId,
       userId: row.user_id,
-      scope: row.remind_scope === 'everyone' ? 'everyone' : 'me',
+      scope: 'me',
       title,
       body: 'Reminder',
       url: `/journal/${cardId}`,
@@ -268,12 +401,12 @@ export async function deliverDueScheduledCards(
 ): Promise<number> {
   const { results } = onlyUserId
     ? await db
-        .prepare(`SELECT * FROM scheduled_cards WHERE sent_at IS NULL AND user_id = ? AND send_at <= ? ORDER BY send_at LIMIT 50`)
-        .bind(onlyUserId, now)
+        .prepare(`SELECT * FROM scheduled_cards WHERE sent_at IS NULL AND user_id = ? AND send_at <= ? ORDER BY send_at LIMIT ?`)
+        .bind(onlyUserId, now, USER_DELIVER_LIMIT)
         .all<ScheduledCardRow>()
     : await db
-        .prepare(`SELECT * FROM scheduled_cards WHERE sent_at IS NULL AND send_at <= ? ORDER BY send_at LIMIT 50`)
-        .bind(now)
+        .prepare(`SELECT * FROM scheduled_cards WHERE sent_at IS NULL AND send_at <= ? ORDER BY send_at LIMIT ?`)
+        .bind(now, CRON_BATCH_LIMIT)
         .all<ScheduledCardRow>();
   let published = 0;
   for (const row of results) {
@@ -285,8 +418,8 @@ export async function deliverDueScheduledCards(
 
 /**
  * Sends Web Push notifications for due per-entry reminders (`entry_reminders`).
- * When `onlyUserId` is passed (from an open client hitting exact-minute delivery), claims due reminders for that user
- * so the 5-minute cron doesn't send a duplicate push.
+ * Re-verifies current card/vault access at delivery time, expires stale reminders past `LATE`,
+ * and unclaims rows if all push attempts transiently fail on cron so they retry until `LATE`.
  */
 export async function sendEntryReminders(
   db: Database,
@@ -298,42 +431,59 @@ export async function sendEntryReminders(
   await db
     .prepare(
       onlyUserId
-        ? `UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE sent_at IS NULL AND user_id = ? AND remind_at < ?`
+        ? `UPDATE entry_reminders SET sent_at = ?, updated_at = ?
+           WHERE sent_at IS NULL AND remind_at < ?
+             AND (user_id = ? OR (scope = 'everyone' AND vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)))`
         : `UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE sent_at IS NULL AND remind_at < ?`,
     )
-    .bind(...(onlyUserId ? [now, now, onlyUserId, now - LATE] : [now, now, now - LATE]))
+    .bind(...(onlyUserId ? [now, now, now - LATE, onlyUserId, onlyUserId] : [now, now, now - LATE]))
     .run();
 
   const { results } = onlyUserId
     ? await db
         .prepare(
-          `SELECT r.*, c.deleted AS card_deleted, c.payload AS card_payload
+          `SELECT r.*, c.deleted AS card_deleted, c.vault_id AS card_vault_id, c.payload AS card_payload
            FROM entry_reminders r
            LEFT JOIN cards c ON c.id = r.card_id
            WHERE r.sent_at IS NULL AND r.remind_at <= ? AND r.remind_at >= ?
              AND (r.user_id = ? OR (r.scope = 'everyone' AND r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)))
-           ORDER BY r.remind_at LIMIT 50`,
+           ORDER BY r.remind_at LIMIT ?`,
         )
-        .bind(now, now - LATE, onlyUserId, onlyUserId)
-        .all<EntryReminderRow & { card_deleted: number | null; card_payload: string | null }>()
+        .bind(now, now - LATE, onlyUserId, onlyUserId, USER_DELIVER_LIMIT)
+        .all<EntryReminderRow & { card_deleted: number | null; card_vault_id: string | null; card_payload: string | null }>()
     : await db
         .prepare(
-          `SELECT r.*, c.deleted AS card_deleted, c.payload AS card_payload
+          `SELECT r.*, c.deleted AS card_deleted, c.vault_id AS card_vault_id, c.payload AS card_payload
            FROM entry_reminders r
            LEFT JOIN cards c ON c.id = r.card_id
            WHERE r.sent_at IS NULL AND r.remind_at <= ? AND r.remind_at >= ?
-           ORDER BY r.remind_at LIMIT 50`,
+           ORDER BY r.remind_at LIMIT ?`,
         )
-        .bind(now, now - LATE)
-        .all<EntryReminderRow & { card_deleted: number | null; card_payload: string | null }>();
+        .bind(now, now - LATE, CRON_BATCH_LIMIT)
+        .all<EntryReminderRow & { card_deleted: number | null; card_vault_id: string | null; card_payload: string | null }>();
 
   let sent = 0;
   for (const row of results) {
-    // Only claim & send if not deleted.
-    if (row.card_deleted === 1) {
+    // Discard reminders for deleted cards or cards moved to another space.
+    if (row.card_deleted === 1 || (row.card_vault_id !== null && row.card_vault_id !== row.vault_id)) {
       await db.prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
       continue;
     }
+
+    // Re-verify access at delivery time: removed/demoted users must never receive or broadcast reminders.
+    const scope: EntryReminderScope = row.scope === 'everyone' ? 'everyone' : 'me';
+    const allowed =
+      scope === 'everyone'
+        ? !!(await writableVault(db, row.vault_id, row.user_id))
+        : await hasCurrentCardReadAccess(db, row.user_id, row.card_id, row.vault_id);
+    if (!allowed) {
+      await db.prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
+      continue;
+    }
+
+    // On cron with VAPID unconfigured, leave pending so foreground tabs can still deliver it.
+    if (!send && !onlyUserId) continue;
+
     const claimed = await db
       .prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`)
       .bind(now, now, row.id)
@@ -342,16 +492,22 @@ export async function sendEntryReminders(
 
     if (!send) continue;
     const title = row.title.trim() || (row.card_payload ? titleFromPayload(row.card_payload) : '') || 'Reminder';
-    const delivered = await pushToTargets(db, send, {
+    const result = await pushToTargets(db, send, {
       vaultId: row.vault_id,
+      cardId: row.card_id,
       userId: row.user_id,
-      scope: row.scope === 'everyone' ? 'everyone' : 'me',
+      scope,
       title,
-      body: row.scope === 'everyone' ? 'Shared reminder' : 'Reminder',
+      body: scope === 'everyone' ? 'Shared reminder' : 'Reminder',
       url: `/journal/${row.card_id}`,
       tag: `erem:${row.id}`,
     });
-    sent += delivered;
+    // Transient push failure on cron (e.g. network hiccup or subrequest limit): unclaim to retry until LATE.
+    if (!onlyUserId && result.failed > 0 && result.sent === 0) {
+      await db.prepare(`UPDATE entry_reminders SET sent_at = NULL WHERE id = ? AND sent_at = ?`).bind(row.id, now).run().catch(() => undefined);
+      continue;
+    }
+    sent += result.sent;
   }
   return sent;
 }
@@ -380,40 +536,63 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
   app.get('/entry-reminders', async (c) => {
     const userId = c.get('user').id;
     const vaultId = c.req.query('vaultId')?.trim() || null;
+    const serverNow = now();
     const [{ results: remRows }, { results: schedRows }] = await Promise.all([
       vaultId
         ? c.env.DB.prepare(
-            `SELECT r.* FROM entry_reminders r
+            `SELECT r.id, r.card_id, r.vault_id,
+                    CASE WHEN r.user_id = ? THEN r.user_id ELSE COALESCE(m.alias_id, r.user_id) END AS user_id,
+                    r.scope, r.remind_at, r.title, r.created_at, r.updated_at
+             FROM entry_reminders r
+             LEFT JOIN vault_members m ON m.vault_id = r.vault_id AND m.user_id = r.user_id
              WHERE r.sent_at IS NULL AND r.vault_id = ?
-               AND (r.user_id = ? OR (r.scope = 'everyone' AND r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)))
-               AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND c.deleted = 1)
+               AND (
+                 (r.user_id = ? AND (r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = r.card_id AND ${SHARED_WITH})))
+                 OR (r.scope = 'everyone' AND r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?))
+               )
+               AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND (c.deleted = 1 OR c.vault_id != r.vault_id))
              ORDER BY r.remind_at`,
           )
-            .bind(vaultId, userId, userId)
+            .bind(userId, vaultId, userId, userId, userId, userId, userId)
             .all<EntryReminderRow>()
         : c.env.DB.prepare(
-            `SELECT r.* FROM entry_reminders r
+            `SELECT r.id, r.card_id, r.vault_id,
+                    CASE WHEN r.user_id = ? THEN r.user_id ELSE COALESCE(m.alias_id, r.user_id) END AS user_id,
+                    r.scope, r.remind_at, r.title, r.created_at, r.updated_at
+             FROM entry_reminders r
+             LEFT JOIN vault_members m ON m.vault_id = r.vault_id AND m.user_id = r.user_id
              WHERE r.sent_at IS NULL
                AND (
                  (r.user_id = ? AND (r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = r.card_id AND ${SHARED_WITH})))
                  OR (r.scope = 'everyone' AND r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?))
                )
-               AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND c.deleted = 1)
+               AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND (c.deleted = 1 OR c.vault_id != r.vault_id))
              ORDER BY r.remind_at`,
           )
-            .bind(userId, userId, userId, userId, userId)
+            .bind(userId, userId, userId, userId, userId, userId)
             .all<EntryReminderRow>(),
       vaultId
-        ? c.env.DB.prepare(`SELECT * FROM scheduled_cards WHERE sent_at IS NULL AND user_id = ? AND vault_id = ? ORDER BY send_at`)
+        ? c.env.DB.prepare(
+            `SELECT sc.* FROM scheduled_cards sc
+             JOIN vault_access a ON a.vault_id = sc.vault_id AND a.user_id = sc.user_id AND ${CAN_WRITE_ACCESS('a')}
+             WHERE sc.sent_at IS NULL AND sc.user_id = ? AND sc.vault_id = ?
+             ORDER BY sc.send_at`,
+          )
             .bind(userId, vaultId)
             .all<ScheduledCardRow>()
-        : c.env.DB.prepare(`SELECT * FROM scheduled_cards WHERE sent_at IS NULL AND user_id = ? ORDER BY send_at`)
+        : c.env.DB.prepare(
+            `SELECT sc.* FROM scheduled_cards sc
+             JOIN vault_access a ON a.vault_id = sc.vault_id AND a.user_id = sc.user_id AND ${CAN_WRITE_ACCESS('a')}
+             WHERE sc.sent_at IS NULL AND sc.user_id = ?
+             ORDER BY sc.send_at`,
+          )
             .bind(userId)
             .all<ScheduledCardRow>(),
     ]);
     return c.json<EntryRemindersResponse>({
       reminders: remRows.map(toReminderItem),
       scheduled: schedRows.map(toScheduledItem),
+      serverNow,
     });
   });
 
@@ -433,8 +612,9 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const scope: EntryReminderScope = isScope(body?.scope) ? body.scope : 'me';
     if (!cardId || cardId.length > 120) return c.json({ error: 'Which entry?' }, 400);
     if (!isValidFutureTime(body?.remindAt, at)) return c.json({ error: 'Pick a reminder time in the future' }, 400);
+    const remindAt = body.remindAt;
 
-    // Resolve card access & vault. Also supports an entry that exists locally before its background push lands if vaultId is writable/readable.
+    // Resolve card access & vault. Supports an entry that exists locally before its background push lands if vaultId is readable.
     const cardRow = await c.env.DB.prepare(`SELECT id, vault_id, deleted, payload FROM cards WHERE id = ?`)
       .bind(cardId)
       .first<{ id: string; vault_id: string; deleted: number; payload: string }>();
@@ -445,10 +625,8 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
       const role = await cardAccess(c.env.DB, userId, cardId);
       if (!allows(role, 'read')) return c.json({ error: 'Entry not found' }, 404);
     } else {
-      const mem = await c.env.DB.prepare(`SELECT role FROM vault_access WHERE vault_id = ? AND user_id = ?`)
-        .bind(vaultId, userId)
-        .first<{ role: string }>();
-      if (!mem) return c.json({ error: 'Entry not found' }, 404);
+      const writable = await writableVault(c.env.DB, vaultId, userId);
+      if (!writable) return c.json({ error: 'Entry not found' }, 404);
     }
 
     const vault = await vaultPrivacyInfo(c.env.DB, vaultId);
@@ -465,23 +643,33 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const rawTitle = typeof body?.title === 'string' ? body.title.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_CHARS) : '';
     const title = vault.encrypted ? '' : rawTitle || (cardRow ? titleFromPayload(cardRow.payload) : '');
 
-    // Upsert per (card_id, user_id, scope) — or for `everyone`, one shared reminder per card.
-    const existing =
-      effectiveScope === 'everyone'
-        ? await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE card_id = ? AND scope = 'everyone' AND sent_at IS NULL LIMIT 1`)
-            .bind(cardId)
-            .first<EntryReminderRow>()
-        : await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE card_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL LIMIT 1`)
-            .bind(cardId, userId)
-            .first<EntryReminderRow>();
+    const wake = () =>
+      effectiveScope === 'everyone' ? notifyVaultMembers(c.env.DB, [vaultId]) : wakeUsers(c.env.DB, [userId]);
 
-    if (existing) {
-      await c.env.DB.prepare(`UPDATE entry_reminders SET remind_at = ?, title = ?, user_id = ?, updated_at = ? WHERE id = ?`)
-        .bind(body.remindAt, title, userId, at, existing.id)
-        .run();
-      return c.json<{ reminder: EntryReminderItem }>({
-        reminder: toReminderItem({ ...existing, remind_at: body.remindAt, title, user_id: userId, updated_at: at }),
-      });
+    // Upsert per (card_id, user_id, scope) — or for `everyone`, one shared reminder per card.
+    const updateExisting = async () => {
+      const existing =
+        effectiveScope === 'everyone'
+          ? await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE card_id = ? AND scope = 'everyone' AND sent_at IS NULL LIMIT 1`)
+              .bind(cardId)
+              .first<EntryReminderRow>()
+          : await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE card_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL LIMIT 1`)
+              .bind(cardId, userId)
+              .first<EntryReminderRow>();
+      if (!existing) return null;
+      const updated = await c.env.DB.prepare(
+        `UPDATE entry_reminders SET remind_at = ?, title = ?, user_id = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`,
+      )
+        .bind(remindAt, title, userId, at, existing.id)
+        .first<{ id: string }>();
+      if (!updated) return null;
+      return toReminderItem({ ...existing, remind_at: remindAt, title, user_id: userId, updated_at: at });
+    };
+
+    const updated = await updateExisting();
+    if (updated) {
+      await wake();
+      return c.json<{ reminder: EntryReminderItem }>({ reminder: updated });
     }
 
     const countRow = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM entry_reminders WHERE user_id = ? AND sent_at IS NULL`)
@@ -492,13 +680,26 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     }
 
     const id = crypto.randomUUID();
-    await c.env.DB.prepare(
-      `INSERT INTO entry_reminders (id, card_id, vault_id, user_id, scope, remind_at, title, sent_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-    )
-      .bind(id, cardId, vaultId, userId, effectiveScope, body.remindAt, title, at, at)
-      .run();
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO entry_reminders (id, card_id, vault_id, user_id, scope, remind_at, title, sent_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      )
+        .bind(id, cardId, vaultId, userId, effectiveScope, body.remindAt, title, at, at)
+        .run();
+    } catch (err) {
+      // Concurrent upsert raced against our INSERT: retry the update cleanly.
+      if (isConstraintError(err)) {
+        const retried = await updateExisting();
+        if (retried) {
+          await wake();
+          return c.json<{ reminder: EntryReminderItem }>({ reminder: retried });
+        }
+      }
+      throw err;
+    }
 
+    await wake();
     return c.json<{ reminder: EntryReminderItem }>(
       {
         reminder: {
@@ -517,14 +718,33 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     );
   });
 
-  /** Reschedules / snoozes or updates scope on an existing entry reminder. */
+  /** Reschedules / snoozes or updates scope on an active entry reminder. */
   app.patch('/entry-reminders/:id', async (c) => {
     const userId = c.get('user').id;
     const id = c.req.param('id');
-    const row = await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE id = ?`).bind(id).first<EntryReminderRow>();
+    const row = await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE id = ? AND sent_at IS NULL`)
+      .bind(id)
+      .first<EntryReminderRow>();
     if (!row) return c.json({ error: 'Reminder not found' }, 404);
-    const canManageEveryone = row.scope === 'everyone' && !!(await writableVault(c.env.DB, row.vault_id, userId));
-    if (row.user_id !== userId && !canManageEveryone) return c.json({ error: 'Reminder not found' }, 404);
+
+    // Verify current access to the entry/space (removed or demoted users cannot mutate reminders).
+    if (row.scope === 'everyone') {
+      const writable = await writableVault(c.env.DB, row.vault_id, userId);
+      if (!writable) return c.json({ error: 'Reminder not found' }, 404);
+    } else {
+      if (row.user_id !== userId) return c.json({ error: 'Reminder not found' }, 404);
+      if (!(await hasCurrentCardReadAccess(c.env.DB, userId, row.card_id, row.vault_id))) {
+        return c.json({ error: 'Reminder not found' }, 404);
+      }
+    }
+
+    // Ensure the underlying card wasn't deleted or moved.
+    const card = await c.env.DB.prepare(`SELECT vault_id, deleted FROM cards WHERE id = ?`)
+      .bind(row.card_id)
+      .first<{ vault_id: string; deleted: number }>();
+    if (card && (card.deleted || card.vault_id !== row.vault_id)) {
+      return c.json({ error: 'Entry not found' }, 404);
+    }
 
     const body = (await c.req.json().catch(() => null)) as { remindAt?: unknown; scope?: unknown } | null;
     const at = now();
@@ -537,24 +757,78 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
       const vault = await vaultPrivacyInfo(c.env.DB, row.vault_id);
       if ((vault?.members ?? 1) <= 1) nextScope = 'me';
     }
+    // Only the creator of an `everyone` reminder can convert it back to a personal (`me`) reminder.
+    if (row.scope === 'everyone' && nextScope === 'me' && row.user_id !== userId) {
+      return c.json({ error: 'Set your own personal reminder instead of changing this shared one' }, 403);
+    }
 
-    await c.env.DB.prepare(`UPDATE entry_reminders SET remind_at = ?, scope = ?, sent_at = NULL, updated_at = ? WHERE id = ?`)
-      .bind(nextRemindAt, nextScope, at, id)
-      .run();
+    // If scope changes, remove any colliding pending row in the target scope inside one batch so the unique index stays clean.
+    const stmts = [];
+    if (nextScope !== row.scope) {
+      if (nextScope === 'everyone') {
+        stmts.push(
+          c.env.DB.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND scope = 'everyone' AND sent_at IS NULL AND id != ?`).bind(
+            row.card_id,
+            id,
+          ),
+        );
+      } else {
+        stmts.push(
+          c.env.DB.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL AND id != ?`).bind(
+            row.card_id,
+            userId,
+            id,
+          ),
+        );
+      }
+    }
+    stmts.push(
+      c.env.DB.prepare(`UPDATE entry_reminders SET remind_at = ?, scope = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`).bind(
+        nextRemindAt,
+        nextScope,
+        at,
+        id,
+      ),
+    );
+    const outcomes = await c.env.DB.batch<{ id: string }>(stmts);
+    const updated = outcomes[outcomes.length - 1]?.results?.[0];
+    if (!updated) return c.json({ error: 'Reminder was already delivered' }, 409);
+
+    if (row.scope === 'everyone' || nextScope === 'everyone') {
+      await notifyVaultMembers(c.env.DB, [row.vault_id]);
+    } else {
+      await wakeUsers(c.env.DB, [userId]);
+    }
+
     return c.json<{ reminder: EntryReminderItem }>({
       reminder: toReminderItem({ ...row, remind_at: nextRemindAt, scope: nextScope, updated_at: at }),
     });
   });
 
-  /** Cancels/deletes an entry reminder. */
+  /** Cancels/deletes an active entry reminder. */
   app.delete('/entry-reminders/:id', async (c) => {
     const userId = c.get('user').id;
     const id = c.req.param('id');
-    const row = await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE id = ?`).bind(id).first<EntryReminderRow>();
+    const row = await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE id = ? AND sent_at IS NULL`)
+      .bind(id)
+      .first<EntryReminderRow>();
     if (!row) return c.json({ error: 'Reminder not found' }, 404);
-    const canManageEveryone = row.scope === 'everyone' && !!(await writableVault(c.env.DB, row.vault_id, userId));
-    if (row.user_id !== userId && !canManageEveryone) return c.json({ error: 'Reminder not found' }, 404);
-    await c.env.DB.prepare(`DELETE FROM entry_reminders WHERE id = ?`).bind(id).run();
+    if (row.scope === 'everyone') {
+      const writable = await writableVault(c.env.DB, row.vault_id, userId);
+      if (!writable) return c.json({ error: 'Reminder not found' }, 404);
+    } else {
+      if (row.user_id !== userId) return c.json({ error: 'Reminder not found' }, 404);
+    }
+    const deleted = await c.env.DB.prepare(`DELETE FROM entry_reminders WHERE id = ? AND sent_at IS NULL RETURNING id`)
+      .bind(id)
+      .first<{ id: string }>();
+    if (!deleted) return c.json({ error: 'Reminder not found' }, 404);
+
+    if (row.scope === 'everyone') {
+      await notifyVaultMembers(c.env.DB, [row.vault_id]);
+    } else {
+      await wakeUsers(c.env.DB, [userId]);
+    }
     return c.json({ ok: true });
   });
 
@@ -573,7 +847,7 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const vaultId = typeof body?.vaultId === 'string' ? body.vaultId.trim() : '';
     const payload = typeof body?.payload === 'string' ? body.payload : '';
     if (!vaultId) return c.json({ error: 'Which space?' }, 400);
-    if (!payload || payload.length > MAX_PAYLOAD_BYTES) return c.json({ error: 'Invalid scheduled entry' }, 400);
+    if (!payload || utf8Bytes(payload) > MAX_PAYLOAD_BYTES) return c.json({ error: 'Invalid scheduled entry' }, 400);
     if (!isValidFutureTime(body?.sendAt, at)) return c.json({ error: 'Pick a time in the future' }, 400);
 
     const writable = await writableVault(c.env.DB, vaultId, userId);
@@ -600,15 +874,31 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const remind = body?.remind === true;
     const rawScope: EntryReminderScope = isScope(body?.remindScope) ? body.remindScope : 'me';
     const remindScope: EntryReminderScope = rawScope === 'everyone' && (vault?.members ?? 1) > 1 ? 'everyone' : 'me';
-    const id = typeof body?.id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(body.id) ? body.id : crypto.randomUUID();
+    const clientId = typeof body?.id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(body.id) ? body.id : null;
+    const id = clientId ?? crypto.randomUUID();
 
-    await c.env.DB.prepare(
-      `INSERT INTO scheduled_cards (id, vault_id, user_id, send_at, payload, remind, remind_scope, sent_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-    )
-      .bind(id, vaultId, userId, body.sendAt, payload, remind ? 1 : 0, remindScope, at, at)
-      .run();
+    if (clientId) {
+      const clash = await c.env.DB.prepare(
+        `SELECT 1 AS yes FROM cards WHERE id = ? UNION ALL SELECT 1 AS yes FROM scheduled_cards WHERE id = ? LIMIT 1`,
+      )
+        .bind(id, id)
+        .first<{ yes: number }>();
+      if (clash) return c.json({ error: 'Scheduled message ID already exists' }, 409);
+    }
 
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO scheduled_cards (id, vault_id, user_id, send_at, payload, remind, remind_scope, sent_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      )
+        .bind(id, vaultId, userId, body.sendAt, payload, remind ? 1 : 0, remindScope, at, at)
+        .run();
+    } catch (err) {
+      if (isConstraintError(err)) return c.json({ error: 'Scheduled message ID already exists' }, 409);
+      throw err;
+    }
+
+    await wakeUsers(c.env.DB, [userId]);
     return c.json<{ scheduled: ScheduledCardItem }>(
       {
         scheduled: {
@@ -646,7 +936,7 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const nextSendAt = body?.sendAt !== undefined ? body.sendAt : row.send_at;
     if (!isValidFutureTime(nextSendAt, at)) return c.json({ error: 'Pick a time in the future' }, 400);
     const nextPayload = typeof body?.payload === 'string' ? body.payload : row.payload;
-    if (!nextPayload || nextPayload.length > MAX_PAYLOAD_BYTES) return c.json({ error: 'Invalid scheduled entry' }, 400);
+    if (!nextPayload || utf8Bytes(nextPayload) > MAX_PAYLOAD_BYTES) return c.json({ error: 'Invalid scheduled entry' }, 400);
     const writable = await writableVault(c.env.DB, row.vault_id, userId);
     if (!writable) return c.json({ error: 'You cannot schedule messages in this space' }, 403);
     const isCipher = nextPayload.startsWith('e1:');
@@ -660,15 +950,20 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
       }
     }
 
+    const vault = await vaultPrivacyInfo(c.env.DB, row.vault_id);
     const nextRemind = typeof body?.remind === 'boolean' ? body.remind : row.remind !== 0;
-    const nextScope: EntryReminderScope = isScope(body?.remindScope) ? body.remindScope : row.remind_scope;
+    const rawScope: EntryReminderScope = isScope(body?.remindScope) ? body.remindScope : row.remind_scope;
+    const nextScope: EntryReminderScope = rawScope === 'everyone' && (vault?.members ?? 1) > 1 ? 'everyone' : 'me';
 
-    await c.env.DB.prepare(
-      `UPDATE scheduled_cards SET send_at = ?, payload = ?, remind = ?, remind_scope = ?, updated_at = ? WHERE id = ? AND user_id = ? AND sent_at IS NULL`,
+    const updated = await c.env.DB.prepare(
+      `UPDATE scheduled_cards SET send_at = ?, payload = ?, remind = ?, remind_scope = ?, updated_at = ?
+       WHERE id = ? AND user_id = ? AND sent_at IS NULL RETURNING id`,
     )
       .bind(nextSendAt, nextPayload, nextRemind ? 1 : 0, nextScope, at, id, userId)
-      .run();
+      .first<{ id: string }>();
+    if (!updated) return c.json({ error: 'Scheduled message was already sent' }, 409);
 
+    await wakeUsers(c.env.DB, [userId]);
     return c.json<{ scheduled: ScheduledCardItem }>({
       scheduled: toScheduledItem({
         ...row,
@@ -689,20 +984,27 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
       .bind(id, userId)
       .first<ScheduledCardRow>();
     if (!row) return c.json({ error: 'Scheduled message not found' }, 404);
-    const out = await publishScheduledRow(c.env.DB, c.env, row, now(), pushFor(c.env));
-    if (!out.published) return c.json({ error: 'Could not publish scheduled message' }, 409);
+    const out = await publishScheduledRow(c.env.DB, c.env, row, now(), pushFor(c.env), { deferOnSlowMode: false });
+    if (!out.published) {
+      if (out.reason === 'slow_mode') {
+        const secs = Math.ceil((out.retryAfterMs ?? 1000) / 1000);
+        return c.json({ error: `Slow mode is on — try again in ${secs}s` }, 429);
+      }
+      if (out.reason === 'forbidden') return c.json({ error: 'You can no longer post in this space' }, 403);
+      return c.json({ error: 'Could not publish scheduled message' }, 409);
+    }
     return c.json({ ok: true, cardId: out.cardId });
   });
 
-  /** Cancels/deletes a pending scheduled message. */
+  /** Cancels/deletes a pending scheduled message atomically. */
   app.delete('/scheduled-cards/:id', async (c) => {
     const userId = c.get('user').id;
     const id = c.req.param('id');
-    const row = await c.env.DB.prepare(`SELECT id FROM scheduled_cards WHERE id = ? AND user_id = ? AND sent_at IS NULL`)
+    const deleted = await c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE id = ? AND user_id = ? AND sent_at IS NULL RETURNING id`)
       .bind(id, userId)
       .first<{ id: string }>();
-    if (!row) return c.json({ error: 'Scheduled message not found' }, 404);
-    await c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE id = ? AND user_id = ?`).bind(id, userId).run();
+    if (!deleted) return c.json({ error: 'Scheduled message not found' }, 404);
+    await wakeUsers(c.env.DB, [userId]);
     return c.json({ ok: true });
   });
 

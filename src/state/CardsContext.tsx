@@ -33,6 +33,7 @@ import { closeChoiceNear } from '../ui/clipboardChoice';
 import { forgetVoiceMemory } from '../ui/voice';
 import { diaryVault } from '../domain/access';
 import { bindVaultSeenDrafts, forgetVaultSeen } from '../ui/vaultSeen';
+import { pendingScheduledVaultIds } from './entryReminders';
 import { bindStickerMetaDrafts } from './stickerSync';
 import { Drafts, forgetDrafts } from './drafts';
 import { sealComments } from './sealedComments';
@@ -313,6 +314,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       const { index: now, vaults: all, locked: shut } = sweepView.current;
       const { state, pending, lastSyncedAt } = engine.getStatus();
       const unread = unreadVaultIds(shut, all ?? [], now?.byId.values() ?? [], (c) => isSealed(c as Card), (id) => !!keyring.key(id));
+      for (const vid of pendingScheduledVaultIds()) unread.add(vid);
       return {
         ready: state === 'idle' && !pending && !!lastSyncedAt && !!now,
         cards: () => now?.byId.values() ?? [],

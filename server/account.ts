@@ -43,6 +43,8 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
   await db.batch(
     [
       `DELETE FROM reminders WHERE vault_id IN ${owned}`,
+      `DELETE FROM entry_reminders WHERE user_id = ?1 OR vault_id IN ${owned}`,
+      `DELETE FROM scheduled_cards WHERE user_id = ?1 OR vault_id IN ${owned}`,
       `DELETE FROM attachments WHERE owner_id = ?1 OR vault_id IN ${owned}`,
       // Where its photos were taken, and the places others kept in its spaces.
       PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE user_id = ?1`),

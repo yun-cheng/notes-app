@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EntryReminderItem, EntryRemindersResponse, ScheduledCardItem } from '../src/sync/protocol';
+import { deleteAccount } from './account';
 import { deliverDueScheduledCards, sendEntryReminders } from './entryReminders';
 import { rec, setup } from './testHarness';
 import type { PushTarget } from './webpush';
@@ -185,5 +186,191 @@ describe('entry reminders and scheduled send on the server', () => {
     expect(encRem.status).toBe(201);
     const { reminder: storedEncRem } = (await encRem.json()) as { reminder: EntryReminderItem };
     expect(storedEncRem.title).toBe('');
+  });
+
+  it('enforces member revocation, card moves, and anonymous alias masking', async () => {
+    let clock = 1_700_000_000_000;
+    const pushed: { endpoint: string; body: unknown }[] = [];
+    const sendPush = async (target: PushTarget, body: unknown) => {
+      pushed.push({ endpoint: target.endpoint, body });
+      return 'sent' as const;
+    };
+    const { db, signIn, push, pull, call, advance } = setup({ startAt: clock, sendPush });
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+
+    const team = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Team' }) }, ann.cookie)).json()) as { id: string };
+    await call(`/api/vaults/${team.id}/members`, { method: 'POST', body: JSON.stringify({ email: 'bob@example.com', role: 'editor' }) }, ann.cookie);
+    // Give Ann an anonymous alias in Team.
+    await db.prepare(`UPDATE vault_members SET alias = 'Fox', alias_id = 'alias-ann-fox' WHERE vault_id = ? AND user_id = ?`).bind(team.id, ann.user.id).run();
+
+    await call('/api/push/subscription', { method: 'PUT', body: JSON.stringify(subscription('https://push.example.com/bob')) }, bob.cookie);
+    await push(ann.cookie, [
+      rec(team.id, 'card-stay', { payload: notePayload('Stay here') }),
+      rec(team.id, 'card-move', { payload: notePayload('Moving soon') }),
+    ]);
+
+    // Ann sets an `everyone` reminder; Bob should see Ann's alias_id, NOT Ann's real userId.
+    await call(
+      '/api/entry-reminders',
+      { method: 'POST', body: JSON.stringify({ cardId: 'card-stay', vaultId: team.id, remindAt: clock + 600_000, scope: 'everyone' }) },
+      ann.cookie,
+    );
+    const bobList = (await (await call(`/api/entry-reminders?vaultId=${team.id}`, {}, bob.cookie)).json()) as EntryRemindersResponse;
+    expect(bobList.serverNow).toBe(clock);
+    expect(bobList.reminders).toHaveLength(1);
+    expect(bobList.reminders[0].userId).toBe('alias-ann-fox');
+
+    // Bob sets a personal reminder on card-move and schedules a message in Team.
+    await call(
+      '/api/entry-reminders',
+      { method: 'POST', body: JSON.stringify({ cardId: 'card-move', vaultId: team.id, remindAt: clock + 600_000, scope: 'me' }) },
+      bob.cookie,
+    );
+    await call(
+      '/api/scheduled-cards',
+      { method: 'POST', body: JSON.stringify({ vaultId: team.id, sendAt: clock + 600_000, payload: notePayload('Bob sched') }) },
+      bob.cookie,
+    );
+
+    // Moving card-move to Ann's private vault drops Bob's reminder on card-move.
+    const pulled = await pull(ann.cookie, 0);
+    const moveRec = pulled.records.find((r) => r.id === 'card-move')!;
+    await push(ann.cookie, [rec(ann.vault, 'card-move', { payload: notePayload('Now private'), updated_at: clock + 1, seq: moveRec.seq })]);
+    const bobAfterMove = (await (await call(`/api/entry-reminders?vaultId=${team.id}`, {}, bob.cookie)).json()) as EntryRemindersResponse;
+    expect(bobAfterMove.reminders.some((r) => r.cardId === 'card-move')).toBe(false);
+
+    // Removing Bob from Team purges his pending scheduled card and blocks him from seeing/receiving Team reminders.
+    await call(`/api/vaults/${team.id}/members/${bob.user.id}`, { method: 'DELETE' }, ann.cookie);
+    const bobAfterKick = (await (await call(`/api/entry-reminders?vaultId=${team.id}`, {}, bob.cookie)).json()) as EntryRemindersResponse;
+    expect(bobAfterKick.reminders).toHaveLength(0);
+    expect(bobAfterKick.scheduled).toHaveLength(0);
+
+    clock = advance(600_000);
+    await sendEntryReminders(db, sendPush, clock);
+    expect(pushed.some((p) => p.endpoint === 'https://push.example.com/bob')).toBe(false);
+  });
+
+  it('rejects ID collisions, preserves scheduled cards under slow mode, and prevents PATCH/DELETE races', async () => {
+    let clock = 1_700_000_000_000;
+    const { db, env, signIn, push, call, advance } = setup({ startAt: clock });
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+
+    const team = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'SlowSpace' }) }, ann.cookie)).json()) as { id: string };
+    await call(`/api/vaults/${team.id}/members`, { method: 'POST', body: JSON.stringify({ email: 'bob@example.com', role: 'editor' }) }, ann.cookie);
+    await call(`/api/vaults/${team.id}`, { method: 'PATCH', body: JSON.stringify({ chat: { slowModeSeconds: 60 } }) }, ann.cookie);
+
+    await push(ann.cookie, [rec(team.id, 'existing-card-1', { payload: notePayload('Original') })]);
+
+    // Scheduling with an existing card ID must return 409 and never overwrite it.
+    const collide = await call(
+      '/api/scheduled-cards',
+      { method: 'POST', body: JSON.stringify({ id: 'existing-card-1', vaultId: team.id, sendAt: clock + 120_000, payload: notePayload('Evil overwrite') }) },
+      ann.cookie,
+    );
+    expect(collide.status).toBe(409);
+
+    // Bob posts once (triggering his 60s slow-mode timer), then schedules a message for +10s.
+    await push(bob.cookie, [rec(team.id, 'bob-first-post', { payload: notePayload('First') })]);
+    const schedRes = await call(
+      '/api/scheduled-cards',
+      { method: 'POST', body: JSON.stringify({ vaultId: team.id, sendAt: clock + 10_000, payload: notePayload('Second') }) },
+      bob.cookie,
+    );
+    expect(schedRes.status).toBe(201);
+    const { scheduled } = (await schedRes.json()) as { scheduled: ScheduledCardItem };
+
+    // Clicking Send now during slow mode returns 429 and keeps the scheduled card intact!
+    const earlySend = await call(`/api/scheduled-cards/${scheduled.id}/send-now`, { method: 'POST' }, bob.cookie);
+    expect(earlySend.status).toBe(429);
+
+    // Cron at +10s defers the scheduled card instead of silently dropping it.
+    clock = advance(10_000);
+    expect(await deliverDueScheduledCards(db, env, null, clock)).toBe(0);
+    const stillPending = (await (await call('/api/entry-reminders', {}, bob.cookie)).json()) as EntryRemindersResponse;
+    expect(stillPending.scheduled).toHaveLength(1);
+    expect(stillPending.scheduled[0].sendAt).toBeGreaterThan(clock);
+
+    // Once slow mode expires (+60s), cron publishes it cleanly; PATCH/DELETE afterward return 404.
+    clock = advance(60_000);
+    expect(await deliverDueScheduledCards(db, env, null, clock)).toBe(1);
+    expect((await call(`/api/scheduled-cards/${scheduled.id}`, { method: 'PATCH', body: JSON.stringify({ sendAt: clock + 60_000 }) }, bob.cookie)).status).toBe(404);
+    expect((await call(`/api/scheduled-cards/${scheduled.id}`, { method: 'DELETE' }, bob.cookie)).status).toBe(404);
+
+    // PATCH on an already-sent reminder cannot resurrect it.
+    const remRes = await call(
+      '/api/entry-reminders',
+      { method: 'POST', body: JSON.stringify({ cardId: 'existing-card-1', vaultId: team.id, remindAt: clock + 5_000, scope: 'everyone' }) },
+      ann.cookie,
+    );
+    const { reminder } = (await remRes.json()) as { reminder: EntryReminderItem };
+    // Non-creator Bob cannot convert Ann's `everyone` reminder to `me`.
+    expect((await call(`/api/entry-reminders/${reminder.id}`, { method: 'PATCH', body: JSON.stringify({ scope: 'me' }) }, bob.cookie)).status).toBe(403);
+    // Deliver via foreground trigger, then verify PATCH cannot resurrect it.
+    clock = advance(5_000);
+    await call('/api/entry-reminders/deliver-due', { method: 'POST' }, ann.cookie);
+    expect((await call(`/api/entry-reminders/${reminder.id}`, { method: 'PATCH', body: JSON.stringify({ remindAt: clock + 60_000 }) }, ann.cookie)).status).toBe(404);
+  });
+
+  it('redacts hidden/disguised pushes, retries transient push failures, and cleans up on E2EE toggle & account delete', async () => {
+    let clock = 1_700_000_000_000;
+    let shouldFail = true;
+    const pushed: { endpoint: string; body: { title: string; body: string; url: string; tag: string } }[] = [];
+    const sendPush = async (target: PushTarget, body: unknown) => {
+      if (shouldFail) return 'failed' as const;
+      pushed.push({ endpoint: target.endpoint, body: body as { title: string; body: string; url: string; tag: string } });
+      return 'sent' as const;
+    };
+    const { db, signIn, push, call, advance } = setup({ startAt: clock, sendPush });
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+
+    await call('/api/push/subscription', { method: 'PUT', body: JSON.stringify(subscription('https://push.example.com/ann')) }, ann.cookie);
+
+    // Configure Ann's vault as PIN-locked + disguised.
+    await db
+      .prepare(`UPDATE vaults SET lock = 'pin', locked_display = ? WHERE id = ?`)
+      .bind(JSON.stringify({ style: 'disguise', name: 'Groceries', preview: 'Check list' }), ann.vault)
+      .run();
+    await push(ann.cookie, [rec(ann.vault, 'secret-1', { payload: notePayload('Top secret') })]);
+    await call(
+      '/api/entry-reminders',
+      { method: 'POST', body: JSON.stringify({ cardId: 'secret-1', vaultId: ann.vault, remindAt: clock + 60_000 }) },
+      ann.cookie,
+    );
+
+    // First cron attempt fails transiently -> unclaimed, retried on next tick and delivered with disguise redaction!
+    clock = advance(60_000);
+    expect(await sendEntryReminders(db, sendPush, clock)).toBe(0);
+    shouldFail = false;
+    clock = advance(5_000);
+    expect(await sendEntryReminders(db, sendPush, clock)).toBe(1);
+    expect(pushed[0].body).toEqual({
+      title: 'Groceries',
+      body: 'Check list',
+      url: '/journal',
+      tag: 'erem:private',
+    });
+
+    // Account deletion cleans up reminders & scheduled cards left in another user's shared space.
+    const shared = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Shared' }) }, ann.cookie)).json()) as { id: string };
+    await call(`/api/vaults/${shared.id}/members`, { method: 'POST', body: JSON.stringify({ email: 'bob@example.com', role: 'editor' }) }, ann.cookie);
+    await push(ann.cookie, [rec(shared.id, 'shared-1', { payload: notePayload('Shared note') })]);
+    await call(
+      '/api/entry-reminders',
+      { method: 'POST', body: JSON.stringify({ cardId: 'shared-1', vaultId: shared.id, remindAt: clock + 300_000, scope: 'everyone' }) },
+      bob.cookie,
+    );
+    await call(
+      '/api/scheduled-cards',
+      { method: 'POST', body: JSON.stringify({ vaultId: shared.id, sendAt: clock + 300_000, payload: notePayload('Bob later') }) },
+      bob.cookie,
+    );
+    await deleteAccount(db, null, bob.user.id);
+    const annAfterBobDelete = (await (await call(`/api/entry-reminders?vaultId=${shared.id}`, {}, ann.cookie)).json()) as EntryRemindersResponse;
+    expect(annAfterBobDelete.reminders).toHaveLength(0);
+    const orphanedSched = await db.prepare(`SELECT COUNT(*) AS n FROM scheduled_cards WHERE user_id = ?`).bind(bob.user.id).first<{ n: number }>();
+    expect(orphanedSched?.n).toBe(0);
   });
 });

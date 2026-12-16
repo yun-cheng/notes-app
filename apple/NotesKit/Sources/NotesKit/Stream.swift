@@ -9,6 +9,12 @@ public struct StreamItem: Sendable, Hashable, Identifiable {
     public var day: String
     public var at: Int64
     public var id: String { card.id }
+
+    public init(card: Card, day: String, at: Int64) {
+        self.card = card
+        self.day = day
+        self.at = at
+    }
 }
 
 public struct StreamFilter: Codable, Sendable, Hashable {
@@ -40,6 +46,8 @@ public struct StreamFilter: Codable, Sendable, Hashable {
     public var archived = false
     /// Templates instead of the rest.
     public var template = false
+    /// Unified Scheduled messages & Reminders view (`entry_reminders` + `scheduled_cards`), shown under Type.
+    public var reminder = false
     /// Shown as a board: a tag group's ID, `state` for Open, Waiting and Done, or `pick` to choose.
     public var board: String?
     /// A layout across spaces (Calendar, Timeline, Photos, Links, Files, Archive, Trash, History from More) that keeps
@@ -48,7 +56,7 @@ public struct StreamFilter: Codable, Sendable, Hashable {
 
     public init(
         sort: Sort = .written, type: EntryType? = nil, status: TodoStatus? = nil, when: String? = nil, tagId: String? = nil, vaultId: String? = nil,
-        vaultIds: Set<String>? = nil, has: Contains? = nil, archived: Bool = false, template: Bool = false, board: String? = nil, across: Bool = false
+        vaultIds: Set<String>? = nil, has: Contains? = nil, archived: Bool = false, template: Bool = false, reminder: Bool = false, board: String? = nil, across: Bool = false
     ) {
         self.sort = sort
         self.type = type
@@ -60,15 +68,37 @@ public struct StreamFilter: Codable, Sendable, Hashable {
         self.has = has
         self.archived = archived
         self.template = template
+        self.reminder = reminder
         self.board = board
         self.across = across
     }
 
-    /// Whether it mixes every space: no space, tag, status, day, Archive or templates. No stream does any more, as on
-    /// the web; the journal opens a space instead.
-    public var mixesSpaces: Bool { vaultId == nil && tagId == nil && status == nil && when == nil && !archived && !template }
+    private enum CodingKeys: String, CodingKey {
+        case sort, type, status, when, tagId, vaultId, vaultIds, has, archived, template, reminder, board, across
+    }
 
-    public var isFiltered: Bool { type != nil || status != nil || when != nil || tagId != nil || vaultId != nil || has != nil || archived || template }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sort = try c.decodeIfPresent(Sort.self, forKey: .sort) ?? .written
+        type = try c.decodeIfPresent(EntryType.self, forKey: .type)
+        status = try c.decodeIfPresent(TodoStatus.self, forKey: .status)
+        when = try c.decodeIfPresent(String.self, forKey: .when)
+        tagId = try c.decodeIfPresent(String.self, forKey: .tagId)
+        vaultId = try c.decodeIfPresent(String.self, forKey: .vaultId)
+        vaultIds = try c.decodeIfPresent(Set<String>.self, forKey: .vaultIds)
+        has = try c.decodeIfPresent(Contains.self, forKey: .has)
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        template = try c.decodeIfPresent(Bool.self, forKey: .template) ?? false
+        reminder = try c.decodeIfPresent(Bool.self, forKey: .reminder) ?? false
+        board = try c.decodeIfPresent(String.self, forKey: .board)
+        across = try c.decodeIfPresent(Bool.self, forKey: .across) ?? false
+    }
+
+    /// Whether it mixes every space: no space, tag, status, day, Archive, templates, or reminders. No stream does any more, as on
+    /// the web; the journal opens a space instead.
+    public var mixesSpaces: Bool { vaultId == nil && tagId == nil && status == nil && when == nil && !archived && !template && !reminder }
+
+    public var isFiltered: Bool { type != nil || status != nil || when != nil || tagId != nil || vaultId != nil || has != nil || archived || template || reminder }
 
     /// Narrowed by more than the space it's opened in, which isn't a filter to take off: what an empty page goes by.
     public var isNarrowed: Bool { across ? isFiltered : with { $0.vaultId = nil }.isFiltered }
@@ -76,7 +106,7 @@ public struct StreamFilter: Codable, Sendable, Hashable {
     /// A todo status only makes sense for todos, so it narrows to them.
     public var effectiveType: EntryType? { status != nil ? .todo : type }
 
-    public enum Part: Sendable, Hashable { case type, status, when, tag, vault, has, archived, template }
+    public enum Part: Sendable, Hashable { case type, status, when, tag, vault, has, archived, template, reminder }
 
     /// The parts a filter is made of, in the order they're named, each with what's left without it.
     public var parts: [(part: Part, without: StreamFilter)] {
@@ -99,6 +129,7 @@ public struct StreamFilter: Codable, Sendable, Hashable {
         if has != nil { out.append((.has, with { $0.has = nil })) }
         if archived { out.append((.archived, with { $0.archived = false })) }
         if template { out.append((.template, with { $0.template = false })) }
+        if reminder { out.append((.reminder, with { $0.reminder = false })) }
         return out
     }
 

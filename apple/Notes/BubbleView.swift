@@ -29,6 +29,7 @@ private enum StreamMediaSizing {
 struct BubbleView: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
+    @Environment(\.scheduledBubble) private var sched
     @AppStorage("photoStyle") private var devicePhotoStyle = PhotoPreviewStyle.thumbs.rawValue
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -90,7 +91,7 @@ struct BubbleView: View {
         let workingTr = tr.isWorking(card.id)
         let onDeviceTr = tr.onDeviceStateOf(card.id)
         let resolvedTr: ResolvedBubbleTranslation = {
-            guard page == 0, let trPieces else { return ResolvedBubbleTranslation(skipAutoRequest: true) }
+            guard sched == nil, page == 0, let trPieces else { return ResolvedBubbleTranslation(skipAutoRequest: true) }
             return TranslationCore.resolveBubbleTranslation(
                 sentTranslation: card.sentTranslation,
                 pieces: trPieces,
@@ -142,7 +143,7 @@ struct BubbleView: View {
             .overlay { if pages.count > 1 { PageEdges(page: $page, count: pages.count, shown: hovering) } }
             .overlay(alignment: mine ? .topLeading : .topTrailing) {
                 #if os(macOS)
-                if !picking && (hovering || model.copyOffer?.cardId == card.id) {
+                if sched == nil && !picking && (hovering || model.copyOffer?.cardId == card.id) {
                     CopyCorner(card: card)
                         .offset(x: mine ? -30 : 30)
                 }
@@ -151,7 +152,7 @@ struct BubbleView: View {
             .contentShape(shape)
             #if os(macOS)
             // Its words take the mouse to be selectable (`BubbleWords`), and leave it to these clicks while picking.
-            .environment(\.bubbleClicks, BubbleClicks(card: card, picking: picking))
+            .environment(\.bubbleClicks, BubbleClicks(card: card, picking: picking, isScheduled: sched != nil))
             #endif
             .modifier(BubbleInteraction(
                 card: card,
@@ -172,14 +173,19 @@ struct BubbleView: View {
             withAnimation(.easeOut(duration: 0.2)) { page = (page + turn.by + pages.count) % pages.count }
         }
         .task(id: autoTrTaskId) {
-            if page == 0 && spaceTrCfg.enabled && !resolvedTr.skipAutoRequest, let pieces = trPieces {
+            if sched == nil && page == 0 && spaceTrCfg.enabled && !resolvedTr.skipAutoRequest, let pieces = trPieces {
                 Translations.shared.requestAutoTranslate(card: card, pieces: pieces, model: model)
             }
         }
         .accessibilityElement(children: .combine)
         // Opening is what pressing it does, as on the web; ticking a todo is one of its named actions.
-        .accessibilityAction { window.openEntry = card.id }
-        .accessibilityAction(named: card.isDone ? "Mark not done" : "Mark done") { if card.type == .todo, model.canEdit(card) { model.setDone(card, !card.isDone) } }
+        .accessibilityAction {
+            if let sched { sched.onEdit() } else { window.openEntry = card.id }
+        }
+        .accessibilityAction(named: card.isDone ? "Mark not done" : "Mark done") {
+            if let sched { sched.onToggleTodo?() }
+            else if card.type == .todo, model.canEdit(card) { model.setDone(card, !card.isDone) }
+        }
     }
 
     @ViewBuilder
@@ -286,6 +292,7 @@ struct BubbleView: View {
 
 private struct BubbleEmbeddedMedia: View {
     @Environment(WindowState.self) private var window
+    @Environment(\.scheduledBubble) private var sched
     let card: Card
     let media: [Doc.Media]
     let facts: [String: PhotoFacts]
@@ -311,11 +318,19 @@ private struct BubbleEmbeddedMedia: View {
                 .clipped()
                 .contentShape(Rectangle())
                 .onMediaTap(picking: picking, onPick: onPick) {
-                    window.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId, entries: entryMap)
+                    if let sched {
+                        sched.onEdit()
+                    } else {
+                        window.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId, entries: entryMap)
+                    }
                 }
                 .contextMenu {
-                    PhotoMenu(id: m.id, card: card)
-                    PublicLinkMenu(id: m.id, vaultId: card.vaultId)
+                    if let sched {
+                        ScheduledEntryMenu(item: sched.item, card: card, readOnly: sched.readOnly, busy: sched.busy, onEdit: sched.onEdit, onReschedule: sched.onReschedule, onSendNow: sched.onSendNow, onCancel: sched.onCancel, onSaveCard: sched.onSaveCard)
+                    } else {
+                        PhotoMenu(id: m.id, card: card)
+                        PublicLinkMenu(id: m.id, vaultId: card.vaultId)
+                    }
                 }
         } else if visible.count > 1 {
             let tiles: [StreamAlbumGrid.Tile] = visible.map { m in
@@ -434,6 +449,7 @@ private struct MacHover: ViewModifier {
 
 private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
     @Environment(WindowState.self) private var window
+    @Environment(\.scheduledBubble) private var sched
     let card: Card
     let picked: Bool
     let picking: Bool
@@ -448,6 +464,42 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        if let sched {
+            #if os(macOS)
+            content
+                .modifier(MacOpenOnDoubleTap(enabled: !sched.locked && !sched.readOnly, picking: false) { sched.onEdit() })
+                .modifier(MacHover(onHover: onHover))
+                .contextMenu {
+                    ScheduledEntryMenu(
+                        item: sched.item,
+                        card: card,
+                        readOnly: sched.readOnly,
+                        busy: sched.busy,
+                        onEdit: sched.onEdit,
+                        onReschedule: sched.onReschedule,
+                        onSendNow: sched.onSendNow,
+                        onCancel: sched.onCancel,
+                        onSaveCard: sched.onSaveCard
+                    )
+                }
+            #else
+            content
+                .onTapGesture { if !sched.locked && !sched.readOnly { sched.onEdit() } }
+                .contextMenu {
+                    ScheduledEntryMenu(
+                        item: sched.item,
+                        card: card,
+                        readOnly: sched.readOnly,
+                        busy: sched.busy,
+                        onEdit: sched.onEdit,
+                        onReschedule: sched.onReschedule,
+                        onSendNow: sched.onSendNow,
+                        onCancel: sched.onCancel,
+                        onSaveCard: sched.onSaveCard
+                    )
+                }
+            #endif
+        } else {
         let placed = content
             // Where the bubble is, so a drag that starts on it doesn't pick with a box (`BoxPick`).
             .streamPlace(card.id, part: "bubble")
@@ -481,6 +533,7 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
                 }
         }
         #endif
+        }
     }
 }
 
@@ -517,6 +570,7 @@ private struct ForwardedHeaderView: View {
 
 /// A bubble's shape, with its tail on its sender's side and tight inner corners inside a 5-minute grouped run.
 struct BubbleLook: ViewModifier {
+    @Environment(\.scheduledBubble) private var sched
     let color: CardColor?
     let mine: Bool
     let picked: Bool
@@ -544,7 +598,13 @@ struct BubbleLook: ViewModifier {
         Group {
             if clips { content.background(shape.fill(background)).clipShape(shape) } else { content.background(shape.fill(background)) }
         }
-        .overlay(shape.stroke(stroke, lineWidth: picked || highlighted ? 2 : 1))
+        .overlay {
+            if sched != nil {
+                shape.stroke(Theme.accent.opacity(0.48), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4]))
+            } else {
+                shape.stroke(stroke, lineWidth: picked || highlighted ? 2 : 1)
+            }
+        }
     }
 
     private var background: Color {
@@ -565,6 +625,7 @@ struct BubbleLook: ViewModifier {
 struct MediaBubbleView: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
+    @Environment(\.scheduledBubble) private var sched
     let card: Card
     var mine = false
     var grouped = false
@@ -711,7 +772,7 @@ struct MediaBubbleView: View {
             .padding(.horizontal, 12).padding(.top, caption.isEmpty ? 4 : 6).padding(.bottom, 6)
         }
         .task(id: capAutoTaskId) {
-            if spaceTrCfg.enabled && !resolvedTr.skipAutoRequest, let pieces = trPieces {
+            if sched == nil && spaceTrCfg.enabled && !resolvedTr.skipAutoRequest, let pieces = trPieces {
                 Translations.shared.requestAutoTranslate(card: card, pieces: pieces, model: model)
             }
         }
@@ -719,7 +780,7 @@ struct MediaBubbleView: View {
         .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped))
         .overlay(alignment: mine ? .topLeading : .topTrailing) {
             #if os(macOS)
-            if !picking && kind == "audio" && (hovering || model.copyOffer?.cardId == card.id) {
+            if sched == nil && !picking && kind == "audio" && (hovering || model.copyOffer?.cardId == card.id) {
                 CopyCorner(card: card)
                     .offset(x: mine ? -30 : 30)
             }
@@ -735,7 +796,7 @@ struct MediaBubbleView: View {
             stopPicking: stopPicking,
             onHover: { hovering = $0 }
         ) {
-            if let media = firstMedia {
+            if sched == nil, let media = firstMedia {
                 Divider()
                 PhotoMenu(id: media.id, card: card, places: false)
             }
@@ -803,6 +864,10 @@ struct MediaBubbleView: View {
     }
 
     private func openViewer(_ media: Doc.Media) {
+        if let sched {
+            sched.onEdit()
+            return
+        }
         window.viewer = ViewerRequest(
             media: [media], start: media.id, vaultId: card.vaultId,
             entries: [media.id: (card.id, Stream.entryDay(card))]
@@ -820,7 +885,11 @@ struct MediaBubbleView: View {
             content()
                 .onMediaTap(picking: picking, onPick: onPick) { openViewer(media) }
                 .modifier(PickOnCommandClick(onPick: onPick))
-            CompactPillMeta(card: card)
+            if sched != nil {
+                BubbleMeta(card: card, page: 0, pages: 1, fold: BubbleFold(long: false, unfolded: .constant(false)))
+            } else {
+                CompactPillMeta(card: card)
+            }
         }
         .modifier(BubbleInteraction(
             card: card,
@@ -831,7 +900,7 @@ struct MediaBubbleView: View {
             onPickRange: onPickRange,
             stopPicking: stopPicking
         ) {
-            if showPhotoMenu {
+            if sched == nil && showPhotoMenu {
                 Divider()
                 PhotoMenu(id: media.id, card: card, places: false)
             }
@@ -1227,17 +1296,21 @@ struct PickOnCommandClick: ViewModifier {
 /// A todo's checkbox: ticking it finishes it, or moves a repeating one on.
 struct TodoCheck: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scheduledBubble) private var sched
     let card: Card
 
     var body: some View {
-        Button { model.setDone(card, !card.isDone) } label: {
+        let enabled = sched.map { !$0.locked && !$0.readOnly && !$0.busy && $0.onToggleTodo != nil } ?? model.canEdit(card)
+        Button {
+            if let sched { sched.onToggleTodo?() } else { model.setDone(card, !card.isDone) }
+        } label: {
             Image(systemName: card.isDone ? "checkmark.square.fill" : card.waiting ? "square.dashed" : "square")
                 .font(.system(size: 17))
                 .foregroundStyle(card.isDone ? Theme.accent : Theme.muted)
                 .frame(height: 22)
         }
         .buttonStyle(.plain)
-        .disabled(!model.canEdit(card))
+        .disabled(!enabled)
         .accessibilityLabel(card.isDone ? "Done" : "Not done")
     }
 }
@@ -1768,6 +1841,7 @@ struct WaitingMark: View {
 struct BubbleMeta: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
+    @Environment(\.scheduledBubble) private var sched
     let card: Card
     let page: Int
     let pages: Int
@@ -1775,6 +1849,75 @@ struct BubbleMeta: View {
     var translateMark: AnyView? = nil
 
     var body: some View {
+        if let sched {
+            FlowLayout(spacing: 6, fills: true) {
+                Spacer(minLength: 4).layoutPriority(-1)
+                if fold.long {
+                    Button { fold.unfolded.toggle() } label: {
+                        Label(fold.unfolded ? "Less" : "More", systemImage: fold.unfolded ? "chevron.up" : "chevron.down").labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
+                }
+                if pages > 1 {
+                    Text("\(page + 1)/\(pages)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                if let loc = card.location {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.system(size: 10))
+                        .help("Location: \(loc.displayName)")
+                }
+                if let spaceName = sched.spaceName {
+                    Text(spaceName)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Theme.sunken))
+                }
+                if sched.item.remind {
+                    Text(sched.item.remindScope == "everyone" ? "Notify everyone" : "Notify me")
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Theme.sunken))
+                }
+                if !sched.locked && !sched.readOnly {
+                    Button(action: sched.onReschedule) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "clock").font(.system(size: 9))
+                            Text(EntryReminders.formatReminderBadge(sched.item.sendAt))
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Theme.accentSoft.opacity(0.75)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Sends \(EntryReminders.formatReminderTime(sched.item.sendAt)) · Click to reschedule")
+                    Button("Send now", action: sched.onSendNow)
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sunken))
+                        .disabled(sched.busy)
+                } else {
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock").font(.system(size: 9))
+                        Text(EntryReminders.formatReminderBadge(sched.item.sendAt))
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Theme.accentSoft.opacity(0.75)))
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(Theme.muted)
+            .frame(minHeight: 20)
+        } else {
         FlowLayout(spacing: 6, fills: true) {
             if card.isStack {
                 let count = model.index.stackEntries(card).count
@@ -1837,6 +1980,7 @@ struct BubbleMeta: View {
             if model.unsynced.contains(card.id) { SyncMark() }
             if let loc = card.location { BubblePlace(cardId: card.id, location: loc) }
             if let translateMark { translateMark }
+            BubbleReminderBadge(card: card)
             if card.editedAt != nil { Text("edited").italic() }
             Text(Date(ms: card.createdAt), format: .dateTime.hour().minute()).padding(.leading, 4)
             ReadReceiptMark(card: card)
@@ -1844,6 +1988,7 @@ struct BubbleMeta: View {
         .font(.system(size: 11))
         .foregroundStyle(Theme.muted)
         .frame(minHeight: 20)
+        }
     }
 }
 

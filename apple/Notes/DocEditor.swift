@@ -82,6 +82,8 @@ struct DocEditor: View {
     @Binding var showHidden: Bool
     var placeholder = ""
     var card: Card? = nil
+    var saveDelayMs: Int = 400
+    var isScheduled: Bool = false
     let content: JSONValue
     let titleOf: (String, String) -> String
     let onSave: (JSONValue) -> Void
@@ -118,12 +120,14 @@ struct DocEditor: View {
         var length: Int
     }
 
-    init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, formatTrigger: DocFormatTrigger? = nil, showHidden: Binding<Bool> = .constant(false), placeholder: String = "", card: Card? = nil, onSave: @escaping (JSONValue) -> Void) {
+    init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, formatTrigger: DocFormatTrigger? = nil, showHidden: Binding<Bool> = .constant(false), placeholder: String = "", card: Card? = nil, saveDelayMs: Int = 400, isScheduled: Bool = false, onSave: @escaping (JSONValue) -> Void) {
         self.editable = editable
         self.formatTrigger = formatTrigger
         self._showHidden = showHidden
         self.placeholder = placeholder
         self.card = card
+        self.saveDelayMs = saveDelayMs
+        self.isScheduled = isScheduled
         self.content = content
         self.titleOf = titleOf
         self.onSave = onSave
@@ -132,7 +136,7 @@ struct DocEditor: View {
 
     /// Selected words in an editable text part, when the entry can be quoted in a reply.
     private var selectedReplyQuote: String? {
-        guard editable, let card, !model.viewOnly, !card.archived, !card.deleted, !card.isService else { return nil }
+        guard editable, !isScheduled, let card, !model.viewOnly, !card.archived, !card.deleted, !card.isService else { return nil }
         var candidates = parts.filter(\.isText)
         if let idx = candidates.firstIndex(where: { $0.id == current }), idx > 0 {
             candidates.insert(candidates.remove(at: idx), at: 0)
@@ -158,7 +162,7 @@ struct DocEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach($parts) { $part in
                 if let node = part.node, let card {
-                    InlineAttachment(node: node, card: card, media: Doc.media(content), remove: editable ? { remove(part.id) } : nil)
+                    InlineAttachment(node: node, card: card, media: Doc.media(content), isScheduled: isScheduled, remove: editable ? { remove(part.id) } : nil)
                 } else if let cb = part.codeBlock {
                     if editable {
                         CodeBlockEditor(
@@ -451,8 +455,13 @@ struct DocEditor: View {
 
     private func scheduleSave() {
         pendingSave?.cancel()
+        if saveDelayMs <= 0 {
+            saveNow()
+            return
+        }
+        let delay = saveDelayMs
         pendingSave = Task {
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .milliseconds(delay))
             if !Task.isCancelled { saveNow() }
         }
     }
@@ -1331,6 +1340,7 @@ struct InlineAttachment: View {
     let card: Card
     /// Every photo and video on the page, to page through full screen.
     let media: [Doc.Media]
+    var isScheduled: Bool = false
     let remove: (() -> Void)?
 
     var body: some View {
@@ -1340,8 +1350,10 @@ struct InlineAttachment: View {
                 ShapedThumb(media: m, vaultId: card.vaultId, alone: true)
                     .onTapGesture { window.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId) }
                     .contextMenu {
-                        PhotoMenu(id: m.id, card: card)
-                        PublicLinkMenu(id: m.id, vaultId: card.vaultId)
+                        if !isScheduled {
+                            PhotoMenu(id: m.id, card: card)
+                            PublicLinkMenu(id: m.id, vaultId: card.vaultId)
+                        }
                         removeItem
                     }
             } else if let file = Doc.files(one).first {
@@ -1349,7 +1361,9 @@ struct InlineAttachment: View {
                     if file.isAudio { VoicePlayer(file: file, vaultId: card.vaultId, card: card) } else { FileChip(file: file, vaultId: card.vaultId) }
                 }
                 .contextMenu {
-                    PublicLinkMenu(id: file.id, vaultId: card.vaultId)
+                    if !isScheduled {
+                        PublicLinkMenu(id: file.id, vaultId: card.vaultId)
+                    }
                     removeItem
                 }
             }

@@ -1112,6 +1112,7 @@ extension StreamFilter {
         if let vaultId { items.append(("vault", vaultId)) }
         if let has { items.append(("has", has.rawValue)) }
         if template { items.append(("template", "1")) }
+        if reminder { items.append(("reminder", "1")) }
         if let board { items.append(("board", board)) }
         var c = URLComponents()
         c.queryItems = items.map { URLQueryItem(name: $0.0, value: $0.1) }

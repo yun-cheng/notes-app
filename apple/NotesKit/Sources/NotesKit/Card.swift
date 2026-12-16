@@ -155,7 +155,7 @@ public struct Repeat: Sendable, Hashable {
         self.every = max(1, every)
     }
 
-    var json: JSONValue { ["unit": .string(unit.rawValue), "every": .int(Int64(every))] }
+    public var json: JSONValue { ["unit": .string(unit.rawValue), "every": .int(Int64(every))] }
 
     init?(_ json: JSONValue?) {
         guard let unit = json?["unit"]?.stringValue.flatMap(Unit.init(rawValue:)) else { return nil }

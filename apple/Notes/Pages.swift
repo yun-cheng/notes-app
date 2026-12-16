@@ -744,6 +744,7 @@ struct CommandPalette: View {
         journalAction { next in
             mutate(&next)
             next.template = false
+            next.reminder = false
         }
     }
 
@@ -757,6 +758,7 @@ struct CommandPalette: View {
     private func board(_ boardId: String?) -> () -> Void {
         journalAction { next in
             next.board = boardId
+            next.reminder = false
         }
     }
 

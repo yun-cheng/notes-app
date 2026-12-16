@@ -67,7 +67,7 @@ struct FilterRow<Lead: View, End: View>: View {
 
     private var hasActiveFilter: Bool {
         if leadOn { return true }
-        if !mode.isDated && !mode.isLibrary && (filter.effectiveType != nil || filter.template) { return true }
+        if !mode.isDated && !mode.isLibrary && (filter.effectiveType != nil || filter.template || filter.reminder) { return true }
         if filter.status != nil { return true }
         if !mode.isDated && !mode.isLibrary && filter.has != nil { return true }
         if mode == .history && filter.archived { return true }
@@ -75,6 +75,11 @@ struct FilterRow<Lead: View, End: View>: View {
         if filter.tagId != nil { return true }
         if space && filter.vaultId != nil { return true }
         return false
+    }
+
+    private var offerSchedule: Bool { mode == .journal }
+    private var vaultScheduleCounts: VaultScheduleCounts {
+        inSpace && offerSchedule ? model.entryReminders.countsForVault(filter.vaultId, model: model) : VaultScheduleCounts()
     }
 
     var body: some View {
@@ -85,11 +90,14 @@ struct FilterRow<Lead: View, End: View>: View {
                     if !mode.isDated && !mode.isLibrary {
                         typeChip
                     }
-                    if !mode.isLibrary && (mode.isDated || (filter.effectiveType == .todo && !filter.template)) {
+                    if !mode.isLibrary && (mode.isDated || (filter.effectiveType == .todo && !filter.template && !filter.reminder)) {
                         statusChip
                     }
                     if !mode.isDated && !mode.isLibrary {
                         containsChip
+                    }
+                    if offerSchedule && vaultScheduleCounts.total > 0 {
+                        scheduleToggleChip
                     }
                     if mode == .history {
                         archivedToggleChip
@@ -133,28 +141,66 @@ struct FilterRow<Lead: View, End: View>: View {
 
     private var typeChip: some View {
         let type = filter.effectiveType
-        let label = filter.template ? "Templates" : (type.flatMap { StreamLabels.type[$0] } ?? "Type")
-        let isSet = filter.template || type != nil
+        let label = filter.reminder ? "Reminders" : (filter.template ? "Templates" : (type.flatMap { StreamLabels.type[$0] } ?? "Type"))
+        let isSet = filter.reminder || filter.template || type != nil
         var items: [FilterPickItem] = [
             FilterPickItem(id: "any", label: "Any type", checked: !isSet) {
-                filter.type = nil; filter.status = nil; filter.template = false
+                filter.type = nil; filter.status = nil; filter.template = false; filter.reminder = false
             },
-            FilterPickItem(id: "note", label: "Notes", icon: "doc.text", checked: type == .note && !filter.template) {
-                filter.type = .note; filter.status = nil; filter.template = false
+            FilterPickItem(id: "note", label: "Notes", icon: "doc.text", checked: type == .note && !filter.template && !filter.reminder) {
+                filter.type = .note; filter.status = nil; filter.template = false; filter.reminder = false
             },
-            FilterPickItem(id: "todo", label: "Todos", icon: "checkmark.circle", checked: type == .todo && !filter.template) {
-                filter.type = .todo; filter.template = false
+            FilterPickItem(id: "todo", label: "Todos", icon: "checkmark.circle", checked: type == .todo && !filter.template && !filter.reminder) {
+                filter.type = .todo; filter.template = false; filter.reminder = false
             },
-            FilterPickItem(id: "stack", label: "Stacks", icon: "square.stack", checked: type == .stack && !filter.template) {
-                filter.type = .stack; filter.status = nil; filter.template = false
+            FilterPickItem(id: "stack", label: "Stacks", icon: "square.stack", checked: type == .stack && !filter.template && !filter.reminder) {
+                filter.type = .stack; filter.status = nil; filter.template = false; filter.reminder = false
             },
         ]
         if mode.offerTemplates && model.isFeatureEnabled(FeatureFlags.templates) {
             items.append(FilterPickItem(id: "template", label: "Templates", icon: "doc.on.doc", checked: filter.template) {
-                filter.type = nil; filter.status = nil; filter.template = true
+                filter.type = nil; filter.status = nil; filter.template = true; filter.reminder = false
+            })
+        }
+        if offerSchedule {
+            let counts = vaultScheduleCounts
+            let remLabel = counts.total > 0 ? "Reminders (\(counts.total))" : "Reminders"
+            items.append(FilterPickItem(id: "reminder", label: remLabel, icon: "bell", checked: filter.reminder) {
+                filter.type = nil; filter.status = nil; filter.template = false; filter.reminder = true; filter.board = nil
             })
         }
         return PickMenuChip(title: "Type", label: label, isSet: isSet, items: { items })
+    }
+
+    private var scheduleToggleChip: some View {
+        let counts = vaultScheduleCounts
+        return Button {
+            if filter.reminder {
+                filter.reminder = false
+            } else {
+                filter.type = nil
+                filter.status = nil
+                filter.template = false
+                filter.reminder = true
+                filter.board = nil
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: counts.scheduled > 0 ? "clock" : "bell")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("\(counts.total)")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(Theme.accent)
+            .padding(.horizontal, 8)
+            .frame(minHeight: 28)
+            .background(Capsule().fill(Theme.accentSoft.opacity(filter.reminder ? 1 : 0.72)))
+            .overlay(Capsule().strokeBorder(Theme.accent.opacity(filter.reminder ? 1 : 0.28), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Scheduled and reminders (\(counts.total))")
+        .help("Scheduled & reminders (\(counts.total))")
     }
 
     private var statusChip: some View {
@@ -268,26 +314,53 @@ struct FilterRow<Lead: View, End: View>: View {
         let inView = inView?(window.scoped(filter, in: model).with { $0.tagId = nil })
         let source = mode == .trash ? model.index.trash : model.index.live
         var uses: [String: Int] = [:]
-        for c in source {
-            guard c.isEntry, inView?.contains(c.id) ?? true, rest(c, nil) else { continue }
-            if mode != .history && mode != .trash {
-                if c.archived != filter.archived || c.template != filter.template { continue }
-                if mode == .dated && (c.type != .todo || c.due == nil) { continue }
-                if mode == .photos {
-                    let media = ([c.content] + c.morePages).flatMap(Doc.media)
-                    if media.isEmpty { continue }
-                    if let range {
-                        let anyInRange = media.contains { m in
-                            let (d, _) = PhotoInfo.shotAt(facts: Doc.mediaFacts(in: c, id: m.id), card: c)
-                            return d >= range.0 && d <= range.1
-                        }
-                        if !anyInRange { continue }
-                    }
-                }
-                if mode == .links && Doc.linkUrls(c.content).isEmpty { continue }
-                if mode == .files && Doc.fileIds(c.content).isEmpty { continue }
+        if filter.reminder {
+            let scoped = window.scoped(filter, in: model)
+            let allowed = scoped.vaultId == nil ? scoped.vaultIds : nil
+            var seenRem = Set<String>()
+            let remMatcher = Stream.matcher(scoped.with { $0.tagId = nil; $0.reminder = false }, today: model.today, sharedInto: model.sharedInto)
+            for r in model.entryReminders.reminders {
+                if let vid = scoped.vaultId, r.vaultId != vid { continue }
+                if scoped.vaultId == nil, let allowed, !allowed.contains(r.vaultId) { continue }
+                if !seenRem.insert(r.cardId).inserted { continue }
+                guard let c = model.index.byId[r.cardId], c.isEntry, !c.deleted, remMatcher(c, nil) else { continue }
+                for t in c.tags { uses[t, default: 0] += 1 }
             }
-            for t in c.tags { uses[t, default: 0] += 1 }
+            let schedMatcher = Stream.matcher(scoped.with { $0.tagId = nil; $0.when = nil; $0.reminder = false }, today: model.today, sharedInto: model.sharedInto)
+            let schedRange = filter.when.map { EntryReminders.whenRangeForScheduled($0, today: model.today) }
+            for s in model.entryReminders.scheduled {
+                if let vid = scoped.vaultId, s.vaultId != vid { continue }
+                if scoped.vaultId == nil, let allowed, !allowed.contains(s.vaultId) { continue }
+                guard let decoded = EntryReminders.decodeScheduledCard(keyring: model.repo.keyring, item: s, locked: model.lockedVaults.contains(s.vaultId)),
+                      schedMatcher(decoded, nil) else { continue }
+                if let schedRange {
+                    let d = DateKey.of(Date(ms: s.sendAt))
+                    if d < schedRange.0 || d > schedRange.1 { continue }
+                }
+                for t in decoded.tags { uses[t, default: 0] += 1 }
+            }
+        } else {
+            for c in source {
+                guard c.isEntry, inView?.contains(c.id) ?? true, rest(c, nil) else { continue }
+                if mode != .history && mode != .trash {
+                    if c.archived != filter.archived || c.template != filter.template { continue }
+                    if mode == .dated && (c.type != .todo || c.due == nil) { continue }
+                    if mode == .photos {
+                        let media = ([c.content] + c.morePages).flatMap(Doc.media)
+                        if media.isEmpty { continue }
+                        if let range {
+                            let anyInRange = media.contains { m in
+                                let (d, _) = PhotoInfo.shotAt(facts: Doc.mediaFacts(in: c, id: m.id), card: c)
+                                return d >= range.0 && d <= range.1
+                            }
+                            if !anyInRange { continue }
+                        }
+                    }
+                    if mode == .links && Doc.linkUrls(c.content).isEmpty { continue }
+                    if mode == .files && Doc.fileIds(c.content).isEmpty { continue }
+                }
+                for t in c.tags { uses[t, default: 0] += 1 }
+            }
         }
         let keep: (Card) -> Bool = { t in uses[t.id] != nil || filter.tagId == t.id }
         let sectionShowLimit = 5

@@ -438,6 +438,7 @@ struct PageView: View {
             case .files(let filter): FilesPage(initialFilter: filter).id(filter)
             case .spaceSettings(let id): SpaceSettingsPage(vaultId: id).id(id)
             case .tags: TagsPage()
+            case .reminders: RemindersPage()
             case .vaults: VaultsPage()
             case .settings: SettingsPage()
             }
@@ -602,13 +603,13 @@ struct Sidebar: View {
             } else {
                 List {
                     if tab == "views" {
-                        let primary = ["today", "history"]
+                        let primary = ["today", "reminders", "history"]
                         let layouts = (model.isFeatureEnabled(FeatureFlags.planning) ? ["calendar", "timeline"] : []) + ["map", "photos", "links", "files"]
                         let rest = ["archive", "trash"]
                         Section {
                             ForEach(primary, id: \.self) { k in
                                 let d = Page.destination(k)
-                                moreRow(d)
+                                moreRow(d, count: d.key == "reminders" ? model.entryReminders.visibleUpcomingCount(model: model) : 0)
                             }
                         }
                         Section {
@@ -1120,8 +1121,12 @@ struct ToastView: View {
                 if toast.undo {
                     Button("Undo") {
                         model.toast = nil
-                        toast.onUndo?()
-                        model.undo()
+                        if let customUndo = toast.customUndo {
+                            customUndo()
+                        } else {
+                            toast.onUndo?()
+                            model.undo()
+                        }
                     }
                     .fontWeight(.semibold)
                     .buttonStyle(.plain)

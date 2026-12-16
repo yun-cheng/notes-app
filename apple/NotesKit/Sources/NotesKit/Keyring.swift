@@ -73,7 +73,7 @@ public final class Keyring: Sendable {
     public func forget(_ vaultId: String) { state.withLock { _ = $0.keys.removeValue(forKey: vaultId) } }
     public func forgetAll() { state.withLock { $0.keys.removeAll() } }
 
-    func encode(_ payload: [String: JSONValue], id: String, vaultId: String) throws -> String {
+    public func encode(_ payload: [String: JSONValue], id: String, vaultId: String) throws -> String {
         let text = try JSON.string(payload)
         let (encrypted, key) = state.withLock { ($0.encrypted.contains(vaultId), $0.keys[vaultId]) }
         guard encrypted else { return text }
@@ -82,7 +82,7 @@ public final class Keyring: Sendable {
     }
 
     /// The payload, or nil when it's encrypted and this device doesn't have the key.
-    func decode(_ data: String, id: String, vaultId: String) -> [String: JSONValue]? {
+    public func decode(_ data: String, id: String, vaultId: String) -> [String: JSONValue]? {
         if !VaultCrypto.isEncrypted(data) { return try? JSON.decode([String: JSONValue].self, from: data) }
         guard let key = state.withLock({ $0.keys[vaultId] }),
             let text = VaultCrypto.decryptPayload(key, data, cardId: id, vaultId: vaultId)

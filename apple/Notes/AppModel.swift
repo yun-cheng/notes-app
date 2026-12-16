@@ -447,6 +447,7 @@ final class AppModel {
     let stickers = StickerStore()
     /// Voice, video, and group calls over native WebRTC mesh + Cloudflare Workers SSE signaling.
     let calls = CallController()
+    let entryReminders = EntryRemindersState()
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
     @ObservationIgnored private var inFlightStickerBackups: Set<String> = []
@@ -506,6 +507,7 @@ final class AppModel {
             sync?.schedule(after: 0)
         }
         telegram.unlinkVault(vault.id)
+        entryReminders.pruneVault(vault.id, model: self)
         await caughtUp()
         if self.vault(vault.id) != nil { await refresh() }
         pruneDeletedVaultInWindows(vault.id)
@@ -713,6 +715,7 @@ final class AppModel {
         liveActive = active
         presence.setAppActive(active, model: self)
         calls.setAppActive(active, model: self)
+        entryReminders.setActive(active, model: self)
         guard let live else { return }
         Task { if active { await live.start() } else { await live.stop() } }
     }
@@ -981,7 +984,10 @@ final class AppModel {
             getCursor: { (try? await repoRef.cursor()) ?? 0 },
             onSync: { [weak self] news in
                 if let self {
-                    Task { @MainActor in await self.calls.refreshActiveCalls(model: self) }
+                    Task { @MainActor in
+                        await self.calls.refreshActiveCalls(model: self)
+                        self.entryReminders.refresh(model: self)
+                    }
                 }
                 // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's
                 // newest, there's nothing more to fetch, so it doesn't sync all over again.
@@ -1014,6 +1020,7 @@ final class AppModel {
         await loadPhotoPlacesCache()
         await loadPhotoVisionCache()
         await engine.sync()
+        entryReminders.refresh(model: self)
         ensureQuickNotes()
         autoArchiveIfDue()
         let syncAccountId = account.id
@@ -1162,6 +1169,8 @@ final class AppModel {
             return "/vault/:id"
         case .tags:
             return "/tags"
+        case .reminders:
+            return "/reminders"
         case .vaults:
             return "/vaults"
         case .settings:
@@ -1252,6 +1261,7 @@ final class AppModel {
         DeviceUnlock.clearAccount(leaving.id)
         Drafts.shared.clearMemory()
         Translations.shared.detachAccount()
+        entryReminders.reset()
         VoicePlayback.shared.stop()
         Reminders.reschedule(index, vaults: [], locked: [])
         Attachments.shared.forgetThumbnails()
@@ -1404,6 +1414,7 @@ final class AppModel {
         if !sameLock || index.todos != prevTodos {
             Reminders.reschedule(index, vaults: sorted, locked: locked)
         }
+        entryReminders.pruneDeletedCards(index.byId, model: self)
         autoArchiveIfDue()
     }
 
@@ -2389,6 +2400,8 @@ struct Toast: Equatable, Identifiable {
     var action: Action?
     var copyMenu: CopyMenu? = nil
     var onUndo: (@MainActor () -> Void)? = nil
+    /// Replaces the default `model.undo()` when Undo requires async coordination (e.g. cancelling a scheduled card before restoring).
+    var customUndo: (@MainActor () -> Void)? = nil
     var duration: TimeInterval? = nil
 
     static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
@@ -2445,6 +2458,7 @@ enum Page: Codable, Hashable, Sendable {
     case files(StreamFilter = StreamFilter(across: true))
     case spaceSettings(String)
     case tags
+    case reminders
     case vaults
     case settings
 
@@ -2482,6 +2496,7 @@ enum Page: Codable, Hashable, Sendable {
         case .history(let f): return (f.vaultId != nil && !f.across) ? "space-history:\(f.vaultId!)" : "history"
         case .spaceSettings(let id): return "space-settings:\(id)"
         case .tags: return "tags"
+        case .reminders: return "reminders"
         case .vaults: return "vaults"
         case .settings: return "settings"
         }
@@ -2503,6 +2518,7 @@ enum Page: Codable, Hashable, Sendable {
         .init(key: "journal", title: "Journal", icon: "doc.text", page: .journal(StreamFilter()), listed: false),
         // First of More, as the web's: open todos due by today, across the spaces in the folder picked.
         .init(key: "today", title: "Today", icon: "sun.max", page: .journal(StreamFilter(status: .today))),
+        .init(key: "reminders", title: "Reminders", icon: "bell", page: .reminders),
         .init(key: "upcoming", title: "Upcoming", icon: "calendar.badge.clock", page: .journal(StreamFilter(status: .upcoming)), listed: false),
         .init(key: "history", title: "History", icon: "clock.arrow.circlepath", page: .history()),
         .init(key: "calendar", title: "Calendar", icon: "calendar", page: .calendar()),

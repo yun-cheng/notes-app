@@ -700,6 +700,7 @@ func plainPage(_ page: Page) -> String {
     case .files(let f): ("Files", f)
     case .spaceSettings: ("Space settings", nil)
     case .tags: ("Tags", nil)
+    case .reminders: ("Reminders", nil)
     case .vaults: ("Spaces and folders", nil)
     case .settings: ("Settings", nil)
     }

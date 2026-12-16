@@ -503,7 +503,7 @@ extension Page {
             return (!f.across) ? f.vaultId : nil
         case .spaceSettings(let id):
             return id
-        case .tags, .vaults, .settings:
+        case .tags, .reminders, .vaults, .settings:
             return nil
         }
     }
@@ -525,7 +525,7 @@ extension Page {
             return f.vaultId == vaultId
         case .spaceSettings(let id):
             return id == vaultId
-        case .tags, .vaults, .settings:
+        case .tags, .reminders, .vaults, .settings:
             return false
         }
     }
@@ -623,6 +623,8 @@ extension Page {
             return TabMeta(title: "Space · Settings", icon: "slider.horizontal.3", unread: 0)
         case .tags:
             return TabMeta(title: "All tags", icon: "tag", unread: 0)
+        case .reminders:
+            return TabMeta(title: "Reminders", icon: "bell", unread: 0)
         case .vaults:
             return TabMeta(title: "Spaces and folders", icon: "square.stack.3d.up", unread: 0)
         case .settings:

@@ -117,6 +117,7 @@ enum GoogleLinks {
 struct BubbleClicks {
     let card: Card
     var picking: Bool
+    var isScheduled: Bool = false
 }
 
 extension EnvironmentValues {
@@ -300,7 +301,7 @@ final class WordsView: NSTextView, NSTextViewDelegate {
             nil
         }
         menu.addItem(ActionItem("Copy", "doc.on.doc") { Clipboard.copyWords(words, markdown: selectedMarkdown, model: model) })
-        if !model.viewOnly, !card.archived, !card.deleted, let windowState {
+        if !model.viewOnly, !card.archived, !card.deleted, clicks?.isScheduled != true, let windowState {
             menu.addItem(ActionItem("Reply to selection", "arrowshape.turn.up.left") {
                 windowState.startReply(to: card, quote: words)
             })
@@ -381,6 +382,7 @@ struct IOSBubbleWords: UIViewRepresentable {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var windowState
     @Environment(\.fontResolutionContext) private var fontContext
+    @Environment(\.scheduledBubble) private var sched
     let text: AttributedString
     var card: Card? = nil
     let toggleHidden: (Int) -> Void
@@ -411,6 +413,7 @@ struct IOSBubbleWords: UIViewRepresentable {
         view.model = model
         view.windowState = windowState
         view.card = card
+        view.isScheduled = sched != nil
         view.toggleHidden = toggleHidden
     }
 
@@ -479,6 +482,7 @@ final class IOSWordsView: UITextView, UIGestureRecognizerDelegate {
     var model: AppModel?
     var windowState: WindowState?
     var card: Card?
+    var isScheduled: Bool = false
     var toggleHidden: (Int) -> Void = { _ in }
     private var coveredRanges: [NSRange] = []
     private var dustLink: CADisplayLink?
@@ -499,7 +503,7 @@ final class IOSWordsView: UITextView, UIGestureRecognizerDelegate {
 
     override func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard let model, let windowState, let card,
-              !model.viewOnly, !card.archived, !card.deleted, !card.isService,
+              !isScheduled, !model.viewOnly, !card.archived, !card.deleted, !card.isService,
               let selected = text(in: textRange),
               CardReply.normalizeQuote(selected) != nil else {
             return super.editMenu(for: textRange, suggestedActions: suggestedActions)

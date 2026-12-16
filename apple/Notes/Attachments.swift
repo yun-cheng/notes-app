@@ -2359,13 +2359,16 @@ final class AttachmentKeeper {
         running = true
         defer { running = false }
         last = Date()
+        // Don't trash attachments before pending scheduled cards have loaded, and exclude any space with pending scheduled messages.
+        if !model.accountId.isEmpty && !model.entryReminders.loaded { return }
         guard let stored = try? await model.api.attachments() else { return }
         let holders = (try? await model.repo.meta("attachmentHolders", as: [String: AttachmentSweep.Holder].self)) ?? [:]
         // A vault this device can't read all of says nothing about which of its photos are held: locked here, or
-        // with cards it can't open, as when another device has just encrypted it and the key isn't here yet.
+        // with cards it can't open, or holding pending scheduled entries.
         let unread = model.lockedVaults
             .union(model.cards.filter(\.sealed).map(\.vaultId))
             .union(model.vaults.filter { $0.isEncrypted && model.repo.keyring.key($0.id) == nil }.map(\.id))
+            .union(model.entryReminders.pendingScheduledVaultIds())
         let plan = AttachmentSweep.plan(
             stored: stored, cards: model.cards.filter { !unread.contains($0.vaultId) },
             judges: { id in model.vault(id).map { $0.role != .viewer && !unread.contains(id) } ?? false }, mayDelete: unread.isEmpty,

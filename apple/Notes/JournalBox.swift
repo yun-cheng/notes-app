@@ -38,6 +38,8 @@ struct JournalBox: View {
     @State private var sendPreview: (text: String, engine: TranslationEngine?)? = nil
     @State private var previewingSend = false
     @State private var sending = false
+    @State private var sendDialogMode: String? = nil // "schedule" | "send-remind"
+    @State private var pendingReminderAfterUnlock: ReminderPickResult? = nil
     @Environment(\.fontResolutionContext) private var fontContext
     // iOS drives a UIKit text view through a Binding, which FocusState can't reach.
     #if os(macOS)
@@ -402,6 +404,14 @@ struct JournalBox: View {
                     .buttonStyle(.plain)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel("Save")
+                    .contextMenu {
+                        Button {
+                            sendDialogMode = "schedule"
+                        } label: { Label("Schedule message…", systemImage: "clock") }
+                        Button {
+                            sendDialogMode = "send-remind"
+                        } label: { Label("Send & set reminder…", systemImage: "bell") }
+                    }
                 }
             }
             .padding(.horizontal, 6)
@@ -419,6 +429,122 @@ struct JournalBox: View {
             if window.focusBox > 0 {
                 window.focusBox = 0
                 focused = true
+            }
+        }
+        .sheet(isPresented: Binding(get: { sendDialogMode != nil }, set: { if !$0 { sendDialogMode = nil } })) {
+            if let mode = sendDialogMode {
+                let v = model.vault(targetVault)
+                ReminderDialog(
+                    title: mode == "schedule" ? "Schedule message" : "Send & set reminder",
+                    mode: mode == "schedule" ? "schedule" : "remind",
+                    canRemindEveryone: EntryReminders.canRemindEveryone(v),
+                    submitLabel: mode == "schedule" ? "Schedule" : "Send",
+                    onDismiss: { sendDialogMode = nil },
+                    onPick: { pick in
+                        if mode == "send-remind" {
+                            sendDialogMode = nil
+                            send(afterSavedReminder: pick)
+                        } else {
+                            let vid = (filter.vaultId ?? targetVault).trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !vid.isEmpty else {
+                                throw NSError(domain: "NotesApp", code: 400, userInfo: [NSLocalizedDescriptionKey: "Pick a space first"])
+                            }
+                            if model.lockedVaults.contains(vid) {
+                                unlock = model.vault(vid)
+                                sendDialogMode = nil
+                                return
+                            }
+                            let typed = text
+                            let pasteChoice = pastedBox?.textSnapshot == typed ? pastedBox : nil
+                            let added = Transcriber.shared.fill(attached)
+                            let loc = location
+                            let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let boxAlone = TodoLines.isBlank(typed) && Self.startsTodo(words)
+                            let target = window.replyingTo
+                            let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
+                            let spaceTags = tagsFor(model.index.tags, vaultId: vid, model.sharedInto)
+                            let author = model.author(forVault: vid)
+
+                            if added.count == 1,
+                               let kind = MediaEntry.detectPureMediaKind(["type": "doc", "content": .array(added)]),
+                               !words.contains("#"), !words.contains("@"), !Self.startsTodo(words),
+                               let cap = words.isEmpty ? "" : Drafts.doc(words).flatMap({ MediaEntry.extractShortCaption($0) }) {
+                                var blocks = [added[0]]
+                                if let capBlock = MediaEntry.captionParagraph(cap) { blocks.append(capBlock) }
+                                var payload: [String: JSONValue] = [
+                                    "type": .string("note"),
+                                    "title": .string(""),
+                                    "content": ["type": "doc", "content": .array(blocks)],
+                                    "media": .string(kind),
+                                    "tags": .array(filter.tagId.map { [.string($0)] } ?? []),
+                                    "createdAt": .int(pick.at),
+                                ]
+                                if let loc { payload["location"] = loc.json }
+                                if let reply { payload["replyTo"] = reply.json }
+                                if let author { payload["author"] = author.json }
+                                _ = try await model.entryReminders.addScheduled(
+                                    vaultId: vid,
+                                    sendAt: pick.at,
+                                    payload: payload,
+                                    remind: pick.remind,
+                                    remindScope: pick.scope,
+                                    model: model
+                                )
+                            } else {
+                                let parsed = parseComposerEntries(typed: typed, pasteChoice: pasteChoice, added: added, loc: loc, boxAlone: boxAlone)
+                                guard !parsed.isEmpty else { return }
+                                for (idx, entry) in parsed.enumerated() {
+                                    var tagIds: [String] = []
+                                    if let filterTag = filter.tagId { tagIds.append(filterTag) }
+                                    for tagName in entry.tags {
+                                        if let match = spaceTags.first(where: { $0.title.caseInsensitiveCompare(tagName) == .orderedSame }),
+                                           !tagIds.contains(match.id) {
+                                            tagIds.append(match.id)
+                                        }
+                                    }
+                                    var payload: [String: JSONValue] = [
+                                        "type": .string(entry.kind == .todo ? "todo" : "note"),
+                                        "title": .string(entry.title),
+                                        "content": entry.content,
+                                        "tags": .array(tagIds.map { .string($0) }),
+                                        "createdAt": .int(pick.at),
+                                    ]
+                                    if entry.kind == .todo {
+                                        payload["status"] = .string(entry.done ? "done" : "open")
+                                        if entry.done { payload["completedAt"] = .int(pick.at) }
+                                        if let due = entry.due { payload["due"] = .string(due) }
+                                        if let dueTime = entry.dueTime { payload["dueTime"] = .string(dueTime) }
+                                        if let startDate = entry.start { payload["start"] = .string(startDate) }
+                                        if entry.due != nil, let rep = entry.repeat { payload["repeat"] = rep.json }
+                                    }
+                                    if let loc { payload["location"] = loc.json }
+                                    if idx == 0, let reply { payload["replyTo"] = reply.json }
+                                    if let author { payload["author"] = author.json }
+                                    _ = try await model.entryReminders.addScheduled(
+                                        vaultId: vid,
+                                        sendAt: pick.at,
+                                        payload: payload,
+                                        remind: pick.remind && idx == 0,
+                                        remindScope: pick.scope,
+                                        model: model
+                                    )
+                                }
+                            }
+                            if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
+                            if location == loc { location = nil }
+                            if !added.isEmpty {
+                                let sentIds = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
+                                attached.removeAll { node in
+                                    if let id = node["attrs"]?["id"]?.stringValue { return sentIds.contains(id) }
+                                    return false
+                                }
+                            }
+                            didSend(replyingTo: target)
+                            sendDialogMode = nil
+                            model.say("Scheduled · \(EntryReminders.formatReminderTime(pick.at))")
+                        }
+                    }
+                )
             }
         }
         .onChange(of: text) { old, new in
@@ -528,7 +654,9 @@ struct JournalBox: View {
         .onChange(of: model.lockedVaults) { _, locked in
             if let v = unlock, !locked.contains(v.id) {
                 unlock = nil
-                send()
+                let rem = pendingReminderAfterUnlock
+                pendingReminderAfterUnlock = nil
+                send(afterSavedReminder: rem)
             }
         }
     }
@@ -948,7 +1076,57 @@ struct JournalBox: View {
         }
     }
 
-    private func send(skipTranslate: Bool = false) {
+    private func parseComposerEntries(typed: String, pasteChoice: BoxPaste?, added: [JSONValue], loc: CardLocation?, boxAlone: Bool) -> [Entry] {
+        var entries = if let pasteChoice {
+            EntryParser.entries(from: {
+                switch pasteChoice.style {
+                case .plain: return PastedClip.plainDoc(typed)
+                case .markdown: return MarkdownImport.doc(typed)
+                case .rich:
+                    if let rich = pasteChoice.clip.rich { return DocText(text: rich, stash: [:]).doc(in: fontContext) }
+                    return PastedClip.plainDoc(typed)
+                }
+            }(), today: model.today)
+        } else {
+            EntryParser.parseEntries(boxAlone && !added.isEmpty ? "[] Photo" : TodoLines.marks(typed), today: model.today)
+        }
+        if !added.isEmpty {
+            if let last = entries.indices.last {
+                let words = (entries[last].content["content"]?.arrayValue ?? []).filter { !($0["type"] == "paragraph" && $0["content"] == nil) }
+                entries[last].content = ["type": "doc", "content": .array(words + added)]
+            } else {
+                entries = EntryParser.entries(from: ["type": "doc", "content": .array(added)], today: model.today)
+            }
+        }
+        if entries.isEmpty, let loc {
+            entries = [boxAlone
+                ? Entry(kind: .todo, diary: false, title: loc.displayName, content: Doc.empty, tags: [], due: nil)
+                : Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)]
+        }
+        return entries
+    }
+
+    private func attachReminderAfterSave(cardId: String, pick: ReminderPickResult) async {
+        let savedCard = model.card(cardId)
+        let vid = savedCard?.vaultId ?? targetVault
+        let v = model.vault(vid)
+        let cardTitle = (v?.isEncrypted == true) ? "" : (savedCard?.displayTitle ?? "")
+        do {
+            _ = try await model.entryReminders.setReminder(
+                cardId: cardId,
+                vaultId: vid,
+                remindAt: pick.at,
+                scope: pick.scope,
+                title: cardTitle,
+                model: model
+            )
+            model.say("Sent · Reminder \(EntryReminders.formatReminderTime(pick.at))")
+        } catch {
+            model.say("Sent, but couldn’t set reminder.")
+        }
+    }
+
+    private func send(skipTranslate: Bool = false, afterSavedReminder: ReminderPickResult? = nil) {
         guard !sending else { return }
         let typed = text
         let pasteChoice = pastedBox?.textSnapshot == typed ? pastedBox : nil
@@ -984,38 +1162,17 @@ struct JournalBox: View {
                     didSend(replyingTo: target)
                     let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                     attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
+                    if let afterSavedReminder, let lastId = ids.last {
+                        await model.caughtUp()
+                        await attachReminderAfterSave(cardId: lastId, pick: afterSavedReminder)
+                    }
                 }
             }
             return
         }
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
-        var entries = if let pasteChoice {
-            EntryParser.entries(from: {
-                switch pasteChoice.style {
-                case .plain: return PastedClip.plainDoc(typed)
-                case .markdown: return MarkdownImport.doc(typed)
-                case .rich:
-                    if let rich = pasteChoice.clip.rich { return DocText(text: rich, stash: [:]).doc(in: fontContext) }
-                    return PastedClip.plainDoc(typed)
-                }
-            }(), today: model.today)
-        } else {
-            EntryParser.parseEntries(boxAlone && !added.isEmpty ? "[] Photo" : TodoLines.marks(typed), today: model.today)
-        }
-        if !added.isEmpty {
-            if let last = entries.indices.last {
-                let words = (entries[last].content["content"]?.arrayValue ?? []).filter { !($0["type"] == "paragraph" && $0["content"] == nil) }
-                entries[last].content = ["type": "doc", "content": .array(words + added)]
-            } else {
-                entries = EntryParser.entries(from: ["type": "doc", "content": .array(added)], today: model.today)
-            }
-        }
-        if entries.isEmpty, let loc {
-            entries = [boxAlone
-                ? Entry(kind: .todo, diary: false, title: loc.displayName, content: Doc.empty, tags: [], due: nil)
-                : Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)]
-        }
+        let entries = parseComposerEntries(typed: typed, pasteChoice: pasteChoice, added: added, loc: loc, boxAlone: boxAlone)
         let target = window.replyingTo
         let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
         let opts = SaveOptions(journal: filter, today: model.today, location: loc, replyTo: reply)
@@ -1055,7 +1212,7 @@ struct JournalBox: View {
                         model.toast = Toast(
                             message: msg,
                             undo: false,
-                            action: Toast.Action(name: "Send as written") { send(skipTranslate: true) }
+                            action: Toast.Action(name: "Send as written") { send(skipTranslate: true, afterSavedReminder: afterSavedReminder) }
                         )
                         return
                     }
@@ -1073,7 +1230,11 @@ struct JournalBox: View {
                 // Once the stream has it, so there's somewhere to scroll to.
                 await model.caughtUp()
                 window.lastSaved = ids.last
+                if let afterSavedReminder, let lastId = ids.last {
+                    await attachReminderAfterSave(cardId: lastId, pick: afterSavedReminder)
+                }
             case .unlock(let vaultId):
+                pendingReminderAfterUnlock = afterSavedReminder
                 unlock = model.vault(vaultId)
             case .nothing:
                 break

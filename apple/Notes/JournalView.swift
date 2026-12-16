@@ -116,6 +116,7 @@ struct JournalView: View {
             return "Archive"
         }
         if filter.template { return "Templates" }
+        if filter.reminder && filter.vaultId == nil { return "Reminders" }
         if let vault = filter.vaultId { return model.vault(vault)?.name ?? "Space" }
         if let tag = filter.tagId { return model.card(tag)?.displayTitle ?? "Tag" }
         // A view across spaces is named by what it shows: Due today, Waiting, a day.
@@ -124,8 +125,55 @@ struct JournalView: View {
         return "Journal"
     }
 
+    private var visibleScheduled: [ScheduledCardItem] {
+        guard filter.reminder else { return [] }
+        let scoped = window.scoped(filter, in: model)
+        let allowed = scoped.vaultId == nil ? scoped.vaultIds : nil
+        let needle = searching ? query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : ""
+        let needsFilter = scoped.has != nil || scoped.when != nil || scoped.tagId != nil || !needle.isEmpty
+        let matchCard = needsFilter
+            ? Stream.matcher(scoped.with { $0.when = nil; $0.reminder = false }, today: model.today, sharedInto: model.sharedInto)
+            : nil
+        let schedRange = scoped.when.map { EntryReminders.whenRangeForScheduled($0, today: model.today) }
+        let out = model.entryReminders.scheduled.filter { s in
+            if let vid = scoped.vaultId, s.vaultId != vid { return false }
+            if scoped.vaultId == nil, let allowed, !allowed.contains(s.vaultId) { return false }
+            if let sv = model.vault(s.vaultId), sv.hidden && model.lockedVaults.contains(sv.id) { return false }
+            if needsFilter {
+                guard let decoded = EntryReminders.decodeScheduledCard(keyring: model.repo.keyring, item: s, locked: model.lockedVaults.contains(s.vaultId)) else {
+                    return false
+                }
+                if let matchCard, !matchCard(decoded, nil) { return false }
+                if let schedRange {
+                    let day = DateKey.of(Date(ms: s.sendAt))
+                    if day < schedRange.0 || day > schedRange.1 { return false }
+                }
+                if !needle.isEmpty && !EntryReminders.searchableText(decoded).contains(needle) {
+                    return false
+                }
+            }
+            return true
+        }
+        return filter.sort == .newest ? out.reversed() : out
+    }
+
     private var items: [StreamItem] {
-        var items = Stream.items(model.index, window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto)
+        var items: [StreamItem]
+        if filter.reminder {
+            let scoped = window.scoped(filter, in: model)
+            let allowed = scoped.vaultId == nil ? scoped.vaultIds : nil
+            var remIds = Set<String>()
+            for r in model.entryReminders.reminders {
+                if let vid = scoped.vaultId, r.vaultId != vid { continue }
+                if scoped.vaultId == nil, let allowed, !allowed.contains(r.vaultId) { continue }
+                if let rv = model.vault(r.vaultId), rv.hidden && model.lockedVaults.contains(rv.id) { continue }
+                remIds.insert(r.cardId)
+            }
+            let remFilter = scoped.with { $0.reminder = false }
+            items = Stream.items(model.index, remFilter, today: model.today, sharedInto: model.sharedInto).filter { remIds.contains($0.card.id) }
+        } else {
+            items = Stream.items(model.index, window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto)
+        }
         let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
         if activeSearch {
             let hits = Set(model.searchHits(query).map(\.card.id))
@@ -137,6 +185,7 @@ struct JournalView: View {
            filter.sort == .written,
            !filter.archived,
            !filter.template,
+           !filter.reminder,
            filter.board == nil,
            filter.type == nil,
            filter.status == nil,
@@ -372,12 +421,12 @@ struct JournalView: View {
                 FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
                     HStack(spacing: 2) {
                         SortOrColumnsMenu(filter: $filter)
-                        LayoutMenu(current: filter.board != nil ? .board : .list, filter: filter, onlyLists: filter.archived || filter.template)
+                        LayoutMenu(current: filter.board != nil ? .board : .list, filter: filter, onlyLists: filter.archived || filter.template || filter.reminder)
                     }
                     .padding(.trailing, 8)
                 }
             }
-            if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template {
+            if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template, !filter.reminder {
                 Text(desc)
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
@@ -388,12 +437,12 @@ struct JournalView: View {
             if !pinnedEntries.isEmpty {
                 pinnedBanner(pinnedEntries, hideSender: hideSender)
             }
-            if let vault = openReadableVault, !model.viewOnly {
+            if let vault = openReadableVault, !model.viewOnly, !filter.reminder {
                 ForEach(model.calls.activeCalls(inVault: vault.id)) { activeCall in
                     SpaceCallBanner(call: activeCall)
                 }
             }
-            if let vault = openReadableVault, !filter.archived, !filter.template {
+            if let vault = openReadableVault, !filter.archived, !filter.template, !filter.reminder {
                 SpaceTranslateBar(vault: vault, cards: all.map(\.card))
             }
             VoiceBar()
@@ -406,6 +455,30 @@ struct JournalView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             earlierEntriesHeader(all: all, visible: visible, proxy: proxy)
+                            let scheduledOnTop = filter.reminder && !visibleScheduled.isEmpty && filter.sort == .newest
+                            if scheduledOnTop {
+                                Section {
+                                    ForEach(visibleScheduled) { schedItem in
+                                        ScheduledBubbleItem(
+                                            item: schedItem,
+                                            mine: chatRoom,
+                                            showSpace: filter.vaultId == nil
+                                        )
+                                    }
+                                } header: {
+                                    HStack {
+                                        Spacer()
+                                        Text("Scheduled")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Theme.muted)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Theme.sunken))
+                                        Spacer()
+                                    }
+                                    .padding(.top, 14)
+                                }
+                            }
                             ForEach(visibleGroups, id: \.day) { group in
                                 let units = group.units
                                 Section {
@@ -429,11 +502,34 @@ struct JournalView: View {
                                     }
                                 }
                             }
+                            if filter.reminder && !visibleScheduled.isEmpty && filter.sort != .newest {
+                                Section {
+                                    ForEach(visibleScheduled) { schedItem in
+                                        ScheduledBubbleItem(
+                                            item: schedItem,
+                                            mine: chatRoom,
+                                            showSpace: filter.vaultId == nil
+                                        )
+                                    }
+                                } header: {
+                                    HStack {
+                                        Spacer()
+                                        Text("Scheduled")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Theme.muted)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Theme.sunken))
+                                        Spacer()
+                                    }
+                                    .padding(.top, 14)
+                                }
+                            }
                             if !chat && all.count > visible.count {
                                 Button("Show more entries") { shown += Self.pageSize }.buttonStyle(.borderless).frame(maxWidth: .infinity)
                                     .onAppear { if settled { shown += Self.pageSize } }
                             }
-                            if all.isEmpty && model.loaded {
+                            if all.isEmpty && visibleScheduled.isEmpty && model.loaded {
                                 if searching && !query.trimmingCharacters(in: .whitespaces).isEmpty && model.readySearch == nil {
                                     Text("Searching…").foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.vertical, 60)
                                 } else {
@@ -465,7 +561,7 @@ struct JournalView: View {
                     .defaultScrollAnchor(chat ? .bottom : .top)
                     // Made again once there's something in it: a list laid out empty, before the cards are read, keeps
                     // an offset that the anchor doesn't move, past the end of what then arrives.
-                    .id(all.isEmpty)
+                    .id(all.isEmpty && visibleScheduled.isEmpty)
                     .focusable()
                     .focused($streamFocused)
                     .focusEffectDisabled()
@@ -546,7 +642,7 @@ struct JournalView: View {
                     }
                     // The anchor places the end by estimated heights; once the entries are drawn, go to the newest for
                     // real, or a list opened at the bottom can sit past its end, blank.
-                    .task(id: "\(all.isEmpty)|\(filter.sort)") {
+                    .task(id: "\(all.isEmpty && visibleScheduled.isEmpty)|\(filter.sort)") {
                         settled = false
                         if let divider = activeUnreadDivider,
                            let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) {
@@ -611,12 +707,16 @@ struct JournalView: View {
                             window.openEntry = id
                         }
                     }
-                    .onChange(of: filter) { _, _ in
+                    .onChange(of: filter) { _, next in
                         earlierScrollTask?.cancel()
                         earlierScrollTask = nil
                         deferredScrollTask?.cancel()
                         deferredScrollTask = nil
                         window.replyingTo = nil
+                        if next.reminder { model.entryReminders.refresh(model: model) }
+                    }
+                    .task(id: filter.reminder) {
+                        if filter.reminder { model.entryReminders.refresh(model: model) }
                     }
                     .onDisappear {
                         earlierScrollTask?.cancel()
@@ -1377,10 +1477,21 @@ struct EmptyJournal: View {
     var body: some View {
         // In a space that's only read, there's no box below to write in.
         let writes = filter.vaultId.flatMap { model.vault($0) }?.canPost ?? true
+        let desc: String = {
+            if searching { return "Try other words." }
+            if filter.reminder {
+                if filter.has != nil || filter.when != nil || filter.tagId != nil {
+                    return "No scheduled messages or reminders match these filters."
+                }
+                return "No scheduled messages or reminders yet. Right-click or long-press any entry to set a reminder, or right-click Send to schedule a message."
+            }
+            if filter.isNarrowed { return "No entries match this filter." }
+            return writes ? "Write a note below, or [] for a todo." : "What’s written in this space shows here."
+        }()
         ContentUnavailableView(
             searching ? "Nothing found" : filter.isNarrowed ? "Nothing here" : "Nothing yet",
             systemImage: searching ? "magnifyingglass" : "text.bubble",
-            description: Text(searching ? "Try other words." : filter.isNarrowed ? "No entries match this filter." : writes ? "Write a note below, or [] for a todo." : "What’s written in this space shows here."))
+            description: Text(desc))
         .padding(.top, 60)
     }
 }

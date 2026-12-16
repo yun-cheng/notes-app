@@ -62,6 +62,7 @@ struct NotesApp: App {
             model.newDay()
             model.setLiveActive(true)
             model.telegram.ensureConnectedOnForeground()
+            model.entryReminders.refresh(model: model)
             Task { await model.sync?.sync() }
             VaultActivity.watch(model)
             Task { await Feedback.shared.look(model) }

@@ -269,7 +269,7 @@ public final class Trail: @unchecked Sendable {
         }
         return [
             f.vaultId.map { "space \(short($0))" }, f.tagId.map { "tag \(short($0))" }, f.type.map { "type \($0)" }, f.status.map { "status \($0)" }, f.when.map { "when \($0)" },
-            f.has.map { "has \($0)" }, f.board.map { "board \(short($0))" }, f.archived ? "archived" : nil, f.template ? "templates" : nil, f.across ? "across spaces" : nil, sort,
+            f.has.map { "has \($0)" }, f.board.map { "board \(short($0))" }, f.archived ? "archived" : nil, f.template ? "templates" : nil, f.reminder ? "reminders" : nil, f.across ? "across spaces" : nil, sort,
         ].compactMap(\.self).joined(separator: ", ")
     }
 

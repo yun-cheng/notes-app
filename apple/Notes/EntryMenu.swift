@@ -107,6 +107,19 @@ struct EntryMenu: View {
                     window.panel = .forward([card.id])
                 } label: { Label("Forward to…", systemImage: "arrowshape.turn.up.right") }
             }
+            if !model.viewOnly && !card.archived && !card.template && !card.isService {
+                let rems = model.entryReminders.remindersForCard(card.id)
+                let active = rems.first(where: { $0.userId == model.accountId && $0.scope == "me" }) ?? rems.first
+                let label = active.map { "Reminder · \(EntryReminders.formatReminderTime($0.remindAt))" } ?? "Remind…"
+                Button {
+                    window.panel = .remind(card.id)
+                } label: { Label(label, systemImage: "bell") }
+            }
+            if EntryReminders.canScheduleExistingCard(card, vault: model.vault(card.vaultId), lockedVaults: model.lockedVaults, canManage: model.canManage(card), viewOnly: model.viewOnly) {
+                Button {
+                    window.panel = .scheduleExisting(card.id)
+                } label: { Label("Schedule for later…", systemImage: "clock") }
+            }
             if model.canPin(card) && !card.archived && !card.template {
                 let pinning = card.pinnedAt == nil
                 Button {
@@ -344,6 +357,8 @@ enum EntryPanel: Identifiable, Hashable {
     case place(String)
     case forward([String])
     case organizeSticker(Stickers.FavoriteSticker)
+    case remind(String)
+    case scheduleExisting(String)
 
     var id: String {
         switch self {
@@ -355,6 +370,8 @@ enum EntryPanel: Identifiable, Hashable {
         case .place(let i): "place:\(i)"
         case .forward(let ids): "forward:\(ids.joined(separator: ","))"
         case .organizeSticker(let s): "sticker:\(s.id)"
+        case .remind(let i): "remind:\(i)"
+        case .scheduleExisting(let i): "schedule:\(i)"
         }
     }
 }

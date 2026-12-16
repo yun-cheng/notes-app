@@ -518,7 +518,14 @@ struct SheetBar: View {
         }
         icon("square.on.square", "Copy") { Clipboard.copyEntry(card, model: model) }
         icon("link", "Copy link") { model.copyEntryLink(card) }
+        if !model.viewOnly && !card.deleted && !card.archived && !card.template && !card.isService {
+            let hasRem = !model.entryReminders.remindersForCard(card.id).isEmpty
+            icon("bell", hasRem ? "Edit reminder" : "Remind", on: hasRem) { window.panel = .remind(card.id) }
+        }
         if model.canManage(card) {
+            if EntryReminders.canScheduleExistingCard(card, vault: model.vault(card.vaultId), lockedVaults: model.lockedVaults, canManage: true, viewOnly: model.viewOnly) {
+                icon("clock", "Schedule for later") { window.panel = .scheduleExisting(card.id) }
+            }
             icon("square.and.arrow.up", "Share") { window.panel = .share(card.id) }
             icon("archivebox", card.archived ? "Unarchive: back to the journal" : "Archive: out of the journal, still in search") {
                 model.archive([card.id], !card.archived)
@@ -642,6 +649,7 @@ struct StyleMenu: View {
 /// The panels an entry's menu opens: its tags, due date, vaults and sharing.
 struct EntryPanelView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
     let panel: EntryPanel
 
@@ -654,6 +662,90 @@ struct EntryPanelView: View {
             }
         } else if case .organizeSticker(let sticker) = panel {
             OrganizeStickerSheet(sticker: sticker)
+        } else if case .remind(let id) = panel {
+            if !model.viewOnly, let card = model.card(id), !card.deleted, !model.lockedVaults.contains(card.vaultId) {
+                let vault = model.vault(card.vaultId)
+                let canRemindEveryone = EntryReminders.canRemindEveryone(vault)
+                let isEncrypted = vault?.isEncrypted == true
+                let list = model.entryReminders.remindersForCard(card.id)
+                let active = list.first(where: { $0.userId == model.accountId && $0.scope == "me" }) ?? list.first
+                let editable = active.flatMap { r in
+                    EntryReminders.canEditReminder(r, accountId: model.accountId, vault: vault, viewOnly: model.viewOnly) ? r : nil
+                }
+                let cardLabel = card.displayTitle
+                ReminderDialog(
+                    title: editable != nil ? "Edit reminder" : "Remind me",
+                    subtitle: cardLabel.isEmpty ? nil : cardLabel,
+                    mode: "remind",
+                    initialAt: editable?.remindAt,
+                    initialScope: editable?.scope ?? "me",
+                    canRemindEveryone: canRemindEveryone,
+                    onDismiss: { dismiss() },
+                    onPick: { pick in
+                        if let editable, editable.scope == pick.scope || editable.userId == model.accountId {
+                            _ = try await model.entryReminders.rescheduleReminder(id: editable.id, remindAt: pick.at, scope: pick.scope, model: model)
+                        } else {
+                            _ = try await model.entryReminders.setReminder(
+                                cardId: card.id,
+                                vaultId: card.vaultId,
+                                remindAt: pick.at,
+                                scope: pick.scope,
+                                title: isEncrypted ? "" : cardLabel,
+                                model: model
+                            )
+                        }
+                        model.say(
+                            pick.scope == "everyone"
+                                ? "Reminder set for everyone · \(EntryReminders.formatReminderTime(pick.at))"
+                                : "Reminder set · \(EntryReminders.formatReminderTime(pick.at))"
+                        )
+                        dismiss()
+                    },
+                    onClear: editable.map { ed in
+                        {
+                            try await model.entryReminders.deleteReminder(id: ed.id, model: model)
+                            model.say("Reminder cleared")
+                            dismiss()
+                        }
+                    }
+                )
+            } else {
+                Color.clear.task { dismiss() }
+            }
+        } else if case .scheduleExisting(let id) = panel {
+            if let card = model.card(id),
+               EntryReminders.canScheduleExistingCard(
+                   card,
+                   vault: model.vault(card.vaultId),
+                   lockedVaults: model.lockedVaults,
+                   canManage: model.canManage(card),
+                   viewOnly: model.viewOnly
+               ) {
+                let vault = model.vault(card.vaultId)
+                ReminderDialog(
+                    title: "Schedule for later",
+                    subtitle: card.displayTitle.isEmpty ? nil : card.displayTitle,
+                    note: "Moves this entry out of the stream until the scheduled time.",
+                    mode: "schedule",
+                    canRemindEveryone: EntryReminders.canRemindEveryone(vault),
+                    submitLabel: "Schedule",
+                    onDismiss: { dismiss() },
+                    onPick: { pick in
+                        try await model.entryReminders.scheduleExistingEntry(
+                            card,
+                            sendAt: pick.at,
+                            remind: pick.remind,
+                            remindScope: pick.scope,
+                            model: model,
+                            window: window
+                        )
+                        if window.openEntry == card.id { window.openEntry = nil }
+                        dismiss()
+                    }
+                )
+            } else {
+                Color.clear.task { dismiss() }
+            }
         } else {
             framed
         }
@@ -668,7 +760,7 @@ struct EntryPanelView: View {
         case .share: "Share"
         case .history: "Version history"
         case .forward(let ids): ids.count > 1 ? "Forward \(ids.count) entries to" : "Forward to"
-        case .place, .organizeSticker: ""
+        case .place, .organizeSticker, .remind, .scheduleExisting: ""
         }
     }
     #endif
@@ -682,7 +774,7 @@ struct EntryPanelView: View {
         case .share(let id): SharePanel(id: id)
         case .history(let id): EntryHistory(id: id)
         case .forward(let ids): ForwardPicker(ids: ids)
-        case .place, .organizeSticker: EmptyView()
+        case .place, .organizeSticker, .remind, .scheduleExisting: EmptyView()
         }
     }
 

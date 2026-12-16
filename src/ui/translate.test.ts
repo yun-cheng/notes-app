@@ -317,18 +317,24 @@ describe('translating', () => {
     expect(translationOf('eng-srv')).toMatchObject({ via: 'server', from: 'ja', to: 'en' });
     expect(saved.get('eng-srv')?.via).toBe('server');
 
-    // 2. On-device fallback records via: 'device'.
+    // 2. Transient on-device fallback in a cloud-enabled space (`server: true`) stays in memory only (not saved to IndexedDB).
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
     stub('ja');
     const deviceRes = await translateEntry('eng-dev', ['こんばんは'], { server: true, keep: true, to: 'en' });
     expect(deviceRes).toEqual({ kind: 'done', from: 'ja', to: 'en', via: 'device' });
-    expect(translationOf('eng-dev')).toMatchObject({ via: 'device', from: 'ja', to: 'en' });
-    expect(saved.get('eng-dev')?.via).toBe('device');
+    expect(translationOf('eng-dev')).toMatchObject({ via: 'device', from: 'ja', to: 'en', saved: false });
+    expect(saved.has('eng-dev')).toBe(false);
 
-    // 3. Reloading from local store preserves `via` for both engines.
+    // Explicitly device-only (`server: false, keep: true`) still persists `via: 'device'` locally.
+    const localOnlyRes = await translateEntry('eng-local', ['さようなら'], { server: false, keep: true, to: 'en' });
+    expect(localOnlyRes).toEqual({ kind: 'done', from: 'ja', to: 'en', via: 'device' });
+    expect(saved.get('eng-local')?.via).toBe('device');
+
+    // 3. Reloading from local store preserves `via` for persisted entries and drops transient cloud fallback.
     await keepTranslationsIn(fakeStore);
     expect(translationOf('eng-srv')).toMatchObject({ via: 'server' });
-    expect(translationOf('eng-dev')).toMatchObject({ via: 'device' });
+    expect(translationOf('eng-local')).toMatchObject({ via: 'device' });
+    expect(translationOf('eng-dev')).toBeUndefined();
 
     // 4. Durable D1 hydration always marks via: 'server' (backfilling legacy local entries without via).
     saved.set('eng-legacy', { cardId: 'eng-legacy', source: 'ありがとう', pieces: ['Thanks'], from: 'ja', to: 'en', shown: true, savedAt: 1 });
@@ -339,7 +345,8 @@ describe('translating', () => {
     expect(translationOf('eng-legacy')).toMatchObject({ via: 'server' });
     expect(saved.get('eng-legacy')?.via).toBe('server');
 
-    // 5. Batch translation records via: 'server' on server success and via: 'device' on device fallback.
+    // 5. Batch translation records via: 'server' on server success, keeps transient device fallback in memory only,
+    //    and upgrades that in-memory device fallback to server Gemma 4 cleanly without flickering when `upgradeDevice: true`.
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
@@ -353,7 +360,7 @@ describe('translating', () => {
       translated: 1,
       same: 0,
     });
-    expect(translationOf('eng-batch-srv')).toMatchObject({ via: 'server', from: 'ja', to: 'en' });
+    expect(translationOf('eng-batch-srv')).toMatchObject({ via: 'server', from: 'ja', to: 'en', saved: true });
     expect(saved.get('eng-batch-srv')?.via).toBe('server');
 
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
@@ -363,7 +370,35 @@ describe('translating', () => {
       translated: 1,
       same: 0,
     });
-    expect(translationOf('eng-batch-dev')).toMatchObject({ via: 'device', from: 'ja', to: 'en' });
-    expect(saved.get('eng-batch-dev')?.via).toBe('device');
+    expect(translationOf('eng-batch-dev')).toMatchObject({ via: 'device', from: 'ja', to: 'en', saved: false });
+    expect(saved.has('eng-batch-dev')).toBe(false);
+
+    // Reconnect upgrade: keeps existing device translation visible (not 'working') while upgrading to server Gemma 4.
+    let releaseUpgrade!: () => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseUpgrade = () =>
+              resolve(
+                Response.json({
+                  results: [{ cardId: 'eng-batch-dev', kind: 'done', from: 'ja', to: 'en', pieces: ['Good night (Gemma 4)'] }],
+                }),
+              );
+          }),
+      ),
+    );
+    const upgrading = translateEntriesBatch([{ cardId: 'eng-batch-dev', pieces: ['おやすみ'] }], {
+      to: 'en',
+      server: true,
+      keep: true,
+      upgradeDevice: true,
+    });
+    expect(translationOf('eng-batch-dev')).toMatchObject({ via: 'device', pieces: ['en: おやすみ'] });
+    releaseUpgrade();
+    expect(await upgrading).toEqual({ kind: 'ok', translated: 1, same: 0 });
+    expect(translationOf('eng-batch-dev')).toMatchObject({ via: 'server', pieces: ['Good night (Gemma 4)'], saved: true });
+    expect(saved.get('eng-batch-dev')?.via).toBe('server');
   });
 });

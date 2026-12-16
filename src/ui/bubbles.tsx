@@ -22,6 +22,7 @@ import { AnimatedSticker } from './AnimatedSticker';
 import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
+import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import type { StreamItem } from '../domain/stream';
 import { withTranscript } from '../domain/voice';
@@ -1040,9 +1041,9 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const plain = named(masked);
   const pieces = [title, ...plain.flatMap((p) => (p.kind === 'text' ? [p.lines.join('\n')] : []))];
   const sourceKey = pieces.join('\n');
-  // The server may translate it, and this device keep the translation, unless it's in an encrypted vault, whose
-  // words never go there and are kept here only encrypted.
-  const server = !keyring.isEncrypted(card.vaultId);
+  // The server may translate it, and this device keep the translation, only where the space allows Cloud translation.
+  const vaultCloudTranslate = useCardsSelect((v) => vaultAllowsCloudTranslate(v.vaults.find((x) => x.id === card.vaultId)));
+  const server = !keyring.isEncrypted(card.vaultId) && vaultCloudTranslate;
   const spaceTranslate = useSpaceTranslateContext();
   const autoOn = !skipAutoTranslate && !card.service && !!spaceTranslate?.enabled && (spaceTranslate.vaultId === card.vaultId || server);
   const targetTo = autoOn ? spaceTranslate!.to : undefined;
@@ -1406,7 +1407,8 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string, mine =
   const { keyring } = useServices();
   const toast = useToast();
   const spaceTranslate = useSpaceTranslateContext();
-  const server = card ? !keyring.isEncrypted(card.vaultId) : false;
+  const vaultCloudTranslate = useCardsSelect((v) => (card ? vaultAllowsCloudTranslate(v.vaults.find((x) => x.id === card.vaultId)) : false));
+  const server = card ? !keyring.isEncrypted(card.vaultId) && vaultCloudTranslate : false;
   const hasCaption = !!card && !!caption.trim() && hasTranslatableText([caption]);
   const autoOn = hasCaption && !!spaceTranslate?.enabled && (spaceTranslate.vaultId === card!.vaultId || server);
   const targetTo = autoOn ? spaceTranslate!.to : undefined;

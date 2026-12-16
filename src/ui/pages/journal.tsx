@@ -500,7 +500,13 @@ function JournalStream() {
 
   return (
     <SelectionProvider value={selection}>
-      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!vaultAllowsCloudTranslate(vault)} unreadIds={unreadTranslateIds} allCards={translatableCards}>
+      <SpaceTranslateProvider
+        vaultId={translatableVaultId}
+        encrypted={!!vault?.encryption}
+        cloudTranslate={vaultAllowsCloudTranslate(vault)}
+        unreadIds={unreadTranslateIds}
+        allCards={translatableCards}
+      >
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}

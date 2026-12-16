@@ -112,6 +112,9 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     await expect(moreDialog).toContainText('Daily server limit');
     await expect(moreDialog).toContainText('/ 200');
     await moreDialog.getByRole('button', { name: /Do not auto-translate/ }).click();
+    // Account-wide skip list always shows all languages including Traditional Chinese (繁體中文) and the current target.
+    await expect(moreDialog.getByLabel(/繁體中文/)).toBeVisible();
+    await expect(moreDialog.getByLabel(/English/)).toBeVisible();
     await moreDialog.getByLabel(/Japanese/).check();
     await page.keyboard.press('Escape');
     await expect(page.locator('.bubble__bilingual')).toHaveCount(0);

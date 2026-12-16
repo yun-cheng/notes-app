@@ -182,12 +182,18 @@ export interface PendingTranslateItem {
   incoming: boolean;
   /** Explicitly requested via "Translate all" so it is not evicted when off-screen. */
   forceAll?: boolean;
+  /** Queued after reconnecting to upgrade an in-memory on-device fallback to server Gemma 4. */
+  upgradeDevice?: boolean;
   el: HTMLElement | null;
 }
 
 export interface SpaceTranslateContextValue {
   vaultId: string;
   enabled: boolean;
+  /** Whether server Gemma 4 translation is allowed for this space (false for E2EE or when Cloud translation is off). */
+  allowCloud: boolean;
+  /** True when the space is End-to-End Encrypted. */
+  encrypted: boolean;
   to: string;
   mode: TranslateDisplayMode;
   sendEnabled: boolean;
@@ -524,16 +530,20 @@ const EMPTY_UNREAD: ReadonlySet<string> = new Set();
 export function SpaceTranslateProvider({
   vaultId,
   encrypted,
+  cloudTranslate,
   unreadIds = EMPTY_UNREAD,
   allCards = EMPTY_CARDS,
   children,
 }: {
   vaultId: string | null | undefined;
   encrypted: boolean;
+  /** Whether this space allows server Gemma 4 translation (defaults to `!encrypted`). */
+  cloudTranslate?: boolean;
   unreadIds?: ReadonlySet<string>;
   allCards?: readonly Card[];
   children: ReactNode;
 }) {
+  const allowCloud = cloudTranslate ?? !encrypted;
   const { config, update } = useSpaceTranslateConfig(vaultId);
   const { skipLangs, toggleSkipLang } = useSkipLangs();
   const skipLangsKey = skipLangs.join(',');
@@ -572,12 +582,14 @@ export function SpaceTranslateProvider({
         }
         const picked = pickNextTranslateBatch(pendingRef.current);
         const batch: BatchEntryInput[] = [];
+        let hasUpgrade = false;
         for (const item of picked) {
           const source = item.pieces.join('\n');
           if (isKnownSameLanguage(item.cardId, source, config.to, skipLangsRef.current)) continue;
           const existing = translationOf(item.cardId);
           if (existing && existing !== 'working' && existing.source === source && sameLanguageCode(existing.to, config.to)) {
-            continue;
+            if (!(item.upgradeDevice && allowCloud && existing.via === 'device')) continue;
+            hasUpgrade = true;
           }
           batch.push({ cardId: item.cardId, pieces: item.pieces });
         }
@@ -587,10 +599,11 @@ export function SpaceTranslateProvider({
         setWorkingCount(batch.length + pendingRef.current.size);
         const outcome = await translateEntriesBatch(batch, {
           to: config.to,
-          server: !encrypted,
-          keep: !encrypted,
+          server: allowCloud,
+          keep: allowCloud,
           vaultId,
           skipLangs: skipLangsRef.current,
+          upgradeDevice: hasUpgrade,
         });
         if (genRef.current !== myGen) return;
 
@@ -622,7 +635,7 @@ export function SpaceTranslateProvider({
     } finally {
       if (genRef.current === myGen) drainingRef.current = false;
     }
-  }, [vaultId, config.enabled, config.to, encrypted]);
+  }, [vaultId, config.enabled, config.to, allowCloud]);
 
   // Track when this translation session started so only messages arriving after it's active jump to Tier 0.
   useEffect(() => {
@@ -645,7 +658,7 @@ export function SpaceTranslateProvider({
     }
     setWorkingCount(0);
     setTranslatingAll(false);
-    if (config.enabled && encrypted && !translatesOnDevice()) {
+    if (config.enabled && !allowCloud && !translatesOnDevice()) {
       setStatus('unavailable');
       haltedRef.current = true;
     } else if (config.enabled && vaultId) {
@@ -655,7 +668,7 @@ export function SpaceTranslateProvider({
       // before draining, so refreshing the page never re-translates entries already stored locally or in D1.
       void Promise.all([
         waitForLocalTranslations(),
-        !encrypted ? loadSpaceTranslations(vaultId, config.to) : Promise.resolve(0),
+        allowCloud ? loadSpaceTranslations(vaultId, config.to) : Promise.resolve(0),
       ]).finally(() => {
         if (genRef.current !== myGen) return;
         hydratingRef.current = false;
@@ -672,7 +685,52 @@ export function SpaceTranslateProvider({
         timerRef.current = null;
       }
     };
-  }, [vaultId, config.enabled, config.to, encrypted, retryEpoch, drain]);
+  }, [vaultId, config.enabled, config.to, allowCloud, retryEpoch, drain]);
+
+  // When reconnecting in a cloud-enabled space, automatically pull D1 translations and upgrade any in-memory
+  // on-device fallback entries (or retry previously failed ones) to server Gemma 4 without user intervention.
+  useEffect(() => {
+    if (!allowCloud || !config.enabled || !vaultId || typeof window === 'undefined') return;
+    const onOnline = () => {
+      if (haltedRef.current) return;
+      const myGen = genRef.current;
+      const hadFailed = failedRef.current.size > 0;
+      failedRef.current.clear();
+      void loadSpaceTranslations(vaultId, config.to)
+        .catch(() => 0)
+        .finally(() => {
+          if (genRef.current !== myGen || haltedRef.current) return;
+          let added = 0;
+          for (const card of allCardsRef.current) {
+            if (card.type === 'tag') continue;
+            const existing = translationOf(card.id);
+            if (!existing || existing === 'working' || existing.via !== 'device') continue;
+            if (!sameLanguageCode(existing.to, config.to)) continue;
+            const pieces = extractCardTranslationPieces(card);
+            if (!pieces || pieces.join('\n') !== existing.source) continue;
+            if (pieces.length > MAX_ENTRY_PIECES || pieces.join('').length > MAX_ENTRY_CHARS) continue;
+            const prev = pendingRef.current.get(card.id);
+            pendingRef.current.set(card.id, {
+              cardId: card.id,
+              pieces,
+              createdAt: card.createdAt,
+              unread: unreadRef.current.has(card.id) || !!prev?.unread,
+              incoming: !!prev?.incoming,
+              forceAll: true,
+              upgradeDevice: true,
+              el: prev?.el ?? null,
+            });
+            added++;
+          }
+          if (hadFailed) setRetryEpoch((n) => n + 1);
+          if (added > 0 && !hydratingRef.current && !drainingRef.current) {
+            void drain();
+          }
+        });
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [allowCloud, config.enabled, config.to, vaultId, drain]);
 
   const isUnread = useCallback((cardId: string) => unreadRef.current.has(cardId), []);
 
@@ -791,6 +849,8 @@ export function SpaceTranslateProvider({
         ? {
             vaultId,
             enabled: config.enabled,
+            allowCloud,
+            encrypted,
             to: config.to,
             mode: config.mode,
             sendEnabled: config.sendEnabled,
@@ -810,7 +870,7 @@ export function SpaceTranslateProvider({
             requestAutoTranslate,
           }
         : null,
-    [vaultId, config.enabled, config.to, config.mode, config.sendEnabled, config.sendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, translateAll, stopTranslateAll, requestAutoTranslate],
+    [vaultId, config.enabled, allowCloud, encrypted, config.to, config.mode, config.sendEnabled, config.sendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, translateAll, stopTranslateAll, requestAutoTranslate],
   );
 
   const statusValue = useMemo<SpaceTranslateStatusValue>(
@@ -842,8 +902,8 @@ export function SpaceTranslateBar() {
   const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (moreOpen) void refreshTranslateUsage();
-  }, [moreOpen]);
+    if (moreOpen && ctx?.allowCloud) void refreshTranslateUsage();
+  }, [moreOpen, ctx?.allowCloud]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -866,7 +926,7 @@ export function SpaceTranslateBar() {
   const options = TRANSLATE_LANGUAGES.some((l) => l.code === ctx.to)
     ? TRANSLATE_LANGUAGES
     : [{ code: ctx.to, label: languageName(ctx.to) }, ...TRANSLATE_LANGUAGES];
-  const activeSkipCount = ctx.skipLangs.filter((c) => !sameLanguageCode(c, ctx.to)).length;
+  const activeSkipCount = ctx.skipLangs.length;
   const hasExtraOptions = ctx.sendEnabled || activeSkipCount > 0 || translatingAll;
 
   const statusNode =
@@ -877,7 +937,9 @@ export function SpaceTranslateBar() {
         Daily limit reached{usage ? ` (${usage.used}/${usage.limit})` : ''}
       </span>
     ) : status === 'unavailable' ? (
-      <span className="translate-bar__status translate-bar__status--warn">Encrypted space · needs Chrome on-device translator</span>
+      <span className="translate-bar__status translate-bar__status--warn">
+        {ctx.encrypted ? 'Encrypted space' : 'Cloud translation is off'} · needs Chrome on-device translator
+      </span>
     ) : status === 'failed' ? (
       <span className="translate-bar__status translate-bar__status--warn">
         Couldn’t translate{' '}
@@ -982,8 +1044,9 @@ export function SpaceTranslateBar() {
               </button>
               {skipExpanded && (
                 <div className="translate-bar__skip-list">
-                  {TRANSLATE_LANGUAGES.filter((l) => !sameLanguageCode(l.code, ctx.to)).map((opt) => {
+                  {TRANSLATE_LANGUAGES.map((opt) => {
                     const checked = matchesSkipLang(opt.code, ctx.skipLangs);
+                    const isTarget = sameLanguageCode(opt.code, ctx.to);
                     return (
                       <label key={opt.code} className="translate-bar__skip-opt">
                         <input
@@ -992,32 +1055,49 @@ export function SpaceTranslateBar() {
                           onChange={() => ctx.toggleSkipLang(opt.code)}
                         />
                         <span>{languageOptionLabel(opt.code)}</span>
+                        {isTarget && <span className="translate-bar__menu-meta">Target</span>}
                       </label>
                     );
                   })}
                 </div>
               )}
-              <div className="translate-bar__skip-foot">Right-click any message to translate it manually.</div>
-              {usage && (
+              <div className="translate-bar__skip-foot">Shared across all spaces. Right-click any message to translate it manually.</div>
+              {ctx.allowCloud ? (
+                usage && (
+                  <>
+                    <div className="translate-bar__menu-sep" />
+                    <div
+                      className={`translate-bar__usage${usage.used >= usage.limit ? ' is-limit' : usage.used / usage.limit >= 0.8 ? ' is-warn' : ''}`}
+                      aria-label={`Daily server translation usage: ${usage.used} of ${usage.limit}`}
+                    >
+                      <div className="translate-bar__usage-head">
+                        <span>Daily server limit</span>
+                        <strong>
+                          {usage.used} / {usage.limit}
+                        </strong>
+                      </div>
+                      <div className="translate-bar__usage-bar" role="progressbar" aria-valuenow={usage.used} aria-valuemin={0} aria-valuemax={usage.limit}>
+                        <div
+                          className="translate-bar__usage-fill"
+                          style={{ width: `${Math.min(100, Math.round((usage.used / Math.max(1, usage.limit)) * 100))}%` }}
+                        />
+                      </div>
+                      <div className="translate-bar__usage-sub">Resets daily (UTC) · saved translations don’t count</div>
+                    </div>
+                  </>
+                )
+              ) : (
                 <>
                   <div className="translate-bar__menu-sep" />
-                  <div
-                    className={`translate-bar__usage${usage.used >= usage.limit ? ' is-limit' : usage.used / usage.limit >= 0.8 ? ' is-warn' : ''}`}
-                    aria-label={`Daily server translation usage: ${usage.used} of ${usage.limit}`}
-                  >
+                  <div className="translate-bar__usage">
                     <div className="translate-bar__usage-head">
-                      <span>Daily server limit</span>
-                      <strong>
-                        {usage.used} / {usage.limit}
-                      </strong>
+                      <span>Browser (on-device) only</span>
                     </div>
-                    <div className="translate-bar__usage-bar" role="progressbar" aria-valuenow={usage.used} aria-valuemin={0} aria-valuemax={usage.limit}>
-                      <div
-                        className="translate-bar__usage-fill"
-                        style={{ width: `${Math.min(100, Math.round((usage.used / Math.max(1, usage.limit)) * 100))}%` }}
-                      />
+                    <div className="translate-bar__usage-sub">
+                      {ctx.encrypted
+                        ? 'Encrypted space · text never leaves this device and doesn’t use your daily server limit.'
+                        : 'Cloud translation is off for this space · turn it on in Space settings to use Gemma 4.'}
                     </div>
-                    <div className="translate-bar__usage-sub">Resets daily (UTC) · saved translations don’t count</div>
                   </div>
                 </>
               )}

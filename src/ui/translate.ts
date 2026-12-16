@@ -662,16 +662,20 @@ export async function translateEntry(
     }
   }
   if (out.kind !== 'done') {
-    if (out.kind === 'same' && to) saveSame(id, { source, to, from: out.language, skipKey: '' }, keep);
+    const persistSame = keep && (!server || via === 'server');
+    if (out.kind === 'same' && to) saveSame(id, { source, to, from: out.language, skipKey: '' }, persistSame);
     translations.delete(id);
     changed();
     return out;
   }
   sameLanguageCache.delete(id);
-  const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep, via };
+  // In cloud-enabled spaces (`server: true`), keep transient on-device fallbacks in memory only so reconnecting or
+  // reloading automatically upgrades them to server Gemma 4 + D1.
+  const persist = keep && (!server || via === 'server');
+  const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: persist, via };
   translations.set(id, made);
   changed();
-  if (keep) save(id, made);
+  if (persist) save(id, made);
   return { kind: 'done', from: out.from, to: out.to, via };
 }
 
@@ -698,7 +702,16 @@ export async function translateEntriesBatch(
     keep = false,
     vaultId,
     skipLangs = [],
-  }: { to: string; server?: boolean; keep?: boolean; vaultId?: string; skipLangs?: readonly string[] },
+    upgradeDevice = false,
+  }: {
+    to: string;
+    server?: boolean;
+    keep?: boolean;
+    vaultId?: string;
+    skipLangs?: readonly string[];
+    /** When true with `server: true`, upgrades existing in-memory on-device fallback entries to server Gemma 4 without flickering. */
+    upgradeDevice?: boolean;
+  },
 ): Promise<BatchTranslateOutcome> {
   const found = api();
   const todo = entries.filter((e) => {
@@ -707,7 +720,9 @@ export async function translateEntriesBatch(
     if (isKnownSameLanguage(e.cardId, source, to, skipLangs)) return false;
     const cur = translations.get(e.cardId);
     if (cur === 'working') return false;
-    if (cur && cur.source === source && sameLanguageCode(cur.to, to)) return false;
+    if (cur && cur.source === source && sameLanguageCode(cur.to, to)) {
+      if (!(upgradeDevice && server && cur.via === 'device')) return false;
+    }
     return true;
   });
   if (!todo.length) return { kind: 'ok', translated: 0, same: 0 };
@@ -716,11 +731,17 @@ export async function translateEntriesBatch(
   const activeStore = store;
   const startGen = forgetGen;
   const previous = new Map<string, State | undefined>();
+  let markedWorking = false;
   for (const e of todo) {
-    previous.set(e.cardId, translations.get(e.cardId));
-    translations.set(e.cardId, 'working');
+    const cur = translations.get(e.cardId);
+    previous.set(e.cardId, cur);
+    // Keep existing on-device fallback text visible while upgrading in the background (no flicker).
+    if (!(upgradeDevice && cur && cur !== 'working' && cur.via === 'device')) {
+      translations.set(e.cardId, 'working');
+      markedWorking = true;
+    }
   }
-  changed();
+  if (markedWorking) changed();
 
   const restore = (id: string) => {
     const prev = previous.get(id);
@@ -782,20 +803,28 @@ export async function translateEntriesBatch(
 
   if (fallback && found) {
     let anyWorked = false;
+    // In cloud-enabled spaces (`server: true`), keep transient browser fallbacks in memory only so reconnecting or
+    // reloading automatically upgrades them to Gemma 4 + D1.
+    const persistFallback = keep && !server;
     for (const e of todo) {
       if (store !== activeStore || forgetGen !== startGen) return abortBatch();
+      const prev = previous.get(e.cardId);
+      if (upgradeDevice && prev && prev !== 'working' && prev.via === 'device') {
+        restore(e.cardId);
+        continue;
+      }
       const source = e.pieces.join('\n');
       const out = await onDevice(found, e.pieces, to, skipLangs).catch((): Outcome => ({ kind: 'failed' }));
       if (store !== activeStore || forgetGen !== startGen) return abortBatch();
       if (out.kind === 'done') {
         sameLanguageCache.delete(e.cardId);
-        const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: keep, auto: true, via: 'device' };
+        const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: persistFallback, auto: true, via: 'device' };
         translations.set(e.cardId, made);
-        if (keep) save(e.cardId, made);
+        if (persistFallback) save(e.cardId, made);
         translated++;
         anyWorked = true;
       } else if (out.kind === 'same') {
-        saveSame(e.cardId, { source, to, from: out.language, skipKey: skipKeyOf(skipLangs) }, keep);
+        saveSame(e.cardId, { source, to, from: out.language, skipKey: skipKeyOf(skipLangs) }, persistFallback);
         restore(e.cardId);
         same++;
         anyWorked = true;

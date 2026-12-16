@@ -12,6 +12,8 @@ export interface VaultChanges {
   hidden?: boolean;
   locked_display?: LockedDisplay | null;
   ai_access?: AiAccessSetting;
+  cloud_translate?: boolean;
+  photo_ocr?: boolean;
   encryption?: Vault['encryption'];
   members_need_pin?: boolean;
   notify?: VaultNotify | null;
@@ -75,6 +77,8 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
     role: 'owner',
     members: 1,
     encryption,
+    cloud_translate: !encryption && changes.cloud_translate !== false,
+    photo_ocr: !encryption && changes.photo_ocr !== false,
     members_need_pin: !!(pin && !encryption && changes.members_need_pin),
     ...(changes.chat ? { chat: changes.chat } : {}),
   };
@@ -114,14 +118,22 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
   }
   const membersNeedPin =
     changes.members_need_pin === undefined ? (pin && !hasActiveEncryption ? vault.members_need_pin : false) : !!(pin && !hasActiveEncryption && changes.members_need_pin);
+  const stoppedEncrypting = !hasActiveEncryption && !!vault.encryption;
+  const becamePrivate = hasLock && vault.lock !== 'pin';
   let override = vault.ai_access_override ?? null;
   if (hasActiveEncryption) {
     override = null;
   } else if (changes.ai_access !== undefined) {
     override = changes.ai_access === 'default' ? null : changes.ai_access;
-  } else if (hasLock && vault.lock !== 'pin') {
+  } else if (becamePrivate) {
     override = null;
   }
+  // As the server: off while encrypted, as set, or as they were; an encrypted vault's were off, so they stay off after.
+  const cloudFeature = (set: boolean | undefined, was: boolean | undefined) => !hasActiveEncryption && (set ?? (stoppedEncrypting ? false : (was ?? true)));
+  const cloudTranslate = cloudFeature(changes.cloud_translate, vault.cloud_translate);
+  const photoOcr = cloudFeature(changes.photo_ocr, vault.photo_ocr);
+  // Encrypting a space, or making an open one private, ends its timed AI session.
+  const clearTempAi = hasActiveEncryption || becamePrivate;
   return applyLd({
     ...vault,
     name,
@@ -129,6 +141,9 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
     pin,
     hidden,
     encryption,
+    cloud_translate: cloudTranslate,
+    photo_ocr: photoOcr,
+    ...(clearTempAi ? { ai_temp_access: null, ai_access_until: null } : {}),
     members_need_pin: membersNeedPin,
     ai_access: aiAccessFor(hasActiveEncryption ? encryption ?? null : null, override, pin ?? null, defaultAi),
     ai_access_override: override,

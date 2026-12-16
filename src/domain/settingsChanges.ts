@@ -58,6 +58,18 @@ export function describeSettingsChange(c: SettingsChange): { what: string; from?
       return { what: 'Share photo locations', from: onOff(b), to: onOff(a) };
     case 'ai_access':
       return { what: 'AI access', from: AI[String(b)] ?? String(b), to: AI[String(a)] ?? String(a) };
+    case 'ai_session': {
+      const next = a as { access?: string; minutes?: number } | null;
+      if (next?.access) {
+        const label = AI[next.access] ?? next.access;
+        return { what: `Opened temporary AI access (${label}, ${next.minutes ?? 5} min)` };
+      }
+      return { what: 'Revoked temporary AI access' };
+    }
+    case 'cloud_translate':
+      return { what: 'Cloud translation', from: onOff(b), to: onOff(a) };
+    case 'photo_ocr':
+      return { what: 'Photo search & OCR', from: onOff(b), to: onOff(a) };
     case 'private':
       return { what: a ? 'Made the space private' : 'Took the space’s PIN off' };
     case 'encrypted':
@@ -93,4 +105,4 @@ export function describeSettingsChange(c: SettingsChange): { what: string; from?
  * The settings a change can be taken back for with one press, by setting them again as they were: the plain ones.
  * Locks, encryption and people aren't: each needs its own steps, from the space's settings.
  */
-export const REVERTIBLE = new Set(['name', 'description', 'defaultLayout', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'sharePlaces', 'ai_access', 'notify', 'pinned', 'notify_default', 'ai_default', 'folders']);
+export const REVERTIBLE = new Set(['name', 'description', 'defaultLayout', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'sharePlaces', 'ai_access', 'cloud_translate', 'photo_ocr', 'notify', 'pinned', 'notify_default', 'ai_default', 'folders']);

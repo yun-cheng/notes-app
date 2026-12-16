@@ -51,9 +51,14 @@ export function vaultChanges(userId: string, before: Vault, after: Vault): Entry
   for (const f of CHAT_FIELDS) out.push(space(f, before.chat?.[f] ?? null, after.chat?.[f] ?? null));
   if (owner) {
     out.push(space('ai_access', before.ai_access_override ?? 'default', after.ai_access_override ?? 'default'));
+    out.push(space('cloud_translate', before.cloud_translate !== false, after.cloud_translate !== false));
+    out.push(space('photo_ocr', before.photo_ocr !== false, after.photo_ocr !== false));
     out.push(space('private', before.lock === 'pin', after.lock === 'pin'));
     out.push(space('encrypted', !!before.encryption, !!after.encryption));
     out.push(space('members_need_pin', !!before.members_need_pin, !!after.members_need_pin));
+    // A timed AI session ended by encrypting the space or making it private: in the owner's own history only.
+    const session = (v: Vault) => (v.ai_temp_access && v.ai_access_until ? { access: v.ai_temp_access, until: v.ai_access_until } : null);
+    if (session(before) && !session(after)) out.push(mine('ai_session', session(before), null));
   } else {
     out.push(mine('own_pin', before.lock === 'pin', after.lock === 'pin'));
   }

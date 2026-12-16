@@ -1,5 +1,6 @@
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { displayTitle } from '../domain/content';
+import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { effectiveNotify, shouldNotifyVault, type NotifyMode } from '../domain/notifications';
 import { extractCardTranslationPieces, matchesSkipLang, translatedSnippet } from '../domain/translatePieces';
 import type { Card, Vault } from '../domain/types';
@@ -120,12 +121,14 @@ export async function handleIncomingTelegramCard(
   const getTranslation = deps.getTranslation ?? translationOf;
 
   const isPrivate = encrypted || vault.lock === 'pin';
-  // 1. Eagerly translate on arrival whenever space translation is enabled (never send private/E2EE text to server AI).
+  // 1. Eagerly translate on arrival whenever space translation is enabled (on the server only where the space allows
+  // Cloud translation; kept on disk only outside private spaces).
+  const server = !encrypted && vaultAllowsCloudTranslate(vault);
   let translateWork: Promise<unknown> | null = null;
-  if (config.enabled && pieces && (!isPrivate || translatesOnDevice())) {
+  if (config.enabled && pieces && (server || translatesOnDevice())) {
     translateWork = translateBatch([{ cardId: card.id, pieces }], {
       to: config.to,
-      server: !isPrivate,
+      server,
       keep: !isPrivate,
       vaultId: vault.id,
       skipLangs,

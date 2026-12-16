@@ -17,7 +17,7 @@ import type {
   TranslateUsage,
   TranslationsResponse,
 } from '../src/sync/protocol';
-import { allows, cardAccess, inEncryptedVault, SHARED_WITH } from './access';
+import { allows, cardAccess, SHARED_WITH } from './access';
 import type { AppEnv, Bindings, Database } from './db';
 import type { Written } from './versions';
 
@@ -90,7 +90,7 @@ async function saveCardTranslations(
            SELECT ?1, ?2, ?3, ?4, ?5, ?6
            WHERE EXISTS (
              SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id
-             WHERE c.id = ?1 AND v.encryption IS NULL
+             WHERE c.id = ?1 AND v.encryption IS NULL AND v.cloud_translate = 1
            )
            ON CONFLICT (card_id, target_lang) DO UPDATE SET
              source_text = excluded.source_text,
@@ -445,6 +445,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const where: string[] = [
       'v.encryption IS NULL',
+      'v.cloud_translate = 1',
       'c.deleted = 0',
       `(c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH}))`,
     ];
@@ -510,18 +511,25 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const userId = c.get('user').id;
     const hasCard = allows(await cardAccess(c.env.DB, userId, cardId), 'read');
     if (hasCard) {
-      if (await inEncryptedVault(c.env.DB, cardId)) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
+      const cardVault = await c.env.DB.prepare(
+        `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`,
+      )
+        .bind(cardId)
+        .first<{ encrypted: number; cloud_translate: number }>();
+      if (cardVault?.encrypted) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
+      if (cardVault && cardVault.cloud_translate === 0) return c.json({ error: 'Cloud translation is turned off for this space' }, 403);
     } else if (vaultId) {
       const vaultRow = await c.env.DB.prepare(
-        `SELECT (v.encryption IS NOT NULL) AS encrypted
+        `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate
          FROM vaults v
          JOIN vault_access a ON a.vault_id = v.id AND a.user_id = ?
          WHERE v.id = ?`,
       )
         .bind(userId, vaultId)
-        .first<{ encrypted: number }>();
+        .first<{ encrypted: number; cloud_translate: number }>();
       if (!vaultRow) return c.json({ error: 'Card not found' }, 404);
       if (vaultRow.encrypted !== 0) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
+      if (vaultRow.cloud_translate === 0) return c.json({ error: 'Cloud translation is turned off for this space' }, 403);
     } else {
       return c.json({ error: 'Card not found' }, 404);
     }
@@ -639,7 +647,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const placeholders = valid.map(() => '?').join(',');
     const [cardRowsRes, vaultRow] = await Promise.all([
       c.env.DB.prepare(
-        `SELECT c.id, (v.encryption IS NOT NULL) AS encrypted,
+        `SELECT c.id, (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate,
                 (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
                  OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH})) AS readable
          FROM cards c
@@ -647,27 +655,29 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
          WHERE c.id IN (${placeholders})`,
       )
         .bind(userId, userId, userId, ...valid.map((item) => item.cardId))
-        .all<{ id: string; encrypted: number; readable: number }>(),
+        .all<{ id: string; encrypted: number; cloud_translate: number; readable: number }>(),
       vaultId
         ? c.env.DB.prepare(
-            `SELECT (v.encryption IS NOT NULL) AS encrypted
+            `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate
              FROM vaults v
              JOIN vault_access a ON a.vault_id = v.id AND a.user_id = ?
              WHERE v.id = ?`,
           )
             .bind(userId, vaultId)
-            .first<{ encrypted: number }>()
+            .first<{ encrypted: number; cloud_translate: number }>()
         : Promise.resolve(null),
     ]);
-    const cardById = new Map(cardRowsRes.results.map((r) => [r.id, { encrypted: r.encrypted !== 0, readable: r.readable !== 0 }]));
-    const vaultAllowsUnsynced = !!vaultRow && vaultRow.encrypted === 0;
+    const cardById = new Map(cardRowsRes.results.map((r) => [r.id, { encrypted: r.encrypted !== 0, cloudTranslate: r.cloud_translate !== 0, readable: r.readable !== 0 }]));
+    const vaultAllowsUnsynced = !!vaultRow && vaultRow.encrypted === 0 && vaultRow.cloud_translate !== 0;
     const allowed: BatchTranslateInput[] = [];
     let anyEncrypted = !!vaultRow && vaultRow.encrypted !== 0;
+    let anyTranslateOff = !!vaultRow && vaultRow.encrypted === 0 && vaultRow.cloud_translate === 0;
     for (const item of valid) {
       const row = cardById.get(item.cardId);
       if (row) {
         if (!row.readable) continue;
         if (row.encrypted) anyEncrypted = true;
+        else if (!row.cloudTranslate) anyTranslateOff = true;
         else allowed.push(item);
       } else if (vaultAllowsUnsynced) {
         // Card exists locally (e.g. freshly scrolled in a Telegram chat) before background sync/push lands in D1.
@@ -676,8 +686,8 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     }
     if (!allowed.length) {
       return c.json(
-        { error: anyEncrypted ? 'Entries in an encrypted space aren’t sent to the server' : 'Card not found' },
-        anyEncrypted ? 403 : 404,
+        { error: anyEncrypted ? 'Entries in an encrypted space aren’t sent to the server' : anyTranslateOff ? 'Cloud translation is turned off for this space' : 'Card not found' },
+        anyEncrypted || anyTranslateOff ? 403 : 404,
       );
     }
 
@@ -893,8 +903,7 @@ export async function autoTranslateIncomingCards(
       `SELECT d.user_id, d.key AS vault_id, d.body, p.body AS prefs_body
        FROM drafts d
        JOIN vault_access a ON a.vault_id = d.key AND a.user_id = d.user_id
-       JOIN vault_members m ON m.vault_id = d.key AND m.user_id = d.user_id
-       JOIN vaults v ON v.id = d.key AND v.encryption IS NULL AND v.lock != 'pin' AND m.pin_hash IS NULL
+       JOIN vaults v ON v.id = d.key AND v.encryption IS NULL AND v.cloud_translate = 1
        LEFT JOIN drafts p ON p.user_id = d.user_id AND p.kind = 'translate' AND p.key = ?
        WHERE d.kind = 'translate' AND d.body IS NOT NULL AND d.user_id != ? AND d.key IN (SELECT value FROM json_each(?))`,
     )

@@ -121,11 +121,10 @@ async function countOne(db: Database, userId: string, day: string, most: number)
 }
 
 const VISIBLE = `FROM photo_vision pv JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1
-  JOIN vault_members m ON m.vault_id = pv.vault_id AND m.user_id = ?1
   JOIN vaults v ON v.id = pv.vault_id
-  WHERE v.encryption IS NULL AND v.lock != 'pin' AND m.pin_hash IS NULL`;
+  WHERE v.encryption IS NULL AND v.photo_ocr = 1`;
 
-/** The photo vision rows `userId` may read, in spaces neither encrypted nor locked by a PIN: those changed since `since`. */
+/** The photo vision rows `userId` may read, in non-encrypted spaces with photo OCR enabled: those changed since `since`. */
 export async function visibleVision(db: Database, userId: string, since = 0): Promise<VisionRow[]> {
   const { results } = await db
     .prepare(
@@ -180,9 +179,7 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const vault = await writableVault(c.env.DB, vaultId, userId);
     if (!vault) return c.json({ error: 'Space not found' }, 404);
     if (vault.encrypted) return c.json({ error: 'Photos in an encrypted space aren’t sent to the server' }, 403);
-
-    const personalPin = await c.env.DB.prepare(`SELECT 1 AS yes FROM vault_members WHERE vault_id = ? AND user_id = ? AND pin_hash IS NOT NULL`).bind(vaultId, userId).first();
-    if (vault.pinned || personalPin) return c.json({ error: 'Photos in a space locked by a PIN aren’t scanned' }, 403);
+    if (!vault.photoOcr) return c.json({ error: 'Photo search & OCR is turned off for this space' }, 403);
     // A photo already here, or read already, is this account's to read only in a space it can edit: an ID alone, seen
     // in a shared entry or read-only space, doesn't let its description be replaced or taken elsewhere.
     const elsewhere = await c.env.DB.prepare(
@@ -250,13 +247,12 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
       c.env.DB.prepare(PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id = ?1 UNION SELECT id FROM vaults WHERE id = ?2`)).bind(id, vaultId),
       c.env.DB.prepare(
         `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at)
-         -- Not if the space was made private while the photo was being read.
+         -- Not if the space was encrypted, or its photo OCR turned off, while the photo was being read.
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (
-           SELECT 1 FROM vaults v JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?8
-           WHERE v.id = ?2 AND v.encryption IS NULL AND v.lock != 'pin' AND m.pin_hash IS NULL
+           SELECT 1 FROM vaults v WHERE v.id = ?2 AND v.encryption IS NULL AND v.photo_ocr = 1
          )
          ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at`,
-      ).bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt, userId),
+      ).bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt),
     ]);
 
     return c.json<VisionRow>({

@@ -5,11 +5,11 @@ import { decodeEmbedding, SEMANTIC_MIN_SCORE, semanticPhotoMatches } from '../sr
 import { isStack } from '../src/domain/stacks';
 import { offeredIn } from '../src/domain/tagScope';
 import type { Card, TagCard, TodoCard } from '../src/domain/types';
-import type { Database } from './db';
 import { downloadFile, DriveFailed, DriveNotConnected } from './drive';
 import { ToolError } from './mcpRpc';
 import { embedSearchQuery } from './photoVision';
 import {
+  AI_READABLE_HOME,
   body,
   bool,
   cardInVault,
@@ -34,7 +34,7 @@ import {
   visibleCard,
   when,
   type RawCardRow,
-  type Scope,
+  type Writer,
   type Tool,
 } from './mcpHelpers';
 
@@ -80,7 +80,8 @@ function attachesFile(card: Card, attachmentId: string): boolean {
  * The name of the open space whose live card attaches `attachmentId`, or null when no card visible to AI holds it
  * (moved to a closed space, trashed, or never attached), so a known ID alone never unlocks a file.
  */
-async function findAttachmentSpace(db: Database, scope: Scope, attachmentId: string): Promise<string | null> {
+async function findAttachmentSpace(w: Writer, attachmentId: string): Promise<string | null> {
+  const { db, scope } = w;
   const openIds = [...scope.vaults.keys()];
   if (!openIds.length) return null;
   const { results: holders } = await db
@@ -93,7 +94,7 @@ async function findAttachmentSpace(db: Database, scope: Scope, attachmentId: str
          AND (
            c.vault_id IN ${IN_JSON}
            OR (
-             (v.lock = 'none' OR v.ai_access_override IN ('read', 'write'))
+             ${AI_READABLE_HOME}
              AND c.vault_id NOT IN ${IN_JSON}
              AND EXISTS (
                SELECT 1 FROM card_shares s
@@ -103,7 +104,7 @@ async function findAttachmentSpace(db: Database, scope: Scope, attachmentId: str
          )
        LIMIT 20`,
     )
-    .bind(attachmentId, JSON.stringify(openIds), JSON.stringify(closedVaultIds(scope)), JSON.stringify(openIds))
+    .bind(attachmentId, JSON.stringify(openIds), w.caller.user.id, w.now(), JSON.stringify(closedVaultIds(scope)), JSON.stringify(openIds))
     .all<RawCardRow>();
 
   for (const row of holders) {
@@ -622,7 +623,7 @@ export const READ_TOOLS: Tool[] = [
         .bind(id)
         .first<{ id: string; owner_id: string; vault_id: string; drive_file_id: string; mime: string; size: number; name: string | null; sealed: number }>();
 
-      const holderVaultName = row ? await findAttachmentSpace(w.db, w.scope, row.id) : null;
+      const holderVaultName = row ? await findAttachmentSpace(w, row.id) : null;
       if (!row || !holderVaultName) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
       if (!isTextReadableAttachment(row.mime, row.name)) {
         throw new ToolError(`"${row.name ?? row.id}" (${row.mime}) is not a plain-text file. Only text, Markdown, CSV, JSON, YAML, XML, and code files can be read directly.`);

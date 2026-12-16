@@ -4,6 +4,8 @@ import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
+import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
+import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
@@ -167,6 +169,7 @@ function useWide() {
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
   const { index, vaults, locked, locks, accountId, sharedInto } = useCards();
+  const endAiSessionOnLock = useEndAiSessionOnLock();
   const viewOnly = useViewOnly();
   const today = useToday();
   const filter = useJournalFilter();
@@ -429,6 +432,7 @@ function JournalStream() {
       )}
       {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
         <>
+          <AiSessionBadge vault={vault} />
           <SpaceCallButtons vaultId={vault.id} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
           {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} />}
         </>
@@ -439,7 +443,10 @@ function JournalStream() {
           className="icon-btn"
           aria-label="Lock space"
           title={`Lock space (${MOD}⇧L locks all)`}
-          onClick={() => locks.lock(vault.id)}
+          onClick={() => {
+            locks.lock(vault.id);
+            endAiSessionOnLock(vault);
+          }}
         >
           <Icon name="lock" />
         </button>
@@ -493,7 +500,7 @@ function JournalStream() {
 
   return (
     <SelectionProvider value={selection}>
-      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!!vault?.encryption || vault?.lock === 'pin'} unreadIds={unreadTranslateIds} allCards={translatableCards}>
+      <SpaceTranslateProvider vaultId={translatableVaultId} encrypted={!vaultAllowsCloudTranslate(vault)} unreadIds={unreadTranslateIds} allCards={translatableCards}>
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}

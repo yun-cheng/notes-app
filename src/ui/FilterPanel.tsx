@@ -15,7 +15,9 @@ import {
 import { quickNotesId } from '../domain/access';
 import { isChatSpace, isSavedMessages } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
+import { canOpenAiSession, quickAiSessionAccess, vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { sortVaults } from '../domain/locks';
+import { useAiSession, useAiSessionActions, useEndAiSessionOnLock } from './AiSession';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
 import { deviceTimeZone, effectiveNotify, isMutedNow } from '../domain/notifications';
@@ -879,6 +881,11 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
   const { locked, locks } = useCards();
   const viewOnly = useViewOnly();
   const meetingsOn = useFeature('meetings');
+  const aiMcpOn = useFeature('ai_mcp');
+  // Redrawn when its timed AI session changes phase, never each second.
+  const tempAi = useAiSession(aiMcpOn && !locked.has(vault.id) ? vault : null);
+  const { start: startTempAi, revoke: revokeTempAi, busy: tempAiBusy } = useAiSessionActions();
+  const endAiSessionOnLock = useEndAiSessionOnLock();
   const { config: translateCfg, update: updateTranslate } = useSpaceTranslateConfig(vault.id);
   const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
   const { pathname, state } = useLocation();
@@ -1012,11 +1019,41 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
             onClick={() => {
               close();
               locks.lock(vault.id);
+              endAiSessionOnLock(vault);
             }}
           >
             <Icon name="lock" size={14} />
             <span className="pick-menu__name">Lock now</span>
           </button>
+        )}
+        {aiMcpOn && !locked.has(vault.id) && (tempAi || canOpenAiSession(vault)) && (
+          tempAi ? (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={tempAiBusy}
+              onClick={() => {
+                close();
+                void revokeTempAi(vault.id);
+              }}
+            >
+              <Icon name="clock" size={14} />
+              <span className="pick-menu__name">Revoke temporary AI</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={tempAiBusy}
+              onClick={() => {
+                close();
+                void startTempAi(vault.id, quickAiSessionAccess(vault), 5);
+              }}
+            >
+              <Icon name="clock" size={14} />
+              <span className="pick-menu__name">Allow AI for 5 min</span>
+            </button>
+          )
         )}
         {row('settings', 'settings', 'Space settings', settingsPath)}
       </span>
@@ -1193,7 +1230,7 @@ const SidebarPreview = memo(function SidebarPreview({
   const card = !locked && !vault.withheld ? activity?.lastCard : undefined;
   const pieces = useMemo(() => (card ? extractCardTranslationPieces(card) : null), [card]);
   const translation = useTranslation(card?.id ?? '');
-  const stayOnDevice = !!vault.encryption || vault.lock === 'pin' || keyring.isEncrypted(vault.id);
+  const stayOnDevice = !vaultAllowsCloudTranslate(vault) || keyring.isEncrypted(vault.id);
 
   useEffect(() => {
     if (!hydrated || !config.enabled || !card || !pieces) return;
@@ -1260,6 +1297,7 @@ export const FilterPanel = memo(function FilterPanel({
 }) {
   const filter = useJournalFilter();
   const { accountId, repo, engine, locks } = useServices();
+  const endAiSessionOnLock = useEndAiSessionOnLock();
   const { skipLangs } = useSkipLangs();
   const seen = useVaultSeen(accountId);
   const { archivedCount, trashCount, vaults, chatFolders, activity, locked, unread } = useCardsSelect(
@@ -1492,7 +1530,14 @@ export const FilterPanel = memo(function FilterPanel({
                   onPin={(on) => void repo.updateVaultLocal(liveVault.id, { pinned_at: on ? Date.now() : null }).then(() => void engine.sync())}
                   onRead={() => markVaultSeen(accountId, liveVault.id, Date.now())}
                   onUnread={!liveVault.withheld ? () => markVaultUnread(accountId, liveVault.id) : undefined}
-                  onLock={liveVault.lock === 'pin' && !locked.has(liveVault.id) ? () => locks.lock(liveVault.id) : undefined}
+                  onLock={
+                    liveVault.lock === 'pin' && !locked.has(liveVault.id)
+                      ? () => {
+                          locks.lock(liveVault.id);
+                          endAiSessionOnLock(liveVault);
+                        }
+                      : undefined
+                  }
                   onClose={() => setSpaceMenu(null)}
                 />
               );

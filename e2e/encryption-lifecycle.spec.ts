@@ -15,8 +15,8 @@ test('compound: encrypted space lifecycle (create, recovery key, E2EE wire check
     // 1. Create a new end-to-end encrypted space via the UI.
     await page.goto('/vaults/new');
     await page.getByLabel('Space name').fill(vaultName);
+    await page.getByRole('radio', { name: /End-to-End Encrypted/ }).check();
     await page.getByLabel('PIN', { exact: true }).fill(pin);
-    await expect(page.getByLabel('Encrypt end to end')).toBeChecked();
     await page.getByRole('button', { name: 'Create space' }).click();
 
     // 2. Recovery key dialog must appear with a non-empty key before continuing.

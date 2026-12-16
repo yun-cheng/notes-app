@@ -33,6 +33,7 @@ export async function revertSettingsChange(c: SettingsChange, { repo, engine, va
     else if (c.field === 'ai_access') await repo.updateVaultLocal(id, { ai_access: c.before as AiAccess | 'default' });
     else if (c.field === 'notify') await repo.updateVaultLocal(id, { notify: (c.before as VaultNotify | null) ?? null });
     else if (c.field === 'pinned') await repo.updateVaultLocal(id, { pinned_at: c.before ? Date.now() : null });
+    else if (c.field === 'cloud_translate' || c.field === 'photo_ocr') await repo.updateVaultLocal(id, { [c.field]: c.before !== false });
     else {
       const chat = parseVaultChatSettings({ ...vault.chat, [c.field]: c.before ?? undefined });
       if (chat === undefined) throw new Error('refused');

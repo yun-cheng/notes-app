@@ -18,8 +18,8 @@ test('compound: hidden encrypted space vanishes when locked, opens via /vaults/h
     // 1. Create an encrypted space and save its recovery key from RecoveryKeyDialog.
     await page.goto('/vaults/new');
     await page.getByLabel('Space name').fill(vaultName);
+    await page.getByRole('radio', { name: /End-to-End Encrypted/ }).check();
     await page.getByLabel('PIN', { exact: true }).fill(oldPin);
-    await expect(page.getByLabel('Encrypt end to end')).toBeChecked();
     await page.getByRole('button', { name: 'Create space' }).click();
 
     const recoveryDialog = page.getByRole('alertdialog', { name: 'Your recovery key' });

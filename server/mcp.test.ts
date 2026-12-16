@@ -1416,4 +1416,144 @@ describe('MCP server', () => {
     expect((await tool('list_todos', { include_undated: 'false' })).error).toBe(true);
     expect((await tool('complete_todo', { id: 'todo-1', done: 'false' })).error).toBe(true);
   });
+
+  it('grants timed temporary MCP access on Screen-Locked spaces, enforces expiry & revoke, and rejects E2EE/non-owners', async () => {
+    const start = Date.parse('2026-12-15T12:00:00Z');
+    const { tool, rpc, push, call, ann, signIn, advance } = await world('off', start);
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const locked = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'FamilyPC', pin }) }, ann.cookie)).json()) as { id: string };
+    const encrypted = (await (
+      await call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: 'ZeroKnowledge',
+            pin,
+            encryption: { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 65_536, iterations: 3, parallelism: 1 }, wrapped: 'w', recovery: 'r' },
+          }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+    await push(ann.cookie, [rec(locked.id, 'fam-1', { payload: payload({ type: 'note', title: 'Private plan' }) })]);
+
+    // Closed by default: invisible in list_vaults and get_card.
+    expect((await tool('list_vaults', {})).text).not.toContain('FamilyPC');
+    expect((await tool('get_card', { id: 'fam-1' })).error).toBe(true);
+
+    // E2EE spaces and invalid durations are rejected.
+    expect((await call(`/api/vaults/${encrypted.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 5 }) }, ann.cookie)).status).toBe(400);
+    expect((await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 7 }) }, ann.cookie)).status).toBe(400);
+
+    // Non-owner cannot start a timed session.
+    const bob = await signIn('bob');
+    expect((await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 5 }) }, bob.cookie)).status).toBe(404);
+
+    // Start a 5-minute Read session -> immediately visible to MCP tools & resources, write still rejected.
+    const startedRes = await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 5 }) }, ann.cookie);
+    expect(startedRes.status).toBe(200);
+    const started = (await startedRes.json()) as { ai_temp_access: string; ai_access_until: number };
+    expect(started.ai_temp_access).toBe('read');
+    expect(started.ai_access_until).toBe(start + 5 * 60_000);
+
+    expect((await tool('list_vaults', {})).text).toContain('FamilyPC');
+    expect((await tool('get_card', { id: 'fam-1' })).text).toContain('Private plan');
+    expect((await tool('create_note', { vault: locked.id, title: 'Denied write' })).error).toBe(true);
+    const resList = (await rpc('resources/list', {})).result as { resources: { uri: string }[] };
+    expect(resList.resources.some((r) => r.uri === `notes://vault/${encodeURIComponent(locked.id)}`)).toBe(true);
+
+    // Upgrade to a 15-minute Write session -> write succeeds.
+    const writeRes = await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'write', minutes: 15 }) }, ann.cookie);
+    expect(writeRes.status).toBe(200);
+    expect((await tool('create_note', { vault: locked.id, title: 'Allowed temp write' })).error).toBe(false);
+
+    // Revoke immediately -> vanishes right away.
+    const revoked = await call(`/api/vaults/${locked.id}/ai-session`, { method: 'DELETE' }, ann.cookie);
+    expect(revoked.status).toBe(200);
+    expect((await tool('list_vaults', {})).text).not.toContain('FamilyPC');
+    expect((await tool('get_card', { id: 'fam-1' })).error).toBe(true);
+
+    // Start another 5-minute session and advance clock past expiry -> automatically closed without DELETE.
+    expect((await call(`/api/vaults/${locked.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 5 }) }, ann.cookie)).status).toBe(200);
+    expect((await tool('get_card', { id: 'fam-1' })).text).toContain('Private plan');
+    advance(5 * 60_000 + 1);
+    expect((await tool('list_vaults', {})).text).not.toContain('FamilyPC');
+    expect((await tool('get_card', { id: 'fam-1' })).error).toBe(true);
+  });
+  it('keeps a timed AI session to its owner’s own AI apps, adds time on extend up to an hour, and ends it on encrypting or making a space private', async () => {
+    const start = Date.parse('2026-12-15T12:00:00Z');
+    const { tool, push, call, ann, signIn, advance } = await world('off', start);
+    const post = (path: string, body: object, cookie = ann.cookie, method = 'POST') => call(path, { method, body: JSON.stringify(body) }, cookie);
+    const session = (id: string, body: object, cookie = ann.cookie) => post(`/api/vaults/${id}/ai-session`, body, cookie);
+    const locked = (await (await post('/api/vaults', { name: 'FamilyPC', pin })).json()) as { id: string };
+    await push(ann.cookie, [rec(locked.id, 'fam-1', { payload: payload({ type: 'note', title: 'Private plan' }) })]);
+
+    // Cat is in FamilyPC too. Bob owns Team (open to his AI), where Ann shares fam-1.
+    const cat = await signIn('cat');
+    await post(`/api/vaults/${locked.id}/members`, { email: cat.user.email, role: 'editor' });
+    const bob = await signIn('bob');
+    const team = (await (await post('/api/vaults', { name: 'Team' }, bob.cookie)).json()) as { id: string };
+    await post(`/api/vaults/${team.id}`, { ai_access: 'read' }, bob.cookie, 'PATCH');
+    await post(`/api/vaults/${team.id}/members`, { email: ann.user.email, role: 'editor' }, bob.cookie);
+    expect((await post('/api/cards/fam-1/shares', { vault_id: team.id, role: 'view' })).status).toBe(200);
+    const aiOf = async (cookie: string) => {
+      const { access_token } = await connectAi(call, cookie, 'Their AI');
+      return async (name: string, args: object = {}) => {
+        const res = await call('/api/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }), headers: { authorization: `Bearer ${access_token}` } });
+        const { result } = (await res.json()) as { result: { content: { text: string }[]; isError?: boolean } };
+        return { text: result.content[0].text, error: !!result.isError };
+      };
+    };
+    const [bobTool, catTool] = [await aiOf(bob.cookie), await aiOf(cat.cookie)];
+    expect((await bobTool('search_cards', { vault: 'Team' })).text).not.toContain('Private plan');
+
+    // Only the owner opens one; Ann's own AI then reads the space, but neither Cat's membership nor the share into
+    // Bob's space opens it to theirs.
+    expect((await session(locked.id, { access: 'read', minutes: 5 }, cat.cookie)).status).toBe(403);
+    expect((await session(locked.id, { access: 'read', minutes: 5 })).status).toBe(200);
+    expect((await tool('get_card', { id: 'fam-1' })).text).toContain('Private plan');
+    expect((await catTool('list_vaults')).text).not.toContain('FamilyPC');
+    expect((await catTool('get_card', { id: 'fam-1' })).error).toBe(true);
+    expect((await bobTool('get_card', { id: 'fam-1' })).error).toBe(true);
+    expect((await bobTool('search_cards', { vault: 'Team' })).text).not.toContain('Private plan');
+    const catView = ((await (await call('/api/me', {}, cat.cookie)).json()) as { vaults: { id: string; ai_temp_access?: string }[] }).vaults.find((v) => v.id === locked.id);
+    expect(catView).toBeDefined();
+    expect(catView?.ai_temp_access).toBeUndefined();
+
+    // Extend adds to the time left, never past an hour from now.
+    const until = async (body: object) => ((await (await session(locked.id, body)).json()) as { ai_access_until?: number }).ai_access_until;
+    expect(await until({ access: 'read', minutes: 15, extend: true })).toBe(start + 20 * 60_000);
+    expect(await until({ access: 'read', minutes: 30, extend: true })).toBe(start + 50 * 60_000);
+    expect(await until({ access: 'read', minutes: 30, extend: true })).toBe(start + 60 * 60_000);
+
+    // An ended session isn't sent any more.
+    advance(60 * 60_000);
+    const mine = async (id: string) => ((await (await call('/api/me', {}, ann.cookie)).json()) as { vaults: { id: string; ai_temp_access?: string; ai_access_until?: number; cloud_translate: boolean; photo_ocr: boolean }[] }).vaults.find((v) => v.id === id)!;
+    expect(await mine(locked.id)).not.toHaveProperty('ai_temp_access');
+    // Extending an ended one starts a new one from now.
+    expect(await until({ access: 'read', minutes: 5, extend: true })).toBe(start + 65 * 60_000);
+
+    // Making an open space private ends its session, and so does encrypting one.
+    const open = (await (await post('/api/vaults', { name: 'Open' })).json()) as { id: string };
+    expect((await session(open.id, { access: 'write', minutes: 5 })).status).toBe(200);
+    const madePrivate = (await (await post(`/api/vaults/${open.id}`, { pin }, ann.cookie, 'PATCH')).json()) as { ai_temp_access?: string };
+    expect(madePrivate.ai_temp_access).toBeUndefined();
+    const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 65_536, iterations: 3, parallelism: 1 }, wrapped: 'w', recovery: 'r' };
+    expect((await post(`/api/vaults/${locked.id}`, { encryption }, ann.cookie, 'PATCH')).status).toBe(200);
+    expect(await mine(locked.id)).not.toHaveProperty('ai_temp_access');
+    expect((await session(locked.id, { access: 'read', minutes: 5 })).status).toBe(400);
+
+    // Sessions are in Ann's own history (ended ones too), and not in Cat's, though she's in FamilyPC.
+    type Change = { field: string; vault_id: string; before: unknown; after: unknown };
+    const history = async (cookie: string) => ((await (await call('/api/settings-history', {}, cookie)).json()) as { changes: Change[] }).changes.filter((c) => c.field === 'ai_session');
+    const annSessions = await history(ann.cookie);
+    expect(annSessions.filter((c) => c.vault_id === open.id).map((c) => c.after === null).sort()).toEqual([false, true]);
+    expect(annSessions.filter((c) => c.vault_id === locked.id).some((c) => c.after === null)).toBe(true);
+    expect(await history(cat.cookie)).toEqual([]);
+
+    // Turning encryption off keeps both cloud features off unless the same change turns one on (D4).
+    expect((await post(`/api/vaults/${locked.id}`, { encryption: null, pin, photo_ocr: true }, ann.cookie, 'PATCH')).status).toBe(200);
+    expect(await mine(locked.id)).toMatchObject({ cloud_translate: false, photo_ocr: true });
+  });
 });

@@ -15,6 +15,7 @@ import { AiActivityFeed } from '../AiActivityFeed';
 import { Empty, Section } from '../components';
 import { useToast } from '../Toast';
 import { AI_ACCESS_LABEL, AiAccessField } from '../AiAccessField';
+import { ActiveAiSessions } from '../AiSession';
 
 export const mcpUrl = () => `${location.origin}/api/mcp`;
 
@@ -117,7 +118,7 @@ export function ConnectPage() {
                 </ul>
                 <p className="prose-note">
                   You can set a default for all open spaces or change individual spaces any time in{' '}
-                  <Link to="/settings/privacy">Settings, Privacy and security</Link>. Private spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
+                  <Link to="/settings/privacy">Settings, Privacy and security</Link>. Screen-Locked spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
                   change it makes is kept in history, marked as made by {client.name}, and can be undone.
                 </p>
               </>
@@ -289,7 +290,7 @@ export function AiAppsSection() {
           </select>
         </label>
         <p className="prose-note">
-          Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.
+          Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Screen-Locked spaces default to off; end-to-end encrypted spaces are always off.
         </p>
       </div>
 
@@ -305,6 +306,8 @@ export function AiAppsSection() {
           your <Link to="/history?settings=1">settings history</Link>, marked with the app, and can be changed back there.
         </p>
       </div>
+
+      <ActiveAiSessions vaults={vaults} locked={locked} />
 
       {ownedConfigurable.length > 0 && (
         <div className="ai-vaults vault-gap">

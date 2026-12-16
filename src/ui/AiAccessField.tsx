@@ -1,8 +1,12 @@
 import { Link } from 'react-router';
+import { AI_ACCESS_LABEL } from '../domain/privacyTiers';
 import type { AiAccess, AiAccessSetting, Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import type { VaultChanges } from '../sync/http';
+import { TempAiSessionControls } from './AiSession';
 import { useToast } from './Toast';
+
+export { AI_ACCESS_LABEL };
 
 export function useVaultSaver() {
   const { repo, engine } = useCards();
@@ -20,23 +24,25 @@ export function useVaultSaver() {
   };
 }
 
-export const AI_ACCESS_LABEL: Record<AiAccess, string> = { off: 'Off', read: 'Read', write: 'Read and write' };
-
 const AI_HINT: Record<AiAccess, string> = {
   off: 'AI apps see nothing in this space.',
   read: 'Connected AI apps can search and read this space.',
   write: 'Connected AI apps can also add and edit cards here. Every change is kept in history and can be undone.',
 };
 
-/** What connected AI apps may do in a non-encrypted vault. Private vaults default to off; encrypted vaults are always off. */
+/**
+ * What connected AI apps may do in a non-encrypted vault, and (not compact) its timed AI session. Screen-Locked vaults
+ * default to off; encrypted vaults are always off.
+ */
 export function AiAccessField({ vault, defaultAccess, compact }: { vault: Vault; defaultAccess?: AiAccess; compact?: boolean }) {
   const save = useVaultSaver();
   const isPrivate = vault.lock === 'pin';
   const value: AiAccessSetting = isPrivate ? vault.ai_access : (vault.ai_access_override ?? 'default');
   const defaultLabel = defaultAccess ? `Default (${AI_ACCESS_LABEL[defaultAccess]})` : value === 'default' ? `Default (${AI_ACCESS_LABEL[vault.ai_access]})` : 'Default';
   const set = (next: AiAccessSetting) => void save(vault.id, { ai_access: isPrivate && next === 'off' ? 'default' : next });
+
   if (compact) {
-    const sub = isPrivate ? (vault.ai_access !== 'off' ? 'Private · Custom' : 'Private') : value !== 'default' ? 'Custom' : null;
+    const sub = isPrivate ? (vault.ai_access !== 'off' ? 'Screen-Locked · Custom' : 'Screen-Locked') : value !== 'default' ? 'Custom' : null;
     return (
       <div className="row ai-vault-row">
         <span className="row__body">
@@ -85,12 +91,14 @@ export function AiAccessField({ vault, defaultAccess, compact }: { vault: Vault;
       </label>
       <p className="prose-note">
         {isPrivate
-          ? `Private spaces default to off and don't follow your account default. ${AI_HINT[vault.ai_access]}`
+          ? `Screen-Locked spaces default to off and don’t follow your account default. ${AI_HINT[vault.ai_access]}`
           : value === 'default'
             ? `As your default for open spaces. ${AI_HINT[vault.ai_access]}`
-            : `This space's own, whatever the default. ${AI_HINT[vault.ai_access]}`}{' '}
+            : `This space’s own, whatever the default. ${AI_HINT[vault.ai_access]}`}{' '}
         {!isPrivate && <Link to="/settings/privacy">Change the default</Link>}
       </p>
+
+      {!vault.encryption && <TempAiSessionControls vault={vault} />}
     </div>
   );
 }

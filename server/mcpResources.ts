@@ -37,8 +37,8 @@ export const RESOURCE_TEMPLATES: readonly ResourceTemplateDef[] = [
   },
 ];
 
-export async function listResources(db: Database, caller: AiCaller): Promise<ResourceDef[]> {
-  const scope = await loadScope(db, caller.user.id, false);
+export async function listResources(db: Database, caller: AiCaller, now: () => number = Date.now): Promise<ResourceDef[]> {
+  const scope = await loadScope(db, caller.user.id, false, now);
   const resources: ResourceDef[] = [
     {
       uri: 'notes://briefing',
@@ -134,21 +134,21 @@ function decodeSegment(raw: string): string {
 export async function readResource(db: Database, caller: AiCaller, uri: string, now: () => number): Promise<ResourceContent[]> {
   if (uri === 'notes://briefing') {
     const tool = readTool('get_daily_briefing');
-    const scope = await loadScopeForTool(db, caller.user.id, tool, {});
+    const scope = await loadScopeForTool(db, caller.user.id, tool, {}, now);
     const text = await tool.run({}, { scope, db, caller, now });
     return [{ uri, mimeType: 'text/markdown', text }];
   }
 
   if (uri === 'notes://vaults') {
     const tool = readTool('list_vaults');
-    const scope = await loadScopeForTool(db, caller.user.id, tool, {});
+    const scope = await loadScopeForTool(db, caller.user.id, tool, {}, now);
     const text = await tool.run({}, { scope, db, caller, now });
     return [{ uri, mimeType: 'text/markdown', text }];
   }
 
   if (uri === 'notes://todos/open') {
     const tool = readTool('list_todos');
-    const scope = await loadScopeForTool(db, caller.user.id, tool, { status: 'open' });
+    const scope = await loadScopeForTool(db, caller.user.id, tool, { status: 'open' }, now);
     const text = await tool.run({ status: 'open' }, { scope, db, caller, now });
     return [{ uri, mimeType: 'text/markdown', text }];
   }
@@ -157,9 +157,9 @@ export async function readResource(db: Database, caller: AiCaller, uri: string, 
     const id = decodeSegment(uri.slice('notes://vault/'.length));
     if (!id || id.includes('/')) throw new ResourceNotFoundError('Resource not found.');
     // Check vault access via lightweight metadata before loading account cards.
-    const metaScope = await loadScope(db, caller.user.id, false);
+    const metaScope = await loadScope(db, caller.user.id, false, now);
     if (!metaScope.vaults.has(id)) throw new ResourceNotFoundError('Resource not found.');
-    const scope = await loadScope(db, caller.user.id, true);
+    const scope = await loadScope(db, caller.user.id, true, now);
     const vault = scope.vaults.get(id);
     if (!vault) throw new ResourceNotFoundError('Resource not found.');
     return [{ uri, mimeType: 'text/markdown', text: renderVaultOverview(scope, vault) }];
@@ -169,7 +169,7 @@ export async function readResource(db: Database, caller: AiCaller, uri: string, 
     const id = decodeSegment(uri.slice('notes://card/'.length));
     if (!id || id.includes('/')) throw new ResourceNotFoundError('Resource not found.');
     const tool = readTool('get_card');
-    const scope = await loadScopeForTool(db, caller.user.id, tool, { id });
+    const scope = await loadScopeForTool(db, caller.user.id, tool, { id }, now);
     const card = scope.index.byId.get(id);
     if (!card) throw new ResourceNotFoundError('Resource not found.');
     const comments = await loadCardComments(db, card.id);

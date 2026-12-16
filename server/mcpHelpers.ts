@@ -341,6 +341,14 @@ export const repeatSchema = {
 
 // Scope lookups & writing
 
+/**
+ * SQL: a card's home vault `v` lets AI apps read the cards shared out of it. Never an encrypted vault; an open one, one
+ * its owner opted in, or one in a timed AI session, which counts only for its owner's own AI apps. Binds the asking
+ * user's ID, then now (ms).
+ */
+export const AI_READABLE_HOME = `(v.encryption IS NULL AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write')
+  OR (v.owner_id = ? AND v.ai_temp_access IN ('read', 'write') AND v.ai_access_until > ?)))`;
+
 /** Vault IDs this account belongs to that are closed to AI (never stale IDs of deleted vaults). */
 export function closedVaultIds(scope: Scope): string[] {
   return scope.all.map((v) => v.id).filter((vid) => !scope.vaults.has(vid));

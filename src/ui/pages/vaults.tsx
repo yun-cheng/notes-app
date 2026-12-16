@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLeave } from '../useLeave';
 import { AiAccessField, useVaultSaver } from '../AiAccessField';
+import { useEndAiSessionOnLock } from '../AiSession';
 import { count as plural } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
@@ -8,6 +9,18 @@ import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/bi
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
 import { isBuiltInVault, isDefaultVault, isReportsVault } from '../../domain/locks';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplayStyle } from '../../domain/lockedDisplay';
+import {
+  CLOUD_TRANSLATE_LABEL,
+  HIDDEN_LOSES,
+  PHOTO_OCR_LABEL,
+  PRIVACY_TIERS,
+  PRIVACY_TIERS_NOTE,
+  PRIVACY_TIERS_NOTE_KEY,
+  SHARED_MEMBERS_LOSES,
+  vaultPrivacyTier,
+  type PrivacyTier,
+} from '../../domain/privacyTiers';
+import { PrivacyTierPicker } from '../PrivacyTierPicker';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
 import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
 import { useTelegramStatus } from '../../telegram/status';
@@ -39,42 +52,27 @@ import { FoldersListContent } from './folders';
 
 const pinError = `Use at least ${MIN_PIN_LENGTH} characters.`;
 
-const ENCRYPTED_NOTE =
-  "Only devices where the PIN is entered can read it, its photos and files too, and you'll get a recovery key in case you forget the PIN. As the server can't read it, its voice messages aren't transcribed, its links get no previews and its entries can't be shared one by one, though the whole space can be. Its todos still remind you, once it's been open on one of your devices.";
-const LOCKED_NOTE = 'The PIN keeps it out of sight in the app, but the server can read it, as it can your other spaces, so everything works in it.';
-
-/** Whether a vault with a PIN is end-to-end encrypted too, and what each way gives up. */
-function EncryptChoice({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <div className="encrypt-choice">
-      <label className="check-row">
-        <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} />
-        <span>Encrypt end to end</span>
-      </label>
-      <p className="prose-note">{on ? ENCRYPTED_NOTE : LOCKED_NOTE}</p>
-    </div>
-  );
-}
-
 function CreateVaultForm() {
   const { repo, engine, accountId, keyring, locks, vaults } = useCards();
   const toast = useToast();
   const leave = useLeave('/vaults/spaces');
   const [name, setName] = useState('');
+  const [tier, setTier] = useState<PrivacyTier>('standard');
   const [pin, setPin] = useState('');
-  const [encrypt, setEncrypt] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
 
-  // A private vault is end-to-end encrypted from the start unless that's turned off, and its recovery key is shown once.
+  const needsPin = tier !== 'standard';
+  const encrypt = tier === 'encrypted';
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    if (pin && pin.length < MIN_PIN_LENGTH) return setError(pinError);
+    if (needsPin && pin.length < MIN_PIN_LENGTH) return setError(pinError);
     setError(null);
     try {
-      const sealed = pin && encrypt ? await createVaultKey(pin) : null;
-      const hashed = pin && !sealed ? await hashPin(pin) : null;
+      const sealed = encrypt ? await createVaultKey(pin) : null;
+      const hashed = tier === 'locked' ? await hashPin(pin) : null;
       const created = await repo.createVaultLocal(accountId, { name: name.trim(), pin: hashed, encryption: sealed?.encryption ?? null });
       trackEvent('space_created');
       if (sealed) trackEvent('space_encrypted');
@@ -82,7 +80,7 @@ function CreateVaultForm() {
         keyring.setVaults([...vaults, created]);
         keyring.set(created.id, sealed.key);
       }
-      if (pin) locks.unlockVerified(created.id);
+      if (needsPin) locks.unlockVerified(created.id);
       void engine.sync();
       toast(`Created “${created.name}”`);
       // Back to the list of spaces, once an encrypted one's recovery key has been seen.
@@ -99,12 +97,23 @@ function CreateVaultForm() {
       <input className="text-input" value={name} placeholder="Space name" aria-label="Space name" maxLength={80} onChange={(e) => setName(e.target.value)} />
       {privateSpacesOn && (
         <>
-          <PinInput value={pin} placeholder="PIN (optional, makes it private)" aria-label="PIN" onChange={(e) => setPin(e.target.value)} />
-          {pin && encrypt && <PinStrength pin={pin} />}
-          {pin && <EncryptChoice on={encrypt} onChange={setEncrypt} />}
+          <PrivacyTierPicker
+            value={tier}
+            onChange={(next) => {
+              setTier(next);
+              setError(null);
+              if (next === 'standard') setPin('');
+            }}
+          />
+          {needsPin && (
+            <>
+              <PinInput value={pin} placeholder="Set a PIN for this space" aria-label="PIN" onChange={(e) => setPin(e.target.value)} />
+              {encrypt && <PinStrength pin={pin} />}
+            </>
+          )}
         </>
       )}
-      <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
+      <button type="submit" className="btn btn--primary" disabled={!name.trim() || (needsPin && !pin)}>
         Create space
       </button>
       {error && <p className="lock-panel__error">{error}</p>}
@@ -342,6 +351,25 @@ export function HiddenSpacePage() {
   );
 }
 
+const UPGRADE_TIERS: readonly PrivacyTier[] = ['locked', 'encrypted'];
+
+/** A once-per-device flag kept in localStorage (unreadable storage counts as not set). */
+function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeFlag(key: string) {
+  try {
+    localStorage.setItem(key, '1');
+  } catch {
+    // Private mode or full storage: shown again next time.
+  }
+}
+
 function VaultSettings({ vault }: { vault: Vault }) {
   const { repo } = useCards();
   const save = useVaultSaver();
@@ -360,7 +388,8 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [currentPin, setCurrentPin] = useState('');
-  const [encryptNew, setEncryptNew] = useState(true);
+  const [targetPrivateTier, setTargetPrivateTier] = useState<'locked' | 'encrypted'>('locked');
+  const encryptNew = targetPrivateTier === 'encrypted';
   const [stopping, setStopping] = useState(false);
   const [stopPin, setStopPin] = useState('');
   const [editingPin, setEditingPin] = useState(false);
@@ -369,6 +398,11 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const [disguiseName, setDisguiseName] = useState(vault.locked_display?.name ?? '');
   const [disguiseIcon, setDisguiseIcon] = useState(vault.locked_display?.icon ?? '');
   const [disguisePreview, setDisguisePreview] = useState(vault.locked_display?.preview ?? '');
+  const [tiersNoteSeen, setTiersNoteSeen] = useState(() => readFlag(PRIVACY_TIERS_NOTE_KEY));
+  const dismissTiersNote = () => {
+    writeFlag(PRIVACY_TIERS_NOTE_KEY);
+    setTiersNoteSeen(true);
+  };
 
   /** Runs a step that may take a while, reporting any failure. */
   const step = async (label: string, work: () => Promise<void>): Promise<boolean> => {
@@ -494,7 +528,10 @@ function VaultSettings({ vault }: { vault: Vault }) {
     }
   };
 
-  const lockStatus = !isPrivate ? 'Unlocked' : encrypted ? 'Locked and end-to-end encrypted' : 'Locked with a PIN';
+  const currentTier = vaultPrivacyTier(vault);
+  const currentTierInfo = PRIVACY_TIERS.find((t) => t.id === currentTier)!;
+  // What encrypting would turn off; the line about others in it only when there are others.
+  const encryptLoses = PRIVACY_TIERS.find((t) => t.id === 'encrypted')!.loses.filter((item) => !alone || item !== SHARED_MEMBERS_LOSES);
   const privateSpacesOn = useFeature('private_spaces');
   const aiMcpOn = useFeature('ai_mcp');
   const showLockControls = isPrivate || encrypted || privateSpacesOn;
@@ -521,6 +558,17 @@ function VaultSettings({ vault }: { vault: Vault }) {
       {showLockControls && !cannotLock && (
         editingPin ? (
           <>
+            {!isPrivate && owner && (
+              <div className="vault-gap">
+                <PrivacyTierPicker
+                  name="upgrade-privacy-tier"
+                  label="Choose a privacy level"
+                  tiers={UPGRADE_TIERS}
+                  value={targetPrivateTier}
+                  onChange={(next) => setTargetPrivateTier(next === 'encrypted' ? 'encrypted' : 'locked')}
+                />
+              </div>
+            )}
             <form className={`lock-panel__row${owner ? ' vault-gap' : ''}`} onSubmit={(e) => void submitPin(e)}>
               <PinInput value={pin} placeholder={isPrivate ? 'New PIN' : 'PIN'} aria-label={isPrivate ? 'New PIN' : 'PIN'} onChange={(e) => setPin(e.target.value)} />
               <button type="submit" className="btn btn--primary" disabled={!pin || !!busy}>
@@ -540,11 +588,6 @@ function VaultSettings({ vault }: { vault: Vault }) {
             </form>
             {(encrypted || (!isPrivate && owner && encryptNew)) && <PinStrength pin={pin} />}
             {error && <p className="lock-panel__error">{error}</p>}
-            {!isPrivate && owner && (
-              <div className="vault-gap">
-                <EncryptChoice on={encryptNew} onChange={setEncryptNew} />
-              </div>
-            )}
             {!isPrivate && owner && !alone && (
               <p className="prose-note vault-gap">
                 {encryptNew
@@ -556,8 +599,8 @@ function VaultSettings({ vault }: { vault: Vault }) {
         ) : (
           <div className={`setting-value-row${owner ? ' vault-gap' : ''}`}>
             <span className="setting-value-row__label">
-              <strong>{isPrivate ? 'PIN lock' : 'Space lock'}</strong>
-              <span className="prose-note">{lockStatus}</span>
+              <strong>Privacy level</strong>
+              <span className="prose-note">{currentTierInfo.label}</span>
             </span>
             <button type="button" className="btn" disabled={!!busy} onClick={() => setEditingPin(true)}>
               {isPrivate ? 'Change PIN' : owner ? 'Make private' : 'Lock with PIN'}
@@ -609,9 +652,13 @@ function VaultSettings({ vault }: { vault: Vault }) {
       {isPrivate && !encrypted && owner && (
         <div className="encrypt-box vault-gap">
           <p className="prose-note">
-            Locked by its PIN, not encrypted: the PIN keeps it out of sight in the app, but the server can read its cards, so everything works in it. Encrypting it makes it readable only where the PIN is entered, its photos and files too, and turns off voice transcripts, link previews and sharing its entries one by one.
-            {alone ? '' : ' The others in it then see nothing in it until each sets a PIN of their own, which asks you for its key, and you let them in.'}
+            Screen-Locked by PIN: keeps shared-device users out while the server can still work on this space. Upgrading to End-to-End Encrypted guarantees even the server admin cannot read this space, but turns off:
           </p>
+          <ul className="privacy-tier__list privacy-tier__list--lose vault-gap">
+            {encryptLoses.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
           {encryptingNow ? (
             <form onSubmit={(e) => void encryptNow(e)}>
               <div className="lock-panel__row">
@@ -661,6 +708,55 @@ function VaultSettings({ vault }: { vault: Vault }) {
       {busy && <p className="prose-note vault-gap" role="status">{busy}</p>}
       {recoveryKey && <RecoveryKeyDialog recoveryKey={recoveryKey} onClose={() => setRecoveryKey(null)} />}
 
+      {isPrivate && !encrypted && owner && !tiersNoteSeen && (
+        <div className="privacy-tiers-note vault-gap" role="note">
+          <p className="prose-note">{PRIVACY_TIERS_NOTE}</p>
+          <button type="button" className="btn" onClick={dismissTiersNote}>
+            Got it
+          </button>
+        </div>
+      )}
+      {!encrypted && owner && (
+        <div className="vault-options vault-gap">
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={vault.cloud_translate !== false}
+              onChange={(e) =>
+                void change(
+                  { cloud_translate: e.target.checked },
+                  e.target.checked ? 'Cloud translation turned on' : 'Cloud translation turned off (on-device only)',
+                )
+              }
+            />
+            <span>{CLOUD_TRANSLATE_LABEL}</span>
+          </label>
+          <p className="prose-note">
+            {vault.cloud_translate !== false
+              ? 'The server translates this space’s text and keeps the translations on the server. Turn off to translate on this device only.'
+              : 'Off for this space. Only on-device translation is used, and translations kept on the server are deleted.'}
+          </p>
+          <label className="check-row vault-gap">
+            <input
+              type="checkbox"
+              checked={vault.photo_ocr !== false}
+              onChange={(e) =>
+                void change(
+                  { photo_ocr: e.target.checked },
+                  e.target.checked ? 'Photo search & OCR turned on' : 'Photo search & OCR turned off',
+                )
+              }
+            />
+            <span>{PHOTO_OCR_LABEL}</span>
+          </label>
+          <p className="prose-note">
+            {vault.photo_ocr !== false
+              ? 'The server reads photos in this space for text and objects so you can search them when unlocked.'
+              : 'Off for this space. Photos here aren’t sent to be read, and what was read in them is deleted from the server.'}
+          </p>
+        </div>
+      )}
+
       {!encrypted && owner && aiMcpOn && (
         <div className="vault-gap">
           <AiAccessField vault={vault} />
@@ -673,6 +769,11 @@ function VaultSettings({ vault }: { vault: Vault }) {
             <input type="checkbox" checked={vault.hidden} onChange={(e) => void change({ hidden: e.target.checked }, e.target.checked ? 'Space hidden until unlocked' : 'Space shown in the list')} />
             <span>Hide this space until it is unlocked</span>
           </label>
+          <ul className="privacy-tier__list privacy-tier__list--lose">
+            {HIDDEN_LOSES.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
           {!vault.hidden && (
           <div className="vault-gap">
             <label className="field-row">
@@ -1464,6 +1565,7 @@ function DeleteSpaceSection({ vault }: { vault: Vault }) {
 export function VaultPage() {
   const { id } = useParams();
   const { vaults, locked, locks } = useCards();
+  const endAiSessionOnLock = useEndAiSessionOnLock();
   const navigate = useNavigate();
   const vault = vaults.find((v) => v.id === id);
   // Opened from the space (its ⋯, or the members under its title), an arrow back to it, on a computer too; from
@@ -1502,7 +1604,14 @@ export function VaultPage() {
       actions={
         <>
           {vault.lock === 'pin' && (
-            <button type="button" className="btn" onClick={() => locks.lock(vault.id)}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                locks.lock(vault.id);
+                endAiSessionOnLock(vault);
+              }}
+            >
               Lock now
             </button>
           )}

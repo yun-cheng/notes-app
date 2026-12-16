@@ -111,11 +111,12 @@ export async function inEncryptedVault(db: Database, cardId: string): Promise<bo
 /** SQL listing the vaults `?` (the user) can change: as their owner, admin, or an editor when posting isn't admin-only. */
 export const EDITABLE_VAULTS = `SELECT vault_id FROM vault_access WHERE user_id = ? AND ${CAN_WRITE_ACCESS()}`;
 
-/** A vault this account can change (as its owner, admin, or editor when posting isn't admin-only), and whether it's encrypted, or locked by a PIN; null otherwise. */
-export async function writableVault(db: Database, vaultId: string, userId: string): Promise<{ encrypted: boolean; pinned: boolean } | null> {
+/** A vault this account can change (as its owner, admin, or editor when posting isn't admin-only), whether it's encrypted, and whether photo OCR is on in it; null otherwise. */
+export async function writableVault(db: Database, vaultId: string, userId: string): Promise<{ encrypted: boolean; photoOcr: boolean } | null> {
   const row = await db
-    .prepare(`SELECT v.encryption, v.lock FROM vaults v JOIN vault_access m ON m.vault_id = v.id WHERE v.id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`)
+    .prepare(`SELECT v.encryption, v.photo_ocr FROM vaults v JOIN vault_access m ON m.vault_id = v.id WHERE v.id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`)
     .bind(vaultId, userId)
-    .first<{ encryption: string | null; lock: string }>();
-  return row ? { encrypted: !!row.encryption, pinned: row.lock === 'pin' } : null;
+    .first<{ encryption: string | null; photo_ocr: number }>();
+  if (!row) return null;
+  return { encrypted: !!row.encryption, photoOcr: !row.encryption && row.photo_ocr !== 0 };
 }

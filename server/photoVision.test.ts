@@ -105,18 +105,21 @@ describe('photo vision indexing on the server', () => {
     expect((await list(ann.cookie)).items.map((i) => i.photo_id)).not.toContain('photo-trip-1');
   });
 
-  it('goes with an entry moved to another space, and is deleted as it moves into a private one', async () => {
+  it('goes with an entry moved to another space, keeps working in Screen-Locked spaces, and is deleted when photo_ocr is off', async () => {
     const { ann, analyze, list, call, push } = await signedIn(fakeAi().ai);
     const space = async (body: object) => (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify(body) }, ann.cookie)).json()) as Vault;
     const trips = await space({ name: 'Trips' });
     const locked = await space({ name: 'Papers', pin });
+    const noOcr = await space({ name: 'Quiet', pin, photo_ocr: false });
     const payload = notePayload('Passport', { content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-pass-1' } }] } });
     const move = async (vault: string, seq: number) => ((await push(ann.cookie, [rec(vault, 'c1', { payload, seq, updated_at: 1_000_000 + seq })]))[0] as { seq: number }).seq;
     const first = await move(ann.vault, 0);
     await analyze(ann.cookie, 'photo-pass-1', ann.vault);
     const second = await move(trips.id, first);
     expect((await list(ann.cookie)).items.map((i) => i.vault_id)).toEqual([trips.id]);
-    await move(locked.id, second);
+    const third = await move(locked.id, second);
+    expect((await list(ann.cookie)).items.map((i) => i.vault_id)).toEqual([locked.id]);
+    await move(noOcr.id, third);
     expect((await list(ann.cookie)).items).toEqual([]);
   });
 
@@ -149,7 +152,7 @@ describe('photo vision indexing on the server', () => {
     expect((await analyze(ann.cookie, 'photo-cap-2', ann.vault)).status).toBe(200);
   });
 
-  it('goes with its photo, isn’t another account’s to replace, and skips spaces locked by a PIN', async () => {
+  it('goes with its photo, isn’t another account’s to replace, allows Screen-Locked spaces, and skips spaces with photo_ocr off', async () => {
     const { ai, calls } = fakeAi();
     const { ann, ben, analyze, list, call, db } = await signedIn(ai);
     db.raw.exec(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at, trashed_at) VALUES ('photo-pass-1', '${ann.user.id}', '${ann.vault}', '', 'image/jpeg', 1, 1, 1)`);
@@ -158,9 +161,15 @@ describe('photo vision indexing on the server', () => {
     expect((await list(ann.cookie)).items[0].vault_id).toBe(ann.vault);
     expect((await call('/api/attachments/photo-pass-1', { method: 'DELETE' }, ann.cookie)).status).toBe(200);
     expect((await list(ann.cookie)).items).toEqual([]);
-    const asked = calls.length;
+    // Screen-Locked space with photo_ocr enabled (default) still scans.
     const locked = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Health', pin }) }, ann.cookie)).json()) as Vault;
-    expect((await analyze(ann.cookie, 'photo-pin-1', locked.id)).status).toBe(403);
+    expect((await analyze(ann.cookie, 'photo-pin-1', locked.id)).status).toBe(200);
+    // ...and what it read is kept and listed.
+    expect((await list(ann.cookie)).items.find((i) => i.photo_id === 'photo-pin-1')?.vault_id).toBe(locked.id);
+    // Turning photo_ocr off blocks new scans without spending AI calls.
+    const asked = calls.length;
+    const noOcr = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'NoOCR', pin, photo_ocr: false }) }, ann.cookie)).json()) as Vault;
+    expect((await analyze(ann.cookie, 'photo-noocr-1', noOcr.id)).status).toBe(403);
     expect(calls).toHaveLength(asked);
   });
 
@@ -191,19 +200,19 @@ describe('photo vision indexing on the server', () => {
     await call('/api/photo-vision/photo-kyoto-1', { method: 'DELETE' }, ann.cookie);
     await call('/api/photo-places/photo-kyoto-1', { method: 'DELETE' }, ann.cookie);
     expect(await changed()).toEqual([true, true]);
-    // A space of its own made private and back between two looks: what was read in it is gone.
+    // Turning photo_ocr off and back on between two looks purges what was read in that space.
     const vault = (await (await call('/api/vaults', json('POST', { name: 'Trips' }), ann.cookie)).json()) as Vault;
     await analyze(ann.cookie, 'photo-nara-1', vault.id);
     await changed();
-    await call(`/api/vaults/${vault.id}`, json('PATCH', { pin }), ann.cookie);
-    await call(`/api/vaults/${vault.id}`, json('PATCH', { pin: null }), ann.cookie);
+    await call(`/api/vaults/${vault.id}`, json('PATCH', { photo_ocr: false }), ann.cookie);
+    await call(`/api/vaults/${vault.id}`, json('PATCH', { photo_ocr: true }), ann.cookie);
     expect(await changed()).toEqual([true, false]);
     expect((await ask('photo-vision')).items).toEqual([]);
   });
 
-  it('blocks read-only viewers from hijacking vision rows and hides personal-PIN spaces', async () => {
+  it('blocks read-only viewers from hijacking vision rows and hides rows when photo_ocr is turned off', async () => {
     const { ai } = fakeAi();
-    const { ann, ben, analyze, list, db } = await signedIn(ai);
+    const { ann, ben, analyze, list, call, db } = await signedIn(ai);
     db.raw.exec(`INSERT INTO vault_members (vault_id, user_id, role) VALUES ('${ann.vault}', '${ben.user.id}', 'viewer')`);
     db.raw.exec(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES ('photo-shared-1', '${ann.user.id}', '${ann.vault}', '', 'image/jpeg', 1, 1)`);
     expect((await analyze(ann.cookie, 'photo-shared-1', ann.vault)).status).toBe(200);
@@ -212,10 +221,11 @@ describe('photo vision indexing on the server', () => {
     expect((await analyze(ben.cookie, 'photo-shared-1', ben.vault)).status).toBe(404);
     expect((await list(ann.cookie)).items.find((i) => i.photo_id === 'photo-shared-1')?.vault_id).toBe(ann.vault);
 
-    // Viewer sees the row while unlocked, but not once they set a personal PIN on that space.
+    // Turning photo_ocr off on the space removes vision rows for all members and blocks further scans.
     expect((await list(ben.cookie)).items.map((i) => i.photo_id)).toEqual(['photo-shared-1']);
-    db.raw.exec(`UPDATE vault_members SET role = 'editor', pin_hash = 'hash', pin_salt = 'salt', pin_iterations = 300000 WHERE vault_id = '${ann.vault}' AND user_id = '${ben.user.id}'`);
+    await call(`/api/vaults/${ann.vault}`, { method: 'PATCH', body: JSON.stringify({ photo_ocr: false }) }, ann.cookie);
     expect((await list(ben.cookie)).items).toEqual([]);
+    db.raw.exec(`UPDATE vault_members SET role = 'editor' WHERE vault_id = '${ann.vault}' AND user_id = '${ben.user.id}'`);
     expect((await analyze(ben.cookie, 'photo-shared-2', ann.vault)).status).toBe(403);
   });
 

@@ -3,6 +3,7 @@ import { deviceName } from '../domain/device';
 import type { CalendarEvent } from '../domain/calendarImport';
 import type { ChatFolder } from '../domain/chatFolders';
 import type { StoredAttachment } from '../domain/attachments';
+import type { AiSessionMinutes, TempAiAccess } from '../domain/privacyTiers';
 import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoTransport, UploadResult } from '../photos/types';
 import type { PlacesApi } from '../photos/places';
@@ -483,6 +484,17 @@ const vaultPath = (id: string) => `/vaults/${encodeURIComponent(id)}`;
 /** Deletes a space for everyone in it, by its owner (`deleteVault` on the server), and its photos and files from Drive too if asked. */
 export const deleteVault = (id: string, fromDrive = false) =>
   request<{ deleted: true; files: number }>(`${vaultPath(id)}${fromDrive ? '?files=1' : ''}`, { method: 'DELETE' });
+
+/**
+ * Opens a timed AI session on an owner's non-encrypted space for 5, 15, or 30 minutes; with `extend`, adds that much to
+ * a running one instead (up to an hour from now).
+ */
+export const startAiSession = (vaultId: string, access: TempAiAccess, minutes: AiSessionMinutes, extend = false) =>
+  request<Vault>(`${vaultPath(vaultId)}/ai-session`, { method: 'POST', body: JSON.stringify({ access, minutes, ...(extend ? { extend: true } : {}) }) });
+
+/** Immediately revokes any active timed temporary MCP/AI session on an owner's space. */
+export const revokeAiSession = (vaultId: string) =>
+  request<Vault>(`${vaultPath(vaultId)}/ai-session`, { method: 'DELETE' });
 
 export const fetchVaultPeople = (vaultId: string) => request<VaultPeople>(`${vaultPath(vaultId)}/members`);
 /** What happened in a space, as lines for its chat (`spaceEvents.ts`). */

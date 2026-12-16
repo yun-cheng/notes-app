@@ -866,6 +866,18 @@ export class CardRepository {
     });
   }
 
+  /**
+   * Keeps the server's answer to starting or ending a timed AI session on a stored vault: only the session's two
+   * fields, so edits still waiting to sync stay as they are.
+   */
+  setTempAiLocal(id: string, from: Pick<Vault, 'ai_temp_access' | 'ai_access_until'>): Promise<void> {
+    return this.enqueue(async () => {
+      const current = (await this.store.listVaults()).find((v) => v.id === id);
+      if (!current) return;
+      await this.store.putVaults([{ ...current, ai_temp_access: from.ai_temp_access ?? null, ai_access_until: from.ai_access_until ?? null }]);
+    });
+  }
+
   /** Updates the account's default AI access locally and queues it for sync. */
   setAiDefaultLocal(ownerId: string, access: AiAccess): Promise<Vault[]> {
     return this.enqueue(async () => {

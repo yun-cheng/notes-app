@@ -7,6 +7,7 @@ import { recentSearchesKey } from '../domain/search';
 import type { ChatFolder } from '../domain/chatFolders';
 import { toDateKey } from '../domain/dates';
 import { lockedVaultIds, sortVaults, unreadVaultIds, VaultLocks, type VaultKeyHooks } from '../domain/locks';
+import { vaultAllowsCloudTranslate, vaultAllowsPhotoOcr } from '../domain/privacyTiers';
 import type { Card, CardRecord, Vault } from '../domain/types';
 import { DexieStore } from '../storage/dexieStore';
 import { localStorageJournal } from '../storage/journal';
@@ -358,15 +359,16 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
 
   const prevLockedRef = useRef<Set<string>>(new Set());
 
-  // An entry moved into an encrypted or private vault keeps no saved translation in the clear here.
+  // An entry in a space with Cloud translation off (or encrypted) keeps no saved translation here. A Screen-Locked space's
+  // stay while it's open (the server keeps them too) and go when it locks, below.
   // Only when a space actually transitions into `locked`, wipe in-memory translations, private drafts, voice buffers, and copy offers.
   useEffect(() => {
     if (!index || !vaults) return;
-    const privateIds = new Set(vaults.filter((v) => v.encryption || v.lock === 'pin').map((v) => v.id));
-    if (privateIds.size) {
+    const noCloudTranslateIds = new Set(vaults.filter((v) => !vaultAllowsCloudTranslate(v)).map((v) => v.id));
+    if (noCloudTranslateIds.size) {
       forgetTranslations((id) => {
         const vid = index.byId.get(id)?.vaultId ?? index.lockedCards.get(id) ?? '';
-        return privateIds.has(vid);
+        return noCloudTranslateIds.has(vid);
       });
     }
     const prevLocked = prevLockedRef.current;
@@ -657,7 +659,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     const stopVaults = repo.store.subscribeVaults((list) => {
       keyring.setVaults(list);
       // Which share where photos were taken, for photos added to them (`addPhoto`) and copied (`resealVaults`).
-      photos.vision?.setPrivate(list.filter((v) => v.encryption || v.lock === 'pin').map((v) => v.id));
+      photos.vision?.setPrivate(list.filter((v) => !vaultAllowsPhotoOcr(v)).map((v) => v.id));
       photos.places?.setShares(new Map(list.map((v) => [v.id, !!v.chat?.sharePlaces])));
       // Every sync stores the list again: the same one keeps its identity, so what reads it doesn't redraw.
       const sorted = sortVaults(list);

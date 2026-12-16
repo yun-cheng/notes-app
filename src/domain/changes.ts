@@ -169,7 +169,7 @@ export function revertCard(current: Card, change: Change, direction: 'undo' | 'r
  */
 export function matchesChange(change: Change, filter: StreamFilter, today: string): boolean {
   const inVault = (card: Card) => !filter.vaultId || card.vaultId === filter.vaultId;
-  const narrowed = !!(effectiveType(filter) || filter.has || filter.when || filter.archived);
+  const narrowed = !!(effectiveType(filter) || filter.has || filter.when || filter.archived || filter.template || filter.reminder || filter.feeds);
   // Nothing but its vault is known about a card that can't be read.
   if (change.sealed) return !narrowed && !filter.tagId && inVault(change.after);
   const match = entryMatcher(filter, today);

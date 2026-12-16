@@ -563,6 +563,22 @@ export class CardRepository {
   }
 
   /**
+   * Computes a patch against the latest stored card inside the write queue so long async operations
+   * (e.g. downloading preview images to Drive) never clobber edits made while the work was in flight.
+   * Returns `undefined` when the card no longer exists, was deleted, or `build` returns nullish.
+   */
+  patchWith(id: string, build: (card: Card) => CardPatch | null | undefined): Promise<Card | undefined> {
+    const action = this.acting();
+    return this.enqueue(async () => {
+      const card = await this.read(id);
+      if (!card || card.deleted) return undefined;
+      const patch = build(card);
+      if (!patch) return undefined;
+      return this.applyUpdate(card, patch, action);
+    });
+  }
+
+  /**
    * Turns a note into a todo or back, and gives the patch that undoes it. Its words move (`retypePatch`) as the
    * change lands, after any edit still on its way, so nothing typed just before is lost.
    */

@@ -220,6 +220,18 @@ describe('filter in the address', () => {
     expect(parseFilter(new URLSearchParams('type=card&status=x&when=soon&archived=yes'))).toEqual({});
     expect(parseFilter(new URLSearchParams('sort=group:p'))).toEqual({ sort: 'group:p' });
     expect(parseFilter(new URLSearchParams('type=stack'))).toEqual({ type: 'stack' });
+    expect(parseFilter(filterParams({ feeds: true, feedPlatform: 'instagram' }))).toEqual({ feeds: true, feedPlatform: 'instagram' });
+    expect(parseFilter(new URLSearchParams('feeds=1&platform=bogus'))).toEqual({ feeds: true });
+    expect(filterParts({ feeds: true, feedPlatform: 'x' })).toEqual([
+      { part: 'feeds', without: { feeds: undefined, feedPlatform: undefined } },
+    ]);
+    const igCard = note('ig', 'IG', { feed: { platform: 'instagram', externalId: 'ig:1' } });
+    const xCard = note('x', 'X', { feed: { platform: 'x', externalId: 'x:1' } });
+    const plain = note('p', 'Plain');
+    const allFeeds = streamItems(buildIndex([igCard, xCard, plain]), { feeds: true }, TODAY);
+    expect(allFeeds.map((i) => i.card.id)).toEqual(['ig', 'x']);
+    const onlyX = streamItems(buildIndex([igCard, xCard, plain]), { feeds: true, feedPlatform: 'x' }, TODAY);
+    expect(onlyX.map((i) => i.card.id)).toEqual(['x']);
   });
 
   it('comes apart into chips, each removable on its own, keeping the order', () => {

@@ -166,4 +166,40 @@ describe('vaultSeen', () => {
     expect(isVaultManuallyUnread('me', 'v2')).toBe(false);
     stopLaptop();
   });
+
+  it('tracks unread feed posts on personal Feed Spaces and lets Reeder Calm Mode suppress automatic counts without breaking manual unread', () => {
+    const feedSpace = vault('ig-feed');
+    const calmFeedSpace = vault('calm-feed', { chat: { feed: { calmMode: true } } });
+    const calmManualUnread = vault('calm-manual', { chat: { feed: { calmMode: true } } });
+
+    const feedCard = (id: string, vaultId: string, createdAt: number): NoteCard => ({
+      ...note(id, vaultId, createdAt, 'me'),
+      author: undefined,
+      feed: { platform: 'instagram', externalId: id },
+    });
+
+    const cards: Card[] = [
+      feedCard('f1', 'ig-feed', 100),
+      feedCard('f2', 'ig-feed', 300),
+      feedCard('f3', 'calm-feed', 300),
+      feedCard('f4', 'calm-manual', 300),
+    ];
+    const index = buildIndex(cards, new Set());
+    const counts = unreadBySpace({
+      index,
+      sharedInto: new Map(),
+      vaults: [feedSpace, calmFeedSpace, calmManualUnread],
+      locked: new Set(),
+      accountId: 'me',
+      seen: {
+        'ig-feed': { at: 200 },
+        'calm-feed': { at: 200 },
+        'calm-manual': { at: 200, unread: true },
+      },
+    });
+
+    expect(counts.get('ig-feed')).toBe(1); // f2 arrived after 200 on visited personal Feed Space
+    expect(counts.has('calm-feed')).toBe(false); // Calm Mode suppresses automatic feed unread badge
+    expect(counts.get('calm-manual')).toBe(1); // explicit manual "Mark as unread" still works in Calm Mode
+  });
 });

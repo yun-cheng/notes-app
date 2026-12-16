@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notes Social Feed Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="head__title">
+        <strong>Notes Feed Bridge</strong>
+        <span id="platformBadge" class="badge">No social tab</span>
+      </div>
+      <button id="toggleSettings" type="button" class="btn btn--quiet">Settings</button>
+    </header>
+
+    <section id="syncPanel" class="card">
+      <p id="tabStatus" class="muted">Open Instagram, Threads, X, or Facebook to sync visible posts into your Notes Space.</p>
+      <div class="actions">
+        <button id="syncBtn" type="button" class="btn btn--primary" disabled>Sync visible posts</button>
+      </div>
+      <label id="autoWrap" class="toggle" hidden>
+        <input id="autoCheck" type="checkbox" />
+        <span>Auto-capture while scrolling this site</span>
+      </label>
+      <p id="resultMsg" class="status" hidden></p>
+    </section>
+
+    <section id="settingsPanel" class="card" hidden>
+      <form id="settingsForm" class="form">
+        <label class="field">
+          <span>Notes Push URL</span>
+          <input id="pushUrl" type="url" placeholder="https://notes-app.yuncheng-dev.workers.dev/api/feeds/push" required />
+        </label>
+        <p class="hint">Create a Push bridge token in <strong>Space → Settings → Feed sources</strong> for each platform Space:</p>
+        <label class="field">
+          <span>Instagram token</span>
+          <input id="tok-instagram" type="password" autocomplete="off" placeholder="Paste Instagram Space token" />
+        </label>
+        <label class="field">
+          <span>Threads token</span>
+          <input id="tok-threads" type="password" autocomplete="off" placeholder="Paste Threads Space token" />
+        </label>
+        <label class="field">
+          <span>X (Twitter) token</span>
+          <input id="tok-x" type="password" autocomplete="off" placeholder="Paste X Space token" />
+        </label>
+        <label class="field">
+          <span>Facebook token</span>
+          <input id="tok-facebook" type="password" autocomplete="off" placeholder="Paste Facebook Space token" />
+        </label>
+        <div class="actions">
+          <button type="submit" class="btn btn--primary">Save settings</button>
+        </div>
+        <p id="saveMsg" class="status" hidden></p>
+      </form>
+    </section>
+
+    <footer id="statsFooter" class="footer"></footer>
+    <script src="extractors.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

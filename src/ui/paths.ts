@@ -76,7 +76,7 @@ export function trashPath(filter: StreamFilter): string {
 }
 
 /** The parts of a filter the Trash takes. */
-export const trashFilter = (filter: StreamFilter): StreamFilter => ({ ...filter, sort: undefined, board: undefined, archived: undefined, template: undefined });
+export const trashFilter = (filter: StreamFilter): StreamFilter => ({ ...filter, sort: undefined, board: undefined, archived: undefined, template: undefined, feeds: undefined, feedPlatform: undefined });
 
 /** The journal's Templates filter, where templates are kept, written and filtered like any entry. */
 export const TEMPLATES_PATH = '/journal?template=1';
@@ -192,7 +192,7 @@ export function mapFocusIn(params: URLSearchParams): MapFocus | null {
  * The parts of a filter the Photos, Links and Files pages take: not the type or a todo status (2026-11-20), as nobody
  * looks for a photo, link or file by the kind of entry it's in, nor the order, the board, Contains or Templates.
  */
-export const libraryFilter = (filter: StreamFilter): StreamFilter => ({ ...filter, type: undefined, status: undefined, sort: undefined, board: undefined, has: undefined, archived: undefined, template: undefined });
+export const libraryFilter = (filter: StreamFilter): StreamFilter => ({ ...filter, type: undefined, status: undefined, sort: undefined, board: undefined, has: undefined, archived: undefined, template: undefined, feeds: undefined, feedPlatform: undefined });
 
 /** The pages showing todos by their dates. */
 export type DatedPage = '/calendar' | '/timeline';

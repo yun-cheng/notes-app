@@ -49,7 +49,51 @@ export interface VaultChatSettings {
    * which sender name is this account (`me`), and whether it's a 1-on-1 chat (`personal`). Shows as a chat even alone.
    */
   whatsapp?: { chat: string; me?: string; personal?: boolean };
+  /**
+   * Feedly / Tapestry / Reeder reader settings for a Feed-Linked Space:
+   * - `retentionDays`: auto-prune old unpinned/uncommented/unreminded feed posts after N days.
+   * - `mutedKeywords` / `mutedAuthors`: Tapestry soft-mute mufflers (collapse matching posts into a 1-line stub).
+   * - `calmMode`: Reeder Calm Mode — hide unread badges & unread dividers on high-volume feed Spaces.
+   */
+  feed?: SpaceFeedSettings;
 }
+
+export interface SpaceFeedSettings {
+  retentionDays?: number;
+  mutedKeywords?: string[];
+  mutedAuthors?: string[];
+  calmMode?: boolean;
+}
+
+export const FEED_RETENTION_OPTIONS = [
+  { days: 0, label: 'Keep forever' },
+  { days: 7, label: 'After 7 days' },
+  { days: 14, label: 'After 14 days' },
+  { days: 30, label: 'After 30 days' },
+  { days: 90, label: 'After 90 days' },
+] as const;
+
+const MAX_FEED_RETENTION_DAYS = 365;
+const MAX_FEED_MUTES = 50;
+
+/** Normalizes a feed mute list (keywords or authors): trims, caps length, deduplicates case-insensitively. */
+export function normalizeFeedMuteList(rawList: readonly string[], opts?: { stripLeadingAt?: boolean }): string[] {
+  const seen = new Set<string>();
+  const outList: string[] = [];
+  for (const item of rawList) {
+    let trimmed = item.trim();
+    if (opts?.stripLeadingAt) trimmed = trimmed.replace(/^@+/, '').trim();
+    trimmed = trimmed.slice(0, MAX_FEED_MUTE_LEN);
+    const key = trimmed.toLowerCase();
+    if (trimmed && !seen.has(key)) {
+      seen.add(key);
+      outList.push(trimmed);
+      if (outList.length >= MAX_FEED_MUTES) break;
+    }
+  }
+  return outList;
+}
+const MAX_FEED_MUTE_LEN = 64;
 
 /** How long a done todo is left before it's archived, as a space's settings offer it. */
 export const ARCHIVE_DONE_OPTIONS = [
@@ -155,6 +199,38 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     out.whatsapp = { chat: w.chat, ...(w.me ? { me: w.me } : {}), ...(typeof w.personal === 'boolean' ? { personal: w.personal } : {}) };
   }
 
+  if (obj.feed !== undefined && obj.feed !== null) {
+    if (typeof obj.feed !== 'object' || Array.isArray(obj.feed)) return undefined;
+    const f = obj.feed as Record<string, unknown>;
+    const parsedFeed: SpaceFeedSettings = {};
+    if (f.retentionDays !== undefined && f.retentionDays !== null) {
+      if (typeof f.retentionDays !== 'number' || !Number.isInteger(f.retentionDays) || f.retentionDays < 0 || f.retentionDays > MAX_FEED_RETENTION_DAYS) {
+        return undefined;
+      }
+      if (f.retentionDays > 0) parsedFeed.retentionDays = f.retentionDays;
+    }
+    const cleanList = (rawList: unknown, stripLeadingAt = false): string[] | undefined | null => {
+      if (rawList === undefined || rawList === null) return null;
+      if (!Array.isArray(rawList) || rawList.length > MAX_FEED_MUTES) return undefined;
+      for (const item of rawList) {
+        if (typeof item !== 'string') return undefined;
+      }
+      const outList = normalizeFeedMuteList(rawList as string[], { stripLeadingAt });
+      return outList.length ? outList : null;
+    };
+    const kw = cleanList(f.mutedKeywords, false);
+    if (kw === undefined) return undefined;
+    if (kw) parsedFeed.mutedKeywords = kw;
+    const authors = cleanList(f.mutedAuthors, true);
+    if (authors === undefined) return undefined;
+    if (authors) parsedFeed.mutedAuthors = authors;
+    if (f.calmMode !== undefined) {
+      if (typeof f.calmMode !== 'boolean') return undefined;
+      if (f.calmMode) parsedFeed.calmMode = true;
+    }
+    if (Object.keys(parsedFeed).length) out.feed = parsedFeed;
+  }
+
   return Object.keys(out).length ? out : null;
 }
 
@@ -204,4 +280,38 @@ export function formatDuration(seconds: number): string {
   if (seconds >= 3600) return `${Math.round(seconds / 3600)}h`;
   if (seconds >= 60) return `${Math.round(seconds / 60)}m`;
   return `${seconds}s`;
+}
+
+/**
+ * Tapestry soft-mute muffler matcher: returns a human-readable mute reason (e.g. `"@noisy"` or `"spoilers"`)
+ * when a feed post matches the Space's `mutedAuthors` or `mutedKeywords`, or `null` if not muted.
+ */
+export function feedMuteReason(
+  feed: { author?: string; source?: string } | null | undefined,
+  textHaystack: string,
+  settings: SpaceFeedSettings | null | undefined,
+): string | null {
+  if (!feed || !settings) return null;
+  if (settings.mutedAuthors?.length) {
+    const norm = (s: string) => s.trim().replace(/^@+/, '').toLowerCase();
+    const author = feed.author ? norm(feed.author) : '';
+    const source = feed.source ? norm(feed.source) : '';
+    for (const muted of settings.mutedAuthors) {
+      const m = norm(muted);
+      if (!m) continue;
+      if (author && author === m) {
+        return muted.startsWith('@') ? muted : `@${muted}`;
+      }
+      if (source && source === m) {
+        return muted.replace(/^@+/, '');
+      }
+    }
+  }
+  if (settings.mutedKeywords?.length && textHaystack) {
+    const lower = textHaystack.toLowerCase();
+    for (const kw of settings.mutedKeywords) {
+      if (lower.includes(kw.toLowerCase())) return kw;
+    }
+  }
+  return null;
 }

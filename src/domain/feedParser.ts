@@ -111,18 +111,21 @@ const ENTITIES: Record<string, string> = {
 const fromCode = (m: string, cp: number) =>
   Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
 
-function decodeEntities(raw: string): string {
-  return raw
-    .replace(/&#x([0-9a-f]+);/gi, (m, h: string) => fromCode(m, parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (m, d: string) => fromCode(m, Number(d)))
-    .replace(/&([a-z]+);/gi, (m, name: string) => ENTITIES[name.toLowerCase()] ?? m);
+export function decodeEntities(raw: string): string {
+  // Single-pass decode so sequences like `&amp;lt;` become `&lt;`, never `<`.
+  return raw.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (m, hex?: string, dec?: string, name?: string) => {
+    if (hex) return fromCode(m, parseInt(hex, 16));
+    if (dec) return fromCode(m, Number(dec));
+    if (name) return ENTITIES[name.toLowerCase()] ?? m;
+    return m;
+  });
 }
 
 function unwrapCdata(raw: string): string {
   return raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
 }
 
-function cleanHttpUrl(raw: string | undefined | null, baseUrl?: string): string | undefined {
+export function cleanHttpUrl(raw: string | undefined | null, baseUrl?: string): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
   const trimmed = decodeEntities(raw).trim();
   if (!trimmed || trimmed.length > MAX_URL_CHARS) return undefined;
@@ -367,7 +370,7 @@ function readTag(xml: string, names: string[]): string | undefined {
   return readTagWithAttrs(xml, names)?.value;
 }
 
-function readAttrs(tag: string): Map<string, string> {
+export function readAttrs(tag: string): Map<string, string> {
   const attrs = new Map<string, string>();
   for (const a of tag.matchAll(/([a-zA-Z0-9:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
     attrs.set(a[1].toLowerCase(), a[2] ?? a[3] ?? a[4] ?? '');
@@ -504,4 +507,49 @@ export function parseFeedDocument(text: string, feedUrl: string, now = Date.now(
     return parseRssFeed(trimmed, feedUrl, now);
   }
   return null;
+}
+
+const FEED_MIME_PRIORITY: Record<string, number> = {
+  'application/feed+json': 3,
+  'application/atom+xml': 3,
+  'application/rss+xml': 3,
+  'application/xml': 2,
+  'text/xml': 2,
+  // Generic `application/json` (e.g. WordPress `wp-json`) is ranked last so real RSS/Atom/JSON Feed links win.
+  'application/json': 1,
+};
+
+/**
+ * Discovers `<link rel="alternate" type="application/rss+xml|atom+xml|feed+json">` feed URLs
+ * from a regular webpage HTML document (Feedly-style URL auto-discovery).
+ */
+export function discoverFeedLinks(
+  html: string,
+  pageUrl: string,
+): { url: string; title?: string; type: string }[] {
+  // Feed alternate links live inside <head>; bounding scan avoids parsing huge HTML bodies.
+  const headEnd = html.search(/<\/head\s*>/i);
+  const rawHead = headEnd > 0 ? html.slice(0, Math.min(headEnd, 64_000)) : html.slice(0, 64_000);
+  const head = rawHead.replace(/<!--[\s\S]*?-->/g, '');
+  const found: { url: string; title?: string; type: string; rank: number }[] = [];
+  const normalizedPage = cleanHttpUrl(pageUrl);
+  const seen = new Set<string>(normalizedPage ? [normalizedPage] : []);
+
+  for (const m of head.matchAll(/<link\b[^>]{0,800}>/gi)) {
+    const attrs = readAttrs(m[0]);
+    const rel = (attrs.get('rel') ?? '').toLowerCase().split(/\s+/);
+    if (!rel.includes('alternate')) continue;
+    const rawType = (attrs.get('type') ?? '').split(';')[0].trim().toLowerCase();
+    const rank = FEED_MIME_PRIORITY[rawType];
+    if (!rank) continue;
+    const href = cleanHttpUrl(attrs.get('href'), pageUrl);
+    if (!href || seen.has(href)) continue;
+    seen.add(href);
+    const title = cleanTitle(attrs.get('title')) || undefined;
+    found.push({ url: href, title, type: rawType, rank });
+    if (found.length >= 10) break;
+  }
+
+  found.sort((a, b) => b.rank - a.rank);
+  return found.map(({ url, title, type }) => ({ url, ...(title ? { title } : {}), type }));
 }

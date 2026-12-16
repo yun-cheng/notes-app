@@ -4,6 +4,7 @@ import { PHOTOS_CHANGED } from './photoVersions';
 import { SHOT_DAYS } from './reports';
 import { removeOldShots } from './reportsSpace';
 import { ALERT_STATE_RETENTION_MS } from './monitoringAlerts';
+import { pruneExpiredFeedCards } from './spaceFeeds';
 import { TELEMETRY_RETENTION_DAYS } from './telemetry';
 import { utcDay } from './translate';
 
@@ -69,4 +70,5 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM space_feed_items WHERE (feed_id IS NULL AND created_at < ?) OR (last_seen_at > 0 AND last_seen_at < ?)`).bind(now - 180 * 86_400_000, now - 180 * 86_400_000),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
+  await pruneExpiredFeedCards(db, now);
 }

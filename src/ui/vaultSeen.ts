@@ -167,12 +167,16 @@ export function unreadBySpace(args: Unread): Map<string, number> {
   const { index, sharedInto, vaults, locked, accountId, seen } = args;
   const sharedIds = new Set<string>();
   const telegramIds = new Set<string>();
+  const feedEligibleIds = new Set<string>();
   const eligibleIds = new Set<string>();
   const lockedEligibleIds = new Set<string>();
   const ownAliasByVault = new Map<string, string>();
   for (const v of vaults) {
     if (v.withheld || (v.hidden && locked.has(v.id))) continue;
+    // Always keep the space eligible for explicit manual "Mark as unread", even in Calm Mode.
     eligibleIds.add(v.id);
+    // Reeder Calm Mode: suppress automatic unread counts on high-volume feed spaces.
+    if (v.chat?.feed?.calmMode) continue;
     if (v.my_alias_id) ownAliasByVault.set(v.id, v.my_alias_id);
     if (locked.has(v.id)) {
       if ((v.members ?? 1) > 1 || (isChatSpace(v) && !isSavedMessages(v) && (seen[v.id]?.at ?? 0) > 0)) {
@@ -183,20 +187,24 @@ export function unreadBySpace(args: Unread): Map<string, number> {
     if ((v.members ?? 1) > 1) sharedIds.add(v.id);
     // Telegram chats count unread messages arriving after the space was last visited (so a fresh archive import stays calm).
     else if (isChatSpace(v) && !isSavedMessages(v) && (seen[v.id]?.at ?? 0) > 0) telegramIds.add(v.id);
+    // Personal Feed-Linked Spaces also count new feed posts after first visit unless Calm Mode is turned on.
+    else if ((seen[v.id]?.at ?? 0) > 0) feedEligibleIds.add(v.id);
   }
   const counts = new Map<string, number>();
-  const count = (vaultId: string, createdAt: number, authorId: string) => {
-    if (!sharedIds.has(vaultId) && !telegramIds.has(vaultId)) return;
-    if (authorId === ownAliasByVault.get(vaultId)) return;
+  const count = (vaultId: string, createdAt: number, authorId: string, isFeed: boolean) => {
+    const tracked = sharedIds.has(vaultId) || telegramIds.has(vaultId) || (isFeed && feedEligibleIds.has(vaultId));
+    if (!tracked) return;
+    if (!isFeed && authorId === ownAliasByVault.get(vaultId)) return;
     if (createdAt > (seen[vaultId]?.at ?? 0)) counts.set(vaultId, (counts.get(vaultId) ?? 0) + 1);
   };
-  if (sharedIds.size || telegramIds.size) {
+  if (sharedIds.size || telegramIds.size || feedEligibleIds.size) {
     for (const card of index.live) {
       if (card.type === 'tag' || card.archived || card.template) continue;
-      if (!card.feed && (!card.author || card.author.id === accountId)) continue;
+      const isFeed = !!card.feed;
+      if (!isFeed && (!card.author || card.author.id === accountId)) continue;
       const authorId = card.author?.id ?? '';
-      count(card.vaultId, card.createdAt, authorId);
-      for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt, authorId);
+      count(card.vaultId, card.createdAt, authorId, isFeed);
+      for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt, authorId, isFeed);
     }
   }
   // Keep unread counts working for locked spaces using only non-content timestamps/authors.

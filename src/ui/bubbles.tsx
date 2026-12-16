@@ -5,7 +5,7 @@ import { MediaAlbum } from './MediaAlbum';
 import { count as plural } from '../domain/plural';
 import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
-import { cardPages, checklistProgress, displayPhotoId, isStickerAnimation, liveMotion, formatLocation, linkedCardIds, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
+import { cardPages, checklistProgress, displayPhotoId, isStickerAnimation, liveMotion, formatLocation, linkedCardIds, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, plainText, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
 import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type ServiceKind, type TelegramComing, type TodoCard } from '../domain/types';
 import { nearestTown, townLabel } from '../domain/placeNames';
@@ -24,7 +24,11 @@ import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
+import { feedMuteReason } from '../domain/chatSettings';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
+import { SyncAuthExpired, SyncOffline } from '../sync/engine';
+import { fetchWebPicture } from '../sync/http';
+import { useKeptHere } from './useKeptHere';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import type { ScheduledCardItem } from '../sync/protocol';
@@ -98,7 +102,7 @@ export function PickCircle({ id }: { id: string | string[] }) {
 
 /** Reply and jump-to-quoted-entry hooks provided by the journal stream so bubbles stay memoized. */
 export interface StreamChatActions {
-  reply: (card: NoteCard | TodoCard, quote?: string) => void;
+  reply?: (card: NoteCard | TodoCard, quote?: string) => void;
   jump: (id: string) => void;
 }
 const StreamChatContext = createContext<StreamChatActions | null>(null);
@@ -179,9 +183,13 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
 const SAFE_HTTP_URL = /^https?:\/\//i;
 const SAFE_HTTPS_URL = /^https:\/\//i;
 
+/** Set around a peeked muted feed post so its header can offer a quick Hide button to collapse it back. */
+const FeedRemuteContext = createContext<(() => void) | null>(null);
+
 /** Social / RSS feed attribution bar (platform pill, author/source, and external link). */
 export function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
   const feed = card.feed;
+  const onRemute = useContext(FeedRemuteContext);
   if (!feed) return null;
   const platform = isFeedPlatform(feed.platform) ? feed.platform : 'web';
   const safeUrl = feed.url && SAFE_HTTP_URL.test(feed.url) ? feed.url : undefined;
@@ -194,6 +202,18 @@ export function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
       </span>
       {who && <span className="bubble__feed-author">{who}</span>}
       {secondary && <span className="bubble__feed-source">· {secondary}</span>}
+      {onRemute && (
+        <button
+          type="button"
+          className="bubble__muffler-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemute();
+          }}
+        >
+          Hide
+        </button>
+      )}
       {safeUrl && (
         <a
           className="bubble__feed-link"
@@ -210,8 +230,19 @@ export function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
   );
 }
 
-/** Responsive media strip for external preview images imported from a connected feed. */
+/** Responsive media strip for external preview images imported from a connected feed, with 1-click Save to Drive. */
 export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
+  const { photos, repo } = useServices();
+  const may = usePermissions();
+  const toast = useToast();
+  const keptHere = useKeptHere();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const rawImages = card.feed?.images;
   const images = useMemo(
     () => (rawImages ? rawImages.filter((src) => typeof src === 'string' && SAFE_HTTPS_URL.test(src)) : []),
@@ -219,6 +250,7 @@ export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
   );
   const imagesKey = `${card.id}:${images.join('\n')}`;
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
+  const [saving, setSaving] = useState<{ done: number; total: number } | null>(null);
   useEffect(() => {
     setBroken(new Set());
   }, [imagesKey]);
@@ -226,6 +258,87 @@ export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
   if (!images.length) return null;
   const safePostUrl = card.feed?.url && SAFE_HTTP_URL.test(card.feed.url) ? card.feed.url : undefined;
   const visible = images.filter((src) => !broken.has(src));
+  const canSave = may(card).edit && !card.deleted && visible.length > 0;
+
+  const saveToDrive = async () => {
+    if (saving || !canSave || !card.feed) return;
+    setSaving({ done: 0, total: visible.length });
+    const savedNodes: JSONNode[] = [];
+    const savedPhotoIds: string[] = [];
+    const savedUrls = new Set<string>();
+    let failed = 0;
+    let fatalMsg: string | null = null;
+
+    try {
+      for (let i = 0; i < visible.length; i++) {
+        const src = visible[i];
+        try {
+          const blob = await fetchWebPicture(src);
+          const { node } = await photos.addBlock('photo', blob, card.vaultId);
+          savedNodes.push(node);
+          if (typeof node.attrs?.id === 'string') savedPhotoIds.push(node.attrs.id);
+          savedUrls.add(src);
+        } catch (err) {
+          if (err instanceof SyncOffline) {
+            fatalMsg = 'You are offline — connect to the internet to download preview photos.';
+            break;
+          }
+          if (err instanceof SyncAuthExpired) {
+            fatalMsg = 'Your session expired — sign in again to save photos.';
+            break;
+          }
+          failed++;
+        }
+        if (mountedRef.current) setSaving({ done: i + 1, total: visible.length });
+      }
+
+      if (savedNodes.length > 0) {
+        // Read the latest stored card inside the repo queue so concurrent edits are never overwritten.
+        const updated = await repo.patchWith(card.id, (latest) => {
+          if (latest.type !== 'note' && latest.type !== 'todo') return null;
+          const existingBlocks = (latest.content.content ?? []).filter(
+            (b) => !(b.type === 'paragraph' && (!b.content || b.content.length === 0)),
+          );
+          const nextContent: JSONNode = {
+            type: 'doc',
+            content: [...savedNodes, ...(existingBlocks.length ? existingBlocks : [{ type: 'paragraph' }])],
+          };
+          const latestImages = latest.feed?.images ?? [];
+          const remainingImages = latestImages.filter((u) => !savedUrls.has(u));
+          if (!latest.feed) return { content: nextContent };
+          const { images: _drop, ...feedRest } = latest.feed;
+          const nextFeed = remainingImages.length ? { ...feedRest, images: remainingImages } : feedRest;
+          return { content: nextContent, feed: nextFeed };
+        });
+
+        if (!updated) {
+          await Promise.all(savedPhotoIds.map((pid) => photos.forget(pid).catch(() => undefined)));
+          toast('Entry was deleted before photos could be saved.');
+          return;
+        }
+
+        await photos.upload().catch(() => undefined);
+        const these = savedNodes.length === 1 ? 'This photo stays' : 'These photos stay';
+        if (!keptHere(these, card.vaultId)) {
+          toast(
+            fatalMsg
+              ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} before stopping: ${fatalMsg}`
+              : failed > 0
+                ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive (${failed} expired/unavailable)`
+                : `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive`,
+          );
+        }
+      } else {
+        toast(fatalMsg ?? 'Could not download preview photos (links may have expired)');
+      }
+    } catch (err) {
+      await Promise.all(savedPhotoIds.map((pid) => photos.forget(pid).catch(() => undefined)));
+      toast(err instanceof Error ? err.message : 'Could not save preview photos.');
+    } finally {
+      if (mountedRef.current) setSaving(null);
+    }
+  };
+
   if (!visible.length) {
     return (
       <div className="bubble__feed-expired">
@@ -240,35 +353,108 @@ export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
   }
   const layoutClass = visible.length === 1 ? 'bubble__feed-media--1' : visible.length === 2 ? 'bubble__feed-media--2' : 'bubble__feed-media--multi';
   return (
-    <div className={`bubble__feed-media ${layoutClass}`}>
-      {visible.map((src, idx) => (
-        <a
-          key={`${idx}-${src}`}
-          href={safePostUrl || src}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="bubble__feed-img-link"
-          onClick={(e) => e.stopPropagation()}
+    <div className="bubble__feed-media-wrap">
+      <div className={`bubble__feed-media ${layoutClass}`}>
+        {visible.map((src, idx) => (
+          <a
+            key={`${idx}-${src}`}
+            href={safePostUrl || src}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="bubble__feed-img-link"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={src}
+              alt={card.title ? `${card.title} (${idx + 1})` : `Feed photo ${idx + 1}`}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              className="bubble__feed-img"
+              onError={() =>
+                setBroken((cur) => {
+                  if (cur.has(src)) return cur;
+                  const next = new Set(cur);
+                  next.add(src);
+                  return next;
+                })
+              }
+            />
+          </a>
+        ))}
+      </div>
+      {canSave && (
+        <button
+          type="button"
+          className="bubble__feed-save"
+          disabled={!!saving}
+          title="Download and archive these preview images into your Google Drive so they never expire"
+          onClick={(e) => {
+            e.stopPropagation();
+            void saveToDrive();
+          }}
         >
-          <img
-            src={src}
-            alt={card.title ? `${card.title} (${idx + 1})` : `Feed photo ${idx + 1}`}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            className="bubble__feed-img"
-            onError={() =>
-              setBroken((cur) => {
-                if (cur.has(src)) return cur;
-                const next = new Set(cur);
-                next.add(src);
-                return next;
-              })
-            }
-          />
-        </a>
-      ))}
+          <Icon name="image" size={12} />
+          <span>
+            {saving
+              ? `Saving ${saving.done}/${saving.total}…`
+              : visible.length === 1
+                ? 'Save photo to Drive'
+                : `Save ${visible.length} photos to Drive`}
+          </span>
+        </button>
+      )}
     </div>
   );
+}
+
+/** Tapestry soft-mute muffler bar: collapses muted feed posts into a 1-line expandable stub without mounting `useBubble`. */
+function MuffledBubble({ card, reason, mine, onPeek }: { card: NoteCard | TodoCard; reason: string; mine?: boolean; onPeek: () => void }) {
+  const menu = useEntryMenu(card, {});
+  const { selected, handlers } = useSelectable(card.id, onPeek, menu.onContextMenu);
+  const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
+  return (
+    <div
+      className={`bubble bubble--muffled${mine ? ' bubble--mine' : ''}${selected ? ' is-selected' : ''}`}
+      role="article"
+      aria-current={selected || undefined}
+      {...handlers}
+    >
+      <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>{feedPlatformLabel(platform)}</span>
+      <span className="bubble__muffler-text">
+        Muted ({reason}){card.feed?.author ? ` · ${card.feed.author}` : ''}
+      </span>
+      <button
+        type="button"
+        className="bubble__muffler-btn"
+        onClick={(e) => {
+          e.stopPropagation();
+          onPeek();
+        }}
+      >
+        Peek
+      </button>
+      {menu.view}
+    </div>
+  );
+}
+
+/** Mounted ONLY for feed-sourced entries so non-feed bubbles pay zero muffler/vault subscription cost. */
+function MuffledGate({ card, mine, children }: { card: NoteCard | TodoCard; mine?: boolean; children: ReactNode }) {
+  const settings = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.chat?.feed);
+  const [peeked, setPeeked] = useState(false);
+  const reason = useMemo(() => {
+    if (!card.feed || !settings) return null;
+    const hay = `${card.title} ${plainText(card.content)}`;
+    return feedMuteReason(card.feed, hay, settings);
+  }, [card.feed, card.title, card.content, settings]);
+
+  if (reason && !peeked) {
+    return <MuffledBubble card={card} reason={reason} mine={mine} onPeek={() => setPeeked(true)} />;
+  }
+  if (reason && peeked) {
+    return <FeedRemuteContext.Provider value={() => setPeeked(false)}>{children}</FeedRemuteContext.Provider>;
+  }
+  return <>{children}</>;
 }
 
 /** Top strip of a bubble (sender header + feed source + quoted reply), omitted when none is shown. */
@@ -314,14 +500,24 @@ export const ScheduledBubbleContext = createContext<ScheduledBubbleActionCtx | n
  * context, as one tick would otherwise redraw every bubble on screen.
  */
 export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
-  if (card.type === 'note' && card.call) return <CallBubble note={card} at={at} mine={mine} />;
-  if (card.service && card.type === 'note') return isEventLine(card.id) ? <EventLine note={card} at={at} /> : <ServiceLine note={card} at={at} />;
-  if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
-  const coming = card.telegram?.coming ? comingMedia(card) : null;
-  if (coming) return <ComingBubble card={card} at={at} mine={mine} grouped={grouped} {...coming} />;
-  if (isStack(card)) return <StackEntry stack={card} at={at} mine={mine} grouped={grouped} />;
-  if (isPureMedia(card)) return <MediaBubble card={card} at={at} mine={mine} grouped={grouped} />;
-  return <NoteBubble note={card} at={at} mine={mine} grouped={grouped} />;
+  const renderBody = () => {
+    if (card.type === 'note' && card.call) return <CallBubble note={card} at={at} mine={mine} />;
+    if (card.service && card.type === 'note') return isEventLine(card.id) ? <EventLine note={card} at={at} /> : <ServiceLine note={card} at={at} />;
+    if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
+    const coming = card.telegram?.coming ? comingMedia(card) : null;
+    if (coming) return <ComingBubble card={card} at={at} mine={mine} grouped={grouped} {...coming} />;
+    if (isStack(card)) return <StackEntry stack={card} at={at} mine={mine} grouped={grouped} />;
+    if (isPureMedia(card)) return <MediaBubble card={card} at={at} mine={mine} grouped={grouped} />;
+    return <NoteBubble note={card} at={at} mine={mine} grouped={grouped} />;
+  };
+  if (card.feed) {
+    return (
+      <MuffledGate card={card} mine={mine}>
+        {renderBody()}
+      </MuffledGate>
+    );
+  }
+  return renderBody();
 });
 
 function BubbleMeta({ card, at, fold, pager, lead, translateBadge }: { card: NoteCard | TodoCard; at: number; fold: Fold; pager: Pager; lead?: ReactNode; translateBadge?: ReactNode }) {
@@ -577,7 +773,7 @@ function CommentButton({ card }: { card: NoteCard | TodoCard }) {
 function ReplyButton({ card }: { card: NoteCard | TodoCard }) {
   const chat = useContext(StreamChatContext);
   const trashed = useInTrash();
-  if (!chat || trashed || card.archived) return null;
+  if (!chat?.reply || trashed || card.archived) return null;
   return (
     <button
       type="button"
@@ -586,7 +782,7 @@ function ReplyButton({ card }: { card: NoteCard | TodoCard }) {
       title="Reply"
       onClick={(e) => {
         e.stopPropagation();
-        chat.reply(card);
+        chat.reply?.(card);
       }}
     >
       <Icon name="reply" size={12} />
@@ -1531,7 +1727,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const chat = useContext(StreamChatContext);
   const menu = useEntryMenu(card, {
     open,
-    reply: chat ? (quote?: string) => chat.reply(card, quote) : undefined,
+    reply: chat?.reply ? (quote?: string) => chat.reply!(card, quote) : undefined,
     translate: () => void translate(),
     translated: !!done,
     translatedFrom,
@@ -1726,7 +1922,7 @@ function ComingBubble({ card, at, mine, grouped, coming, caption }: { card: Note
   const captionTr = useCaptionTranslate(card, caption, !!mine);
   const menu = useEntryMenu(card, {
     open: openSheet,
-    reply: chat ? (quote?: string) => chat.reply(card, quote) : undefined,
+    reply: chat?.reply ? (quote?: string) => chat.reply!(card, quote) : undefined,
     ...captionTr.menuExtras,
   });
   const selected = selection?.has(card.id) ?? false;
@@ -1957,7 +2153,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
 
   const menu = useEntryMenu(card, {
     open: openSheet,
-    reply: chat ? (quote?: string) => chat.reply(card, quote) : undefined,
+    reply: chat?.reply ? (quote?: string) => chat.reply!(card, quote) : undefined,
     ...captionTr.menuExtras,
   });
   const selected = selection?.has(card.id) ?? false;
@@ -2152,7 +2348,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
   const openMenuCard = useOpen(menuCard);
   const menu = useEntryMenu(menuCard, {
     open: openMenuCard,
-    reply: chat ? (quote?: string) => chat.reply(lead, quote) : undefined,
+    reply: chat?.reply ? (quote?: string) => chat.reply!(lead, quote) : undefined,
     ...(menuCard.id === captionCard.id ? captionTr.menuExtras : {}),
   });
 
@@ -2279,7 +2475,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
               </button>
             );
           }}
-          onReply={chat ? (c) => chat.reply(c) : undefined}
+          onReply={chat?.reply ? (c) => chat.reply!(c) : undefined}
           canTrash={(idx) => !trashed && !!entries[idx] && may(entries[idx].card).edit}
           onTrash={(idx) => {
             const target = entries[idx]?.card;

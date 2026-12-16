@@ -205,8 +205,16 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
   // spaces (`across`), their Space chip narrowing them.
   const place = dated || onLibrary || onArchive || onTrash || onHistory;
   const inSpace = (pathname === '/journal' || (place && !filter.across)) && !!filter.vaultId;
+  // The unified All Feeds view is its own top-level view, not an active filter chip to clear away.
+  const onFeeds = pathname === '/journal' && !!filter.feeds && !filter.vaultId;
   // The calendar's todos are all todos, so its status is no second chip.
-  const chips = parts.filter((p) => !(dated && p.part === 'type') && !(onArchive && p.part === 'archived') && !(inSpace && p.part === 'vaultId'));
+  const chips = parts.filter(
+    (p) =>
+      !(dated && p.part === 'type') &&
+      !(onArchive && p.part === 'archived') &&
+      !(inSpace && p.part === 'vaultId') &&
+      !(onFeeds && p.part === 'feeds'),
+  );
   // One choice in a chip's menu, and its first, Any…, that takes the filter off.
   const option = <K extends keyof StreamFilter>(key: K, value: NonNullable<StreamFilter[K]>, label: string, icon: IconName, also: StreamFilter = {}): PickItem => ({
     key: String(value),
@@ -230,7 +238,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
   const offerScheduleTypes = pathname === '/journal' && !onArchive && !onTrash && !onHistory;
   const vaultScheduleCounts = useVaultScheduleCounts(inSpace && offerScheduleTypes ? filter.vaultId : undefined);
   const { reminders: barReminders, scheduled: barScheduled } = useEntryRemindersState(!!filter.reminder);
-  const clearSpecialTypes = { template: undefined, reminder: undefined };
+  const clearSpecialTypes = { template: undefined, reminder: undefined, feeds: undefined, feedPlatform: undefined };
   const kinds: PickItem[] = [
     { key: 'all', label: 'Any type', checked: !type && !filter.template && !filter.reminder, next: { ...filter, type: undefined, status: undefined, ...clearSpecialTypes } },
     ...(['note', 'todo', 'stack'] as const).map((t) => ({
@@ -363,8 +371,15 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
         };
       }),
   ];
-  // Everything off but what the page is: its space, the Archive, how it's shown. On Photos or Files, their Type too.
-  const cleared: StreamFilter = { sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined, across: filter.across };
+  // Everything off but what the page is: its space, the Archive, Feeds view, how it's shown. On Photos or Files, their Type too.
+  const cleared: StreamFilter = {
+    sort: filter.sort,
+    board: filter.board,
+    archived: onArchive || undefined,
+    feeds: onFeeds || undefined,
+    vaultId: inSpace ? filter.vaultId : undefined,
+    across: filter.across,
+  };
   const clearTo = onLibrary ? libraryPath(pathname, cleared) : path(cleared);
   // A todo's status narrows Todos, so it's offered once Todos is picked (on the calendar, where everything is a todo, always).
   const showTodoStatus = !onLibrary && (dated || (type === 'todo' && !filter.template && !filter.reminder));
@@ -482,7 +497,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
         </span>
       )}
       {/* As soon as any filter is on, a press takes them all off (a single one too, as its chip has no ×). */}
-      {(chips.length > 0 || leadOn) && (
+      {(chips.length > 0 || leadOn || (onFeeds && !!filter.feedPlatform)) && (
         <Link replace className="filter-bar__clear" to={clearTo} onClick={() => onClear?.()}>
           Clear all
         </Link>
@@ -1477,7 +1492,8 @@ export const FilterPanel = memo(function FilterPanel({
             {/* Open todos due by today, across the spaces in the folder picked: the most used view, so first. */}
             {link('today', 'Today', journalPath({ sort: filter.sort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
             {link('reminders', 'Reminders', '/reminders', pathname === '/reminders', 'bell', visibleUpcomingCount || undefined)}
-            {link('history', 'History', historyPath({ ...(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), across: true }), onHistory && across, 'history')}
+            {link('feeds', 'Feeds', journalPath({ sort: filter.sort, feeds: true }), onJournal && !!filter.feeds && !filter.vaultId, 'rss')}
+            {link('history', 'History', historyPath({ ...(onJournal || onDated || onArchive || onLibrary ? { ...filter, feeds: undefined, feedPlatform: undefined } : { sort: filter.sort }), across: true }), onHistory && across, 'history')}
             {/* Across every space (the folder picked): the calendar, the timeline, Photos, Links and Files, whose Space
                 chip narrows them. A space's own are in its Layout menu (`LayoutMenu`). */}
             {planningOn && link('calendar', 'Calendar', datedPath('/calendar', { across: true }), pathname === '/calendar' && !!filter.across, 'calendar')}

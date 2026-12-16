@@ -1,4 +1,4 @@
-import type { CardColor, CardLocation, JSONNode, MediaKind, PreviewStyle, Repeat, TelegramSource } from '../domain/types';
+import type { CardColor, CardFeedSource, CardLocation, JSONNode, MediaKind, PreviewStyle, Repeat, TelegramSource } from '../domain/types';
 
 export interface CardPatch {
   /** Turns a note into a todo or back. See `retype.ts`. */
@@ -36,6 +36,8 @@ export interface CardPatch {
   media?: MediaKind | null;
   /** The Telegram message it is, once one written here was sent there (`writeBack.ts`). */
   telegram?: TelegramSource | null;
+  /** Social / RSS feed attribution metadata (e.g. clearing `images` after archiving to Drive). */
+  feed?: CardFeedSource | null;
   /** Shared batch ID across grouped pure photo/video entries; null ungroups it. */
   batch?: string | null;
   template?: boolean;

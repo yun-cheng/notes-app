@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { bigEmojiOf } from './bigEmoji';
+import { feedMuteReason, parseVaultChatSettings } from './chatSettings';
 import { displayTitle, isBlank } from './content';
-import { detectFeedPlatform, feedHtmlToMarkdown, parseFeedDocument } from './feedParser';
+import { detectFeedPlatform, discoverFeedLinks, feedHtmlToMarkdown, parseFeedDocument } from './feedParser';
 import { EMPTY_DOC, type NoteCard } from './types';
 
 describe('feedParser', () => {
@@ -158,5 +159,49 @@ describe('feedParser', () => {
       content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '🔥' }] }] },
     };
     expect(bigEmojiOf(emojiCaption)).toBeNull();
+  });
+
+  it('discovers alternate RSS, Atom, and JSON Feed links while ranking wp-json last and ignoring comments/self-links', () => {
+    const html = `<!doctype html><html><head>
+      <title>Acme Blog</title>
+      <!-- <link rel="alternate" type="application/rss+xml" title="Commented" href="/commented.xml"> -->
+      <link rel="stylesheet" href="/app.css">
+      <link rel="alternate" type="application/json" title="WP REST" href="/wp-json/wp/v2/posts">
+      <link rel="alternate" type="application/rss+xml" title="Self" href="https://blog.acme.example/posts/">
+      <link rel="alternate" type="application/rss+xml" title="Acme RSS" href="/rss.xml">
+      <link rel="alternate" type="application/feed+json" title="Acme JSON" href="/feed.json">
+      <link rel="alternate" type="application/atom+xml" title="Local Bad" href="http://127.0.0.1/atom.xml">
+    </head><body>Hello</body></html>`;
+    const links = discoverFeedLinks(html, 'https://blog.acme.example/posts/');
+    expect(links).toEqual([
+      { url: 'https://blog.acme.example/rss.xml', title: 'Acme RSS', type: 'application/rss+xml' },
+      { url: 'https://blog.acme.example/feed.json', title: 'Acme JSON', type: 'application/feed+json' },
+      { url: 'https://blog.acme.example/wp-json/wp/v2/posts', title: 'WP REST', type: 'application/json' },
+    ]);
+  });
+
+  it('parses SpaceFeedSettings and evaluates Tapestry soft-mute mufflers for exact authors, sources, and keywords', () => {
+    const chat = parseVaultChatSettings({
+      feed: {
+        retentionDays: 30,
+        calmMode: true,
+        mutedKeywords: ['Spoilers', 'spoilers', '  giveaway  '],
+        mutedAuthors: ['@NoisyBrand', 'noisybrand', '@ai', 'SpamNews'],
+      },
+    });
+    expect(chat?.feed).toEqual({
+      retentionDays: 30,
+      calmMode: true,
+      mutedKeywords: ['Spoilers', 'giveaway'],
+      mutedAuthors: ['NoisyBrand', 'ai', 'SpamNews'],
+    });
+    expect(feedMuteReason({ author: '@noisybrand' }, 'Normal caption', chat?.feed)).toBe('@NoisyBrand');
+    // Short handle `@ai` must NOT accidentally mute `@alice` or `@openai`.
+    expect(feedMuteReason({ author: '@alice' }, 'Hello world', chat?.feed)).toBeNull();
+    expect(feedMuteReason({ author: '@openai' }, 'Hello world', chat?.feed)).toBeNull();
+    // Matching source name does not prepend a spurious `@`.
+    expect(feedMuteReason({ source: 'SpamNews' }, 'Daily roundup', chat?.feed)).toBe('SpamNews');
+    expect(feedMuteReason({ author: '@friend' }, 'Huge SPOILERS for episode 5', chat?.feed)).toBe('Spoilers');
+    expect(feedMuteReason({ author: '@friend' }, 'Lovely sunrise photo', chat?.feed)).toBeNull();
   });
 });

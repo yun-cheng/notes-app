@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { isVaultAdmin } from '../domain/chatSettings';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  FEED_RETENTION_OPTIONS,
+  isVaultAdmin,
+  normalizeFeedMuteList,
+  parseVaultChatSettings,
+  type SpaceFeedSettings,
+} from '../domain/chatSettings';
 import { detectFeedPlatform, FEED_PLATFORMS, feedPlatformLabel } from '../domain/feedParser';
+import { buildOpml, parseOpml, type OpmlFeedEntry } from '../domain/opml';
 import type { FeedPlatform, Vault } from '../domain/types';
 import { useServices } from '../state/CardsContext';
+import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import {
   createSpaceFeed,
   deleteSpaceFeed,
@@ -11,6 +19,7 @@ import {
   updateSpaceFeed,
   type SpaceFeedItem,
 } from '../sync/http';
+import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
@@ -33,8 +42,15 @@ function formatRelativePoll(at: number | null, now: number): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
+const MAX_FEEDS_PER_SPACE = 25;
+
+function splitListInput(raw: string, stripLeadingAt = false): string[] {
+  return normalizeFeedMuteList(raw.split(/[,\n]+/), { stripLeadingAt });
+}
+
 export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const { engine } = useServices();
+  const saveVault = useVaultSaver();
   const toast = useToast();
   const admin = isVaultAdmin(vault.role);
   const [feeds, setFeeds] = useState<SpaceFeedItem[]>([]);
@@ -53,21 +69,75 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [error, setError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
+  // OPML import state
+  const opmlInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const [opmlCandidates, setOpmlCandidates] = useState<OpmlFeedEntry[] | null>(null);
+  const [opmlSelected, setOpmlSelected] = useState<Set<string>>(() => new Set());
+  const [opmlImporting, setOpmlImporting] = useState(false);
+
+  // Per-Space Feedly / Tapestry / Reeder reader settings — keep optimistic state for instant checkbox/select feedback
+  // and back-to-back saves, while syncing from primitive keys so background syncs never wipe in-progress typing.
+  const currentFeedSettings = vault.chat?.feed;
+  const savedKeywords = (currentFeedSettings?.mutedKeywords ?? []).join(', ');
+  const savedAuthors = (currentFeedSettings?.mutedAuthors ?? []).join(', ');
+  const savedRetention = currentFeedSettings?.retentionDays ?? 0;
+  const savedCalmMode = !!currentFeedSettings?.calmMode;
+  const [retentionDays, setRetentionDays] = useState(savedRetention);
+  const [calmMode, setCalmMode] = useState(savedCalmMode);
+  const [mutedKeywordsText, setMutedKeywordsText] = useState(savedKeywords);
+  const [mutedAuthorsText, setMutedAuthorsText] = useState(savedAuthors);
+  const latestFeedPrefsRef = useRef<SpaceFeedSettings>(currentFeedSettings ?? {});
+
+  useEffect(() => {
+    setRetentionDays(savedRetention);
+    latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, retentionDays: savedRetention || undefined };
+  }, [vault.id, savedRetention]);
+
+  useEffect(() => {
+    setCalmMode(savedCalmMode);
+    latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, calmMode: savedCalmMode || undefined };
+  }, [vault.id, savedCalmMode]);
+
+  useEffect(() => {
+    setMutedKeywordsText(savedKeywords);
+    latestFeedPrefsRef.current = {
+      ...latestFeedPrefsRef.current,
+      mutedKeywords: currentFeedSettings?.mutedKeywords,
+    };
+  }, [vault.id, savedKeywords]);
+
+  useEffect(() => {
+    setMutedAuthorsText(savedAuthors);
+    latestFeedPrefsRef.current = {
+      ...latestFeedPrefsRef.current,
+      mutedAuthors: currentFeedSettings?.mutedAuthors,
+    };
+  }, [vault.id, savedAuthors]);
+
   const loadFeeds = useCallback(async () => {
     if (!admin || vault.encryption) {
-      setLoading(false);
-      setLoadError(null);
+      if (mountedRef.current) {
+        setLoading(false);
+        setLoadError(null);
+      }
       return;
     }
     setLoading(true);
     setLoadError(null);
     try {
       const list = await listSpaceFeeds(vault.id);
-      setFeeds(list);
+      if (mountedRef.current) setFeeds(list);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Could not load feeds.');
+      if (mountedRef.current) setLoadError(err instanceof Error ? err.message : 'Could not load feeds.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [admin, vault.id, vault.encryption]);
 
@@ -95,6 +165,22 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     );
   }
 
+  const updateFeedPrefs = (patch: Partial<SpaceFeedSettings>, message: string) => {
+    const nextFeed: SpaceFeedSettings = {
+      ...latestFeedPrefsRef.current,
+      ...patch,
+    };
+    const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), feed: nextFeed });
+    if (nextChat === undefined) {
+      toast('Could not save feed settings — check values and try again.');
+      return;
+    }
+    latestFeedPrefsRef.current = nextChat?.feed ?? {};
+    if ('retentionDays' in patch) setRetentionDays(nextFeed.retentionDays ?? 0);
+    if ('calmMode' in patch) setCalmMode(!!nextFeed.calmMode);
+    void saveVault(vault.id, { chat: nextChat }, message);
+  };
+
   const setBusy = (feedId: string, action: 'sync' | 'pause' | 'rotate' | 'remove' | null) => {
     setBusyById((cur) => {
       if (action === null) {
@@ -119,7 +205,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     let cleanUrl = url.trim();
     if (mode === 'rss') {
       if (!cleanUrl) {
-        setError('Paste an RSS, Atom, JSON Feed, or RSSHub URL.');
+        setError('Paste a website, RSS, Atom, JSON Feed, or RSSHub URL.');
         return;
       }
       if (!/^https?:\/\//i.test(cleanUrl)) {
@@ -129,7 +215,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         const parsed = new URL(cleanUrl);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error();
       } catch {
-        setError('Enter a valid public http(s) feed URL.');
+        setError('Enter a valid public http(s) URL.');
         return;
       }
     }
@@ -139,7 +225,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         kind: mode,
         ...(mode === 'rss' ? { url: cleanUrl, intervalMinutes } : {}),
         ...(title.trim() ? { title: title.trim() } : {}),
-        platform,
+        ...(platformTouched || mode === 'push' ? { platform } : {}),
       });
       setFeeds((cur) => [res.feed, ...cur]);
       setLoadError(null);
@@ -165,6 +251,125 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const remainingFeedSlots = Math.max(0, MAX_FEEDS_PER_SPACE - feeds.length);
+
+  const handleOpmlFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast('OPML file is too large (max 2 MB)');
+      return;
+    }
+    const text = await file.text();
+    if (!mountedRef.current) return;
+    const existingUrls = new Set(feeds.map((f) => f.url).filter(Boolean));
+    const parsed = parseOpml(text).filter((item) => !existingUrls.has(item.url));
+    if (!parsed.length) {
+      toast('No new feeds found in that OPML file');
+      return;
+    }
+    setOpmlCandidates(parsed);
+    setOpmlSelected(new Set(parsed.slice(0, remainingFeedSlots).map((p) => p.url)));
+  };
+
+  const handleOpmlImport = async () => {
+    if (!opmlCandidates || opmlImporting) return;
+    const chosen = opmlCandidates.filter((c) => opmlSelected.has(c.url)).slice(0, remainingFeedSlots);
+    if (!chosen.length) {
+      if (remainingFeedSlots === 0) toast(`This space already has the maximum of ${MAX_FEEDS_PER_SPACE} feeds.`);
+      return;
+    }
+    setOpmlImporting(true);
+    let added = 0;
+    let skipped = 0;
+    let stopReason: string | null = null;
+    const newFeeds: SpaceFeedItem[] = [];
+    const importedUrls = new Set<string>();
+
+    // Bounded concurrency (4 at a time) with immediate abort on offline, expired session, or space cap errors.
+    const CONCURRENCY = 4;
+    for (let i = 0; i < chosen.length && !stopReason; i += CONCURRENCY) {
+      const batch = chosen.slice(i, i + CONCURRENCY);
+      const settled = await Promise.all(
+        batch.map(async (entry) => {
+          try {
+            const res = await createSpaceFeed(vault.id, {
+              kind: 'rss',
+              url: entry.url,
+              title: entry.title,
+              platform: entry.platform,
+              syncNow: false,
+            });
+            return { ok: true as const, entry, feed: res.feed };
+          } catch (err) {
+            return { ok: false as const, entry, err };
+          }
+        }),
+      );
+      for (const r of settled) {
+        if (r.ok) {
+          newFeeds.push(r.feed);
+          importedUrls.add(r.entry.url);
+          added++;
+        } else {
+          skipped++;
+          if (r.err instanceof SyncOffline) {
+            stopReason = 'You are offline — reconnect and try again.';
+          } else if (r.err instanceof SyncAuthExpired) {
+            stopReason = 'Your session expired — sign in again.';
+          } else if (r.err instanceof Error && /at most \d+ feeds/i.test(r.err.message)) {
+            stopReason = r.err.message;
+          }
+        }
+      }
+    }
+
+    if (!mountedRef.current) return;
+    if (newFeeds.length) setFeeds((cur) => [...newFeeds.reverse(), ...cur]);
+    if (stopReason && added === 0) {
+      // Keep candidates open so the user can retry once reconnected or after removing a feed.
+      setOpmlImporting(false);
+      toast(stopReason);
+      return;
+    }
+    if (stopReason) {
+      const remaining = opmlCandidates.filter((c) => !importedUrls.has(c.url));
+      setOpmlCandidates(remaining.length ? remaining : null);
+      setOpmlSelected((cur) => new Set([...cur].filter((u) => !importedUrls.has(u))));
+    } else {
+      setOpmlCandidates(null);
+      setOpmlSelected(new Set());
+    }
+    setOpmlImporting(false);
+    toast(
+      stopReason
+        ? `Imported ${added} ${added === 1 ? 'feed' : 'feeds'} before stopping: ${stopReason}`
+        : skipped > 0
+          ? `Imported ${added} ${added === 1 ? 'feed' : 'feeds'} (${skipped} skipped)`
+          : `Imported ${added} ${added === 1 ? 'feed' : 'feeds'} — syncing in background`,
+    );
+  };
+
+  const handleOpmlExport = () => {
+    const rssFeeds = feeds.filter((f) => f.kind === 'rss' && f.url);
+    if (!rssFeeds.length) {
+      toast('No RSS feeds to export in this space');
+      return;
+    }
+    const xml = buildOpml(vault.name, rssFeeds);
+    const blob = new Blob([xml], { type: 'text/x-opml+xml;charset=utf-8' });
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = `${vault.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'space'}-feeds.opml`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+    toast('Exported OPML file');
   };
 
   const handleSync = async (feed: SpaceFeedItem) => {
@@ -246,34 +451,122 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     ? `curl -X POST "${revealedToken.pushUrl}" \\\n  -H "Authorization: Bearer ${revealedToken.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"items":[{"externalId":"demo-1","author":"@natgeo","text":"Hello from my social feed!","url":"https://instagram.com/p/demo"}]}'`
     : '';
 
+  const hasRssFeeds = feeds.some((f) => f.kind === 'rss' && f.url);
+
   return (
     <Section title="Feed sources">
       <p className="prose-note">
-        Pull posts into this space from RSS / Atom / JSON feeds (including self-hosted <strong>RSSHub</strong> or{' '}
-        <strong>RSS-Bridge</strong> routes for Instagram, Threads, X, Facebook, YouTube, Reddit, and Bluesky), or create
-        a <strong>Push bridge</strong> token for scripts like <code>instagrapi</code> or <code>twikit</code>.
+        Paste any website, RSS / Atom / JSON feed, or self-hosted <strong>RSSHub</strong> URL (feeds are auto-discovered
+        from normal site links), or create a <strong>Push bridge</strong> token for our browser extension,{' '}
+        <code>instagrapi</code>, or <code>twikit</code>.
       </p>
 
-      <div className="feed-cfg__tabs" role="tablist" aria-label="Feed source type">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'rss'}
-          className={`feed-cfg__tab${mode === 'rss' ? ' is-active' : ''}`}
-          onClick={() => switchMode('rss')}
-        >
-          RSS / RSSHub URL
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'push'}
-          className={`feed-cfg__tab${mode === 'push' ? ' is-active' : ''}`}
-          onClick={() => switchMode('push')}
-        >
-          Push bridge token
-        </button>
+      <div className="feed-cfg__bar">
+        <div className="feed-cfg__tabs" role="tablist" aria-label="Feed source type">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'rss'}
+            className={`feed-cfg__tab${mode === 'rss' ? ' is-active' : ''}`}
+            onClick={() => switchMode('rss')}
+          >
+            RSS / Site URL
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'push'}
+            className={`feed-cfg__tab${mode === 'push' ? ' is-active' : ''}`}
+            onClick={() => switchMode('push')}
+          >
+            Push bridge token
+          </button>
+        </div>
+        <div className="feed-cfg__opml-btns">
+          <input
+            ref={opmlInputRef}
+            type="file"
+            accept=".opml,.xml,text/xml,application/xml,text/x-opml"
+            hidden
+            onChange={(e) => void handleOpmlFile(e)}
+          />
+          <button
+            type="button"
+            className="btn btn--quiet"
+            disabled={loading || opmlImporting}
+            onClick={() => opmlInputRef.current?.click()}
+          >
+            Import OPML
+          </button>
+          {hasRssFeeds && (
+            <button type="button" className="btn btn--quiet" onClick={handleOpmlExport}>
+              Export OPML
+            </button>
+          )}
+        </div>
       </div>
+
+      {opmlCandidates && (
+        <div className="feed-cfg__opml" role="region" aria-label="Import OPML feeds">
+          <div className="feed-cfg__token-head">
+            <strong>
+              Found {opmlCandidates.length} new {opmlCandidates.length === 1 ? 'feed' : 'feeds'} in OPML
+              {remainingFeedSlots < opmlCandidates.length
+                ? ` (${remainingFeedSlots} ${remainingFeedSlots === 1 ? 'slot' : 'slots'} left in this space)`
+                : ''}
+            </strong>
+            <button type="button" className="btn btn--quiet" disabled={opmlImporting} onClick={() => setOpmlCandidates(null)}>
+              Cancel
+            </button>
+          </div>
+          {remainingFeedSlots === 0 && (
+            <p className="prose-note">This space already has {MAX_FEEDS_PER_SPACE} feeds. Remove one before importing more.</p>
+          )}
+          <ul className="feed-cfg__opml-list">
+            {opmlCandidates.map((item) => {
+              const checked = opmlSelected.has(item.url);
+              const atCap = !checked && opmlSelected.size >= remainingFeedSlots;
+              return (
+                <li key={item.url}>
+                  <label className="feed-cfg__opml-row">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={opmlImporting || atCap}
+                      onChange={(e) => {
+                        setOpmlSelected((cur) => {
+                          const next = new Set(cur);
+                          if (e.target.checked) {
+                            if (next.size < remainingFeedSlots) next.add(item.url);
+                          } else {
+                            next.delete(item.url);
+                          }
+                          return next;
+                        });
+                      }}
+                    />
+                    <span className={`bubble__feed-badge bubble__feed-badge--${item.platform}`}>
+                      {feedPlatformLabel(item.platform)}
+                    </span>
+                    <span className="feed-cfg__opml-title">{item.title}</span>
+                    {item.folder && <span className="feed-cfg__pill">{item.folder}</span>}
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="feed-cfg__row">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={opmlImporting || opmlSelected.size === 0}
+              onClick={() => void handleOpmlImport()}
+            >
+              {opmlImporting ? 'Importing…' : `Import ${opmlSelected.size} selected`}
+            </button>
+          </div>
+        </div>
+      )}
 
       <form className="feed-cfg__form" noValidate onSubmit={(e) => void handleAdd(e)}>
         {mode === 'rss' && (
@@ -282,7 +575,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             inputMode="url"
             className="text-input"
             aria-label="Feed URL"
-            placeholder="https://your-rsshub.example/instagram/user/natgeo?format=json"
+            placeholder="https://blog.example.com or https://your-rsshub/instagram/user/natgeo?format=json"
             value={url}
             disabled={submitting}
             onChange={(e) => {
@@ -488,6 +781,90 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             );
           })}
         </ul>
+      )}
+
+      {(feeds.length > 0 || currentFeedSettings) && (
+        <div className="feed-cfg__reader">
+          <strong className="feed-cfg__reader-title">Reader preferences</strong>
+          <label className="field-row">
+            <span className="field-row__label">Auto-prune old feed posts</span>
+            <select
+              aria-label="Auto-prune old feed posts"
+              value={retentionDays}
+              onChange={(e) => {
+                const days = Number(e.target.value);
+                updateFeedPrefs(
+                  { retentionDays: days || undefined },
+                  days ? `Feed posts auto-prune after ${days} days` : 'Feed posts kept forever',
+                );
+              }}
+            >
+              {FEED_RETENTION_OPTIONS.map((o) => (
+                <option key={o.days} value={o.days}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="prose-note">Pinned, commented, reminded, tagged, todo, and Drive-saved posts are always kept.</p>
+
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={calmMode}
+              onChange={(e) =>
+                updateFeedPrefs(
+                  { calmMode: e.target.checked || undefined },
+                  e.target.checked ? 'Calm mode on (unread badges hidden)' : 'Calm mode off',
+                )
+              }
+            />
+            <span>Calm mode (hide unread counts and unread dividers on this space)</span>
+          </label>
+
+          <form
+            className="feed-cfg__mutes"
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateFeedPrefs(
+                {
+                  mutedKeywords: splitListInput(mutedKeywordsText, false),
+                  mutedAuthors: splitListInput(mutedAuthorsText, true),
+                },
+                'Soft-mute mufflers updated',
+              );
+            }}
+          >
+            <label className="feed-cfg__mute-field">
+              <span>Soft-mute keywords (comma-separated)</span>
+              <input
+                type="text"
+                className="text-input"
+                aria-label="Muted keywords"
+                placeholder="spoilers, giveaway, promo"
+                value={mutedKeywordsText}
+                onChange={(e) => setMutedKeywordsText(e.target.value)}
+              />
+            </label>
+            <label className="feed-cfg__mute-field">
+              <span>Soft-mute authors (comma-separated)</span>
+              <input
+                type="text"
+                className="text-input"
+                aria-label="Muted authors"
+                placeholder="@noisyaccount, BrandName"
+                value={mutedAuthorsText}
+                onChange={(e) => setMutedAuthorsText(e.target.value)}
+              />
+            </label>
+            <div className="feed-cfg__row">
+              <button type="submit" className="btn">
+                Save mufflers
+              </button>
+              <span className="prose-note">Matching posts collapse into a 1-line stub you can still peek at.</span>
+            </div>
+          </form>
+        </div>
       )}
     </Section>
   );

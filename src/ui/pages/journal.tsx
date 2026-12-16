@@ -7,7 +7,8 @@ import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
 import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
 import { entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
-import type { NoteCard, TodoCard } from '../../domain/types';
+import { FEED_PLATFORMS, feedPlatformLabel } from '../../domain/feedParser';
+import type { FeedPlatform, NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
 import { useFeature } from '../../state/features';
@@ -90,7 +91,7 @@ function SpaceOrSpaces() {
   const { vaults, locked, accountId, index } = useCards();
   const sync = useSyncStatus();
   const wide = useWide();
-  const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.reminder && !filter.when;
+  const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.reminder && !filter.feeds && !filter.when;
   if (!mixed) return <JournalStream />;
   const open = (id: string | null | undefined) => vaults.find((v) => v.id === id && !(v.hidden && locked.has(v.id)));
   const entryId = pathname.startsWith('/journal/') ? decodeURIComponent(pathname.slice('/journal/'.length)) : null;
@@ -394,10 +395,35 @@ function JournalStream() {
   // Always show sender aliases when any member in the space is anonymous (even in a 2-member space) so people know who to @mention.
   const hasAnonymousMember = spaceMembers.some((m) => m.anonymous);
   const effectiveOneOnOne = oneOnOne && !hasAnonymousMember;
-  const trackRead = !!openReadableVaultId && ((vault!.members ?? 1) > 1 || (isChatSpace(vault!) && !isSavedMessages(vault!)));
-  // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
+  const spaceHasFeeds = useMemo(() => {
+    if (!openReadableVaultId) return false;
+    return index.live.some((c) => c.type !== 'tag' && !c.archived && !c.template && c.vaultId === openReadableVaultId && !!c.feed);
+  }, [openReadableVaultId, index.live]);
+  const trackRead =
+    !!openReadableVaultId &&
+    ((vault!.members ?? 1) > 1 || (isChatSpace(vault!) && !isSavedMessages(vault!)) || spaceHasFeeds);
+  const feedPlatformsPresent = useMemo(() => {
+    if (!filter.feeds) return [] as FeedPlatform[];
+    const present = new Set<FeedPlatform>();
+    const scopeIds = filter.vaultIds?.length ? new Set(filter.vaultIds) : null;
+    for (const card of index.live) {
+      if (card.type !== 'tag' && !card.archived && !card.template && card.feed) {
+        if (filter.vaultId) {
+          const shared = sharedInto.get(card.id);
+          if (card.vaultId !== filter.vaultId && !shared?.includes(filter.vaultId)) continue;
+        } else if (scopeIds) {
+          const shared = sharedInto.get(card.id);
+          if (!scopeIds.has(card.vaultId) && !shared?.some((v) => scopeIds.has(v))) continue;
+        }
+        present.add(card.feed.platform);
+      }
+    }
+    if (filter.feedPlatform) present.add(filter.feedPlatform);
+    return FEED_PLATFORMS.map((p) => p.id).filter((id) => present.has(id));
+  }, [filter.feeds, filter.vaultId, filter.vaultIds, filter.feedPlatform, index.live, sharedInto]);
+  // Snapshot unread boundary once upon entering an unfiltered written-order chat/feed space, before `markVaultSeen` advances it.
   const unreadScopeKey =
-    trackRead && !isNarrowed(filter) && (filter.sort ?? 'written') === 'written' && !filter.board && !words
+    trackRead && !vault?.chat?.feed?.calmMode && !isNarrowed(filter) && (filter.sort ?? 'written') === 'written' && !filter.board && !words
       ? `${accountId}:${vault!.id}`
       : null;
   const unreadSnap = useRef<{
@@ -521,12 +547,13 @@ function JournalStream() {
     },
     [navigate],
   );
+  const hideComposer = !!filter.archived || !!filter.feeds;
   const chatActions = useMemo(
     () => ({
-      reply: (card: NoteCard | TodoCard, quote?: string) => setReplyingTo({ card, quote: normalizeReplyQuote(quote) }),
+      reply: hideComposer ? undefined : (card: NoteCard | TodoCard, quote?: string) => setReplyingTo({ card, quote: normalizeReplyQuote(quote) }),
       jump: jumpToEntry,
     }),
-    [jumpToEntry],
+    [hideComposer, jumpToEntry],
   );
 
   const selecting = selection.selecting;
@@ -667,6 +694,8 @@ function JournalStream() {
                       ? vault.name
                     : filter.reminder
                       ? 'Reminders'
+                    : filter.feeds
+                      ? 'Feeds'
                     : tag
                       ? tag.title
                       : // A view across spaces is named by what it shows: Due today, Waiting, a day.
@@ -712,6 +741,27 @@ function JournalStream() {
                 <div className="vault-topic">{vault.chat.description}</div>
               )}
               {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && <SpaceCallBanner vaultId={vault.id} />}
+              {filter.feeds && (feedPlatformsPresent.length > 1 || !!filter.feedPlatform) && (
+                <div className="feed-platform-bar" role="group" aria-label="Filter by platform">
+                  <button
+                    type="button"
+                    className={`chip filter-chip${!filter.feedPlatform ? ' is-set' : ''}`}
+                    onClick={() => void navigate(journalPath({ ...filter, feedPlatform: undefined }), { replace: true })}
+                  >
+                    All
+                  </button>
+                  {feedPlatformsPresent.map((plat) => (
+                    <button
+                      key={plat}
+                      type="button"
+                      className={`chip filter-chip${filter.feedPlatform === plat ? ' is-set' : ''}`}
+                      onClick={() => void navigate(journalPath({ ...filter, feedPlatform: filter.feedPlatform === plat ? undefined : plat }), { replace: true })}
+                    >
+                      {feedPlatformLabel(plat)}
+                    </button>
+                  ))}
+                </div>
+              )}
               <SpaceTranslateBar />
               <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
             </>
@@ -765,6 +815,8 @@ function JournalStream() {
                     ? filter.has || filter.when || filter.tagId
                       ? 'No scheduled messages or reminders match these filters.'
                       : 'No scheduled messages or reminders here yet. Right-click any entry to set a reminder, or right-click Send below to schedule a message.'
+                  : filter.feeds
+                    ? 'No feed posts yet. Open any space’s Settings → Feed sources to subscribe to RSS / RSSHub feeds or create a Push bridge.'
                   : filter.type === 'stack'
                     ? 'No stacks here yet. Pick two or more entries and press Stack in the bar at the bottom to make one.'
                   : filter.template
@@ -775,8 +827,8 @@ function JournalStream() {
               }
             />
             {/* The bars at the foot of the journal, on a ground of their own, so entries scroll away behind them, not under and past them. */}
-            {filter.archived ? (
-              // Archived entries are only put away, not written: no box, so the bars float.
+            {hideComposer ? (
+              // Archived and unified Feeds views are read-only streams: no composer box, so the bars float.
               <>
                 <FloatDock open={selecting || viewOnly}>
                   {/* Hidden, the picked entries' bar keeps its room, so picking moves nothing. */}

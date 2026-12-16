@@ -6,18 +6,27 @@ Because imported posts land as native entries, they automatically work with `not
 
 ---
 
-## 1. What Is Built Today (v1)
+## 1. What Is Built Today (v1 + v2)
 
-- **Pull mode (RSS 2.0 / Atom 1.0 / JSON Feed 1.x):**
+- **Pull mode (RSS 2.0 / Atom 1.0 / JSON Feed 1.x + Auto-Discovery + OPML):**
   - Open **Space → Settings → Feed sources → RSS / RSSHub URL** to subscribe a Space to up to 25 feeds.
+  - **Feed URL Auto-Discovery:** paste a regular blog or site URL (e.g. `https://example.com`) and the server probes `<link rel="alternate">` candidates automatically.
+  - **OPML Import & Export:** import subscriptions from Feedly / Inoreader / NetNewsWire `.opml` files with per-feed selection and folder labels, or export a Space's RSS feeds as standard OPML 2.0.
   - Works natively with blogs, Substacks, YouTube channels, Reddit subreddits, Bluesky profiles, Mastodon, and self-hosted **[DIYgod/RSSHub](https://github.com/DIYgod/RSSHub)** / **[RSS-Bridge](https://github.com/RSS-Bridge/rss-bridge)** routes for Instagram, Threads, X, and Facebook.
   - Supports conditional `ETag` / `304 Not Modified` polling, SSRF protection, duplicate-URL guards, exponential error backoff, and a CPU-budgeted 5-minute Worker cron.
-- **Push mode (`POST /api/feeds/push`):**
+- **Push mode (`POST /api/feeds/push`) + Chrome/Edge MV3 Browser Extension (`extension/`):**
   - Open **Space → Settings → Feed sources → Push bridge token** to generate a scoped SHA-256-hashed bearer token (rotatable anytime).
+  - **Manifest V3 Browser Extension ([`extension/`](../extension/README.md)):** load unpacked in Chrome/Edge to sync posts from already-logged-in **Instagram, Threads, X, and Facebook** tabs via 1-click sync, optional passive auto-capture while scrolling, and right-click **"Save link/post to Notes"**.
   - External open-source bridges (see [`bridges/README.md`](../bridges/README.md)) can push up to 40 normalized posts per request with atomic server-side deduplication by `externalId`:
     - [`bridges/docker-compose.rsshub.yml`](../bridges/docker-compose.rsshub.yml) — self-hosted RSSHub + Redis
     - [`bridges/instagram_home_bridge.py`](../bridges/instagram_home_bridge.py) — local Instagram Home Feed via `subzeroid/instagrapi`
     - [`bridges/x_home_bridge.py`](../bridges/x_home_bridge.py) — local X Following timeline via `d60/twikit`
+- **Feedly / Tapestry / Reeder Reader Upgrades:**
+  - **Unified "All Feeds" View (`/journal?feeds=1`):** accessible under **More → Feeds**, with quick platform filter chips (`All`, `Instagram`, `Threads`, `X`, `Facebook`, `RSS`, etc.).
+  - **Per-Space Auto-Prune Retention:** auto-delete untouched feed posts after 7 / 14 / 30 / 90 days while keeping anything pinned, converted to a todo, tagged, reacted, archived, commented, reminded, shared, edited, or with photos saved to Drive forever.
+  - **Tapestry Soft-Mute Mufflers:** per-Space muted keywords and authors collapse matching posts into a 1-line stub with **Peek** / **Hide** (preserving keyboard navigation, selection, and context menus without triggering auto-translation).
+  - **Reeder Calm Mode:** optional per-Space toggle suppressing automatic unread counts and unread dividers on high-volume feed Spaces while still honoring explicit manual "Mark as unread".
+  - **1-Click "Save photo(s) to Drive":** archives expiring external CDN preview photos into permanent Drive attachments on the entry.
 - **Native feed card presentation:**
   - Platform badge (`Instagram`, `Threads`, `X`, `Facebook`, `YouTube`, `Reddit`, `Bluesky`, `Mastodon`, `RSS`), `@author` handle, clickable **Open ↗** link, and responsive lazy-loaded media grid with expired-image fallback.
   - Automatically paused and blocked on end-to-end encrypted Spaces; feed management and ingestion are restricted to Space owners and admins.

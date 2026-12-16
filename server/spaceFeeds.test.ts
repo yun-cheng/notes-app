@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CreateSpaceFeedResponse, PullResponse, SpaceFeedListResponse, SyncSpaceFeedResponse } from '../src/sync/protocol';
-import { pollDueSpaceFeeds } from './spaceFeeds';
+import { pollDueSpaceFeeds, pruneExpiredFeedCards } from './spaceFeeds';
 import { setup } from './testHarness';
 import type { WebFetch } from './unfurl';
 
@@ -314,5 +314,184 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       body: JSON.stringify({ items: [{ externalId: 'th:1001', text: 'Should be blocked' }] }),
     });
     expect(encPush.status).toBe(409);
+
+    // CORS preflight works on /api/feeds/push for browser extensions.
+    const corsRes = await call('/api/feeds/push', { method: 'OPTIONS' });
+    expect(corsRes.status).toBe(204);
+    expect(corsRes.headers.get('access-control-allow-origin')).toBe('*');
+  });
+
+  it('auto-discovers feed URLs (skipping wp-json and rejecting duplicates) and prunes only untouched expired feed cards without pinned starvation', async () => {
+    const webFetch: WebFetch = async (url) => {
+      if (url === 'https://blog.example.com/') {
+        return new Response(
+          `<html><head>
+            <link rel="alternate" type="application/json" title="WP REST" href="/wp-json/wp/v2/posts">
+            <link rel="alternate" type="application/feed+json" title="Example Blog" href="/feed.json">
+          </head><body>Hi</body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (url === 'https://blog.example.com/wp-json/wp/v2/posts') {
+        return new Response(JSON.stringify({ id: 1, type: 'wp_post' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === 'https://blog.example.com/alias/') {
+        return new Response(
+          `<html><head><link rel="alternate" type="application/feed+json" href="https://blog.example.com/feed.json"></head></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (url === 'https://blog.example.com/feed.json') {
+        return new Response(
+          JSON.stringify({
+            version: 'https://jsonfeed.org/version/1.1',
+            title: 'Example Blog',
+            items: [
+              { id: 'old-plain', content_text: 'Old disposable post', date_published: '2026-11-01T00:00:00Z' },
+              { id: 'old-pinned', content_text: 'Old pinned post', date_published: '2026-11-01T00:00:00Z' },
+              { id: 'old-commented', content_text: 'Old commented post', date_published: '2026-11-01T00:00:00Z' },
+              { id: 'old-reminded', content_text: 'Old reminded post', date_published: '2026-11-01T00:00:00Z' },
+              { id: 'old-todo', content_text: 'Old converted todo', date_published: '2026-11-01T00:00:00Z' },
+              { id: 'old-tagged', content_text: 'Old tagged post', date_published: '2026-11-01T00:00:00Z' },
+              { id: 'old-saved-photo', content_text: 'Old Drive photo post', date_published: '2026-11-01T00:00:00Z' },
+              { id: 'fresh-post', content_text: 'Fresh post', date_published: '2026-12-25T00:00:00Z' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/feed+json' } },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const now = Date.parse('2026-12-16T12:00:00Z');
+    const { db, signIn, call, pull } = setup({ startAt: now, webFetch });
+    const ann = await signIn('ann');
+
+    const vRes = await call(
+      '/api/vaults',
+      { method: 'POST', body: JSON.stringify({ name: 'News', chat: { feed: { retentionDays: 14 } } }) },
+      ann.cookie,
+    );
+    const news = (await vRes.json()) as { id: string };
+
+    // Paste regular site URL -> skips wp-json, auto-discovers /feed.json, and imports all 8 posts!
+    const addRes = await call(
+      `/api/vaults/${news.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://blog.example.com/' }) },
+      ann.cookie,
+    );
+    expect(addRes.status).toBe(201);
+    const added = (await addRes.json()) as CreateSpaceFeedResponse;
+    expect(added.feed.url).toBe('https://blog.example.com/feed.json');
+    expect(added.feed.title).toBe('Example Blog');
+    expect(added.imported).toBe(8);
+
+    // Pasting another URL that discovers the same /feed.json returns 409 Conflict and leaves no broken row.
+    const dupRes = await call(
+      `/api/vaults/${news.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://blog.example.com/alias/' }) },
+      ann.cookie,
+    );
+    expect(dupRes.status).toBe(409);
+    const listAfterDup = (await (await call(`/api/vaults/${news.id}/feeds`, {}, ann.cookie)).json()) as { feeds: unknown[] };
+    expect(listAfterDup.feeds).toHaveLength(1);
+
+    // Freshly imported posts (even with old publishedAt) are NOT pruned on the day they were imported.
+    expect(await pruneExpiredFeedCards(db, now)).toBe(0);
+
+    const pulled1 = (await pull(ann.cookie, 0)) as PullResponse;
+    const byExt = new Map<string, { id: string; payload: string }>();
+    for (const r of pulled1.records) {
+      if (r.vault_id !== news.id) continue;
+      const p = JSON.parse(r.payload) as { feed?: { externalId?: string } };
+      if (p.feed?.externalId) byExt.set(p.feed.externalId, { id: r.id, payload: r.payload });
+    }
+
+    // Protect user-acted-on posts: pin, comment, reminder (even after sent_at), todo conversion, tag, Drive-saved photo.
+    const pinnedRec = byExt.get('old-pinned')!;
+    await db
+      .prepare(`UPDATE cards SET payload = ? WHERE id = ?`)
+      .bind(JSON.stringify({ ...JSON.parse(pinnedRec.payload), pinnedAt: now }), pinnedRec.id)
+      .run();
+
+    const commentedRec = byExt.get('old-commented')!;
+    await call(`/api/cards/${commentedRec.id}/comments`, { method: 'POST', body: JSON.stringify({ body: 'Keep me!' }) }, ann.cookie);
+
+    const remindedRec = byExt.get('old-reminded')!;
+    await call(
+      '/api/entry-reminders',
+      { method: 'POST', body: JSON.stringify({ cardId: remindedRec.id, vaultId: news.id, remindAt: now + 3_600_000 }) },
+      ann.cookie,
+    );
+    // Even after the reminder fires (`sent_at` set), the post remains protected.
+    await db.prepare(`UPDATE entry_reminders SET sent_at = ? WHERE card_id = ?`).bind(now + 3_600_000, remindedRec.id).run();
+
+    const todoRec = byExt.get('old-todo')!;
+    await db
+      .prepare(`UPDATE cards SET payload = ? WHERE id = ?`)
+      .bind(JSON.stringify({ ...JSON.parse(todoRec.payload), type: 'todo', status: 'open' }), todoRec.id)
+      .run();
+
+    const taggedRec = byExt.get('old-tagged')!;
+    await db
+      .prepare(`UPDATE cards SET payload = ? WHERE id = ?`)
+      .bind(JSON.stringify({ ...JSON.parse(taggedRec.payload), tags: ['tag-1'] }), taggedRec.id)
+      .run();
+
+    const savedPhotoRec = byExt.get('old-saved-photo')!;
+    await db
+      .prepare(`UPDATE cards SET payload = ? WHERE id = ?`)
+      .bind(
+        JSON.stringify({
+          ...JSON.parse(savedPhotoRec.payload),
+          content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'drive-photo-1' } }] },
+        }),
+        savedPhotoRec.id,
+      )
+      .run();
+
+    // Insert 210 older pinned feed cards to prove pinned cards never starve SQL pruning window.
+    const pinBatch = [];
+    for (let i = 0; i < 210; i++) {
+      pinBatch.push(
+        db
+          .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, ?, ?)`)
+          .bind(
+            `pinned-bulk-${i}`,
+            news.id,
+            now - 60 * 86_400_000 + i,
+            1000 + i,
+            JSON.stringify({
+              type: 'note',
+              title: '',
+              content: { type: 'doc', content: [{ type: 'paragraph' }] },
+              tags: [],
+              createdAt: now - 60 * 86_400_000,
+              pinnedAt: now - 50 * 86_400_000,
+              feed: { platform: 'rss', externalId: `bulk-${i}` },
+            }),
+          ),
+      );
+    }
+    await db.batch(pinBatch);
+
+    // Update `fresh-post` so it was imported 5 days before the prune run (still inside the 14-day window).
+    const freshRec = byExt.get('fresh-post')!;
+    const recentAt = now + 10 * 86_400_000;
+    await db
+      .prepare(`UPDATE cards SET updated_at = ?, payload = ? WHERE id = ?`)
+      .bind(recentAt, JSON.stringify({ ...JSON.parse(freshRec.payload), createdAt: recentAt }), freshRec.id)
+      .run();
+
+    // Advance 15 days -> ONLY `old-plain` is soft-deleted; every user-acted-on post and fresh post survive!
+    const pruned = await pruneExpiredFeedCards(db, now + 15 * 86_400_000);
+    expect(pruned).toBe(1);
+
+    const pulled2 = (await pull(ann.cookie, pulled1.next)) as PullResponse;
+    const deletedIds = pulled2.records.filter((r) => r.deleted).map((r) => r.id);
+    expect(deletedIds).toEqual([byExt.get('old-plain')!.id]);
   });
 });

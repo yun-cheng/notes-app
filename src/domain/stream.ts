@@ -3,7 +3,8 @@ import { checklistProgress, fileAttachments, hasPhoto, isAudio, isVideo, linkedC
 import { addDays, addMonths, formatRange, isDateKey, relativeDay, toDateKey } from './dates';
 import { isStack } from './stacks';
 import { rankIn, type TagGroup } from './tagGroups';
-import type { Card, JSONNode, NoteCard, TodoCard } from './types';
+import type { Card, FeedPlatform, JSONNode, NoteCard, TodoCard } from './types';
+import { isFeedPlatform } from './feedParser';
 
 /**
  * One bubble in the journal stream. `day` is the date it's grouped under: the day it was written, or with other
@@ -63,6 +64,10 @@ export interface StreamFilter {
   template?: boolean;
   /** Unified Scheduled messages & Reminders view (`entry_reminders` + `scheduled_cards`), shown under Type in the journal. */
   reminder?: boolean;
+  /** Unified All Feeds view showing entries imported via Feed-Linked Spaces (`card.feed != null`). */
+  feeds?: boolean;
+  /** Optional platform filter when `feeds` is active (e.g. `'instagram'`, `'x'`, `'threads'`, `'facebook'`). */
+  feedPlatform?: FeedPlatform;
   /**
    * Shown as a board, with a tag group's tags as columns (`board.ts`): the group's ID, or `pick` to choose one.
    * Like the sort, it's how the entries show, not which.
@@ -100,6 +105,11 @@ export function parseFilter(params: URLSearchParams): StreamFilter {
     archived: params.get('archived') === '1' || undefined,
     template: params.get('template') === '1' || undefined,
     reminder: params.get('reminder') === '1' || params.get('scheduled') === '1' || undefined,
+    feeds: params.get('feeds') === '1' || undefined,
+    feedPlatform: (() => {
+      const p = params.get('platform');
+      return p && isFeedPlatform(p) ? p : undefined;
+    })(),
     board: params.get('board') || undefined,
     across: params.get('across') === '1' || undefined,
   };
@@ -127,12 +137,14 @@ export function filterParams(filter: StreamFilter): URLSearchParams {
   if (filter.archived) params.set('archived', '1');
   if (filter.template) params.set('template', '1');
   if (filter.reminder) params.set('reminder', '1');
+  if (filter.feeds) params.set('feeds', '1');
+  if (filter.feeds && filter.feedPlatform) params.set('platform', filter.feedPlatform);
   if (filter.board) params.set('board', filter.board);
   if (filter.across) params.set('across', '1');
   return params;
 }
 
-export const isFiltered = (f: StreamFilter) => !!(f.type || f.status || f.when || f.tagId || f.vaultId || f.has || f.archived || f.template || f.reminder);
+export const isFiltered = (f: StreamFilter) => !!(f.type || f.status || f.when || f.tagId || f.vaultId || f.has || f.archived || f.template || f.reminder || f.feeds);
 
 /** Whether a filter that can be taken off narrows it: a space's own page is that space, not a filter on it. */
 export const isNarrowed = (f: StreamFilter) => isFiltered(f.across ? f : { ...f, vaultId: undefined });
@@ -143,12 +155,12 @@ export const isNarrowed = (f: StreamFilter) => isFiltered(f.across ? f : { ...f,
  * with no date, templates, the archive), which is the journal's.
  */
 export function datedFilter(f: StreamFilter): StreamFilter | null {
-  if (f.type === 'note' || f.type === 'stack' || f.when || f.has || f.status === 'undated' || f.template || f.archived || f.reminder) return null;
+  if (f.type === 'note' || f.type === 'stack' || f.when || f.has || f.status === 'undated' || f.template || f.archived || f.reminder || f.feeds) return null;
   return { status: f.status, tagId: f.tagId, vaultId: f.vaultId, across: f.across };
 }
 
 /** One part of a filter, as a chip names it. */
-export type FilterPart = 'type' | 'status' | 'when' | 'tagId' | 'vaultId' | 'has' | 'archived' | 'template' | 'reminder';
+export type FilterPart = 'type' | 'status' | 'when' | 'tagId' | 'vaultId' | 'has' | 'archived' | 'template' | 'reminder' | 'feeds';
 
 /**
  * The parts a filter is made of, in the order they're named, each with the filter that's left without it (same
@@ -160,7 +172,9 @@ export function filterParts(f: StreamFilter): { part: FilterPart; without: Strea
   const parts: { part: FilterPart; without: StreamFilter }[] = [];
   if (type) parts.push({ part: 'type', without: { ...f, type: undefined, status: undefined } });
   if (f.status) parts.push({ part: 'status', without: { ...f, type, status: undefined } });
-  for (const part of ['when', 'tagId', 'vaultId', 'has', 'archived', 'template', 'reminder'] as const) if (f[part]) parts.push({ part, without: { ...f, [part]: undefined } });
+  for (const part of ['when', 'tagId', 'vaultId', 'has', 'archived', 'template', 'reminder', 'feeds'] as const) {
+    if (f[part]) parts.push({ part, without: { ...f, [part]: undefined, ...(part === 'feeds' ? { feedPlatform: undefined } : {}) } });
+  }
   return parts;
 }
 
@@ -344,7 +358,7 @@ export type SharedInto = ReadonlyMap<string, readonly string[]>;
  * only; without it, archived ones still pass here (their history shows), and the journal leaves them out itself.
  */
 export function entryMatcher(filter: StreamFilter, today: string, sharedInto?: SharedInto): (card: Card, day?: string) => boolean {
-  const { tagId, vaultId, status, has, archived, template } = filter;
+  const { tagId, vaultId, status, has, archived, template, feeds, feedPlatform } = filter;
   const type = effectiveType(filter);
   const within = filter.vaultIds && !vaultId ? new Set(filter.vaultIds) : null;
   const [from, to] = filter.when ? whenRange(filter.when, today) : ['', '9999'];
@@ -358,6 +372,7 @@ export function entryMatcher(filter: StreamFilter, today: string, sharedInto?: S
     (!has || contains(card, has)) &&
     (!archived || !!card.archived) &&
     (!template || !!card.template) &&
+    (!feeds || (!!card.feed && (!feedPlatform || card.feed.platform === feedPlatform))) &&
     day >= from &&
     day <= to;
 }

@@ -1,6 +1,8 @@
 import type { Hono } from 'hono';
+import { parseVaultChatSettings } from '../src/domain/chatSettings';
 import {
   detectFeedPlatform,
+  discoverFeedLinks,
   feedHtmlToMarkdown,
   isFeedPlatform,
   parseFeedDocument,
@@ -19,6 +21,7 @@ import {
 } from '../src/sync/protocol';
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
+import { notifyVaultMembers } from './live';
 import { pushRecords } from './sync';
 import { isPublicWebUrl, type WebFetch } from './unfurl';
 
@@ -310,8 +313,8 @@ async function ingestFeedItems(
   feed: SpaceFeedRow,
   items: { item: ParsedFeedItem; platform?: FeedPlatform }[],
   now: number,
-): Promise<{ imported: number; skipped: number; rejected: number; cardIds: string[] }> {
-  if (!items.length) return { imported: 0, skipped: 0, rejected: 0, cardIds: [] };
+): Promise<{ imported: number; skipped: number; rejected: number; rejectedExternalIds: string[]; cardIds: string[] }> {
+  if (!items.length) return { imported: 0, skipped: 0, rejected: 0, rejectedExternalIds: [], cardIds: [] };
 
   // Deduplicate within this incoming batch and sort oldest-first so chronological chat stream reads top-to-bottom.
   const uniqueInBatch: { item: ParsedFeedItem; platform?: FeedPlatform }[] = [];
@@ -406,7 +409,7 @@ async function ingestFeedItems(
   }
   if (housekeep.length) await db.batch(housekeep);
 
-  if (!claimed.length) return { imported: 0, skipped, rejected: 0, cardIds: [] };
+  if (!claimed.length) return { imported: 0, skipped, rejected: 0, rejectedExternalIds: [] as string[], cardIds: [] };
 
   try {
     const pushResults = await pushRecords(
@@ -418,19 +421,20 @@ async function ingestFeedItems(
       null,
     );
     const rejectedIds = new Set(pushResults.filter((r) => r.status !== 'ok').map((r) => r.id));
+    const rejectedExternalIds: string[] = [];
     if (rejectedIds.size > 0) {
+      const rejectedClaimed = claimed.filter((c) => rejectedIds.has(c.record.id));
+      for (const c of rejectedClaimed) rejectedExternalIds.push(c.externalId);
       await db.batch(
-        claimed
-          .filter((c) => rejectedIds.has(c.record.id))
-          .map((c) =>
-            db
-              .prepare(`DELETE FROM space_feed_items WHERE vault_id = ? AND external_id = ? AND card_id = ?`)
-              .bind(feed.vault_id, c.externalId, c.record.id),
-          ),
+        rejectedClaimed.map((c) =>
+          db
+            .prepare(`DELETE FROM space_feed_items WHERE vault_id = ? AND external_id = ? AND card_id = ?`)
+            .bind(feed.vault_id, c.externalId, c.record.id),
+        ),
       );
     }
     const accepted = claimed.filter((c) => !rejectedIds.has(c.record.id)).map((c) => c.record.id);
-    return { imported: accepted.length, skipped, rejected: rejectedIds.size, cardIds: accepted };
+    return { imported: accepted.length, skipped, rejected: rejectedIds.size, rejectedExternalIds, cardIds: accepted };
   } catch (err) {
     await db
       .batch(
@@ -451,8 +455,8 @@ export async function syncSpaceFeed(
   feed: SpaceFeedRow,
   fetcher: WebFetch,
   now: number,
-  opts: { ignoreConditional?: boolean; autoTitle?: boolean } = {},
-): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number }> {
+  opts: { ignoreConditional?: boolean; autoTitle?: boolean; allowDiscover?: boolean; explicitPlatform?: boolean } = {},
+): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number; duplicateUrl?: string }> {
   if (feed.kind !== 'rss' || !feed.url) {
     return { feed, imported: 0, skipped: 0 };
   }
@@ -520,7 +524,55 @@ export async function syncSpaceFeed(
     };
   }
 
-  const parsed = parseFeedDocument(fetched.body, fetched.finalUrl, now);
+  let activeFeed = feed;
+  let activeFetched = fetched;
+  let parsed = parseFeedDocument(fetched.body, fetched.finalUrl, now);
+
+  if (!parsed && opts.allowDiscover) {
+    // Feedly-style URL auto-discovery: probe up to 3 <link rel="alternate"> candidates before mutating `space_feeds.url`.
+    const discovered = discoverFeedLinks(fetched.body, fetched.finalUrl);
+    let probed = 0;
+    let dupCandidateUrl: string | undefined;
+    for (const candidate of discovered) {
+      if (probed >= 3) break;
+      if (!isPublicWebUrl(candidate.url) || candidate.url === feed.url || candidate.url === fetched.finalUrl) continue;
+      probed++;
+      const candFetched = await fetchFeedDocument(candidate.url, fetcher, { etag: null, lastModified: null });
+      if (candFetched.status !== 'ok') continue;
+      const candParsed = parseFeedDocument(candFetched.body, candFetched.finalUrl, now);
+      if (!candParsed) continue;
+
+      const resolvedUrl = candFetched.finalUrl;
+      const dup = await db
+        .prepare(`SELECT id FROM space_feeds WHERE vault_id = ? AND kind = 'rss' AND url IN (?, ?) AND id != ?`)
+        .bind(feed.vault_id, candidate.url, resolvedUrl, feed.id)
+        .first<{ id: string }>();
+      if (dup) {
+        dupCandidateUrl = dupCandidateUrl ?? candidate.url;
+        continue;
+      }
+
+      const nextPlatform = opts.explicitPlatform
+        ? feed.platform
+        : detectFeedPlatform(resolvedUrl, candParsed.title ?? candidate.title ?? feed.title);
+      const nextTitle = opts.autoTitle && (candParsed.title || candidate.title)
+        ? (candParsed.title || candidate.title || feed.title).slice(0, MAX_TITLE_CHARS)
+        : feed.title;
+      await db
+        .prepare(`UPDATE space_feeds SET url = ?, platform = ?, title = ?, updated_at = ? WHERE id = ?`)
+        .bind(resolvedUrl, nextPlatform, nextTitle, now, feed.id)
+        .run();
+      activeFeed = { ...feed, url: resolvedUrl, platform: nextPlatform, title: nextTitle };
+      activeFetched = candFetched;
+      parsed = candParsed;
+      break;
+    }
+
+    if (!parsed && dupCandidateUrl) {
+      return { feed, imported: 0, skipped: 0, duplicateUrl: dupCandidateUrl };
+    }
+  }
+
   if (!parsed) {
     const streak = feed.error_streak + 1;
     const backoffNext = now + backoffDelayMs(feed.interval_minutes, streak);
@@ -543,21 +595,21 @@ export async function syncSpaceFeed(
     .sort((a, b) => b.publishedAt - a.publishedAt)
     .slice(0, MAX_IMPORT_PER_POLL);
 
-  const urlHost = new URL(feed.url).hostname;
-  const shouldUseParsedTitle = opts.autoTitle || (!feed.last_polled_at && (!feed.title || feed.title === urlHost));
+  const urlHost = new URL(activeFeed.url!).hostname;
+  const shouldUseParsedTitle = opts.autoTitle || (!activeFeed.last_polled_at && (!activeFeed.title || activeFeed.title === urlHost));
   const resolvedTitle =
-    (shouldUseParsedTitle && parsed.title ? parsed.title.slice(0, MAX_TITLE_CHARS) : feed.title) || urlHost;
+    (shouldUseParsedTitle && parsed.title ? parsed.title.slice(0, MAX_TITLE_CHARS) : activeFeed.title) || urlHost;
 
   const result = await ingestFeedItems(
     db,
-    { ...feed, title: resolvedTitle },
+    { ...activeFeed, title: resolvedTitle },
     newest.map((item) => ({ item })),
     now,
   );
 
   // If any claimed items were rejected by pushRecords, don't advance conditional headers so a later poll can retry.
-  const nextEtag = result.rejected > 0 ? feed.etag : fetched.etag;
-  const nextLastMod = result.rejected > 0 ? feed.last_modified : fetched.lastModified;
+  const nextEtag = result.rejected > 0 ? activeFeed.etag : activeFetched.etag;
+  const nextLastMod = result.rejected > 0 ? activeFeed.last_modified : activeFetched.lastModified;
   const lastErr = result.rejected > 0 ? `Could not save ${result.rejected} feed item(s); will retry` : null;
 
   await db
@@ -567,11 +619,11 @@ export async function syncSpaceFeed(
            error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
        WHERE id = ?`,
     )
-    .bind(resolvedTitle, nextEtag, nextLastMod, now, nextPoll, lastErr, result.imported, now, feed.id)
+    .bind(resolvedTitle, nextEtag, nextLastMod, now, nextPoll, lastErr, result.imported, now, activeFeed.id)
     .run();
 
-  const updated = (await db.prepare(`SELECT * FROM space_feeds WHERE id = ?`).bind(feed.id).first<SpaceFeedRow>()) ?? {
-    ...feed,
+  const updated = (await db.prepare(`SELECT * FROM space_feeds WHERE id = ?`).bind(activeFeed.id).first<SpaceFeedRow>()) ?? {
+    ...activeFeed,
     title: resolvedTitle,
     etag: nextEtag,
     last_modified: nextLastMod,
@@ -579,7 +631,7 @@ export async function syncSpaceFeed(
     next_poll_at: nextPoll,
     last_error: lastErr,
     error_streak: 0,
-    last_item_count: feed.last_item_count + result.imported,
+    last_item_count: activeFeed.last_item_count + result.imported,
     updated_at: now,
   };
 
@@ -632,6 +684,137 @@ export async function pollDueSpaceFeeds(
   return { polled: results.length, imported };
 }
 
+const MAX_PRUNE_PER_VAULT = 100;
+
+function hasSavedAttachmentNode(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const n = node as { type?: unknown; content?: unknown };
+  if (n.type === 'photo' || n.type === 'file') return true;
+  if (Array.isArray(n.content)) {
+    for (const child of n.content) {
+      if (hasSavedAttachmentNode(child)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Daily cleanup for per-Space feed retention (`chat_settings.feed.retentionDays`):
+ * soft-deletes old untouched feed-imported notes while bumping `seq_counter` and waking live clients.
+ * Anything the user acted on (pinned, converted to todo, tagged, reacted, archived, commented, reminded,
+ * shared, edited recently, or with photos/files saved to Drive) is kept forever.
+ */
+export async function pruneExpiredFeedCards(db: Database, now: number): Promise<number> {
+  const { results: vaults } = await db
+    .prepare(
+      `SELECT id, chat_settings FROM vaults
+       WHERE encryption IS NULL AND chat_settings LIKE '%"retentionDays"%'`,
+    )
+    .all<{ id: string; chat_settings: string | null }>();
+
+  let prunedTotal = 0;
+  const touchedVaults: string[] = [];
+  const prunedCardIds: string[] = [];
+
+  for (const v of vaults) {
+    let parsedChat: ReturnType<typeof parseVaultChatSettings> = null;
+    try {
+      parsedChat = v.chat_settings ? parseVaultChatSettings(JSON.parse(v.chat_settings)) : null;
+    } catch {
+      parsedChat = null;
+    }
+    const days = parsedChat?.feed?.retentionDays ?? 0;
+    if (!days || days <= 0) continue;
+
+    const cutoff = now - days * 86_400_000;
+    // Push primary eligibility into SQL so pinned/archived/todo/freshly-imported cards never starve the LIMIT window.
+    const { results: candidates } = await db
+      .prepare(
+        `SELECT c.id, c.seq, c.payload, c.updated_at FROM cards c
+         WHERE c.vault_id = ? AND c.deleted = 0
+           AND json_type(c.payload, '$.feed') = 'object'
+           AND json_extract(c.payload, '$.type') = 'note'
+           AND coalesce(json_extract(c.payload, '$.pinnedAt'), 0) <= 0
+           AND coalesce(json_extract(c.payload, '$.archived'), 0) = 0
+           AND coalesce(json_extract(c.payload, '$.viewOnly'), 0) = 0
+           AND c.updated_at < ?
+           AND coalesce(json_extract(c.payload, '$.createdAt'), 0) < ?
+           AND NOT EXISTS (SELECT 1 FROM comments cm WHERE cm.card_id = c.id)
+           AND NOT EXISTS (SELECT 1 FROM entry_reminders er WHERE er.card_id = c.id)
+           AND NOT EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = c.id)
+         ORDER BY c.updated_at ASC
+         LIMIT ?`,
+      )
+      .bind(v.id, cutoff, cutoff, MAX_PRUNE_PER_VAULT * 2)
+      .all<{ id: string; seq: number; payload: string; updated_at: number }>();
+
+    const toPrune: { id: string; seq: number }[] = [];
+    for (const c of candidates) {
+      if (toPrune.length >= MAX_PRUNE_PER_VAULT) break;
+      try {
+        const obj = JSON.parse(c.payload) as {
+          type?: unknown;
+          createdAt?: unknown;
+          pinnedAt?: unknown;
+          archived?: unknown;
+          viewOnly?: unknown;
+          tags?: unknown;
+          reactions?: unknown;
+          content?: unknown;
+          feed?: unknown;
+        };
+        if (!obj || typeof obj !== 'object' || !obj.feed || obj.type !== 'note') continue;
+        if (typeof obj.pinnedAt === 'number' && obj.pinnedAt > 0) continue;
+        if (obj.archived || obj.viewOnly) continue;
+        if (Array.isArray(obj.tags) && obj.tags.length > 0) continue;
+        if (obj.reactions && typeof obj.reactions === 'object' && Object.keys(obj.reactions).length > 0) continue;
+        if (hasSavedAttachmentNode(obj.content)) continue;
+        const createdAt = typeof obj.createdAt === 'number' ? obj.createdAt : c.updated_at;
+        if (Math.max(createdAt, c.updated_at) < cutoff) {
+          toPrune.push({ id: c.id, seq: c.seq });
+        }
+      } catch {
+        continue;
+      }
+    }
+    if (!toPrune.length) continue;
+
+    // Optimistic `AND seq = ?` prevents overwriting a concurrent pin, edit, or Save-to-Drive.
+    const stmts = [
+      db.prepare(`UPDATE seq_counter SET value = value + ? WHERE id = 1`).bind(toPrune.length),
+      ...toPrune.map((row, i) => {
+        const offset = toPrune.length - 1 - i;
+        return db
+          .prepare(
+            `UPDATE cards
+             SET deleted = 1, updated_at = ?, seq = (SELECT value FROM seq_counter WHERE id = 1) - ?
+             WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
+             RETURNING id`,
+          )
+          .bind(now, offset, row.id, v.id, row.seq);
+      }),
+    ];
+    const results = await db.batch<{ id: string }>(stmts);
+    let prunedHere = 0;
+    for (let i = 1; i < results.length; i++) {
+      const hit = results[i]?.results?.[0];
+      if (hit?.id) {
+        prunedHere++;
+        prunedCardIds.push(hit.id);
+      }
+    }
+    if (prunedHere > 0) {
+      prunedTotal += prunedHere;
+      touchedVaults.push(v.id);
+    }
+  }
+
+  if (touchedVaults.length > 0) {
+    await notifyVaultMembers(db, touchedVaults, prunedCardIds).catch(() => undefined);
+  }
+  return prunedTotal;
+}
+
 function normalizePushedItem(raw: unknown, now: number): { item: ParsedFeedItem; platform?: FeedPlatform } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
@@ -681,7 +864,17 @@ function normalizePushedItem(raw: unknown, now: number): { item: ParsedFeedItem;
  * to push normalized posts into their bound Space.
  */
 export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
+  const pushCorsHeaders = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'POST, OPTIONS',
+    'access-control-allow-headers': 'Authorization, Content-Type',
+    'access-control-max-age': '86400',
+  };
+
+  app.options('/feeds/push', () => new Response(null, { status: 204, headers: pushCorsHeaders }));
+
   app.post('/feeds/push', async (c) => {
+    for (const [k, v] of Object.entries(pushCorsHeaders)) c.header(k, v);
     const secret = bearerSecret(c.req.header('Authorization'));
     if (!secret) return c.json({ error: 'Missing bearer feed token' }, 401);
 
@@ -725,7 +918,7 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
       .filter((x): x is { item: ParsedFeedItem; platform?: FeedPlatform } => x !== null);
 
     if (!normalized.length) {
-      return c.json({ imported: 0, skipped: body.items.length, cardIds: [] });
+      return c.json({ imported: 0, skipped: body.items.length, rejected: 0, rejectedExternalIds: [], cardIds: [] });
     }
 
     const result = await ingestFeedItems(c.env.DB, feed, normalized, at);
@@ -746,6 +939,8 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     return c.json({
       imported: result.imported,
       skipped: result.skipped + result.rejected + (body.items.length - normalized.length),
+      rejected: result.rejected,
+      rejectedExternalIds: result.rejectedExternalIds,
       cardIds: result.cardIds,
     });
   });
@@ -858,7 +1053,13 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const synced = await syncSpaceFeed(c.env.DB, created, webFetch, at, {
       ignoreConditional: true,
       autoTitle: !rawTitle,
+      allowDiscover: true,
+      explicitPlatform: isFeedPlatform(body.platform),
     });
+    if (synced.duplicateUrl) {
+      await c.env.DB.prepare(`DELETE FROM space_feeds WHERE id = ?`).bind(id).run();
+      return c.json({ error: 'That feed URL is already connected to this space' }, 409);
+    }
     return c.json<CreateSpaceFeedResponse>(
       {
         feed: toFeedItem(synced.feed),

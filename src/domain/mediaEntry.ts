@@ -71,7 +71,7 @@ export function detectPureMediaKind(content: JSONNode, title = '', pages?: reado
  * Also falls back to null if a pure media entry was edited into a richer note (headings, extra pages, more attachments).
  */
 export function mediaKindOf(card: Card | undefined): MediaKind | null {
-  if (!card || card.type !== 'note' || Array.isArray(card.stack) || card.template) return null;
+  if (!card || card.type !== 'note' || Array.isArray(card.stack) || card.template || card.feed?.images?.length) return null;
   if (isMediaKind(card.media)) return detectPureMediaKind(card.content, card.title, cardPages(card));
   // One saved before entries said what they were (2026-12-06), or edited back down to it, is one too when it's an
   // attachment alone, without a word: otherwise it shows as an empty bubble over its attachment.

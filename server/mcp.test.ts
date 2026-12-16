@@ -107,11 +107,15 @@ describe('MCP server', () => {
       expect(text).not.toMatch(/crush|Secret diary/i);
     }
     expect((await tool('get_card', { id: 'private-1' })).error).toBe(true);
-    expect((await tool('list_vaults')).text).toBe(`- Personal (id: ${ann.vault}, read and write)\n3 other spaces are closed to AI.`);
+    const listed = (await tool('list_vaults')).text;
+    expect(listed).toContain(`- Personal (id: ${ann.vault}, read and write)`);
+    expect(listed).toContain(`- Diary (id: diary-${ann.user.id}, read and write)`);
+    expect(listed).toContain(`- Quick notes (id: notes-${ann.user.id}, read and write)`);
+    expect(listed).toContain('1 other space is closed to AI.');
   });
   it('sees nothing when AI access is off', async () => {
-    const { tool, patch, ann } = await world();
-    await patch(ann.vault, { ai_access: 'off' });
+    const { tool, call, ann } = await world('off');
+    await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access: 'off' }) }, ann.cookie);
     expect((await tool('search_cards', {})).text).toBe('There are no cards yet.');
     expect((await tool('create_note', { title: 'x' })).error).toBe(true);
   });
@@ -173,6 +177,7 @@ describe('MCP server', () => {
     const t = setup();
     const ann = await t.signIn('ann');
     const diary = `diary-${ann.user.id}`;
+    await t.call(`/api/vaults/${ann.vault}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'off' }) }, ann.cookie);
     await t.call(`/api/vaults/${diary}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'write' }) }, ann.cookie);
     const ai = await connectAi(t.call, ann.cookie);
     const tool = async (name: string, args: object) => {
@@ -272,6 +277,7 @@ describe('MCP server', () => {
 
     // A card living in Ann's own closed vault stays hidden even if shared into Work.
     const diary = `diary-${ann.user.id}`;
+    await patch(diary, { ai_access: 'off' });
     await push(ann.cookie, [rec(diary, 'closed-note', { payload: payload({ type: 'note', title: 'Diary secret', content: doc(para('Keep out')) }) })]);
     await call('/api/cards/closed-note/shares', { method: 'POST', body: JSON.stringify({ vault_id: work.id, role: 'view' }) }, ann.cookie);
     expect((await tool('search_cards', { query: 'Keep out' })).text).toBe('Nothing matches "Keep out".');

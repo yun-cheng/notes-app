@@ -772,7 +772,7 @@ export class CardRepository {
         this.store.getMeta(AI_DEFAULT_ACCESS_KEY) as Promise<AiAccess | undefined>,
       ]);
       const pendingOps = Array.isArray(rawOps) ? rawOps : [];
-      const effectiveVaults = overlayPendingVaults(vaults, known, pendingOps, storedDefault ?? 'off');
+      const effectiveVaults = overlayPendingVaults(vaults, known, pendingOps, storedDefault ?? 'write');
       // A vault withheld until this account sets the PIN its owner asks for is listed, but its cards aren't here.
       const vaultIds = new Set(effectiveVaults.filter((v) => !v.withheld).map((v) => v.id));
       const readOnlyVaults = new Set(
@@ -841,7 +841,7 @@ export class CardRepository {
     const id = asked.id ?? this.newId();
     const changes = { ...asked, name: spaceName(asked.name) };
     return this.enqueue(async () => {
-      const defaultAi = ((await this.store.getMeta(AI_DEFAULT_ACCESS_KEY)) as AiAccess | undefined) ?? 'off';
+      const defaultAi = ((await this.store.getMeta(AI_DEFAULT_ACCESS_KEY)) as AiAccess | undefined) ?? 'write';
       const vault = newLocalVault(id, ownerId, changes, this.now(), defaultAi);
       const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];
       await this.store.putVaults([vault]);
@@ -856,7 +856,7 @@ export class CardRepository {
     return this.enqueue(async () => {
       const current = (await this.store.listVaults()).find((v) => v.id === id);
       if (!current) throw new Error('Space not found');
-      const defaultAi = ((await this.store.getMeta(AI_DEFAULT_ACCESS_KEY)) as AiAccess | undefined) ?? 'off';
+      const defaultAi = ((await this.store.getMeta(AI_DEFAULT_ACCESS_KEY)) as AiAccess | undefined) ?? 'write';
       const updated = applyVaultChanges(current, changes, defaultAi);
       const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];
       await this.store.putVaults([updated]);

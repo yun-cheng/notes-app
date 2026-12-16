@@ -839,7 +839,7 @@ private struct SettingsPrivacyPage: View {
                 Button("Copy address") { Clipboard.copy(model.api.mcpURL.absoluteString); model.say("Copied") }
                 let ownedOpen = model.vaults.filter { $0.isOwner && !$0.isPrivate }
                 let ownedConfigurable = model.vaults.filter { $0.isOwner && !$0.isEncrypted && (!$0.isPrivate || !model.lockedVaults.contains($0.id)) }
-                let shownDefault = defaultAiAccess ?? ownedOpen.first(where: { $0.ai_access_override == nil })?.ai_access ?? .off
+                let shownDefault = defaultAiAccess ?? ownedOpen.first(where: { $0.ai_access_override == nil })?.ai_access ?? .write
                 Picker("Default for open spaces", selection: Binding(get: { shownDefault }, set: { next in Task { await changeAiDefault(next) } })) {
                     ForEach(Vault.AIAccess.allCases, id: \.self) { a in Text(a.label).tag(a) }
                 }
@@ -969,7 +969,7 @@ private struct SettingsPrivacyPage: View {
             }
             if let info = try? await model.api.aiAppsInfo() {
                 apps = info.apps
-                defaultAiAccess = info.default_access ?? .off
+                defaultAiAccess = info.default_access ?? .write
                 settingsAllowed = info.settings == true
                 try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
             }

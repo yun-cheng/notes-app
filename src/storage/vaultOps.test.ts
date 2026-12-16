@@ -22,10 +22,10 @@ const vault = (over: Partial<Vault> = {}): Vault => ({
 });
 
 describe('offline vault changes (as the server makes them)', () => {
-  it('makes new spaces with both cloud features on, unless turned off or encrypted', () => {
-    expect(newLocalVault('a', 'u1', { name: 'A' }, 1)).toMatchObject({ cloud_translate: true, photo_ocr: true });
-    expect(newLocalVault('b', 'u1', { name: 'B', pin, photo_ocr: false }, 1)).toMatchObject({ cloud_translate: true, photo_ocr: false });
-    expect(newLocalVault('c', 'u1', { name: 'C', encryption: enc, cloud_translate: true }, 1)).toMatchObject({ cloud_translate: false, photo_ocr: false });
+  it('makes new spaces with both cloud features on, open AI write by default, and private AI off', () => {
+    expect(newLocalVault('a', 'u1', { name: 'A' }, 1)).toMatchObject({ ai_access: 'write', cloud_translate: true, photo_ocr: true });
+    expect(newLocalVault('b', 'u1', { name: 'B', pin, photo_ocr: false }, 1)).toMatchObject({ ai_access: 'off', cloud_translate: true, photo_ocr: false });
+    expect(newLocalVault('c', 'u1', { name: 'C', encryption: enc, cloud_translate: true }, 1)).toMatchObject({ ai_access: 'off', cloud_translate: false, photo_ocr: false });
   });
 
   it('sets the cloud toggles as asked, and turns both off on encrypting', () => {

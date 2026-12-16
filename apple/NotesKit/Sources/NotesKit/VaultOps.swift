@@ -37,7 +37,7 @@ public enum VaultOps {
         return out.trimmingCharacters(in: .whitespaces)
     }
 
-    public static func newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Int64, defaultAi: Vault.AIAccess = .off) -> Vault {
+    public static func newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Int64, defaultAi: Vault.AIAccess = .write) -> Vault {
         let rawPin: JSONValue? = changes.pin ?? nil
         let rawEnc: JSONValue? = changes.encryption ?? nil
         let isMemberEnc = rawEnc?.objectValue?.keys.contains("member") ?? false
@@ -78,7 +78,7 @@ public enum VaultOps {
     }
 
     /// Applies `changes` locally to an existing `Vault`.
-    public static func apply(_ changes: VaultChanges, to vault: Vault, defaultAi: Vault.AIAccess = .off) -> Vault {
+    public static func apply(_ changes: VaultChanges, to vault: Vault, defaultAi: Vault.AIAccess = .write) -> Vault {
         var out = vault
         let isAdmin = !vault.isWithheld && vault.isAdmin
         let pinCleared: Bool = if let p = changes.pin { p == nil || p == .null } else { false }
@@ -184,7 +184,7 @@ public enum VaultOps {
 
     /// Overlays pending offline creates/updates on top of the server's vault list so an offline-created vault or
     /// pending rename/lock is preserved until synced.
-    public static func overlay(server: [Vault], local: [Vault], ops: [PendingVaultOp], defaultAi: Vault.AIAccess = .off) -> [Vault] {
+    public static func overlay(server: [Vault], local: [Vault], ops: [PendingVaultOp], defaultAi: Vault.AIAccess = .write) -> [Vault] {
         guard !ops.isEmpty else { return server }
         var out = server
         var effectiveDefault = defaultAi

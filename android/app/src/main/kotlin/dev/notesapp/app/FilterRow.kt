@@ -109,7 +109,6 @@ import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.StreamLabels
 import dev.notesapp.core.aiSession
 import dev.notesapp.core.canOpenTempAi
-import dev.notesapp.core.tempAiChoices
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.format.DateTimeFormatter
@@ -1025,7 +1024,6 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
         } else emptyList()
         val session = vault.aiSession()
         val aiSessionItems = if (model.isFeatureEnabled(FeatureFlags.AI_MCP) && (session != null || vault.canOpenTempAi)) {
-            val access = vault.tempAiChoices.first()
             listOf(
                 FilterPickItem(
                     id = "ai-temp-session",
@@ -1035,7 +1033,7 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
                     headingTitle = "Settings",
                     checked = session != null,
                 ) {
-                    model.scope.launch { model.setAiSession(vault.id, if (session != null) null else access) }
+                    model.scope.launch { model.setAiSession(vault.id, if (session != null) null else "write") }
                 },
             )
         } else emptyList()

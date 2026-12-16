@@ -47,13 +47,13 @@ test('desktop: timed AI session from the space ⋯ menu shows a header countdown
     // 1. Start a 5-minute session from the space's ⋯ menu.
     await page.getByRole('button', { name: `More in ${vaultName}` }).first().click();
     await page.getByRole('menuitem', { name: 'Allow AI for 5 min' }).click();
-    await expect(page.getByText('Temporary AI access (Read) opened for 5 min')).toBeVisible();
+    await expect(page.getByText('Temporary AI access (Read and write) opened for 5 min')).toBeVisible();
 
     // 2. The header pill counts down, and the server has the session.
     await expect(pill).toBeVisible({ timeout: 15_000 });
-    await expect(pill).toHaveAccessibleName('Temporary AI access (Read)');
+    await expect(pill).toHaveAccessibleName('Temporary AI access (Read and write)');
     await expect(pill).toContainText(/AI [0-5]:\d\d/);
-    expect(await tempAccess(vaultId!)).toBe('read');
+    expect(await tempAccess(vaultId!)).toBe('write');
 
     // 3. Revoke it from the pill's menu: the pill goes, and so does the server's session.
     await pill.click();

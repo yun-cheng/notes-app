@@ -351,7 +351,7 @@ struct AiSessionBadge: View {
 private struct AiTemporarySessionControls: View {
     @Environment(AppModel.self) private var model
     let vault: Vault
-    @State private var chosen: Vault.AIAccess = .read
+    @State private var chosen: Vault.AIAccess = .write
     @State private var busy = false
 
     var body: some View {

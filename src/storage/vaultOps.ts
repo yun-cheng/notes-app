@@ -55,7 +55,7 @@ function aiAccessFor(encryption: Vault['encryption'], override: AiAccess | null,
 }
 
 /** Builds the local Vault record for a vault created offline, matching the server's defaults. */
-export function newLocalVault(id: string, ownerId: string, changes: VaultChanges, now: number, defaultAi: AiAccess = 'off'): Vault {
+export function newLocalVault(id: string, ownerId: string, changes: VaultChanges, now: number, defaultAi: AiAccess = 'write'): Vault {
   const rawPin = changes.pin ?? null;
   const encryption = changes.encryption && !('member' in changes.encryption) ? changes.encryption : null;
   // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
@@ -85,7 +85,7 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
 }
 
 /** Applies a patch locally to an existing vault so UI updates immediately before syncing. */
-export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi: AiAccess = 'off'): Vault {
+export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi: AiAccess = 'write'): Vault {
   const isOwner = (vault.role ?? 'owner') === 'owner';
   const isAdmin = !vault.withheld && isVaultAdmin(vault.role);
   const rawPin = changes.pin === undefined ? vault.pin : changes.pin;
@@ -176,7 +176,7 @@ export function overlayPendingVaults(
   serverVaults: readonly Vault[],
   localVaults: readonly Vault[],
   ops: readonly PendingVaultOp[],
-  defaultAi: AiAccess = 'off',
+  defaultAi: AiAccess = 'write',
 ): Vault[] {
   if (!ops.length) return [...serverVaults];
   let out = [...serverVaults];

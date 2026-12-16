@@ -804,7 +804,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
         runCatching {
             val info = model.api.aiAppsInfo()
             apps = info.apps
-            defaultAiAccess = info.default_access ?: "off"
+            defaultAiAccess = info.default_access ?: "write"
             settingsAllowed = info.settings == true
             model.repo.setMetaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY, defaultAiAccess)
             if (info.apps.isNotEmpty()) {
@@ -870,8 +870,8 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                 val aiLabels = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
                 val ownedOpen = model.vaults.filter { it.isOwner && !it.isPrivate }
                 val ownedConfigurable = model.vaults.filter { it.isOwner && !it.isEncrypted && (!it.isPrivate || it.id !in model.lockedVaults) }
-                val shownDefault = defaultAiAccess ?: ownedOpen.firstOrNull { it.ai_access_override == null }?.ai_access ?: "off"
-                ChoiceRow("Default for open spaces", aiLabels[shownDefault] ?: "Off") { close ->
+                val shownDefault = defaultAiAccess ?: ownedOpen.firstOrNull { it.ai_access_override == null }?.ai_access ?: "write"
+                ChoiceRow("Default for open spaces", aiLabels[shownDefault] ?: "Read and write") { close ->
                     for ((k, l) in aiLabels) MenuCheck(l, shownDefault == k) {
                         close()
                         if (savingAiDefault) return@MenuCheck

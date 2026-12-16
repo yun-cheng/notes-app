@@ -1047,7 +1047,7 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
               disabled={tempAiBusy}
               onClick={() => {
                 close();
-                void startTempAi(vault.id, quickAiSessionAccess(vault), 5);
+                void startTempAi(vault.id, quickAiSessionAccess(), 5);
               }}
             >
               <Icon name="clock" size={14} />

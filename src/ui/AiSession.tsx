@@ -189,7 +189,7 @@ export function TempAiSessionControls({ vault }: { vault: Vault }) {
   const session = useAiSession(vault);
   const { start, extend, revoke, busy } = useAiSessionActions();
   const options = aiSessionAccessOptions(vault);
-  const [picked, setPicked] = useState<TempAiAccess>('read');
+  const [picked, setPicked] = useState<TempAiAccess>('write');
   const [minutes, setMinutes] = useState<AiSessionMinutes>(5);
   const access = options.includes(picked) ? picked : options[0];
 

@@ -104,14 +104,17 @@ class PrivacyTiersTest {
         assertFalse(sampleVault(role = "member").canOpenTempAi)
     }
 
-    @Test fun newLocalVaultSetsCloudTogglesByTier() {
+    @Test fun newLocalVaultSetsCloudTogglesAndAiByTier() {
         val standard = VaultOps.newLocalVault("a", "u1", VaultChanges(name = "A"), 1L)
+        assertEquals("write", standard.ai_access)
         assertEquals(true, standard.cloud_translate)
         assertEquals(true, standard.photo_ocr)
         val off = VaultOps.newLocalVault("b", "u1", VaultChanges(name = "B", pin = j("hash"), photo_ocr = false), 1L)
+        assertEquals("off", off.ai_access)
         assertEquals(true, off.cloud_translate)
         assertEquals(false, off.photo_ocr)
         val e2ee = VaultOps.newLocalVault("c", "u1", VaultChanges(name = "C", encryption = encryption, cloud_translate = true), 1L)
+        assertEquals("off", e2ee.ai_access)
         assertEquals(false, e2ee.cloud_translate)
         assertEquals(false, e2ee.photo_ocr)
     }

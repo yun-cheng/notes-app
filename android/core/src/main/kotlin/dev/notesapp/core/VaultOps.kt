@@ -33,7 +33,7 @@ object VaultOps {
     }
 
     /** Builds a local `Vault` for an offline creation, matching the server's defaults. */
-    fun newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Long, defaultAi: String = "off"): Vault {
+    fun newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Long, defaultAi: String = "write"): Vault {
         val rawEnc: JsonElement? = if (changes.clearEncryption) null else changes.encryption?.takeUnless { it.isNull }
         val isMemberEnc = rawEnc.obj?.containsKey("member") == true
         val encryption: JsonElement? = if (rawEnc != null && !isMemberEnc) rawEnc else null
@@ -74,7 +74,7 @@ object VaultOps {
     }
 
     /** Applies `changes` locally to an existing `Vault`. */
-    fun apply(changes: VaultChanges, vault: Vault, defaultAi: String = "off"): Vault {
+    fun apply(changes: VaultChanges, vault: Vault, defaultAi: String = "write"): Vault {
         val isAdmin = !vault.isWithheld && vault.isAdmin
         val rawPin: JsonElement? = when {
             changes.clearPin -> null
@@ -190,7 +190,7 @@ object VaultOps {
     }
 
     /** Overlays pending offline creates/updates on top of the server's vault list until synced. */
-    fun overlay(server: List<Vault>, local: List<Vault>, ops: List<PendingVaultOp>, defaultAi: String = "off"): List<Vault> {
+    fun overlay(server: List<Vault>, local: List<Vault>, ops: List<PendingVaultOp>, defaultAi: String = "write"): List<Vault> {
         if (ops.isEmpty()) return server
         var out = server
         var effectiveDefault = defaultAi

@@ -491,7 +491,7 @@ public actor Repository {
         var changes = asked
         changes.name = VaultOps.spaceName(asked.name)
         let id = changes.id ?? newCardId()
-        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .off
+        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .write
         let vault = VaultOps.newLocalVault(id: id, ownerId: ownerId, changes: changes, now: now(), defaultAi: defaultAi)
         try store.putVaults([vault])
         keyring.setVaults(try store.listVaults())
@@ -505,7 +505,7 @@ public actor Repository {
     @discardableResult
     public func updateVaultLocal(id: String, changes: VaultChanges) throws -> Vault {
         guard let current = try store.listVaults().first(where: { $0.id == id }) else { throw APIError.status(404) }
-        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .off
+        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .write
         let updated = VaultOps.apply(changes, to: current, defaultAi: defaultAi)
         try store.putVaults([updated])
         keyring.setVaults(try store.listVaults())
@@ -645,7 +645,7 @@ public actor Repository {
         let known = try store.listVaults()
         let knownShared = try store.getMeta("shared", as: [SharedCard].self) ?? []
         let pendingOps = try pendingVaultOps()
-        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .off
+        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .write
         let effectiveVaults = VaultOps.overlay(server: vaults, local: known, ops: pendingOps, defaultAi: defaultAi)
         // A vault withheld until this account sets the PIN its owner asks for is listed, but its cards aren't here.
         let vaultIds = Set(effectiveVaults.filter { !$0.isWithheld }.map(\.id))

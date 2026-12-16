@@ -44,6 +44,9 @@ interface CardStore {
     fun lastChange(): ChangeEntry?
     fun deleteChanges(ns: List<Long>)
     fun trimChanges(limit: Int)
+    fun listTranslations(): List<SavedTranslation> = emptyList()
+    fun putTranslation(translation: SavedTranslation) {}
+    fun deleteTranslations(cardIds: List<String>) {}
     fun clear()
 }
 
@@ -53,6 +56,7 @@ class MemoryStore : CardStore {
     private val vaults = LinkedHashMap<String, Vault>()
     private val meta = ConcurrentHashMap<String, String>()
     private val changes = sortedMapOf<Long, ChangeEntry>()
+    private val translations = LinkedHashMap<String, SavedTranslation>()
     private var nextN = 1L
 
     @Synchronized override fun listCards() = cards.values.toList()
@@ -95,7 +99,10 @@ class MemoryStore : CardStore {
     @Synchronized override fun lastChange() = changes.values.lastOrNull()
     @Synchronized override fun deleteChanges(ns: List<Long>) = ns.forEach { changes.remove(it) }
     @Synchronized override fun trimChanges(limit: Int) { while (changes.size > limit) changes.remove(changes.firstKey()) }
-    @Synchronized override fun clear() { cards.clear(); dirty.clear(); vaults.clear(); meta.clear(); changes.clear() }
+    @Synchronized override fun listTranslations() = translations.values.toList()
+    @Synchronized override fun putTranslation(translation: SavedTranslation) { translations[translation.cardId] = translation }
+    @Synchronized override fun deleteTranslations(cardIds: List<String>) = cardIds.forEach { translations.remove(it) }
+    @Synchronized override fun clear() { cards.clear(); dirty.clear(); vaults.clear(); meta.clear(); changes.clear(); translations.clear() }
 }
 
 /** The open vault keys on this device, in memory only, and the encoding of card payloads with them. */

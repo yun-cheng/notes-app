@@ -62,6 +62,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Timeline
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material.icons.outlined.Visibility
@@ -1037,7 +1038,11 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
                 },
             )
         } else emptyList()
+        val translateEnabled = Translations.configFor(vault.id).enabled
         val items = callItems + listOf(
+            FilterPickItem("translate-space", "Translate space", Icons.Outlined.Translate, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = translateEnabled) {
+                Translations.updateSpaceConfig(vault.id) { it.copy(enabled = !it.enabled) }
+            },
             FilterPickItem("view-only", "View only", Icons.Outlined.Visibility, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = model.viewOnly) {
                 model.viewOnly = !model.viewOnly
             },

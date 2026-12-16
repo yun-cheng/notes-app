@@ -26,6 +26,7 @@ data class Entry(
     val start: String? = null,
     val createdAt: Long? = null,
     val template: Boolean = false,
+    val sentTranslation: SentTranslation? = null,
 ) {
     enum class Kind { note, todo }
 }

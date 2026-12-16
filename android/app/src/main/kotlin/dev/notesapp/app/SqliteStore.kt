@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import dev.notesapp.core.CardRecord
 import dev.notesapp.core.CardStore
 import dev.notesapp.core.ChangeEntry
+import dev.notesapp.core.SavedTranslation
 import dev.notesapp.core.Vault
 import dev.notesapp.core.json
 
@@ -22,6 +23,7 @@ class SqliteStore(context: Context, name: String) : CardStore {
             db.execSQL("CREATE TABLE vaults (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
             db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.execSQL("CREATE TABLE changes (n INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE translations (card_id TEXT PRIMARY KEY, json TEXT NOT NULL)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
@@ -29,7 +31,10 @@ class SqliteStore(context: Context, name: String) : CardStore {
         override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
         // The newest cards found without reading them all (`recentCards`); made the first time a database opens.
-        override fun onOpen(db: SQLiteDatabase) { db.execSQL("CREATE INDEX IF NOT EXISTS cards_by_change ON cards (updated_at)") }
+        override fun onOpen(db: SQLiteDatabase) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS cards_by_change ON cards (updated_at)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS translations (card_id TEXT PRIMARY KEY, json TEXT NOT NULL)")
+        }
     }
     private val db get() = helper.writableDatabase
 
@@ -183,8 +188,28 @@ class SqliteStore(context: Context, name: String) : CardStore {
 
     override fun trimChanges(limit: Int) = db.execSQL("DELETE FROM changes WHERE n NOT IN (SELECT n FROM changes ORDER BY n DESC LIMIT ?)", arrayOf<Any>(limit))
 
+    override fun listTranslations() =
+        query("SELECT json FROM translations").mapNotNull { runCatching { json.decodeFromString(SavedTranslation.serializer(), it[0] as String) }.getOrNull() }
+
+    override fun putTranslation(translation: SavedTranslation) {
+        db.insertWithOnConflict(
+            "translations",
+            null,
+            ContentValues().apply {
+                put("card_id", translation.cardId)
+                put("json", json.encodeToString(SavedTranslation.serializer(), translation))
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun deleteTranslations(cardIds: List<String>) {
+        if (cardIds.isEmpty()) return
+        tx { for (id in cardIds) delete("translations", "card_id = ?", arrayOf(id)) }
+    }
+
     override fun clear() = tx {
-        for (t in listOf("cards", "dirty", "vaults", "meta", "changes")) delete(t, null, null)
+        for (t in listOf("cards", "dirty", "vaults", "meta", "changes", "translations")) delete(t, null, null)
     }
 
     fun close() = helper.close()

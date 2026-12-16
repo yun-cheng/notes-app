@@ -72,6 +72,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -251,7 +252,73 @@ fun BubbleView(
     val long = remember(card.id, card.updatedAt, shown, foldLines) { Doc.previewLines(doc).size > foldLines }
     val paged = pages.size > 1
     val bigEmoji = remember(card.id, card.updatedAt) { dev.notesapp.core.BigEmoji.bigEmojiOf(card) }
-    val translated = (Translations.states[card.id] as? Translations.State.Done)?.kept?.takeIf { it.shown && page == 0 }
+    val trRev = Translations.revision
+    val trPieces = remember(card.id, card.updatedAt, model.index) {
+        dev.notesapp.core.TranslationCore.extractCardTranslationPieces(card, model.index.titleOf)
+    }
+    val spaceTrCfg = remember(card.vaultId, trRev) { Translations.configFor(card.vaultId) }
+    val skipLangs = Translations.skipLangs
+    val savedTr = Translations.savedOf(card.id)
+    val workingTr = Translations.isWorking(card.id)
+    val resolvedTr = remember(card.id, card.updatedAt, page, savedTr, card.sentTranslation, trPieces, spaceTrCfg, skipLangs, mine) {
+        if (page == 0 && trPieces != null) {
+            dev.notesapp.core.TranslationCore.resolveBubbleTranslation(
+                sentTranslation = card.sentTranslation,
+                pieces = trPieces,
+                translation = savedTr,
+                autoOn = spaceTrCfg.enabled,
+                targetTo = if (spaceTrCfg.enabled) spaceTrCfg.to else null,
+                mode = if (spaceTrCfg.enabled) spaceTrCfg.mode else null,
+                skipLangs = skipLangs,
+                mine = mine,
+            )
+        } else {
+            dev.notesapp.core.ResolvedBubbleTranslation(null, null, null, null, false, false, true)
+        }
+    }
+    LaunchedEffect(card.id, card.updatedAt, page, spaceTrCfg.enabled, spaceTrCfg.to, skipLangs, trPieces, resolvedTr.skipAutoRequest) {
+        if (page == 0 && spaceTrCfg.enabled && trPieces != null && !resolvedTr.skipAutoRequest) {
+            Translations.requestAutoTranslate(card, trPieces, model)
+        }
+    }
+    val translated = resolvedTr.done
+    val bilingualMode = resolvedTr.bilingual
+    val replaceMode = translated != null && !bilingualMode
+    val onToggleTr: () -> Unit = {
+        val p = trPieces
+        if (p != null) {
+            val source = p.joinToString("\n")
+            val nextShown = resolvedTr.done == null
+            if (savedTr != null && savedTr.source == source) {
+                Translations.show(card.id, nextShown, manual = true)
+            } else {
+                val active = resolvedTr.done ?: resolvedTr.kept
+                if (active != null) {
+                    Translations.seedLocal(
+                        cardId = card.id,
+                        source = source,
+                        pieces = active.pieces,
+                        from = active.from,
+                        to = active.to,
+                        shown = nextShown,
+                        auto = false,
+                        via = active.via,
+                        keep = false,
+                    )
+                }
+            }
+        }
+    }
+    val onSaveTrPage: (() -> Unit)? = if (model.canEdit(card) && translated != null) {
+        {
+            val doc = Doc.fromText(translated.pieces.filter { it.isNotBlank() }.joinToString("\n"))
+            model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
+            model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
+        }
+    } else null
+    val onTranslateSpace: (() -> Unit)? = if (!spaceTrCfg.enabled && trPieces != null) {
+        { Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) } }
+    } else null
     val oneOnOne = LocalOneOnOne.current
     val showSender = !mine && !grouped && !oneOnOne && card.author != null &&
         !dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId))
@@ -321,53 +388,82 @@ fun BubbleView(
                 ),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (page == 0) BubbleTranslation(card)
-                // A translation shows in the words' place while it's shown, as the web's.
-                if (translated != null) {
+                // In Translated (replace) mode, translated words replace the original; in Bilingual mode, original stays above a subtle bilingual block.
+                if (replaceMode && translated != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (card.type == CardType.todo) TodoCheck(card)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             translated.pieces.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f)) }
-                            Text(
-                                translated.pieces.drop(1).joinToString("\n"),
-                                color = Theme.text,
-                                fontSize = Theme.entrySp(16f),
-                                lineHeight = Theme.entrySp(22f),
-                                maxLines = if (compact && !unfolded) foldLines else Int.MAX_VALUE,
-                                overflow = if (compact && !unfolded) TextOverflow.Ellipsis else TextOverflow.Clip,
-                            )
-                        }
-                    }
-                } else if (card.type == CardType.todo) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TodoCheck(card)
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                card.title, color = if (card.isDone) Theme.muted else Theme.text, fontSize = Theme.entrySp(16f),
-                                textDecoration = if (card.isDone) TextDecoration.LineThrough else null,
-                            )
-                            if (!blank || page > 0) BubbleText(doc, folded = !unfolded, foldLines = foldLines, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown", clampVisual = compact)
-                        }
-                    }
-                    if (shown == 0) AttachedPhotos(card, (maxWidth - startPad - endPad).coerceAtLeast(160.dp), edgeToEdge = false)
-                } else {
-                    if (card.isStack && page == 0) {
-                        val heading = card.title.trim()
-                        if (heading.isNotEmpty() || blank) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.Layers, null, Modifier.size(15.dp), tint = Theme.accent)
-                                Text(heading.ifEmpty { "Stack" }, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
+                            val body = translated.pieces.drop(1).joinToString("\n")
+                            if (body.isNotBlank()) {
+                                Text(
+                                    body,
+                                    color = Theme.text,
+                                    fontSize = Theme.entrySp(16f),
+                                    lineHeight = Theme.entrySp(22f),
+                                    maxLines = if (compact && !unfolded) foldLines else Int.MAX_VALUE,
+                                    overflow = if (compact && !unfolded) TextOverflow.Ellipsis else TextOverflow.Clip,
+                                )
                             }
                         }
-                    } else if (card.title.isNotBlank() && page == 0) {
-                        Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
                     }
-                    BubbleText(doc, folded = !unfolded, foldLines = foldLines, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown", clampVisual = compact)
-                    if (card.isStack && card.id !in model.openStacks) StackPreview(card)
+                } else {
+                    if (card.type == CardType.todo) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TodoCheck(card)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    card.title, color = if (card.isDone) Theme.muted else Theme.text, fontSize = Theme.entrySp(16f),
+                                    textDecoration = if (card.isDone) TextDecoration.LineThrough else null,
+                                )
+                                if (!blank || page > 0) BubbleText(doc, folded = !unfolded, foldLines = foldLines, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown", clampVisual = compact)
+                            }
+                        }
+                        if (shown == 0) AttachedPhotos(card, (maxWidth - startPad - endPad).coerceAtLeast(160.dp), edgeToEdge = false)
+                    } else {
+                        if (card.isStack && page == 0) {
+                            val heading = card.title.trim()
+                            if (heading.isNotEmpty() || blank) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.Layers, null, Modifier.size(15.dp), tint = Theme.accent)
+                                    Text(heading.ifEmpty { "Stack" }, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
+                                }
+                            }
+                        } else if (card.title.isNotBlank() && page == 0) {
+                            Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
+                        }
+                        BubbleText(doc, folded = !unfolded, foldLines = foldLines, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown", clampVisual = compact)
+                        if (card.isStack && card.id !in model.openStacks) StackPreview(card)
+                    }
+                    if (bilingualMode && translated != null) {
+                        BilingualBlock(
+                            pieces = translated.pieces,
+                            maxLines = if (compact && !unfolded) foldLines else Int.MAX_VALUE,
+                        )
+                    }
                 }
                 if (shown == 0) AttachedFiles(card)
                 BubbleTags(card)
-                BubbleMeta(card, shown, pages.size, long, unfolded) { unfolded = !unfolded }
+                BubbleMeta(
+                    card = card,
+                    page = shown,
+                    pages = pages.size,
+                    long = long,
+                    unfolded = unfolded,
+                    translateMark = if (page == 0 && (workingTr || resolvedTr.done != null || resolvedTr.kept != null)) {
+                        {
+                            TranslateIconMark(
+                                card = card,
+                                resolved = resolvedTr,
+                                working = workingTr,
+                                autoOn = spaceTrCfg.enabled,
+                                onToggle = onToggleTr,
+                                onSavePage = onSaveTrPage,
+                                onTranslateSpace = onTranslateSpace,
+                            )
+                        }
+                    } else null,
+                ) { unfolded = !unfolded }
             }
         }
         if (paged) {
@@ -534,6 +630,39 @@ fun MediaBubbleView(
                 }
             }
 
+            val trRev = Translations.revision
+            val trPieces = remember(card.id, card.updatedAt, caption, model.index) {
+                if (caption.isNotEmpty()) dev.notesapp.core.TranslationCore.extractCardTranslationPieces(card, model.index.titleOf) else null
+            }
+            val spaceTrCfg = remember(card.vaultId, trRev) { Translations.configFor(card.vaultId) }
+            val skipLangs = Translations.skipLangs
+            val savedTr = Translations.savedOf(card.id)
+            val workingTr = Translations.isWorking(card.id)
+            val resolvedTr = remember(card.id, card.updatedAt, savedTr, card.sentTranslation, trPieces, spaceTrCfg, skipLangs, mine) {
+                if (trPieces != null) {
+                    dev.notesapp.core.TranslationCore.resolveBubbleTranslation(
+                        sentTranslation = card.sentTranslation,
+                        pieces = trPieces,
+                        translation = savedTr,
+                        autoOn = spaceTrCfg.enabled,
+                        targetTo = if (spaceTrCfg.enabled) spaceTrCfg.to else null,
+                        mode = if (spaceTrCfg.enabled) spaceTrCfg.mode else null,
+                        skipLangs = skipLangs,
+                        mine = mine,
+                    )
+                } else {
+                    dev.notesapp.core.ResolvedBubbleTranslation(null, null, null, null, false, false, true)
+                }
+            }
+            LaunchedEffect(card.id, card.updatedAt, spaceTrCfg.enabled, spaceTrCfg.to, skipLangs, trPieces, resolvedTr.skipAutoRequest) {
+                if (spaceTrCfg.enabled && trPieces != null && !resolvedTr.skipAutoRequest) {
+                    Translations.requestAutoTranslate(card, trPieces, model)
+                }
+            }
+            val translatedCap = resolvedTr.done
+            val capBilingual = resolvedTr.bilingual
+            val capReplace = translatedCap != null && !capBilingual
+
             Column(
                 Modifier.padding(
                     start = if (isFramelessLook) 4.dp else 12.dp,
@@ -544,10 +673,60 @@ fun MediaBubbleView(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (caption.isNotEmpty()) {
-                    Text(caption, color = Theme.text, fontSize = Theme.entrySp(15f), lineHeight = Theme.entrySp(21f))
+                    if (capReplace && translatedCap != null) {
+                        val trCapText = translatedCap.pieces.filter { it.isNotBlank() }.joinToString("\n")
+                        Text(trCapText.ifEmpty { caption }, color = Theme.text, fontSize = Theme.entrySp(15f), lineHeight = Theme.entrySp(21f))
+                    } else {
+                        Text(caption, color = Theme.text, fontSize = Theme.entrySp(15f), lineHeight = Theme.entrySp(21f))
+                        if (capBilingual && translatedCap != null) {
+                            BilingualBlock(translatedCap.pieces)
+                        }
+                    }
                 }
                 BubbleTags(card)
-                BubbleMeta(card, 0, 1, false, false, timePill = isFramelessLook) {}
+                BubbleMeta(
+                    card = card,
+                    page = 0,
+                    pages = 1,
+                    long = false,
+                    unfolded = false,
+                    timePill = isFramelessLook,
+                    translateMark = if (caption.isNotEmpty() && (workingTr || resolvedTr.done != null || resolvedTr.kept != null)) {
+                        {
+                            TranslateIconMark(
+                                card = card,
+                                resolved = resolvedTr,
+                                working = workingTr,
+                                autoOn = spaceTrCfg.enabled,
+                                onToggle = {
+                                    val p = trPieces
+                                    if (p != null) {
+                                        val source = p.joinToString("\n")
+                                        val nextShown = resolvedTr.done == null
+                                        if (savedTr != null && savedTr.source == source) {
+                                            Translations.show(card.id, nextShown, manual = true)
+                                        } else {
+                                            val active = resolvedTr.done ?: resolvedTr.kept
+                                            if (active != null) {
+                                                Translations.seedLocal(card.id, source, active.pieces, active.from, active.to, shown = nextShown, auto = false, via = active.via, keep = false)
+                                            }
+                                        }
+                                    }
+                                },
+                                onSavePage = if (model.canEdit(card) && translatedCap != null) {
+                                    {
+                                        val doc = Doc.fromText(translatedCap.pieces.filter { it.isNotBlank() }.joinToString("\n"))
+                                        model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
+                                        model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
+                                    }
+                                } else null,
+                                onTranslateSpace = if (!spaceTrCfg.enabled && trPieces != null) {
+                                    { Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) } }
+                                } else null,
+                            )
+                        }
+                    } else null,
+                ) {}
             }
         }
         EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
@@ -817,7 +996,10 @@ private fun ReplyQuote(reply: CardReply) {
     val live = model.card(reply.id)?.takeIf { it.isEntry && !it.deleted }
     val who = live?.author?.name ?: reply.authorName
     val by = live?.author?.id
-    val snippet = reply.quote?.let { "“$it”" } ?: live?.displayTitle ?: reply.preview ?: "Original message"
+    val trRev = Translations.revision
+    val snippet = remember(reply, live?.id, live?.updatedAt, trRev) {
+        Translations.translatedSnippetForReply(reply, live, model)
+    }
     val stripe = if (by != null && by != model.accountId) Theme.sender(by) else Theme.accent
     val bg = if (by != null && by != model.accountId) stripe.copy(alpha = 0.10f) else Theme.sunken.copy(alpha = 0.65f)
     Row(
@@ -1493,7 +1675,16 @@ private fun WaitingMark() = IconText(Icons.Outlined.HourglassEmpty, "Waiting")
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boolean, timePill: Boolean = false, fold: () -> Unit) {
+private fun BubbleMeta(
+    card: Card,
+    page: Int,
+    pages: Int,
+    long: Boolean,
+    unfolded: Boolean,
+    timePill: Boolean = false,
+    translateMark: (@Composable () -> Unit)? = null,
+    fold: () -> Unit,
+) {
     val model = LocalModel.current
     val muted = Theme.muted
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides muted, androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = muted)) {
@@ -1556,6 +1747,7 @@ private fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolde
                     Modifier.size(22.dp).clip(CircleShape).clickable { model.showOnMap(loc.place, card.id) }.padding(4.dp), tint = Theme.muted,
                 )
             }
+            translateMark?.invoke()
             card.editedAt?.let { Text("edited", Modifier.padding(start = 4.dp), fontSize = 11.sp, color = Theme.muted) }
             val timeMod = if (timePill) {
                 Modifier.padding(start = 4.dp).clip(RoundedCornerShape(999.dp)).background(Theme.text.copy(alpha = 0.08f)).padding(horizontal = 6.dp)

@@ -461,6 +461,10 @@ class FakeNotesHttpServer : AutoCloseable {
                 }
                 purePath == "/api/drafts" && method == "GET" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
                 purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")
+                purePath == "/api/translations" && method == "GET" -> Triple(200, "application/json", """{"translations":[],"next":0,"more":false}""")
+                purePath == "/api/translate/usage" && method == "GET" -> Triple(200, "application/json", """{"used":12,"limit":200,"day":"2026-12-16"}""")
+                purePath == "/api/translate/batch" && method == "POST" -> Triple(200, "application/json", """{"results":[],"usage":{"used":12,"limit":200,"day":"2026-12-16"}}""")
+                purePath == "/api/translate/text" && method == "POST" -> Triple(200, "application/json", """{"kind":"done","from":"en","to":"ja","pieces":["","こんにちは"],"sig":"sig-test","usage":{"used":13,"limit":200,"day":"2026-12-16"}}""")
                 purePath.startsWith("/api/photo-places") -> Triple(200, "application/json", """{"places":[]}""")
                 purePath.startsWith("/api/photo-vision") -> Triple(200, "application/json", """{"rows":[],"deleted":[]}""")
                 purePath == "/api/reports/summary" -> Triple(200, "application/json", jobj("unread" to j(reports.count { it.unread })).toString())

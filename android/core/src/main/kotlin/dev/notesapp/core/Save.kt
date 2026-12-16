@@ -99,6 +99,7 @@ suspend fun Repository.save(entries: List<Entry>, opts: SaveOptions = SaveOption
         val createdAt = entry.createdAt ?: at?.plus(i)
         val extraFields = mutableListOf<Pair<String, JsonElement>>()
         if (opts.template || entry.template) extraFields.add("template" to j(true))
+        entry.sentTranslation?.let { extraFields.add("sentTranslation" to it.json) }
         opts.location?.let { extraFields.add("location" to it.json) }
         val targetVaultObj = context.vaults.firstOrNull { it.id == (vault ?: main) }
         Aliases.authorForVault(opts.author, targetVaultObj)?.let { extraFields.add("author" to it.json) }

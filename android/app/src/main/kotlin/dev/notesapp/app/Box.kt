@@ -96,6 +96,7 @@ import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Title
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
@@ -141,8 +142,33 @@ fun JournalBox(
     val draftKey = filter.copy(sort = StreamFilter.Sort.Written).journalPath
     // The space what's added goes into: the journal's, or Quick notes.
     val targetVault = filter.vaultId ?: model.quickNotesVault?.id ?: ""
+    val targetVaultObj = model.vault(targetVault)
     // A draft bound for a private or encrypted vault stays on this device, in memory only.
-    val encrypted = model.vault(targetVault)?.let { it.isEncrypted || it.isPrivate } == true
+    val encrypted = targetVaultObj?.let { it.isEncrypted || it.isPrivate } == true
+    val allowCloudTranslate = targetVaultObj?.allowsCloudTranslate != false
+    val trRev = Translations.revision
+    val spaceTrCfg = remember(targetVault, trRev) { Translations.configFor(targetVault) }
+    var sendPreview by remember(targetVault) { mutableStateOf<Pair<String, dev.notesapp.core.TranslationEngine?>?>(null) }
+    var previewingSend by remember(targetVault) { mutableStateOf(false) }
+    val effectiveSendTarget = remember(targetVault, spaceTrCfg.sendEnabled, spaceTrCfg.to, spaceTrCfg.sendTo, model.index, model.replyingTo?.card?.id, trRev) {
+        if (spaceTrCfg.sendTo != dev.notesapp.core.TranslationCore.SEND_LANG_AUTO) {
+            dev.notesapp.core.InferredSendLanguage(spaceTrCfg.sendTo, inferred = false, source = "manual")
+        } else if (!spaceTrCfg.sendEnabled) {
+            dev.notesapp.core.InferredSendLanguage(dev.notesapp.core.TranslationCore.defaultSendLanguage(spaceTrCfg.to), inferred = false, source = "fallback")
+        } else {
+            val spaceCards = model.index.live.filter { it.vaultId == targetVault && it.isEntry && !it.archived && !it.template }
+            dev.notesapp.core.TranslationCore.inferSendLanguage(
+                cards = spaceCards,
+                replyToId = model.replyingTo?.card?.id,
+                accountId = model.accountId,
+                myAliasId = targetVaultObj?.my_alias_id,
+                readingTo = spaceTrCfg.to,
+                detectedFrom = { Translations.detectedFromOf(it) },
+                fallback = dev.notesapp.core.TranslationCore.defaultSendLanguage(spaceTrCfg.to),
+                titleOf = model.index.titleOf,
+            )
+        }
+    }
     // What the box starts with: a checkbox where the journal shows todos, as the web's.
     val start = if (filter.effectiveType == StreamFilter.EntryType.todo) TodoLines.BOX else ""
     val textState = remember(draftKey) { TextFieldState(Drafts.get("journal", draftKey)?.let(Drafts::text) ?: start) }
@@ -418,7 +444,11 @@ fun JournalBox(
         }
     }
 
-    fun send() {
+    LaunchedEffect(text, spaceTrCfg.sendTo, spaceTrCfg.sendEnabled) {
+        sendPreview = null
+    }
+
+    fun send(skipTranslate: Boolean = false) {
         if (sending) return
         val typed = text
         val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
@@ -429,7 +459,7 @@ fun JournalBox(
         // An empty checkbox: what's added with it is a todo.
         val boxAlone = TodoLines.isBlank(typed) && TodoLines.startsTodo(wordsTrim)
         // Pure media fast path for a single voice message / file / photo / video with empty or short caption.
-        if (added.size == 1 && "#" !in wordsTrim && "@" !in wordsTrim && !TodoLines.startsTodo(wordsTrim)) {
+        if (added.size == 1 && "#" !in wordsTrim && "@" !in wordsTrim && !TodoLines.startsTodo(wordsTrim) && (!spaceTrCfg.sendEnabled || skipTranslate || wordsTrim.isEmpty())) {
             val kind = MediaEntry.detectPureMediaKind(Doc.of(added))
             val cap = if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { MediaEntry.extractShortCaption(it) }
             if (kind != null && cap != null) {
@@ -495,11 +525,58 @@ fun JournalBox(
         }
         val (target, reply) = currentReply()
         val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply)
+        val shouldTranslateSend = spaceTrCfg.sendEnabled && !skipTranslate && targetVault.isNotEmpty()
+        val sendToLang = effectiveSendTarget.code
         sending = true
         model.scope.launch {
             try {
-                when (val r = model.save(entries, opts)) {
+                var finalEntries = entries
+                if (shouldTranslateSend) {
+                    val out = ArrayList<Entry>(entries.size)
+                    for (entry in entries) {
+                        val lines = Doc.previewLines(entry.content, model.index.titleOf, hidden = Doc.Hidden.mask)
+                        val pieces = listOf(entry.title.trim()) + lines
+                        if (!dev.notesapp.core.TranslationCore.hasTranslatableText(pieces)) {
+                            out.add(entry)
+                            continue
+                        }
+                        val tr = Translations.translateDraftText(pieces, sendToLang, allowCloudTranslate, model)
+                        when (tr.kind) {
+                            "done" -> {
+                                out.add(
+                                    entry.copy(
+                                        sentTranslation = dev.notesapp.core.SentTranslation(
+                                            from = tr.from,
+                                            to = tr.to,
+                                            pieces = tr.pieces,
+                                            source = pieces.joinToString("\n"),
+                                            via = tr.via,
+                                            sig = tr.sig,
+                                        ),
+                                    ),
+                                )
+                            }
+                            "same" -> out.add(entry)
+                            else -> {
+                                val msg = if (tr.kind == "limit") {
+                                    "Daily translation limit reached. Draft kept."
+                                } else {
+                                    "Couldn’t translate before sending. Draft kept."
+                                }
+                                model.toast = Toast(
+                                    message = msg,
+                                    undo = false,
+                                    action = "Send as written" to { send(skipTranslate = true) },
+                                )
+                                return@launch
+                            }
+                        }
+                    }
+                    finalEntries = out
+                }
+                when (val r = model.save(finalEntries, opts)) {
                     is SaveResult.Saved -> {
+                        sendPreview = null
                         clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
                         model.caughtUp()
                         model.lastSaved = r.ids.lastOrNull()
@@ -606,7 +683,7 @@ fun JournalBox(
                             fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            target.quote?.let { "“$it”" } ?: target.card.displayTitle,
+                            Translations.translatedSnippetForReply(CardReply(target.card.id, quote = target.quote), target.card, model),
                             fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -663,6 +740,41 @@ fun JournalBox(
                     onClose = { pickerOpen = false },
                 )
             }
+            if (spaceTrCfg.sendEnabled && targetVault.isNotEmpty()) {
+                val canPreview = !TodoLines.isBlank(text) && !sending
+                ComposerTranslateBar(
+                    vaultId = targetVault,
+                    sendTo = spaceTrCfg.sendTo,
+                    effectiveTarget = effectiveSendTarget,
+                    previewText = sendPreview?.first,
+                    previewEngine = sendPreview?.second,
+                    previewing = previewingSend,
+                    canPreview = canPreview,
+                    onPickTarget = { next -> Translations.updateSpaceConfig(targetVault) { it.copy(sendTo = next) } },
+                    onPreview = {
+                        val trimmed = text.trim()
+                        if (trimmed.isNotEmpty() && !previewingSend) {
+                            previewingSend = true
+                            val toLang = effectiveSendTarget.code
+                            model.scope.launch {
+                                try {
+                                    val tr = Translations.translateDraftText(listOf("", trimmed), toLang, allowCloudTranslate, model)
+                                    when (tr.kind) {
+                                        "done" -> sendPreview = tr.pieces.filter { it.isNotBlank() }.joinToString("\n") to tr.via
+                                        "same" -> model.say("Already in ${dev.notesapp.core.TranslationCore.languageName(toLang)}.")
+                                        "limit" -> model.say("Daily translation limit reached. More tomorrow.")
+                                        else -> model.say("Couldn’t preview translation just now.")
+                                    }
+                                } finally {
+                                    previewingSend = false
+                                }
+                            }
+                        }
+                    },
+                    onDismissPreview = { sendPreview = null },
+                    onTurnOff = { Translations.updateSpaceConfig(targetVault) { it.copy(sendEnabled = false) } },
+                )
+            }
             val empty = TodoLines.isBlank(text) && attached.isEmpty() && location == null
             var plusOpen by remember { mutableStateOf(false) }
             Row(
@@ -716,6 +828,16 @@ fun JournalBox(
                             leadingIcon = { Icon(Icons.Outlined.Map, null, tint = Theme.muted) },
                             onClick = { plusOpen = false; placing = true },
                         )
+                        if (targetVault.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Translate on send", color = if (spaceTrCfg.sendEnabled) Theme.accent else Theme.text) },
+                                leadingIcon = { Icon(Icons.Outlined.Translate, null, tint = if (spaceTrCfg.sendEnabled) Theme.accent else Theme.muted) },
+                                onClick = {
+                                    plusOpen = false
+                                    Translations.updateSpaceConfig(targetVault) { it.copy(sendEnabled = !it.sendEnabled) }
+                                },
+                            )
+                        }
                     }
                 }
                 BasicTextField(

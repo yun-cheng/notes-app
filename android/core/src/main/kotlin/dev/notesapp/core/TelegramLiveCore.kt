@@ -160,11 +160,42 @@ object TelegramToText {
         for (node in topBlocks) block(node)
 
         val trimmed = sb.toString().trimEnd()
-        val clamped = entities
-            .filter { it.offset < trimmed.length }
-            .map { it.copy(length = minOf(it.length, trimmed.length - it.offset)) }
-            .filter { it.length > 0 }
-        return TelegramText(trimmed, mergeEntities(clamped))
+        val origEntities = mergeEntities(
+            entities
+                .filter { it.offset < trimmed.length }
+                .map { it.copy(length = minOf(it.length, trimmed.length - it.offset)) }
+                .filter { it.length > 0 },
+        )
+
+        // When sent with "Translate on send", external Telegram recipients don't have our app's native bilingual UI,
+        // so send the translated text on top with the original quoted neatly underneath (when it still matches & fits).
+        val sentTr = card.sentTranslation
+        if (sentTr != null && trimmed.isNotEmpty()) {
+            val origPieces = TranslationCore.extractCardTranslationPieces(card)
+            val valid = if (origPieces != null) TranslationCore.validSentTranslation(sentTr, origPieces) else null
+            if (valid != null) {
+                val trTitle = valid.pieces.firstOrNull()?.trim().orEmpty()
+                val trBody = valid.pieces.drop(1).filter { it.isNotBlank() }
+                val trLines = if (card.type == CardType.todo) {
+                    listOf("${if (card.isDone) "☑" else "☐"} ${trTitle.ifEmpty { card.title.trim() }}") + trBody
+                } else {
+                    (if (trTitle.isNotEmpty()) listOf(trTitle) else emptyList()) + trBody
+                }
+                val trText = trLines.joinToString("\n").trimEnd()
+                if (trText.isNotEmpty() && trText != trimmed) {
+                    val combined = "$trText\n$trimmed"
+                    if (combined.length <= 4096) {
+                        val shift = trText.length + 1
+                        val shifted = origEntities.map { it.copy(offset = it.offset + shift) }
+                        val quote = TelegramEntity("messageEntityBlockquote", shift, trimmed.length)
+                        return TelegramText(combined, mergeEntities(shifted + quote))
+                    }
+                    return TelegramText(trText, emptyList())
+                }
+            }
+        }
+
+        return TelegramText(trimmed, origEntities)
     }
 
     private fun mergeEntities(entities: List<TelegramEntity>): List<TelegramEntity> {

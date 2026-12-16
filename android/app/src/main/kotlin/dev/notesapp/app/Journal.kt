@@ -427,11 +427,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
         if (openReadableVault != null && !filter.archived && !filter.template) {
             SpaceCallBanner(openReadableVault.id)
+            SpaceTranslateBar(openReadableVault, all.map { it.card })
         }
         if (pinnedEntries.isNotEmpty()) {
             val safeIdx = pinnedIndex % pinnedEntries.size
             val currentPin = pinnedEntries[safeIdx]
-            val pinPreview = if (oneOnOne) currentPin.displayTitle else (currentPin.author?.name?.let { "$it: ${currentPin.displayTitle}" } ?: currentPin.displayTitle)
+            val pinRev = Translations.revision
+            val pinText = remember(currentPin.id, currentPin.updatedAt, pinRev) {
+                Translations.translatedSnippetForCard(currentPin, model) ?: currentPin.displayTitle
+            }
+            val pinPreview = if (oneOnOne) pinText else (currentPin.author?.name?.let { "$it: $pinText" } ?: pinText)
             Row(
                 Modifier
                     .fillMaxWidth()

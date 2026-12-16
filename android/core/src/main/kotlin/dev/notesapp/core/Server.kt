@@ -647,22 +647,137 @@ class ServerApi(
     suspend fun fetchPicture(url: String): ByteArray = ok(send("/fetch-image", "POST", jobj("url" to j(url)))).body
 
     sealed class Translated {
-        data class Done(val from: String, val to: String, val pieces: List<String>) : Translated()
-        data class Same(val from: String) : Translated()
-        data object Limit : Translated()
+        data class Done(
+            val from: String,
+            val to: String,
+            val pieces: List<String>,
+            val usage: TranslateUsage? = null,
+            val sig: String? = null,
+        ) : Translated()
+        data class Same(val from: String, val usage: TranslateUsage? = null) : Translated()
+        data class Limit(val usage: TranslateUsage? = null) : Translated()
         data object Failed : Translated()
     }
 
+    data class BatchTranslateInput(val cardId: String, val pieces: List<String>)
+
+    sealed class BatchTranslateItem {
+        abstract val cardId: String
+        data class Done(override val cardId: String, val from: String, val to: String, val pieces: List<String>) : BatchTranslateItem()
+        data class Same(override val cardId: String, val from: String) : BatchTranslateItem()
+        data class Skipped(override val cardId: String) : BatchTranslateItem()
+    }
+
+    sealed class BatchTranslateResult {
+        data class Ok(val results: List<BatchTranslateItem>, val usage: TranslateUsage? = null) : BatchTranslateResult()
+        data class Limit(val usage: TranslateUsage? = null) : BatchTranslateResult()
+        data object Failed : BatchTranslateResult()
+    }
+
+    data class TranslationsPage(val translations: List<SyncedTranslation>, val next: Long, val more: Boolean)
+
+    private fun parseUsage(o: JsonElement?): TranslateUsage? {
+        val u = o as? JsonObject ?: return null
+        val used = u["used"].long?.toInt() ?: return null
+        val limit = u["limit"].long?.toInt() ?: return null
+        val day = u["day"].str ?: return null
+        return TranslateUsage(used = used, limit = limit, day = day)
+    }
+
     /** An entry's pieces translated by the server into `to`, or into `otherwise` when they're in `to` already. */
-    suspend fun translate(cardId: String, pieces: List<String>, to: String, otherwise: String?): Translated {
-        val body = jobj("cardId" to j(cardId), "pieces" to jstrings(pieces), "to" to j(to), "otherwise" to j(otherwise))
-        val r = runCatching { send("/translate", "POST", body) }.getOrNull() ?: return Translated.Failed
-        if (r.status == 429) return Translated.Limit
-        if (r.status !in 200..299) return Translated.Failed
-        val o = runCatching { parseJson(r.body.decodeToString()) }.getOrNull() ?: return Translated.Failed
-        if (o["kind"].str == "same") return Translated.Same(o["from"].str ?: "")
+    suspend fun translate(cardId: String, pieces: List<String>, to: String, otherwise: String?, vaultId: String? = null): Translated {
+        val fields = linkedMapOf<String, JsonElement>(
+            "cardId" to j(cardId),
+            "pieces" to jstrings(pieces),
+            "to" to j(to),
+        )
+        otherwise?.let { fields["otherwise"] = j(it) }
+        vaultId?.let { fields["vaultId"] = j(it) }
+        val r = runCatching { send("/translate", "POST", JsonObject(fields)) }.getOrNull() ?: return Translated.Failed
+        val o = runCatching { parseJson(r.body.decodeToString()) }.getOrNull()
+        val usage = parseUsage(o?.get("usage"))
+        if (r.status == 429) return Translated.Limit(usage)
+        if (r.status !in 200..299 || o == null) return Translated.Failed
+        if (o["kind"].str == "same") return Translated.Same(o["from"].str ?: "", usage)
         val got = o["pieces"].arr?.mapNotNull { it.str } ?: return Translated.Failed
-        return Translated.Done(o["from"].str ?: return Translated.Failed, o["to"].str ?: to, got)
+        return Translated.Done(o["from"].str ?: return Translated.Failed, o["to"].str ?: to, got, usage, o["sig"].str)
+    }
+
+    /** Whole-space batch translation (`POST /api/translate/batch`). */
+    suspend fun translateBatch(
+        items: List<BatchTranslateInput>,
+        to: String,
+        vaultId: String? = null,
+        skipLangs: List<String> = emptyList(),
+    ): BatchTranslateResult {
+        val fields = linkedMapOf<String, JsonElement>(
+            "to" to j(to),
+            "items" to jarr(items.map { jobj("cardId" to j(it.cardId), "pieces" to jstrings(it.pieces)) }),
+        )
+        vaultId?.let { fields["vaultId"] = j(it) }
+        if (skipLangs.isNotEmpty()) fields["skipLangs"] = jstrings(skipLangs)
+        val r = runCatching { send("/translate/batch", "POST", JsonObject(fields)) }.getOrNull() ?: return BatchTranslateResult.Failed
+        val o = runCatching { parseJson(r.body.decodeToString()) }.getOrNull()
+        val usage = parseUsage(o?.get("usage"))
+        if (r.status == 429) return BatchTranslateResult.Limit(usage)
+        if (r.status !in 200..299 || o == null) return BatchTranslateResult.Failed
+        val rawResults = o["results"].arr ?: return BatchTranslateResult.Failed
+        val parsed = rawResults.mapNotNull { el ->
+            val cardId = el["cardId"].str ?: return@mapNotNull null
+            when (el["kind"].str) {
+                "done" -> {
+                    val pieces = el["pieces"].arr?.mapNotNull { it.str } ?: return@mapNotNull null
+                    BatchTranslateItem.Done(cardId, el["from"].str ?: "und", el["to"].str ?: to, pieces)
+                }
+                "same" -> BatchTranslateItem.Same(cardId, el["from"].str ?: "und")
+                else -> BatchTranslateItem.Skipped(cardId)
+            }
+        }
+        return BatchTranslateResult.Ok(parsed, usage)
+    }
+
+    /** Translates unsaved composer text ("Translate on send", `POST /api/translate/text`). */
+    suspend fun translateText(pieces: List<String>, to: String): Translated {
+        val body = jobj("pieces" to jstrings(pieces), "to" to j(to))
+        val r = runCatching { send("/translate/text", "POST", body) }.getOrNull() ?: return Translated.Failed
+        val o = runCatching { parseJson(r.body.decodeToString()) }.getOrNull()
+        val usage = parseUsage(o?.get("usage"))
+        if (r.status == 429) return Translated.Limit(usage)
+        if (r.status !in 200..299 || o == null) return Translated.Failed
+        if (o["kind"].str == "same") return Translated.Same(o["from"].str ?: "", usage)
+        val got = o["pieces"].arr?.mapNotNull { it.str } ?: return Translated.Failed
+        return Translated.Done(o["from"].str ?: "und", o["to"].str ?: to, got, usage, o["sig"].str)
+    }
+
+    /** Fetches durable Gemma 4 translations from D1 (`GET /api/translations`). */
+    suspend fun fetchTranslations(since: Long? = null, vaultId: String? = null, to: String? = null, limit: Int? = null): TranslationsPage? {
+        val params = mutableListOf<String>()
+        if (since != null && since > 0) params.add("since=$since")
+        if (!vaultId.isNullOrBlank()) params.add("vaultId=${part(vaultId)}")
+        if (!to.isNullOrBlank()) params.add("to=${part(to)}")
+        if (limit != null && limit > 0) params.add("limit=$limit")
+        val path = if (params.isEmpty()) "/translations" else "/translations?${params.joinToString("&")}"
+        val r = runCatching { send(path, "GET") }.getOrNull() ?: return null
+        if (r.status !in 200..299) return null
+        val o = runCatching { parseJson(r.body.decodeToString()) }.getOrNull() ?: return null
+        val list = o["translations"].arr?.mapNotNull { el ->
+            val cardId = el["cardId"].str ?: return@mapNotNull null
+            val source = el["source"].str ?: return@mapNotNull null
+            val from = el["from"].str ?: "und"
+            val target = el["to"].str ?: return@mapNotNull null
+            val pieces = el["pieces"].arr?.mapNotNull { it.str } ?: return@mapNotNull null
+            val updatedAt = el["updatedAt"].long ?: 0L
+            SyncedTranslation(cardId, source, from, target, pieces, updatedAt)
+        }.orEmpty()
+        return TranslationsPage(list, o["next"].long ?: (since ?: 0L), o["more"].bool == true)
+    }
+
+    /** Fetches the signed-in user's current daily server translation quota (`GET /api/translate/usage`). */
+    suspend fun fetchTranslateUsage(): TranslateUsage? {
+        val r = runCatching { send("/translate/usage", "GET") }.getOrNull() ?: return null
+        if (r.status !in 200..299) return null
+        val o = runCatching { parseJson(r.body.decodeToString()) }.getOrNull() ?: return null
+        return parseUsage(o)
     }
 
     sealed class TranscribeError : Exception() {

@@ -238,6 +238,10 @@ data class Card(
     /** Who wrote the entry, for shared vaults acting as chat rooms. */
     val author: CardAuthor? get() = CardAuthor.from(payload["author"])
 
+    /** Translation generated at send time ("Translate on send") while keeping original text intact. */
+    val sentTranslation: SentTranslation? get() = SentTranslation.from(payload["sentTranslation"])
+    fun withSentTranslation(tr: SentTranslation?) = with("sentTranslation", tr?.json ?: JsonNull)
+
     /** Entry this one replies to, rendered as a quoted header inside the bubble. */
     val replyTo: CardReply? get() = CardReply.from(payload["replyTo"])
 

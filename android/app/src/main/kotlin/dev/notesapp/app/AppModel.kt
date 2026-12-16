@@ -347,6 +347,7 @@ class AppModel(private val context: Context, val site: String) {
             when (kind) {
                 "seen" -> applyRemoteVaultSeen(key, value)
                 "stickers" -> applyRemoteStickerMeta(key, value)
+                "translate" -> scope.launch(Dispatchers.Main) { Translations.applyRemoteDraft(key, value) }
             }
         }
     }
@@ -388,12 +389,12 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** What the sidebar's counts and previews were worked out from: they're worked out again only when it changes. */
-    private class SidebarKey(val index: CardIndex, val sharedInto: SharedInto, val seen: Map<String, SeenEntry>, val locked: Set<String>, val vaults: List<Vault>) {
-        fun same(o: SidebarKey?) = o != null && o.index === index && o.sharedInto === sharedInto && o.seen === seen && o.locked == locked && o.vaults == vaults
+    private class SidebarKey(val index: CardIndex, val sharedInto: SharedInto, val seen: Map<String, SeenEntry>, val locked: Set<String>, val vaults: List<Vault>, val translationRev: Int) {
+        fun same(o: SidebarKey?) = o != null && o.index === index && o.sharedInto === sharedInto && o.seen === seen && o.locked == locked && o.vaults == vaults && o.translationRev == translationRev
     }
     private var unreadMemo: Pair<SidebarKey, Map<String, Int>>? = null
     private var previewsMemo: Pair<SidebarKey, Map<String, VaultPreview>>? = null
-    private val sidebarKey get() = SidebarKey(index, sharedInto, vaultSeen, lockedVaults, vaults)
+    private val sidebarKey get() = SidebarKey(index, sharedInto, vaultSeen, lockedVaults, vaults, Translations.revision)
 
     /**
      * How many entries other members wrote in each shared or visited Telegram chat space this device can read since
@@ -621,7 +622,7 @@ class AppModel(private val context: Context, val site: String) {
                     val last = latestByVault[v.id]
                     if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
                     else {
-                        val text = last.displayTitle
+                        val text = Translations.translatedSnippetForCard(last, this) ?: last.displayTitle
                         val showAuthorPrefix = v.isChatSpace && !v.isSavedMessages && !isOneOnOne(v)
                         val author = last.author
                         val preview = if (showAuthorPrefix && !last.isService && author != null) {
@@ -1359,6 +1360,7 @@ class AppModel(private val context: Context, val site: String) {
         shortcutsOpen = false
         trail = emptyList()
         Drafts.onRemoteChange = null
+        Translations.bindAccount(null, "")
         vaultSeen = emptyMap()
         favoriteStickers = emptyList()
         stickerCollections = emptyList()
@@ -1421,6 +1423,7 @@ class AppModel(private val context: Context, val site: String) {
         autoArchiving = false
         Drafts.start(this, account.id)
         loadVaultSeen(account.id)
+        Translations.bindAccount(store, account.id)
         scope.launch { loadStickerMeta() }
         repo.setMainVault("vault-${account.id}")
         device = repo.deviceId() to deviceName
@@ -1449,8 +1452,13 @@ class AppModel(private val context: Context, val site: String) {
         live = liveClient
         watching?.cancel()
         watching = scope.launch {
+            var prevSyncState: SyncEngine.State? = null
             engine.status.collectLatest { status ->
                 syncStatus = status
+                if (status.state == SyncEngine.State.idle && prevSyncState != null && prevSyncState != SyncEngine.State.idle) {
+                    Translations.upgradeDeviceFallbacksIfNeeded(this@AppModel)
+                }
+                prevSyncState = status.state
                 status.problem?.let { problem ->
                     android.util.Log.w("Notes", "Sync: $problem")
                     dev.notesapp.core.Trail.note("error", "Sync: ${dev.notesapp.core.Trail.plainWords(problem)}")
@@ -1468,6 +1476,9 @@ class AppModel(private val context: Context, val site: String) {
         scope.launch {
             syncPhotoPlaces()
             syncPhotoVision()
+            Translations.syncFromServer(this@AppModel)
+            Translations.refreshUsage(this@AppModel)
+            Translations.upgradeDeviceFallbacksIfNeeded(this@AppModel)
         }
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
         if (engine.status.value.state != SyncEngine.State.signedOut && liveActiveState) liveClient.start()
@@ -2877,6 +2888,8 @@ class AppModel(private val context: Context, val site: String) {
                 AttachmentKeeper.sweep(this@AppModel)
                 syncPhotoPlaces()
                 syncPhotoVision()
+                Translations.syncFromServer(this@AppModel)
+                Translations.upgradeDeviceFallbacksIfNeeded(this@AppModel)
             }
             delay(60_000)
             if (account != null) {

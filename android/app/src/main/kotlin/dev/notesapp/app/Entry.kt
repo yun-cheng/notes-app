@@ -545,9 +545,52 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             }
             return@DropdownMenu
         }
-        val t = Translations.states[card.id]
-        val isTranslated = t is Translations.State.Done && t.shown
+        val trRev = Translations.revision
+        val trPieces = remember(card.id, card.updatedAt, model.index) {
+            dev.notesapp.core.TranslationCore.extractCardTranslationPieces(card, model.index.titleOf)
+        }
+        val spaceTrCfg = remember(card.vaultId, trRev) { Translations.configFor(card.vaultId) }
+        val isOwnCard = dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId))
+        val resolvedTr = remember(card.id, card.updatedAt, trRev, trPieces, spaceTrCfg, isOwnCard) {
+            if (trPieces != null) {
+                dev.notesapp.core.TranslationCore.resolveBubbleTranslation(
+                    sentTranslation = card.sentTranslation,
+                    pieces = trPieces,
+                    translation = Translations.savedOf(card.id),
+                    autoOn = spaceTrCfg.enabled,
+                    targetTo = if (spaceTrCfg.enabled) spaceTrCfg.to else null,
+                    mode = if (spaceTrCfg.enabled) spaceTrCfg.mode else null,
+                    skipLangs = Translations.skipLangs,
+                    mine = isOwnCard,
+                )
+            } else {
+                dev.notesapp.core.ResolvedBubbleTranslation(null, null, null, null, false, false, true)
+            }
+        }
+        val isTranslated = resolvedTr.done != null
         val entryPlace = model.placeOf(card)
+
+        fun setTranslationShown(show: Boolean) {
+            val pieces = trPieces ?: return
+            val saved = Translations.savedOf(card.id)
+            val source = pieces.joinToString("\n")
+            if (saved != null && saved.source == source) {
+                Translations.show(card.id, show, manual = true)
+            } else {
+                val active = resolvedTr.done ?: resolvedTr.kept ?: return
+                Translations.seedLocal(
+                    cardId = card.id,
+                    source = source,
+                    pieces = active.pieces,
+                    from = active.from,
+                    to = active.to,
+                    shown = show,
+                    auto = false,
+                    via = active.via,
+                    keep = false,
+                )
+            }
+        }
 
         if (submenu == EntryMenuSub.More) {
             DropdownMenuItem(text = { Text("← More", fontWeight = FontWeight.SemiBold, color = Theme.muted) }, onClick = { submenu = null })
@@ -569,12 +612,20 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
                 LocationItems(entryPlace.first, card.id, entryPlace.second, onDismiss)
             }
             if (hasOrganize || entryPlace != null) HorizontalDivider()
-            if (!isTranslated) {
-                if (t is Translations.State.Done) {
-                    item("Show in ${java.util.Locale.forLanguageTag(t.to).displayLanguage}") { Translations.show(card.id, true) }()
+            if (!isTranslated && trPieces != null) {
+                val hidden = resolvedTr.kept
+                if (hidden != null) {
+                    item("Show in ${dev.notesapp.core.TranslationCore.languageName(hidden.to)}") { setTranslationShown(true) }()
                 } else {
-                    item("Translate") { Translations.translate(card, model) }()
+                    item("Translate") {
+                        Translations.translate(card, model, explicitTo = if (spaceTrCfg.enabled) spaceTrCfg.to else null)
+                    }()
                 }
+            }
+            if (!spaceTrCfg.enabled && trPieces != null) {
+                item("Translate whole space") {
+                    Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) }
+                }()
             }
             if (model.canManage(card)) item("Share…") { model.panel = EntryPanel.Share(card.id) }()
             item("Copy link") { copyEntryLink(context, model, card) }()
@@ -621,7 +672,25 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         }
         if (!inSheet) item("Select") { onPick() }()
         if (card.template && !model.viewOnly) item("Use this template") { model.startFrom(card) }()
-        if (isTranslated) item("Show original") { Translations.show(card.id, false) }()
+        if (isTranslated) {
+            val done = resolvedTr.done!!
+            val from = done.from.takeIf { it.isNotBlank() && it != "und" }?.let { dev.notesapp.core.TranslationCore.languageName(it) }
+            val engine = dev.notesapp.core.translationEngineLabel(done.via, deviceLabel = "Android (on-device)")
+            val detail = listOfNotNull(from, engine).joinToString(" · ")
+            item(if (detail.isNotEmpty()) "Show original ($detail)" else "Show original") { setTranslationShown(false) }()
+            if (edit) {
+                item("Save translation as page") {
+                    val doc = Doc.fromText(done.pieces.filter { it.isNotBlank() }.joinToString("\n"))
+                    model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
+                    model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
+                }()
+            }
+            if (!spaceTrCfg.enabled) {
+                item("Translate whole space") {
+                    Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) }
+                }()
+            }
+        }
         if (Doc.previewLines(card.content, hidden = Doc.Hidden.mark).joinToString("").contains(Doc.HIDE_OPEN)) item("Show hidden words", action = revealHidden)()
         if (cardSticker != null) {
             val isFavSticker = dev.notesapp.core.Stickers.isFavorite(model.favoriteStickers, cardSticker.id, cardSticker.sourceId)

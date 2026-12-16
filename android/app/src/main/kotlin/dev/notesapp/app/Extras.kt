@@ -17,14 +17,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -43,23 +41,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.mlkit.nl.languageid.LanguageIdentification
-import com.google.mlkit.nl.translate.TranslateLanguage
-import com.google.mlkit.nl.translate.Translation
-import com.google.mlkit.nl.translate.TranslatorOptions
-import dev.notesapp.core.Card
-import dev.notesapp.core.CardIndex
 import dev.notesapp.core.Doc
 import dev.notesapp.core.LinkPreview
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.json
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
-import java.util.Locale
-import kotlin.coroutines.resume
 
 /**
  * Link previews kept on the device, as the web app's `useLinkPreview`: one kept from before shows at once, however old,
@@ -199,113 +187,5 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
             DropdownMenuItem(text = { Text("Open link") }, onClick = { menu = false; runCatching { uri.openUri(url) } })
             DropdownMenuItem(text = { Text("Copy link address") }, onClick = { menu = false; copyToClipboard(context, url, "Link") })
         }
-    }
-}
-
-/**
- * Translating an entry's words, shown in its bubble, as the web app's `translate.ts`: by the server, which reads a whole
- * note better, except in an encrypted vault, whose words never go there; on the device where the server can't
- * (offline, or the day's translations used up). Into this device's language, or into English when it's in that.
- */
-object Translations {
-    data class Kept(val source: String, val pieces: List<String>, val from: String, val to: String, val shown: Boolean = true)
-
-    sealed class State {
-        data object Working : State()
-        data class Done(val kept: Kept) : State() {
-            val to get() = kept.to
-            val shown get() = kept.shown
-        }
-    }
-
-    val states = mutableStateMapOf<String, State>()
-
-    /** Clears in-memory translations for cards matching `drop` (e.g., when a private space locks). */
-    fun forget(drop: (String) -> Boolean) {
-        val gone = states.keys.filter(drop)
-        for (id in gone) states.remove(id)
-    }
-
-    /** The language to translate into: this device's, as the translators name it. */
-    val deviceLanguage: String
-        get() {
-            val l = Locale.getDefault()
-            if (l.language == "zh" && (l.script == "Hant" || l.country in setOf("TW", "HK", "MO"))) return "zh-Hant"
-            return l.language.ifEmpty { "en" }
-        }
-
-    /** The pieces of an entry a translation covers: its title, then its lines. */
-    fun pieces(card: Card, index: CardIndex) = listOf(card.title) + Doc.previewLines(card.content, index.titleOf)
-
-    fun translate(card: Card, model: AppModel) {
-        val pieces = pieces(card, model.index)
-        states[card.id] = State.Working
-        val allowCloud = model.vault(card.vaultId)?.allowsCloudTranslate != false
-        val mine = deviceLanguage
-        model.scope.launch {
-            if (allowCloud) when (val r = model.api.translate(card.id, pieces, mine, if (mine == "en") null else "en")) {
-                is ServerApi.Translated.Done -> { states[card.id] = State.Done(Kept(pieces.joinToString("\n"), r.pieces, r.from, r.to)); return@launch }
-                is ServerApi.Translated.Same -> { states.remove(card.id); model.say("It's in your language already."); return@launch }
-                else -> {}
-            }
-            // On this device, where the words stay.
-            val done = onDevice(pieces, mine)
-            if (done != null) states[card.id] = State.Done(Kept(pieces.joinToString("\n"), done.first, done.second, mine))
-            else { states.remove(card.id); model.say("This device can't translate it.") }
-        }
-    }
-
-    /** Each piece through the translator on this device, and the language they were in. */
-    private suspend fun onDevice(pieces: List<String>, to: String): Pair<List<String>, String>? {
-        val text = pieces.joinToString("\n")
-        val from = suspendCancellableCoroutine<String?> { c ->
-            LanguageIdentification.getClient().identifyLanguage(text).addOnSuccessListener { c.resume(it.takeIf { l -> l != "und" }) }.addOnFailureListener { c.resume(null) }
-        } ?: return null
-        val source = TranslateLanguage.fromLanguageTag(from) ?: return null
-        val target = TranslateLanguage.fromLanguageTag(to.substringBefore("-")) ?: return null
-        if (source == target) return null
-        val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build())
-        try {
-            val ready = suspendCancellableCoroutine<Boolean> { c -> translator.downloadModelIfNeeded().addOnSuccessListener { c.resume(true) }.addOnFailureListener { c.resume(false) } }
-            if (!ready) return null
-            val out = pieces.map { piece ->
-                if (piece.isBlank()) piece else suspendCancellableCoroutine<String?> { c -> translator.translate(piece).addOnSuccessListener { c.resume(it) }.addOnFailureListener { c.resume(null) } } ?: return null
-            }
-            return out to from
-        } finally {
-            translator.close()
-        }
-    }
-
-    fun show(id: String, shown: Boolean) {
-        val s = states[id] as? State.Done ?: return
-        states[id] = State.Done(s.kept.copy(shown = shown))
-    }
-}
-
-/** An entry's translation under it, with Show original and Save as a page. */
-@Composable
-fun BubbleTranslation(card: Card) {
-    val model = LocalModel.current
-    when (val s = Translations.states[card.id]) {
-        Translations.State.Working -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
-            Text("Translating…", fontSize = 12.sp, color = Theme.muted)
-        }
-        // Its words show in the bubble's place; above them, as the web's, where they're from, or a way back to them.
-        is Translations.State.Done -> if (s.kept.shown) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("From ${Locale.forLanguageTag(s.kept.from).displayLanguage.ifEmpty { s.kept.from }}", fontSize = 12.sp, color = Theme.muted)
-            Text("Show original", Modifier.clickable { Translations.show(card.id, false) }, fontSize = 12.sp, color = Theme.accent)
-            if (model.canEdit(card)) Text("Save as a page", Modifier.clickable {
-                // The translation as a page of its own.
-                val doc = Doc.fromText(s.kept.pieces.filter { it.isNotBlank() }.joinToString("\n"))
-                model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
-                model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
-            }, fontSize = 12.sp, color = Theme.accent)
-        } else Text(
-            "Show in ${Locale.forLanguageTag(s.kept.to).displayLanguage.ifEmpty { s.kept.to }}", Modifier.clickable { Translations.show(card.id, true) },
-            fontSize = 12.sp, color = Theme.accent,
-        )
-        null -> {}
     }
 }

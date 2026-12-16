@@ -9,9 +9,13 @@ const KEYBOARD_MIN = 120;
  * (Chrome on Android, by the viewport's `interactive-widget=resizes-content`), the page is scrolled by as much as it
  * shrank, and back as the keyboard closes. Safari on iPhone instead slides the whole page up itself, entries and all,
  * and its page's height doesn't change, so nothing is done there. Turning the phone round is left alone.
+ * It acts while the focus is in a `.journal-dock` (the writing box, or a locked space's PIN box).
+ *
+ * @param enabled Off where another instance already lifts the page (a locked space shown inside the writing box).
  */
-export function useKeyboardLift() {
+export function useKeyboardLift(enabled = true) {
   useEffect(() => {
+    if (!enabled) return;
     let height = window.innerHeight;
     let width = window.innerWidth;
     // Where the page was scrolled to at the height it had: a keyboard closing makes the browser scroll it back first,
@@ -28,7 +32,7 @@ export function useKeyboardLift() {
       height = window.innerHeight;
       width = window.innerWidth;
       if (turned || Math.abs(by) < KEYBOARD_MIN) return void (y = window.scrollY);
-      const writing = !!document.activeElement?.closest('.composer');
+      const writing = !!document.activeElement?.closest('.journal-dock');
       if (by > 0 && writing) lifted = true;
       else if (by < 0 && lifted) lifted = false;
       else return void (y = window.scrollY);
@@ -41,5 +45,5 @@ export function useKeyboardLift() {
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onResize);
     };
-  }, []);
+  }, [enabled]);
 }

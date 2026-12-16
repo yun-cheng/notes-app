@@ -538,6 +538,7 @@ function AddCard({ into, title, filter }: { into: AddInto; title: string; filter
         value={text}
         aria-label={`New card in ${title}`}
         placeholder="Write a card, or [] for a todo"
+        onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest' })}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !composing(e)) {

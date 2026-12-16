@@ -1098,10 +1098,11 @@ struct GuestCallSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
+            Group {
                 if loading {
                     ProgressView("Loading call…")
                         .frame(maxWidth: .infinity, minHeight: 180)
+                        .padding(16)
                 } else if let errorMessage {
                     VStack(spacing: 10) {
                         Image(systemName: "phone.down.circle").font(.system(size: 38)).foregroundStyle(Theme.muted)
@@ -1116,15 +1117,22 @@ struct GuestCallSheet: View {
                         }
                         .padding()
                     } else {
-                        PersonAvatar(id: session.id, name: session.hostName, picture: session.hostPicture, size: 64)
-                        Text("\(session.hostName)’s \(session.kind == .video ? "video" : "voice") call")
-                            .font(.title3.weight(.semibold))
-                        let n = session.joinedParticipants.count
-                        Text("\(n) \(n == 1 ? "person" : "people") currently in call")
-                            .font(.callout)
-                            .foregroundStyle(Theme.muted)
-
                         Form {
+                            Section {
+                                VStack(spacing: 8) {
+                                    PersonAvatar(id: session.id, name: session.hostName, picture: session.hostPicture, size: 64)
+                                    Text("\(session.hostName)’s \(session.kind == .video ? "video" : "voice") call")
+                                        .font(.title3.weight(.semibold))
+                                    let n = session.joinedParticipants.count
+                                    Text("\(n) \(n == 1 ? "person" : "people") currently in call")
+                                        .font(.callout)
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                            }
+                            .listRowBackground(Color.clear)
+
                             Section("Your name") {
                                 TextField("Display name", text: $displayName)
                             }
@@ -1132,30 +1140,32 @@ struct GuestCallSheet: View {
                                 Toggle("Camera on", isOn: $wantVideo)
                                 Toggle("Start muted", isOn: $startMuted)
                             }
+                            Section {
+                                HStack(spacing: 12) {
+                                    Button("Open in browser") {
+                                        openURL(Calls.inviteURL(site: model.api.site, token: token))
+                                        dismiss()
+                                    }
+                                    .buttonStyle(.bordered)
+
+                                    Button {
+                                        Task { await joinNow() }
+                                    } label: {
+                                        Label(joining ? "Joining…" : "Join call", systemImage: wantVideo ? "video.fill" : "phone.fill")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.green)
+                                    .disabled(joining || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .center)
+                            }
+                            .listRowBackground(Color.clear)
                         }
                         .formStyle(.grouped)
-                        .frame(maxHeight: 220)
-
-                        HStack(spacing: 12) {
-                            Button("Open in browser") {
-                                openURL(Calls.inviteURL(site: model.api.site, token: token))
-                                dismiss()
-                            }
-                            .buttonStyle(.bordered)
-
-                            Button {
-                                Task { await joinNow() }
-                            } label: {
-                                Label(joining ? "Joining…" : "Join call", systemImage: wantVideo ? "video.fill" : "phone.fill")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
-                            .disabled(joining || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
+                        .scrollDismissesKeyboard(.interactively)
                     }
                 }
             }
-            .padding(16)
             .navigationTitle("Join call")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -186,7 +188,8 @@ fun CalendarPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
             androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
             DatedFilter(filter, layout = SpaceLayout.Calendar, compact = narrow) { filter = it }
             DateNav(DateKey.formatMonth(month), "Previous month", "Next month", { go(-1) }, { go(1) }) { month = DateKey.monthKey(model.today); picked = model.today }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            // Apply imePadding before verticalScroll so the viewport shrinks above the keyboard and lower inputs auto-scroll.
+            Column(Modifier.weight(1f).imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row {
                     for (i in 0 until 7) Text(weekStart.plus(i.toLong()).getDisplayName(TextStyle.SHORT, Locale.getDefault()), Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted, textAlign = TextAlign.Center)
                 }
@@ -504,7 +507,8 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
         val dayLine = 15.sp
         val dayPillMinHeight = 18.dp
         val headHeight = with(density) { monthBand + weekdayLine.toDp() + maxOf(dayPillMinHeight, dayLine.toDp()) + 4.dp }.coerceAtLeast(56.dp)
-        Row(Modifier.padding(16.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState())) {
+        // Apply imePadding before verticalScroll so search results can scroll above the keyboard.
+        Row(Modifier.navigationBarsPadding().imePadding().padding(16.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState())) {
             Column(Modifier.width(names)) {
                 Spacer(Modifier.height(headHeight))
                 for ((s, _, _) in rows) Row(

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -354,7 +355,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                             }
                             out
                         }
-                        PhotoScroll("${model.accountId} map photos", days, Modifier.weight(1f), scroll = scroll, head = { day, modifier ->
+                        PhotoScroll("${model.accountId} map photos", days, Modifier.weight(1f).imePadding(), scroll = scroll, head = { day, modifier ->
                             Text(DateKey.relativeDay(day, model.today), modifier.clickable { datesFrom = day }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }, above = { TownRows(found, ::goTo) }) { slot ->
                             val (m, card) = slot.top

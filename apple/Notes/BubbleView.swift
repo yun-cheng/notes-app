@@ -1995,9 +1995,16 @@ struct DueLabel: View {
 /// toggling it; then the faint smiley that opens the picker.
 struct Reactions: View {
     @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     let card: Card
     var large = false
     @State private var picking = false
+    #if os(iOS)
+    @State private var pickingMore = false
+    @State private var pendingMore = false
+    #endif
     @State private var inspectingEmoji: String? = nil
     @State private var suppressTapEmoji: String? = nil
 
@@ -2072,17 +2079,55 @@ struct Reactions: View {
             .help("Add a reaction")
             .accessibilityLabel("Add a reaction")
             .popover(isPresented: $picking) {
-                ReactionPicker(mine: { card.reactions[$0]?.contains(model.accountId) == true }) { emoji in
+                #if os(iOS)
+                let expandInSheet: (() -> Void)? = sizeClass == .compact ? {
+                    pendingMore = true
+                    picking = false
+                } : nil
+                #else
+                let expandInSheet: (() -> Void)? = nil
+                #endif
+                ReactionPicker(
+                    mine: isMine,
+                    onExpand: expandInSheet
+                ) { emoji in
                     toggle(emoji)
                     picking = false
                 }
                 .presentationCompactAdaptation(.popover)
+                #if os(iOS)
+                // Present the expanded sheet only after UIKit finishes dismissing the popover.
+                .onDisappear {
+                    if pendingMore {
+                        pendingMore = false
+                        pickingMore = true
+                    }
+                }
+                #endif
             }
+            #if os(iOS)
+            // Compact iPhone expanded emoji search opens in a resizable sheet so the software keyboard never clips it.
+            .sheet(isPresented: $pickingMore) {
+                ReactionPicker(
+                    mine: isMine,
+                    expandedSheet: true
+                ) { emoji in
+                    toggle(emoji)
+                    pickingMore = false
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+            // Cancel a queued sheet transition if this Reactions row disappears before the popover finishes dismissing.
+            .onDisappear { pendingMore = false }
+            #endif
         }
     }
 
     /// Anyone who could change the entry can react, even while it's set to view only; not in the Trash.
     private var canReact: Bool { !card.deleted && model.canWrite(card) }
+
+    private func isMine(_ emoji: String) -> Bool { card.reactions[emoji]?.contains(model.accountId) == true }
 
     private func toggle(_ emoji: String) {
         let me = model.accountId
@@ -2124,6 +2169,8 @@ struct SmileyIcon: View {
 /// lately first, or found by name, or typed or pasted in from the system's emoji keyboard.
 struct ReactionPicker: View {
     let mine: (String) -> Bool
+    var expandedSheet = false
+    var onExpand: (() -> Void)? = nil
     let pick: (String) -> Void
     @State private var more = false
     @State private var query = ""
@@ -2133,19 +2180,32 @@ struct ReactionPicker: View {
     static let recentLimit = 16
 
     var body: some View {
+        let showMore = expandedSheet || more
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 0) {
                 ForEach(commonReactions, id: \.self) { cell($0, size: 22, height: 36) }
-                Spacer(minLength: 0)
-                Button { more.toggle(); if more { searching = true } } label: {
-                    Image(systemName: more ? "chevron.up" : "plus").font(.system(size: 14, weight: .medium))
-                        .frame(width: 36, height: 36).contentShape(Rectangle())
+                if !expandedSheet {
+                    Spacer(minLength: 0)
+                    Button {
+                        if let onExpand {
+                            onExpand()
+                        } else {
+                            more.toggle()
+                            // Skip auto-focus on iOS/iPadOS so expanding a popover doesn't pop the software keyboard over it.
+                            #if os(macOS)
+                            if more { searching = true }
+                            #endif
+                        }
+                    } label: {
+                        Image(systemName: more ? "chevron.up" : "plus").font(.system(size: 14, weight: .medium))
+                            .frame(width: 36, height: 36).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Theme.muted)
+                    .help("Any emoji")
+                    .accessibilityLabel("More emoji")
                 }
-                .buttonStyle(.plain).foregroundStyle(Theme.muted)
-                .help("Any emoji")
-                .accessibilityLabel("More emoji")
             }
-            if more {
+            if showMore {
                 TextField("Search, or type any emoji", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .focused($searching)
@@ -2165,11 +2225,12 @@ struct ReactionPicker: View {
                         }
                     }
                 }
-                .frame(height: 232)
+                .scrollDismissesKeyboard(.interactively)
+                .frame(minHeight: expandedSheet ? 120 : 232, maxHeight: expandedSheet ? .infinity : 232)
             }
         }
-        .padding(6)
-        .frame(width: 296)
+        .padding(expandedSheet ? 14 : 6)
+        .frame(minWidth: expandedSheet ? nil : 296, maxWidth: expandedSheet ? .infinity : 296)
     }
 
     private var found: [String] {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { Icon } from './Icon';
 import { intoRow, railAtItem, railItem, railLabel, railMarks, railScale, railSpacing, railYear, readingLine, scrollFor } from '../domain/rail';
 import { subscribeFeedbackPlace } from './FeedbackButton';
+import { currentVisualViewport, onVisualViewportChange } from './useVisualViewport';
 import { useDisplayPrefs } from './displayPrefs';
 
 /** The attribute on each item the rail goes by, its place in the rail's `keys`. */
@@ -52,16 +53,17 @@ const FEEDBACK_GAP = 8;
 
 /** What's in view, below the title bar and above the writing box (and the room for its button on a phone), or the tab bar; or the bounds of a scroll pane. */
 function viewBounds(scroller?: HTMLElement | null): { top: number; height: number } {
+  const vv = currentVisualViewport();
   if (scroller) {
     const r = scroller.getBoundingClientRect();
-    const top = Math.max(0, r.top);
-    const bottom = Math.min(window.innerHeight, r.bottom);
+    const top = Math.max(vv.top, r.top);
+    const bottom = Math.min(vv.bottom, r.bottom);
     return { top, height: Math.max(0, bottom - top) };
   }
   const headBottom = document.querySelector(PAGE_HEAD)?.getBoundingClientRect().bottom ?? 0;
   const stickyBottom = document.querySelector('.main .map-stage-wrap')?.getBoundingClientRect().bottom ?? 0;
-  const top = Math.max(0, headBottom, stickyBottom);
-  let bottom = window.innerHeight;
+  const top = Math.max(vv.top, headBottom, stickyBottom);
+  let bottom = vv.bottom;
   const compact = window.matchMedia(COMPACT).matches;
   const selector = `${ACTIVE_DOCK}, .tabbar` + (compact ? '' : ', .feedback-tab.is-right');
   let tab: DOMRect | null = null;
@@ -211,7 +213,7 @@ export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props)
     update();
     const target: EventTarget = scrollerEl ?? window;
     target.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', update);
+    const unsubVv = onVisualViewportChange(update);
     const unsubFeedback = subscribeFeedbackPlace(update);
     // Entries drawn, photos laid out, the writing box growing, or a split pane resizing: each moves things without a scroll.
     const watch = new ResizeObserver(update);
@@ -223,7 +225,7 @@ export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props)
       clearTimeout(sleep);
       clearTimeout(settle);
       target.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', update);
+      unsubVv();
       unsubFeedback();
       watch.disconnect();
     };

@@ -11,8 +11,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,8 +41,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** Scrollable form column: applies `imePadding` before `verticalScroll` so the viewport shrinks above the keyboard and focused fields auto-scroll into view. */
+@Composable
+internal fun ColumnScope.FormScrollColumn(bottomPadding: Dp = 24.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.weight(1f).imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = bottomPadding), content = content)
+}
 
 /** A group of settings on a rounded card, as the web app's settings sections, with a heading and a note under it. */
 @Composable
@@ -101,7 +112,7 @@ fun FormActions(
 
 /** A row naming a choice, which opens a menu of the others. */
 @Composable
-fun ChoiceRow(label: String, value: String, inset: androidx.compose.ui.unit.Dp = 16.dp, items: @Composable (close: () -> Unit) -> Unit) {
+fun ChoiceRow(label: String, value: String, inset: Dp = 16.dp, items: @Composable (close: () -> Unit) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = inset, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {

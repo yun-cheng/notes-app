@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import android.widget.MediaController
@@ -98,6 +99,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +111,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -1003,6 +1006,9 @@ fun MediaViewer(
     }
 }
 
+/** The photo details sheet takes at most this share of the height left above the keyboard. */
+private const val PHOTO_INFO_MAX_HEIGHT_FRACTION = 0.88f
+
 /** Bottom details overlay inside the Android photo viewer: inline caption editor, editable date taken, EXIF/original info, Download original. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1030,9 +1036,22 @@ private fun PhotoInfoSheet(
     var scanningVision by remember(media.id) { mutableStateOf(false) }
     val isVideo = media is Doc.Media.Video
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = dismiss), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = dismiss).imePadding(), contentAlignment = Alignment.BottomCenter) {
         Surface(
-            modifier = Modifier.fillMaxWidth().clickable(enabled = false) {}.navigationBarsPadding(),
+            modifier = Modifier
+                .fillMaxWidth()
+                // Cap at 88% of the IME-reduced height while letting shorter sheets wrap their content (unlike fillMaxHeight).
+                .layout { measurable, constraints ->
+                    val cappedMaxHeight = if (constraints.hasBoundedHeight) {
+                        (constraints.maxHeight * PHOTO_INFO_MAX_HEIGHT_FRACTION).toInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+                    } else {
+                        constraints.maxHeight
+                    }
+                    val placeable = measurable.measure(constraints.copy(maxHeight = cappedMaxHeight))
+                    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                }
+                .clickable(enabled = false) {}
+                .navigationBarsPadding(),
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             color = Theme.bg,
         ) {
@@ -1760,7 +1779,7 @@ fun MediaSendSheet(
                 val current = items.getOrNull(idx)
                 if (current != null) {
                     Box(
-                        Modifier.fillMaxWidth().height(260.dp).background(Color.Black.copy(alpha = 0.08f)),
+                        Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 96.dp, max = 260.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.08f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (current.isVideo) {

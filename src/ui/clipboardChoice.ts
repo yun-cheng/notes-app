@@ -1,4 +1,5 @@
 import { iconElement } from './Icon';
+import { currentVisualViewport, onVisualViewportChange } from './useVisualViewport';
 
 /** The styles a copy or paste could have gone in, with the one it went in marked. */
 export interface ClipboardChoice {
@@ -58,8 +59,8 @@ export function choiceChip(choice: ClipboardChoice, open: boolean, toggle: () =>
       menu.append(item);
     }
     box.append(menu);
-    // Over the chip where there's no room under it.
-    requestAnimationFrame(() => menu.getBoundingClientRect().bottom > window.innerHeight - 8 && box.classList.add('is-up'));
+    // Over the chip where there's no room under it (respecting visualViewport above an open mobile keyboard).
+    requestAnimationFrame(() => menu.getBoundingClientRect().bottom > currentVisualViewport().bottom - 8 && box.classList.add('is-up'));
   }
   return box;
 }
@@ -85,11 +86,12 @@ export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice) {
   const place = () => {
     if (!anchor.isConnected) return close();
     const r = anchor.getBoundingClientRect();
+    const vv = currentVisualViewport();
     const { offsetWidth: w, offsetHeight: h } = host;
-    const y = r.bottom + 4 + h <= window.innerHeight - 8 ? r.bottom + 4 : r.top - h - 4;
-    host.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
-    host.style.left = `${Math.max(8, Math.min(r.right - 6, window.innerWidth - w - 8))}px`;
-    host.style.visibility = r.bottom < 0 || r.top > window.innerHeight ? 'hidden' : '';
+    const y = r.bottom + 4 + h <= vv.bottom - 8 ? r.bottom + 4 : r.top - h - 4;
+    host.style.top = `${Math.max(vv.top + 8, Math.min(y, vv.bottom - h - 8))}px`;
+    host.style.left = `${Math.max(8, Math.min(r.right - 6, vv.width - w - 8))}px`;
+    host.style.visibility = r.bottom < vv.top || r.top > vv.bottom ? 'hidden' : '';
   };
   const wait = () => {
     if (timer) clearTimeout(timer);
@@ -139,11 +141,12 @@ export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice) {
     wait();
   };
 
+  let unsubVv: (() => void) | null = null;
   function close() {
     if (timer) clearTimeout(timer);
     host.remove();
     window.removeEventListener('scroll', place, true);
-    window.removeEventListener('resize', place);
+    unsubVv?.();
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('keydown', escape, true);
     if (shown === close) shown = null;
@@ -155,7 +158,7 @@ export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice) {
   draw();
   wait();
   window.addEventListener('scroll', place, { capture: true, passive: true });
-  window.addEventListener('resize', place);
+  unsubVv = onVisualViewportChange(place);
   document.addEventListener('pointerdown', outside, true);
   document.addEventListener('keydown', escape, true);
   shown = close;
@@ -205,11 +208,12 @@ export function offerStylesOn(button: HTMLElement, choice: ClipboardChoice) {
     if (!button.isConnected) return close();
     if (!host.isConnected) return;
     const r = button.getBoundingClientRect();
+    const vv = currentVisualViewport();
     const { offsetWidth: w, offsetHeight: h } = host;
-    const up = r.bottom + 4 + h > window.innerHeight - 8;
+    const up = r.bottom + 4 + h > vv.bottom - 8;
     host.classList.toggle('is-up', up);
-    host.style.top = `${Math.max(8, up ? r.top - h - 4 : r.bottom + 4)}px`;
-    host.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
+    host.style.top = `${Math.max(vv.top + 8, Math.min(up ? r.top - h - 4 : r.bottom + 4, vv.bottom - h - 8))}px`;
+    host.style.left = `${Math.max(8, Math.min(r.left, vv.width - w - 8))}px`;
   };
   const wait = () => {
     if (timer) clearTimeout(timer);
@@ -248,6 +252,7 @@ export function offerStylesOn(button: HTMLElement, choice: ClipboardChoice) {
     close();
   };
 
+  let unsubVv: (() => void) | null = null;
   function close() {
     for (const t of [timer, hiding]) if (t) clearTimeout(t);
     host.remove();
@@ -259,7 +264,7 @@ export function offerStylesOn(button: HTMLElement, choice: ClipboardChoice) {
     button.removeEventListener('pointerenter', onEnter);
     button.removeEventListener('pointerleave', onLeave);
     window.removeEventListener('scroll', place, true);
-    window.removeEventListener('resize', place);
+    unsubVv?.();
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('keydown', escape, true);
     if (shown === close) shown = null;
@@ -272,7 +277,7 @@ export function offerStylesOn(button: HTMLElement, choice: ClipboardChoice) {
   if (button.matches(':hover')) onEnter();
   wait();
   window.addEventListener('scroll', place, { capture: true, passive: true });
-  window.addEventListener('resize', place);
+  unsubVv = onVisualViewportChange(place);
   document.addEventListener('pointerdown', outside, true);
   document.addEventListener('keydown', escape, true);
   shown = close;

@@ -133,6 +133,22 @@ test('compound: keyboard-only modal focus traps & nested Escape stack + 375px mo
 
       const spaceOverflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       expect(spaceOverflow, 'mobile space stream should not horizontally overflow').toBeLessThanOrEqual(1);
+
+      // Context menu with focused input must stay open on height-only resize (Android soft keyboard), then close on width change.
+      const mobileBubble = mobilePage.getByRole('article').filter({ hasText: marker }).first();
+      await mobileBubble.click({ button: 'right' });
+      const entryMenu = mobilePage.getByRole('menu', { name: 'Entry' });
+      await expect(entryMenu).toBeVisible();
+      await entryMenu.getByRole('menuitem', { name: /^Tags/ }).click();
+      const ctxMenu = mobilePage.getByRole('menu', { name: 'Tags' });
+      await expect(ctxMenu).toBeVisible();
+      const tagInput = ctxMenu.locator('input').first();
+      await expect(tagInput).toBeVisible();
+      await tagInput.focus();
+      await mobilePage.setViewportSize({ width: 375, height: 480 });
+      await expect(ctxMenu).toBeVisible();
+      await mobilePage.setViewportSize({ width: 410, height: 480 });
+      await expect(ctxMenu).toBeHidden();
     } finally {
       await mobileCtx.close();
     }

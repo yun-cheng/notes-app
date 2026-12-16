@@ -309,7 +309,7 @@ private fun SettingsFeaturesPage(back: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Features", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             FormSection(
                 "What do you mainly use Notes for?",
                 "Core basics — Journal, Notes, Todos, Photos, Links, Files, Map, Stickers, and simple Voice/Video Calls — always stay on. Pick your main uses above to turn specialized tools on or off in one tap.",
@@ -475,7 +475,7 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Account and sync", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             FormSection("Account") {
                 model.account?.let { account ->
                     val synced = model.sync?.let { val s = model.syncStatus; " " + s.summary + (s.lastSyncedAt?.let { ", last synced at " + formatMillis(it, date = null) } ?: "") + "." } ?: ""
@@ -550,7 +550,7 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
     val shared = model.vaults.filter { (it.members ?: 1) > 1 && !(it.hidden && it.id in model.lockedVaults) }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Notifications", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             FormSection("Reminders on this device") {
                 FormText("Notifications on this device for due todos and new messages or replies in shared spaces. Waiting todos don't remind. This is set for each device.")
                 FormRow("This device") {
@@ -613,7 +613,7 @@ private fun SettingsAppearancePage(back: () -> Unit) {
     val vp = model.visionProgress
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Appearance", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             FormSection("Look", "On this device. Text size changes entries' text in the journal and an open entry.") {
                 val themes = listOf("system" to "As the device", "light" to "Light", "dark" to "Dark")
                 ChoiceRow("Theme", themes.firstOrNull { it.first == Settings.theme }?.second ?: "As the device") { close ->
@@ -739,7 +739,7 @@ private fun SettingsWritingPage(back: () -> Unit) {
     val own = model.shownVaults.filter { Settings.placeChoices[it.id] != null }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Writing", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             val copyNote = when (Settings.copyStyle) {
                 "markdown" -> "Copied text is Markdown, with **bold**, - lists and [links](…), and copied todos read [ ] Title @date #tag."
                 "plain" -> "Copied text is just the words: lists keep their markers, links show their addresses."
@@ -832,7 +832,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Privacy and security", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             ChatPrivacySection()
             val privateSpacesOn = model.isFeatureEnabled(FeatureFlags.PRIVATE_SPACES)
             val hasPrivate = model.vaults.any { it.isPrivate || it.isEncrypted }
@@ -1258,7 +1258,7 @@ private fun SettingsDataPage(back: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Your data", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             FormSection("Backup & export", "Your notes sync to your account. A backup is an extra copy you control. Unlock a Screen-Locked space first to include it.") {
                 FormButton("Rich export, calendar feed & Drive backup…") { exportingRich = true }
                 FormDivider()

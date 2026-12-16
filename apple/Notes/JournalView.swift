@@ -43,10 +43,9 @@ struct JournalView: View {
     @State private var quietUntil = Date.distantPast
     /// Well away from the end the journal opens at, where the button back to it shows.
     @State private var awayFromEnd = false
-    /// Whether the chat viewport is currently resting at the bottom, to stay pinned when media or entries grow above.
-    @State private var pinnedToBottom = true
+    /// Bottom-pin tracking state (non-observable box so scroll frames don't re-evaluate body).
+    @State private var pin = BottomPinState()
     @State private var isScrolling = false
-    @State private var lastContentHeight: CGFloat = 0
     /// Where the page is, for the rail beside it: its own object, so the stream isn't drawn again as it scrolls.
     @State private var railPlace = RailPlace()
     /// Briefly rings an entry scrolled to from a quoted reply.
@@ -522,6 +521,7 @@ struct JournalView: View {
                         KeptPlaces.keep(placeKey, ids: visible.map(\.card.id), rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat, atRest: true)
                     }
                     .railInsteadOfBar()
+                    .scrollDismissesKeyboard(.interactively)
                     // A round button back to the newest entries, as the web's `ScrollJump`: once the list is more than
                     // 400 points from the end it opens at (the foot in a chat, the top otherwise), just above the box.
                     .onScrollGeometryChange(for: Bool.self) { g in
@@ -583,7 +583,7 @@ struct JournalView: View {
                     }
                     // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
                     .onChange(of: all.first?.card.id) { prev, next in
-                        if chat, settled, !pinnedToBottom, let anchor = prev, let next, anchor != next {
+                        if chat, settled, !pin.pinnedToBottom, let anchor = prev, let next, anchor != next {
                             scrollSoon(proxy, to: scrollTarget(for: anchor, batchLead: batchLead), anchor: .top)
                         }
                     }
@@ -1016,15 +1016,16 @@ struct JournalView: View {
         batchLead: [String: String],
         proxy: ScrollViewProxy
     ) {
-        let grew = max(0, metrics.contentHeight - lastContentHeight)
-        if chat && settled && !isScrolling && pinnedToBottom
-            && grew > Self.minAutoPinGrowth
-            && metrics.distanceFromBottom <= Self.bottomPinTolerance + grew,
-           let end = visible.last {
+        if pin.step(
+            metrics: metrics,
+            chat: chat,
+            settled: settled,
+            isScrolling: isScrolling,
+            tolerance: Self.bottomPinTolerance,
+            minGrowth: Self.minAutoPinGrowth
+        ), let end = visible.last {
             scrollSoon(proxy, to: scrollTarget(for: end.card.id, batchLead: batchLead), anchor: .bottom)
         }
-        lastContentHeight = metrics.contentHeight
-        pinnedToBottom = metrics.distanceFromBottom <= Self.bottomPinTolerance
     }
 
     /// The vault the journal is narrowed to, while it's locked on this device.
@@ -1598,12 +1599,55 @@ private struct BeforeResize {
     var settle: Task<Void, Never>?
 }
 
-private struct BottomPinMetrics: Equatable, Sendable {
+/// Non-observable scroll-frame bookkeeping so geometry updates don't re-evaluate `JournalView.body`.
+@MainActor
+final class BottomPinState {
+    private(set) var pinnedToBottom = true
+    private var lastContentHeight: CGFloat = 0
+    private var lastVisibleHeight: CGFloat = 0
+    /// Accumulates content growth and viewport shrink across multi-frame animations until `scrollSoon` catches up.
+    private(set) var pendingDelta: CGFloat = 0
+
+    func step(
+        metrics: BottomPinMetrics,
+        chat: Bool,
+        settled: Bool,
+        isScrolling: Bool,
+        tolerance: CGFloat,
+        minGrowth: CGFloat
+    ) -> Bool {
+        let grew = lastContentHeight > 0 ? max(0, metrics.contentHeight - lastContentHeight) : 0
+        let shrank = lastVisibleHeight > 0 ? max(0, lastVisibleHeight - metrics.visibleHeight) : 0
+        let delta = grew + shrank
+        if isScrolling { pendingDelta = 0 }
+        let totalDelta = pendingDelta + delta
+        let shouldPin = chat && settled && !isScrolling && pinnedToBottom
+            && delta > minGrowth
+            && metrics.distanceFromBottom <= tolerance + totalDelta
+        if shouldPin {
+            pendingDelta = totalDelta
+        } else if metrics.distanceFromBottom <= tolerance {
+            pendingDelta = 0
+        }
+        lastContentHeight = metrics.contentHeight
+        lastVisibleHeight = metrics.visibleHeight
+        pinnedToBottom = shouldPin || metrics.distanceFromBottom <= tolerance
+        return shouldPin
+    }
+}
+
+struct BottomPinMetrics: Equatable, Sendable {
     let distanceFromBottom: CGFloat
     let contentHeight: CGFloat
+    let visibleHeight: CGFloat
+}
 
+extension BottomPinMetrics {
     init(_ geometry: ScrollGeometry) {
-        distanceFromBottom = max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
-        contentHeight = geometry.contentSize.height
+        self.init(
+            distanceFromBottom: max(0, geometry.contentSize.height - geometry.visibleRect.maxY),
+            contentHeight: geometry.contentSize.height,
+            visibleHeight: geometry.visibleRect.height
+        )
     }
 }

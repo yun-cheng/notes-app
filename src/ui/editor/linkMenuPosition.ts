@@ -1,3 +1,5 @@
+import { currentVisualViewport, type VisualViewportSnapshot } from '../useVisualViewport';
+
 const LINK_MENU_MAX_WIDTH = 320;
 const LINK_MENU_MARGIN = 12;
 const LINK_MENU_CARET_GAP = 6;
@@ -63,4 +65,14 @@ export function computeLinkMenuPosition(
       ? { bottom: Math.max(LINK_MENU_MARGIN, Math.min(viewport.innerHeight - above, viewport.innerHeight - vTop - minClampInset)) }
       : { top: Math.max(vTop + LINK_MENU_MARGIN, Math.min(below, vBottom - minClampInset)) }),
   };
+}
+
+/** The visual viewport as `computeLinkMenuPosition` takes it. */
+export function linkMenuViewport(vv: VisualViewportSnapshot = currentVisualViewport()): LinkMenuViewport {
+  return { innerWidth: vv.innerWidth, innerHeight: vv.innerHeight, visualWidth: vv.width, visualHeight: vv.height, visualOffsetTop: vv.top };
+}
+
+/** Whether two placements are the same, so following the viewport doesn't re-render a menu that didn't move. */
+export function sameLinkMenuPosition(a: LinkMenuPosition, b: LinkMenuPosition): boolean {
+  return a.left === b.left && a.top === b.top && a.bottom === b.bottom && a.maxHeight === b.maxHeight;
 }

@@ -140,6 +140,7 @@ final class WindowState: Identifiable {
     var callInviteToken: String?
     var pendingCapture: QuickCapturePayload?
     var settingsRoute: SettingsPage.Route?
+    /// A pending request to focus the journal box; `JournalBox` takes it and sets it back to 0.
     var focusBox = 0
     var replyingTo: ReplyTarget?
     var clearSelectionTick = 0

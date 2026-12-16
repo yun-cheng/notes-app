@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1888,19 +1889,17 @@ private fun ReactionPicker(mine: (String) -> Boolean, onDismiss: () -> Unit, pic
             contentAlignment = Alignment.Center,
         ) { Text(e, fontSize = if (big) 22.sp else 20.sp) }
     }
-    Popup(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
-        Column(Modifier.width(296.dp).clip(RoundedCornerShape(14.dp)).background(Theme.raised).border(1.dp, Theme.line, RoundedCornerShape(14.dp)).padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                for (e in commonReactions) Cell(e, true)
-                Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { more = !more }, contentAlignment = Alignment.Center) {
-                    Icon(if (more) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.Add, "More emoji", tint = Theme.muted)
+    if (more) {
+        // Expanded emoji search uses an IME-aware Sheet so the keyboard never covers the search field or emoji grid.
+        Sheet(onDismiss, full = true) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    for (e in commonReactions) Cell(e, true)
                 }
-            }
-            if (more) {
                 OutlinedTextField(query, { query = it }, placeholder = { Text("Search, or type any emoji") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 val q = query.trim()
                 val found = if (q.isEmpty()) emptyList() else (emojisIn(q) + EmojiData.search(q)).distinct()
-                androidx.compose.foundation.lazy.LazyColumn(Modifier.height(232.dp)) {
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 260.dp)) {
                     if (q.isNotEmpty()) {
                         if (found.isEmpty()) item { Text("No emoji called that. Type or paste one, from the keyboard's emoji.", color = Theme.muted, fontSize = 13.sp, modifier = Modifier.padding(4.dp)) }
                         else item { FlowRow { for (e in found) Cell(e, false) } }
@@ -1911,6 +1910,18 @@ private fun ReactionPicker(mine: (String) -> Boolean, onDismiss: () -> Unit, pic
                             item { FlowRow { for (e in list) Cell(e, false) } }
                         }
                     }
+                }
+            }
+        }
+    } else {
+        Popup(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+            Row(
+                Modifier.width(296.dp).clip(RoundedCornerShape(14.dp)).background(Theme.raised).border(1.dp, Theme.line, RoundedCornerShape(14.dp)).padding(6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                for (e in commonReactions) Cell(e, true)
+                Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { more = true }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Add, "More emoji", tint = Theme.muted)
                 }
             }
         }

@@ -587,7 +587,7 @@ fun FeedbackPage(back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Help and feedback", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             FormSection("Send feedback", "To report something you see, tap the button at the edge of that screen. It adds a picture of it for you. Drag the button if it's in the way.") {
                 SwitchRow("Show the feedback button on every screen", !Settings.feedbackOff) { Settings.feedbackOffAs(!it) }
                 FormDivider()

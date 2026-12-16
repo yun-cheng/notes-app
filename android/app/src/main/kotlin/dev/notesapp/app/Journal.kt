@@ -493,7 +493,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             // A search, a filter or a board needs every card: it waits for them, rather than showing too few.
             partial && (searching || filter.isFiltered || filter.board != null) -> LoadingNotes(Modifier.weight(1f))
             searching && query.isNotBlank() && model.readySearch == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Searching…", color = Theme.muted) }
-            fBoard != null -> Box(Modifier.weight(1f)) { BoardView(f, fBoard) }
+            fBoard != null -> Box(Modifier.weight(1f).navigationBarsPadding().imePadding()) { BoardView(f, fBoard) }
             else -> {
                 val list = rememberLazyListState()
                 val listScope = rememberCoroutineScope()
@@ -843,7 +843,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     filter.archived -> Unit
                     openVault != null && !openVault.canPost -> {
                         Box(
-                            Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 16.dp, vertical = 14.dp),
+                            Modifier.fillMaxWidth().background(Theme.surface).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -870,9 +870,13 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     if (showRoomInfo && liveSharedVault != null) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { showRoomInfo = false },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
-            VaultDetail(liveSharedVault.id) { showRoomInfo = false }
+            SyncDialogSystemBars()
+            // Dialog draws edge-to-edge without the main window's top banner, so TopBar needs full status-bar padding.
+            androidx.compose.runtime.CompositionLocalProvider(LocalUnderBanner provides false) {
+                VaultDetail(liveSharedVault.id) { showRoomInfo = false }
+            }
         }
     }
     if (showAllPinned && pinnedEntries.isNotEmpty()) {
@@ -1038,7 +1042,7 @@ fun PageSearchField(query: String, set: (String) -> Unit, placeholder: String = 
 private fun ViewOnlyBar() {
     val model = LocalModel.current
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(RoundedCornerShape(20.dp)).background(Theme.surface)
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp).clip(RoundedCornerShape(20.dp)).background(Theme.surface)
             .border(1.dp, Theme.line, RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

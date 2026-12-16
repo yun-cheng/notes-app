@@ -15,6 +15,7 @@ struct PlacePicker: View {
     @State private var go: MapGo?
     @State private var query = ""
     @State private var finding = false
+    @FocusState private var searchFocused: Bool
 
     /// `doing` is what happened there: "written", "taken" or "shot".
     init(_ doing: String = "written", initial: PhotoPlace?, save: @escaping (PhotoPlace?) -> Void) {
@@ -78,6 +79,7 @@ struct PlacePicker: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
                 TextField("Find a town or city", text: $query).textFieldStyle(.plain).autocorrectionDisabled()
+                    .focused($searchFocused)
                     .onSubmit { if let first = found.first { pick(first) } }
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(Theme.muted).accessibilityLabel("Clear")
@@ -85,11 +87,10 @@ struct PlacePicker: View {
             }
             .padding(.horizontal, 12).frame(minHeight: 38)
             .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(Theme.line))
-            PickerMap(at: $at, go: go, look: DisplayPrefs.shared.mapLook)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line))
-                .overlay(alignment: .top) {
-                    if !found.isEmpty {
+            ZStack(alignment: .top) {
+                PickerMap(at: $at, go: go, look: DisplayPrefs.shared.mapLook)
+                if !found.isEmpty {
+                    CappedScrollView(maxHeight: 210) {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(found, id: \.rank) { town in
                                 Button { pick(town) } label: {
@@ -100,10 +101,14 @@ struct PlacePicker: View {
                             }
                         }
                         .padding(4)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(Theme.line).shadow(color: .black.opacity(0.16), radius: 8, y: 4))
-                        .padding(8)
                     }
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(Theme.line).shadow(color: .black.opacity(0.16), radius: 8, y: 4))
+                    .padding(8)
                 }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line))
             HStack(spacing: 6) {
                 if let at {
                     Text(PlaceNames.shared.name(at) ?? at.coordsLabel).lineLimit(1)
@@ -134,6 +139,7 @@ struct PlacePicker: View {
     }
 
     private func pick(_ town: Town) {
+        searchFocused = false
         query = ""
         at = town.place
         go = MapGo(to: .place(town.place, zoom: 12))

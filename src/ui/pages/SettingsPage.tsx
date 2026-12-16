@@ -139,7 +139,7 @@ function SettingsGroups() {
   );
 }
 
-/** The running build as shown in Settings: a commit SHA shortened to 7 characters, or `dev` / `unknown` as is. */
+/** The running build as shown in Settings: a release version (`YYYY.MM.DD[.N]`), a local commit SHA shortened to 7 characters, or `dev` / `unknown`. */
 const SHORT_APP_VERSION = /^[0-9a-f]{8,}$/i.test(APP_VERSION) ? APP_VERSION.slice(0, 7) : APP_VERSION;
 
 /** Shows the running web build version and lets the user manually check for or apply PWA updates. */

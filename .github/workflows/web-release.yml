@@ -1,0 +1,102 @@
+# Builds and deploys the Web app + Cloudflare Worker API whenever web or server code changes on main,
+# using the same YYYY.MM.DD[.N] date-based versioning as Android and Mac releases.
+name: Web release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - '!src/**/*.test.ts'
+      - '!src/**/*.test.tsx'
+      - '!src/**/*.md'
+      - 'server/**'
+      - '!server/**/*.test.ts'
+      - '!server/**/*.md'
+      - 'migrations/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'vite.config.ts'
+      - 'wrangler.jsonc'
+      - '.github/workflows/web-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One release at a time, in order, so D1 migrations and web-v* version tags never race.
+concurrency:
+  group: web-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history and tags so the date+subversion counter matches Android and Mac releases.
+          fetch-depth: 0
+
+      - name: Check Cloudflare deploy token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN secret (see docs/setup-and-deploy.md, Deployment)."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Work out the version
+        id: version
+        run: |
+          # Named by the day of the commit, in its author's own time zone: 2026.12.16, then 2026.12.16.2 for a second
+          # release that day — matching Android and Mac releases.
+          day=$(git log -1 --format=%cd --date=format:%Y.%m.%d)
+          name=$day
+          n=1
+          while git rev-parse -q --verify "refs/tags/web-v$name" >/dev/null; do
+            n=$((n + 1))
+            name="$day.$n"
+          done
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Test and build
+        env:
+          APP_VERSION: ${{ steps.version.outputs.name }}
+          VITE_TELEGRAM_API_ID: ${{ secrets.VITE_TELEGRAM_API_ID }}
+          VITE_TELEGRAM_API_HASH: ${{ secrets.VITE_TELEGRAM_API_HASH }}
+        run: npm run check
+
+      - name: Apply D1 migrations and deploy Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # Unset an empty optional CLOUDFLARE_ACCOUNT_ID so Wrangler can auto-detect single-account tokens.
+          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            unset CLOUDFLARE_ACCOUNT_ID
+          fi
+          npm run release
+
+      - name: Tag deployed release
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          # Record a git tag only after deploy succeeds (without cluttering GitHub Releases, which hold native installers).
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "web-v$VERSION" -m "Web $VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/web-v$VERSION"

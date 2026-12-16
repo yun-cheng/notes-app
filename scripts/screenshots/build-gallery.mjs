@@ -7,7 +7,8 @@
  *
  * Usage:
  *   node scripts/screenshots/build-gallery.mjs --site-dir <dir> \
- *     [--add-snapshot <inputDir> --snapshot-id <id> --sha <sha> --ref <ref> --label <label> --max-snapshots 30]
+ *     [--add-snapshot <inputDir> --snapshot-id <id> --sha <sha> --ref <ref> --label <label> \
+ *      --max-snapshots 5 --max-video-snapshots 2 --max-total-mb 900]
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -30,11 +31,41 @@ const label = arg('--label', '');
 const screensArg = arg('--screens', '');
 const videosArg = arg('--videos', '');
 const carryForward = process.argv.includes('--carry-forward');
-const maxSnapshots = Math.max(1, Number(arg('--max-snapshots', '30')) || 30);
-const maxVideoSnapshots = Math.max(1, Number(arg('--max-video-snapshots', '5')) || 5);
+const maxSnapshots = Math.max(1, Number(arg('--max-snapshots', '5')) || 5);
+const maxVideoSnapshots = Math.max(1, Number(arg('--max-video-snapshots', '2')) || 2);
+const rawMaxTotalMb = arg('--max-total-mb', '900');
+const parsedMaxTotalMb = Number(rawMaxTotalMb);
+const maxTotalBytes =
+  Number.isFinite(parsedMaxTotalMb) && parsedMaxTotalMb >= 0 ? parsedMaxTotalMb * 1024 * 1024 : 900 * 1024 * 1024;
+const minKeptSnapshots = 2;
 
 const isMediaFile = (f) => f.endsWith('.png') || f.endsWith('.mp4') || f.endsWith('.webm');
 const isVideoFile = (f) => f.endsWith('.mp4') || f.endsWith('.webm');
+
+function dirBytes(dir) {
+  let total = 0;
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    const st = statSync(full);
+    total += st.isDirectory() ? dirBytes(full) : st.size;
+  }
+  return total;
+}
+
+function stripVideos(snapDir) {
+  let freed = 0;
+  for (const variant of readdirSync(snapDir)) {
+    const vDir = join(snapDir, variant);
+    if (!statSync(vDir).isDirectory()) continue;
+    for (const f of readdirSync(vDir)) {
+      if (!isVideoFile(f)) continue;
+      const full = join(vDir, f);
+      freed += statSync(full).size;
+      rmSync(full, { force: true });
+    }
+  }
+  return freed;
+}
 
 const snapshotsRoot = join(siteDir, 'snapshots');
 mkdirSync(snapshotsRoot, { recursive: true });
@@ -119,13 +150,21 @@ if (snapshotDirs.length > maxSnapshots) {
 
 // Keep video clips only on the newest N snapshots so the orphan branch stays lean.
 for (const oldId of snapshotDirs.slice(maxVideoSnapshots)) {
-  const oldDir = join(snapshotsRoot, oldId);
-  for (const variant of readdirSync(oldDir)) {
-    const vDir = join(oldDir, variant);
-    if (!statSync(vDir).isDirectory()) continue;
-    for (const f of readdirSync(vDir)) {
-      if (isVideoFile(f)) rmSync(join(vDir, f), { force: true });
-    }
+  stripVideos(join(snapshotsRoot, oldId));
+}
+
+// Enforce total byte budget so the orphan `screenshots` branch stays under GitHub Pages (1 GB) and git push (2 GB) limits.
+// Prune older snapshots' videos first (never stripping the newest snapshot's videos), then drop oldest snapshots down to 2.
+let totalBytes = snapshotDirs.reduce((sum, id) => sum + dirBytes(join(snapshotsRoot, id)), 0);
+if (maxTotalBytes > 0 && totalBytes > maxTotalBytes) {
+  for (let i = snapshotDirs.length - 1; i >= 1 && totalBytes > maxTotalBytes; i--) {
+    totalBytes -= stripVideos(join(snapshotsRoot, snapshotDirs[i]));
+  }
+  while (totalBytes > maxTotalBytes && snapshotDirs.length > minKeptSnapshots) {
+    const oldest = snapshotDirs.pop();
+    const oldDir = join(snapshotsRoot, oldest);
+    totalBytes -= dirBytes(oldDir);
+    rmSync(oldDir, { recursive: true, force: true });
   }
 }
 
@@ -901,4 +940,6 @@ const html = `<!doctype html>
 `;
 
 writeFileSync(join(siteDir, 'index.html'), html);
-console.log(`Built screenshot gallery at ${siteDir} (${snapshots.length} snapshot(s))`);
+console.log(
+  `Built screenshot gallery at ${siteDir} (${snapshots.length} snapshot(s), ${(totalBytes / (1024 * 1024)).toFixed(1)} MB)`,
+);

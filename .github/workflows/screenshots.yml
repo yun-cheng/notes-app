@@ -518,7 +518,9 @@ jobs:
             --sha "$GITHUB_SHA" \
             --ref "$GITHUB_REF_NAME" \
             --label "$EFFECTIVE_LABEL" \
-            --max-snapshots 30 \
+            --max-snapshots 5 \
+            --max-video-snapshots 2 \
+            --max-total-mb 900 \
             "${EXTRA_ARGS[@]}"
       - name: Upload browsable gallery artifact
         uses: actions/upload-artifact@v6
@@ -534,6 +536,7 @@ jobs:
           git init -b screenshots
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config http.postBuffer 524288000
           git add -A
           git commit -m "Update screenshot gallery (${GITHUB_SHA::7})"
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"

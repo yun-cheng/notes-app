@@ -6,13 +6,14 @@ import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
 import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
-import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
+import { entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
 import { useFeature } from '../../state/features';
 import { plainText } from '../../domain/content';
-import { cardPayloadTitle, scheduledPlainSearchText } from '../../domain/entryReminders';
+import { cardPayloadTitle, scheduledToCard, whenRangeForScheduled } from '../../domain/entryReminders';
+import { parsePayload } from '../../domain/payload';
 import { useEntryRemindersState } from '../../state/entryReminders';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
@@ -214,31 +215,11 @@ function JournalStream() {
     return set;
   }, [scheduleView, activeReminders, filter.vaultId, filter.vaultIds, vaultById, locked]);
 
-  // Decode unlocked E2EE scheduled payloads only when actively searching inside `Type: Reminders`.
-  const [decodedSchedSearch, setDecodedSchedSearch] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // Decode unlocked E2EE scheduled payloads only for items in vault scope when filtering/searching inside `Type: Reminders`.
+  const [decodedSchedCards, setDecodedSchedCards] = useState<ReadonlyMap<string, NoteCard | TodoCard | null>>(() => new Map());
   const needle = words.trim().toLowerCase();
-  useEffect(() => {
-    if (!scheduleView || !needle) return;
-    const cipherItems = activeScheduled.filter((s) => s.payload.startsWith('e1:') && !locked.has(s.vaultId));
-    if (!cipherItems.length) return;
-    let live = true;
-    void Promise.all(
-      cipherItems.map(async (s) => {
-        const decoded = await keyring.decode(s.payload, { id: s.id, vaultId: s.vaultId }).catch(() => null);
-        if (!decoded) return [s.id, ''] as const;
-        const body = decoded.type === 'tag' ? '' : plainText(decoded.content);
-        const text = `${cardPayloadTitle(decoded)} ${body}`.toLowerCase();
-        return [s.id, text] as const;
-      }),
-    ).then((entries) => {
-      if (live) setDecodedSchedSearch(new Map(entries));
-    });
-    return () => {
-      live = false;
-    };
-  }, [scheduleView, needle, activeScheduled, locked, keyring]);
-
-  const visibleScheduled = useMemo(() => {
+  const needsSchedFilter = !!(filter.has || filter.when || filter.tagId || needle);
+  const scopedScheduled = useMemo(() => {
     if (!scheduleView) return [];
     const allowedVaults = filter.vaultIds ? new Set(filter.vaultIds) : null;
     return activeScheduled.filter((s) => {
@@ -246,29 +227,105 @@ function JournalStream() {
       if (!filter.vaultId && allowedVaults && !allowedVaults.has(s.vaultId)) return false;
       const sv = vaultById.get(s.vaultId);
       if (sv?.hidden && locked.has(sv.id)) return false;
-      if (needle) {
+      return true;
+    });
+  }, [scheduleView, activeScheduled, filter.vaultId, filter.vaultIds, vaultById, locked]);
+
+  // Parse plaintext scheduled cards once per scopedScheduled change (not on every search keystroke).
+  const parsedPlainSched = useMemo(() => {
+    if (!scheduleView || !needsSchedFilter) return new Map<string, NoteCard | TodoCard | null>();
+    const map = new Map<string, NoteCard | TodoCard | null>();
+    for (const s of scopedScheduled) {
+      if (locked.has(s.vaultId) || s.payload.startsWith('e1:')) continue;
+      try {
+        map.set(`${s.id}:${s.payload}`, scheduledToCard(s, parsePayload(s.payload)));
+      } catch {
+        map.set(`${s.id}:${s.payload}`, null);
+      }
+    }
+    return map;
+  }, [scheduleView, needsSchedFilter, scopedScheduled, locked]);
+
+  useEffect(() => {
+    if (!scheduleView || !needsSchedFilter) {
+      setDecodedSchedCards((prev) => (prev.size ? new Map() : prev));
+      return;
+    }
+    const cipherItems = scopedScheduled.filter((s) => s.payload.startsWith('e1:') && !locked.has(s.vaultId));
+    if (!cipherItems.length) {
+      setDecodedSchedCards((prev) => (prev.size ? new Map() : prev));
+      return;
+    }
+    let live = true;
+    void Promise.all(
+      cipherItems.map(async (s) => {
+        const decoded = await keyring.decode(s.payload, { id: s.id, vaultId: s.vaultId }).catch(() => null);
+        return [`${s.id}:${s.payload}`, scheduledToCard(s, decoded)] as const;
+      }),
+    ).then((entries) => {
+      if (live) setDecodedSchedCards(new Map(entries));
+    });
+    return () => {
+      live = false;
+    };
+  }, [scheduleView, needsSchedFilter, scopedScheduled, locked, keyring]);
+
+  const visibleScheduled = useMemo(() => {
+    if (!scheduleView) return [];
+    const matchCard = needsSchedFilter
+      ? entryMatcher(
+          {
+            vaultId: filter.vaultId,
+            vaultIds: filter.vaultIds,
+            has: filter.has,
+            tagId: filter.tagId,
+          },
+          today,
+          sharedInto,
+        )
+      : null;
+    const schedRange = filter.when ? whenRangeForScheduled(filter.when, today) : null;
+    const out = scopedScheduled.filter((s) => {
+      if (needsSchedFilter) {
         if (locked.has(s.vaultId)) return false;
-        const hay = s.payload.startsWith('e1:') ? (decodedSchedSearch.get(s.id) ?? '') : scheduledPlainSearchText(s.payload);
-        if (!hay.includes(needle)) return false;
+        const key = `${s.id}:${s.payload}`;
+        const card = s.payload.startsWith('e1:') ? (decodedSchedCards.get(key) ?? null) : (parsedPlainSched.get(key) ?? null);
+        if (!card) return false;
+        if (matchCard && !matchCard(card)) return false;
+        if (schedRange) {
+          const day = toDateKey(new Date(s.sendAt));
+          if (day < schedRange[0] || day > schedRange[1]) return false;
+        }
+        if (needle) {
+          const hay = `${cardPayloadTitle(card)} ${plainText(card.content)}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
       }
       return true;
     });
-  }, [scheduleView, activeScheduled, filter.vaultId, filter.vaultIds, vaultById, locked, needle, decodedSchedSearch]);
+    return filter.sort === 'newest' ? [...out].reverse() : out;
+  }, [scheduleView, scopedScheduled, filter.vaultId, filter.vaultIds, filter.has, filter.when, filter.tagId, filter.sort, locked, needsSchedFilter, needle, decodedSchedCards, parsedPlainSched, today, sharedInto]);
   // Worked out again only when the cards, the filter, the day or what's found change: not on every redraw, a
   // keystroke in the search field that finds the same entries or a pick included.
   const filterKey = JSON.stringify(filter);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const listed = useMemo(() => {
     if (scheduleView && remindedCardIds) {
-      // Strip hidden filters (has/when/tagId) and also include archived/template reminded entries so every badge-counted reminder shows.
-      const base = streamItems(index, { vaultId: filter.vaultId, vaultIds: filter.vaultIds, sort: filter.sort }, today, sharedInto).filter((i) =>
-        remindedCardIds.has(i.card.id),
-      );
+      const remFilter = {
+        vaultId: filter.vaultId,
+        vaultIds: filter.vaultIds,
+        sort: filter.sort,
+        has: filter.has,
+        when: filter.when,
+        tagId: filter.tagId,
+      };
+      const base = streamItems(index, remFilter, today, sharedInto).filter((i) => remindedCardIds.has(i.card.id));
       const seen = new Set(base.map((i) => i.card.id));
+      const matchExtra = entryMatcher(remFilter, today, sharedInto);
       for (const id of remindedCardIds) {
         if (seen.has(id)) continue;
         const c = index.byId.get(id);
-        if (!c || c.type === 'tag' || c.deleted) continue;
+        if (!c || c.type === 'tag' || c.deleted || !matchExtra(c)) continue;
         const at = c.createdAt;
         base.push({ card: c, day: toDateKey(new Date(at)), at });
       }
@@ -705,7 +762,9 @@ function JournalStream() {
                   : filter.archived
                   ? 'Nothing archived here. Archive an entry from its menu to put it away without trashing it.'
                   : filter.reminder
-                    ? 'No scheduled messages or reminders here yet. Right-click any entry to set a reminder, or right-click Send below to schedule a message.'
+                    ? filter.has || filter.when || filter.tagId
+                      ? 'No scheduled messages or reminders match these filters.'
+                      : 'No scheduled messages or reminders here yet. Right-click any entry to set a reminder, or right-click Send below to schedule a message.'
                   : filter.type === 'stack'
                     ? 'No stacks here yet. Pick two or more entries and press Stack in the bar at the bottom to make one.'
                   : filter.template

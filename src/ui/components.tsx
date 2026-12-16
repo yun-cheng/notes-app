@@ -294,7 +294,7 @@ export function CardRow({ card, detail, meta }: { card: Card; detail?: string; m
   );
 }
 
-export function TitleField({ value, onSave, autoFocus, readOnly }: { value: string; onSave: (title: string) => void; autoFocus?: boolean; readOnly?: boolean }) {
+export function TitleField({ value, onSave, autoFocus, readOnly, saveDelay = 300 }: { value: string; onSave: (title: string) => void; autoFocus?: boolean; readOnly?: boolean; saveDelay?: number }) {
   const [draft, setDraft] = useState(value);
   const focused = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -361,7 +361,8 @@ export function TitleField({ value, onSave, autoFocus, readOnly }: { value: stri
         setDraft(next);
         pending.current = next;
         if (timer.current) clearTimeout(timer.current);
-        timer.current = setTimeout(flush, 300);
+        if (saveDelay <= 0) flush();
+        else timer.current = setTimeout(flush, saveDelay);
       }}
     />
   );

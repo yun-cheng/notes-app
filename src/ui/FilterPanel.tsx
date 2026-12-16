@@ -12,6 +12,7 @@ import {
   sortVaultsByActivity,
   type VaultActivity,
 } from '../domain/chatFolders';
+import { toDateKey } from '../domain/dates';
 import { quickNotesId } from '../domain/access';
 import { isChatSpace, isSavedMessages } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
@@ -22,6 +23,8 @@ import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
 import { deviceTimeZone, effectiveNotify, isMutedNow } from '../domain/notifications';
 import { useNotifyDefault } from '../state/notifyDefault';
+import { scheduledToCard, whenRangeForScheduled } from '../domain/entryReminders';
+import { parsePayload } from '../domain/payload';
 import { useEntryRemindersState, useVaultScheduleCounts } from '../state/entryReminders';
 import { extractCardTranslationPieces, matchesSkipLang, translatedSnippet } from '../domain/translatePieces';
 import { useSkipLangs, useSpaceTranslateConfig } from './spaceTranslate';
@@ -226,6 +229,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
   const offerTemplates = templatesOn && !onArchive && !onTrash;
   const offerScheduleTypes = pathname === '/journal' && !onArchive && !onTrash && !onHistory;
   const vaultScheduleCounts = useVaultScheduleCounts(inSpace && offerScheduleTypes ? filter.vaultId : undefined);
+  const { reminders: barReminders, scheduled: barScheduled } = useEntryRemindersState(!!filter.reminder);
   const clearSpecialTypes = { template: undefined, reminder: undefined };
   const kinds: PickItem[] = [
     { key: 'all', label: 'Any type', checked: !type && !filter.template && !filter.reminder, next: { ...filter, type: undefined, status: undefined, ...clearSpecialTypes } },
@@ -246,7 +250,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
             label: vaultScheduleCounts.total > 0 ? `Reminders (${vaultScheduleCounts.total})` : 'Reminders',
             icon: 'bell' as const,
             checked: !!filter.reminder,
-            next: { ...filter, type: undefined, status: undefined, has: undefined, when: undefined, tagId: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
+            next: { ...filter, type: undefined, status: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
           },
         ]
       : []),
@@ -278,7 +282,39 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
     };
     // How many of the entries shown each tag is on: not shown, but it picks the few a section shows at first.
     const uses = new Map<string, number>();
-    for (const c of onTrash ? index.trash : index.live) if (shownHere(c)) for (const t of c.tags) uses.set(t, (uses.get(t) ?? 0) + 1);
+    if (filter.reminder) {
+      const allowedVaults = filter.vaultIds ? new Set(filter.vaultIds) : null;
+      const seenRem = new Set<string>();
+      for (const r of barReminders) {
+        if (filter.vaultId && r.vaultId !== filter.vaultId) continue;
+        if (!filter.vaultId && allowedVaults && !allowedVaults.has(r.vaultId)) continue;
+        if (seenRem.has(r.cardId)) continue;
+        seenRem.add(r.cardId);
+        const c = index.byId.get(r.cardId);
+        if (!c || c.type === 'tag' || c.deleted || !rest(c)) continue;
+        for (const t of c.tags) uses.set(t, (uses.get(t) ?? 0) + 1);
+      }
+      const schedRest = entryMatcher({ ...filter, tagId: undefined, when: undefined, reminder: undefined }, today, sharedInto);
+      const schedRange = filter.when ? whenRangeForScheduled(filter.when, today) : null;
+      for (const s of barScheduled) {
+        if (filter.vaultId && s.vaultId !== filter.vaultId) continue;
+        if (!filter.vaultId && allowedVaults && !allowedVaults.has(s.vaultId)) continue;
+        if (locked.has(s.vaultId) || s.payload.startsWith('e1:')) continue;
+        try {
+          const synth = scheduledToCard(s, parsePayload(s.payload));
+          if (!synth || !schedRest(synth)) continue;
+          if (schedRange) {
+            const d = toDateKey(new Date(s.sendAt));
+            if (d < schedRange[0] || d > schedRange[1]) continue;
+          }
+          for (const t of synth.tags) uses.set(t, (uses.get(t) ?? 0) + 1);
+        } catch {
+          // Malformed payload: ignore.
+        }
+      }
+    } else {
+      for (const c of onTrash ? index.trash : index.live) if (shownHere(c)) for (const t of c.tags) uses.set(t, (uses.get(t) ?? 0) + 1);
+    }
     const keep = (t: TagCard) => uses.has(t.id) || filter.tagId === t.id;
     /**
      * A section's tags, in their order, each with its place among the few shown before the section's opened: the
@@ -356,7 +392,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
           items={() => [any('status', 'Any status', { type: 'todo' }), ...STATUSES.filter((s) => !dated || s !== 'undated').map((s) => option('status', s, STATUS_LABEL[s], STATUS_ICON[s], { type: 'todo' }))]}
         />
       )}
-      {!dated && !onLibrary && !filter.reminder && (
+      {!dated && !onLibrary && (
         <PickMenu
           name="Contains"
           label="What it holds"
@@ -374,7 +410,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
           to={path(
             filter.reminder
               ? without('reminder')
-              : { ...filter, type: undefined, status: undefined, has: undefined, when: undefined, tagId: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
+              : { ...filter, type: undefined, status: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
           )}
           aria-label={`Scheduled & reminders (${vaultScheduleCounts.total})`}
           title={`Scheduled & reminders (${vaultScheduleCounts.total})`}
@@ -398,7 +434,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
         </Link>
       )}
       {/* When entries were written: the date picker, which a day's heading opens too, at that day. */}
-      {!dated && !filter.reminder && (
+      {!dated && (
         <span className={`chip filter-chip${filter.when ? ' is-set' : ''}`}>
           <button
             type="button"
@@ -413,18 +449,16 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
           </button>
         </span>
       )}
-      {!filter.reminder && (
-        <PickMenu
-          name="Tag"
-          label="Tag"
-          title="Tag"
-          noun="tags"
-          tint={tag ? colorClass(tag) : ''}
-          value={filter.tagId ? tagTitle : undefined}
-          items={tagItems}
-          empty="No entries shown here have tags."
-        />
-      )}
+      <PickMenu
+        name="Tag"
+        label="Tag"
+        title="Tag"
+        noun="tags"
+        tint={tag ? colorClass(tag) : ''}
+        value={filter.tagId ? tagTitle : undefined}
+        items={tagItems}
+        empty="No entries shown here have tags."
+      />
       {/* A space's own layouts are that space, named in the title: only on the views across spaces is it a filter. */}
       {pathname !== '/journal' && !inSpace && (
         <PickMenu

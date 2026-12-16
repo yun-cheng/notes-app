@@ -61,7 +61,8 @@ test('Telegram-style entry reminders and scheduled messages: Remind menu, bubble
     await expect(remBtn).toHaveCount(0);
 
     // 2. Right-click Send button -> Schedule message… -> opens ReminderDialog -> appears as compact icon+count chip in FilterBar.
-    const schedMsg = `Scheduled release note ${stamp}`;
+    const schedMsg = `Scheduled release note https://example.com/${stamp}`;
+    const editedSchedMsg = `Edited scheduled note https://example.com/${stamp}`;
     await composer.click();
     await composer.fill(schedMsg);
     const sendBtn = page.locator('.composer__send');
@@ -93,34 +94,81 @@ test('Telegram-style entry reminders and scheduled messages: Remind menu, bubble
     await expect(sendRemBubble).toBeVisible();
     await expect(sendRemBubble.locator('.bubble__rem-btn')).toBeVisible({ timeout: 10_000 });
 
-    // 4. Unified view: FilterBar chip now shows "2" (1 scheduled + 1 reminded); clicking renders BOTH in native bubble style!
-    const bothChip = page.locator('.filter-bar').getByRole('switch', { name: /Scheduled & reminders \(2\)/ });
-    await expect(bothChip).toBeVisible();
-    await expect(bothChip).toHaveText('2');
-    await bothChip.click();
+    // 4. Turn an already-sent entry into a future scheduled entry via right-click -> Schedule for later….
+    await firstBubble.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Schedule for later…' }).click();
+    const laterDialog = page.getByRole('dialog', { name: 'Schedule for later' });
+    await expect(laterDialog).toBeVisible();
+    await laterDialog.getByRole('button', { name: /In 3 hours/ }).click();
+    await expect(laterDialog).toHaveCount(0);
+    // Original sent bubble leaves the normal stream; scheduled+reminder count rises to 3.
+    await expect(page.locator('.bubble', { hasText: firstMsg })).toHaveCount(0);
+    const threeChip = page.locator('.filter-bar').getByRole('switch', { name: /Scheduled & reminders \(3\)/ });
+    await expect(threeChip).toBeVisible();
+    await expect(threeChip).toHaveText('3');
+
+    // 5. Unified view: FilterBar chip renders BOTH reminded entries AND real scheduled <EntryBubble>s; Contains filter works!
+    await threeChip.click();
     await page.waitForURL((u) => u.searchParams.get('reminder') === '1');
-    // Real reminded EntryBubble with bell badge + dashed scheduled bubble appear together.
     await expect(page.locator('.bubble', { hasText: sendRemMsg }).locator('.bubble__rem-btn')).toBeVisible();
     const schedBubble = page.locator('.bubble--scheduled', { hasText: schedMsg });
     await expect(schedBubble).toBeVisible();
-    // Reschedule button opens Reschedule message dialog and Escape dismisses it cleanly.
-    await schedBubble.getByRole('button', { name: 'Reschedule' }).click();
+    await expect(page.locator('.bubble--scheduled', { hasText: firstMsg })).toBeVisible();
+
+    // FilterBar Contains chip stays enabled inside Reminders view and filters BOTH scheduled & reminded entries!
+    const containsChip = page.locator('.filter-bar').getByRole('button', { name: 'What it holds' });
+    await expect(containsChip).toBeVisible();
+    await containsChip.click();
+    await page.getByRole('menuitemradio', { name: 'Links', exact: true }).click();
+    await expect(schedBubble).toBeVisible();
+    await expect(page.locator('.bubble', { hasText: sendRemMsg })).toHaveCount(0);
+    await expect(page.locator('.bubble--scheduled', { hasText: firstMsg })).toHaveCount(0);
+    // Clear Contains filter back to Anything.
+    await page.locator('.filter-bar').getByRole('button', { name: /What it holds: With links/ }).click();
+    await page.getByRole('menuitemradio', { name: 'Anything' }).click();
+    await expect(page.locator('.bubble', { hasText: sendRemMsg })).toBeVisible();
+
+    // Double-click scheduled EntryBubble text (just like normal bubbles) -> opens full Edit scheduled entry sheet -> edit & Save!
+    await schedBubble.dblclick({ position: { x: 20, y: 14 } });
+    const editSheet = page.getByRole('dialog', { name: 'Edit scheduled entry' });
+    await expect(editSheet).toBeVisible();
+    // Nested Reschedule dialog inside Edit sheet: Escape closes ONLY the Reschedule dialog, keeping Edit sheet open!
+    await editSheet.getByRole('button', { name: /^Sends / }).click();
+    const nestedResched = page.getByRole('dialog', { name: 'Reschedule message' });
+    await expect(nestedResched).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(nestedResched).toHaveCount(0);
+    await expect(editSheet).toBeVisible();
+    const sheetProse = editSheet.locator('.ProseMirror');
+    await sheetProse.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await sheetProse.fill(editedSchedMsg);
+    await editSheet.getByRole('button', { name: 'Save' }).click();
+    await expect(editSheet).toHaveCount(0);
+    const editedBubble = page.locator('.bubble--scheduled', { hasText: editedSchedMsg });
+    await expect(editedBubble).toBeVisible();
+
+    // Right-click scheduled EntryBubble text -> opens real ContextMenu -> Reschedule… -> opens Reschedule message dialog.
+    await editedBubble.click({ button: 'right', position: { x: 20, y: 14 } });
+    await page.getByRole('menuitem', { name: 'Reschedule…' }).click();
     const reschedDialog = page.getByRole('dialog', { name: 'Reschedule message' });
     await expect(reschedDialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(reschedDialog).toHaveCount(0);
-    // Send now publishes the scheduled bubble; toggling the FilterBar chip off returns to normal stream showing it.
-    await schedBubble.getByRole('button', { name: 'Send now' }).click();
-    const oneChip = page.locator('.filter-bar').getByRole('switch', { name: /Scheduled & reminders \(1\)/ });
-    await expect(oneChip).toBeVisible();
-    await oneChip.click();
-    await page.waitForURL((u) => !u.searchParams.get('reminder'));
-    await expect(page.locator('.bubble', { hasText: schedMsg })).toBeVisible({ timeout: 15_000 });
 
-    // 4. Global /reminders page lists the active reminder and renders cleanly.
+    // Send now publishes the edited scheduled bubble; toggling the FilterBar chip off returns to normal stream showing it.
+    await editedBubble.getByRole('button', { name: 'Send now' }).click();
+    const twoChip = page.locator('.filter-bar').getByRole('switch', { name: /Scheduled & reminders \(2\)/ });
+    await expect(twoChip).toBeVisible();
+    await twoChip.click();
+    await page.waitForURL((u) => !u.searchParams.get('reminder'));
+    await expect(page.locator('.bubble', { hasText: editedSchedMsg })).toBeVisible({ timeout: 15_000 });
+
+    // 6. Global /reminders page lists the active reminder and remaining scheduled entry cleanly.
     await page.goto('/reminders');
     await expect(page.getByRole('heading', { level: 1, name: 'Reminders' })).toBeVisible();
     await expect(page.locator('.sched-row', { hasText: sendRemMsg })).toBeVisible();
+    await expect(page.locator('.sched-row', { hasText: firstMsg })).toBeVisible();
 
     guard.assertClean();
   } finally {

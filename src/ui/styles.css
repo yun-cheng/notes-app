@@ -2229,9 +2229,18 @@ body:has(.viewer) .context-menu { z-index: 70; }
   border-style: dashed;
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
-.bubble__sched-meta {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px;
+.bubble__sched-end { flex-wrap: wrap; row-gap: 4px; }
+.sched-sheet__bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--line);
 }
+.sched-sheet__time {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font: 600 12px/1.2 var(--sans); cursor: pointer;
+}
+.sched-sheet__time:hover { border-color: var(--accent); }
+.sched-sheet__actions { display: inline-flex; align-items: center; gap: 4px; }
 .bubble__sched-time {
   display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 6px;
   border-radius: 999px; background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
@@ -2241,13 +2250,11 @@ body:has(.viewer) .context-menu { z-index: 70; }
   padding: 1px 6px; border-radius: 999px; background: var(--sunken);
   color: var(--muted); font-size: 11px; font-weight: 500;
 }
-.bubble__sched-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
 .bubble__sched-act {
   padding: 2px 7px; border: 0; border-radius: 6px; background: var(--sunken);
   color: var(--text); font: 600 11px/1.4 var(--sans); cursor: pointer;
 }
 .bubble__sched-act:hover { background: var(--accent-soft); color: var(--accent); }
-.bubble__sched-act.is-danger:hover { background: color-mix(in srgb, var(--alert) 14%, transparent); color: var(--alert); }
 .bubble__sched-act:disabled { opacity: 0.55; cursor: default; }
 
 .sched-page { max-width: 680px; padding: 4px 0 32px; }

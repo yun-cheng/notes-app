@@ -46,6 +46,8 @@ interface EditorProps {
   historyHost?: HTMLElement | null;
   /** Puts the cursor at the end when the editor opens. */
   autofocus?: boolean;
+  /** Debounce delay (ms) before emitting `onChange`. Pass `0` for synchronous form sheets with an explicit Save button. */
+  saveDelay?: number;
 }
 
 const SAVE_DELAY = 300;
@@ -187,7 +189,7 @@ function Toolbar({ editor, onPhoto, onFile, onVoice, history }: { editor: Tiptap
   );
 }
 
-export function Editor({ content, onChange, placeholder, selfId, vaultId, editable = true, toolbar = false, toolbarHost, historyHost, autofocus = false }: EditorProps) {
+export function Editor({ content, onChange, placeholder, selfId, vaultId, editable = true, toolbar = false, toolbarHost, historyHost, autofocus = false, saveDelay = SAVE_DELAY }: EditorProps) {
   const { index, repo, vaults, accountId } = useCards();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const slash = useTypeaheadMenu();
@@ -370,7 +372,8 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
         return;
       }
       pending.current = value;
-      timer.current = setTimeout(flush, SAVE_DELAY);
+      if (saveDelay <= 0) flush();
+      else timer.current = setTimeout(flush, saveDelay);
     },
     // Saved as soon as the text loses focus, so a button clicked next works on what was just typed.
     onBlur: () => flush(),

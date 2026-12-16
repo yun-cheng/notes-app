@@ -12,9 +12,9 @@ type Entry = NoteCard | TodoCard;
  * every action, and a todo's due date in its bubble can be tapped.
  */
 export function BubbleCopy({ card }: { card: Entry }) {
-  const { copy } = useEntryActions();
+  const { copyCards } = useEntryActions();
   return (
-    <button type="button" className="bubble__copy" aria-label="Copy" title="Copy" onClick={() => copy([card.id])}>
+    <button type="button" className="bubble__copy" aria-label="Copy" title="Copy" onClick={(e) => copyCards([card], undefined, e.currentTarget)}>
       <Icon name="copy" size={14} />
     </button>
   );

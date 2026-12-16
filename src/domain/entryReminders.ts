@@ -1,6 +1,8 @@
-import { displayTitle, plainText } from './content';
+import { displayTitle } from './content';
+import { addDays, addMonths } from './dates';
 import { parsePayload } from './payload';
-import type { Card, CardPayload } from './types';
+import { whenRange, type When } from './stream';
+import type { Card, CardAuthor, CardPayload, NoteCard, TodoCard } from './types';
 
 export interface ReminderPreset {
   id: string;
@@ -157,15 +159,83 @@ export function scheduledPayloadPreview(payload: string): string {
   }
 }
 
-/** Extracts full lowercased searchable text (title + body) for a plaintext scheduled payload; returns '' for `e1:` ciphertext. */
-export function scheduledPlainSearchText(payload: string): string {
-  if (!payload || payload.startsWith('e1:')) return '';
-  try {
-    const parsed = parsePayload(payload);
-    const title = cardPayloadTitle(parsed);
-    const body = parsed.type === 'tag' ? '' : plainText(parsed.content);
-    return `${title} ${body}`.toLowerCase();
-  } catch {
-    return scheduledPayloadPreview(payload).toLowerCase();
+/** Whether this user can schedule/set a reminder for everyone in `vault`. */
+export function canRemindEveryone(vault: { members?: number; role?: string } | null | undefined): boolean {
+  return !!vault && (vault.members ?? 1) > 1 && vault.role !== 'viewer';
+}
+
+/**
+ * Date range for filtering future scheduled entries: extends `this-month` and `this-year` past `today`
+ * through the end of the current month/year so upcoming scheduled items in that period still match.
+ */
+export function whenRangeForScheduled(when: When, today: string): [string, string] {
+  if (when === 'this-month') {
+    const month = today.slice(0, 7);
+    const nextMonth = addMonths(month, 1);
+    return [`${month}-01`, addDays(`${nextMonth}-01`, -1)];
   }
+  if (when === 'this-year') {
+    const year = today.slice(0, 4);
+    return [`${year}-01-01`, `${year}-12-31`];
+  }
+  return whenRange(when, today);
+}
+
+/** Converts a decoded `CardPayload` + scheduled metadata into a real `NoteCard | TodoCard` for `<EntryBubble>` & filters. */
+export function scheduledToCard(
+  item: { id: string; vaultId: string; sendAt: number; updatedAt: number },
+  decoded: CardPayload | null,
+): NoteCard | TodoCard | null {
+  if (!decoded || decoded.type === 'tag') return null;
+  return {
+    ...decoded,
+    id: item.id,
+    vaultId: item.vaultId,
+    updatedAt: item.updatedAt,
+    deleted: false,
+    seq: 0,
+    createdAt: item.sendAt,
+  };
+}
+
+/** Strips envelope fields from a `NoteCard | TodoCard` so it can be sealed via `keyring.encode` and stored in `scheduled_cards`. */
+export function cardToPayload(card: NoteCard | TodoCard): CardPayload {
+  const { id: _id, vaultId: _vaultId, updatedAt: _updatedAt, deleted: _deleted, seq: _seq, ...rest } = card;
+  return rest;
+}
+
+/**
+ * Turns an already-sent entry into a clean `CardPayload` ready to be scheduled for a future `sendAt`:
+ * keeps content, title, pages, tags, color, location, replyTo, preview, media, and todo metadata,
+ * while stripping sent-only state (`archived`, `template`, `pinnedAt`, `telegram`, `reactions`, `viewOnly`, `feed`,
+ * `sentTranslation`, `editedAt`, `position`, `service`, `stack`, `call`, `batch`).
+ */
+export function cardToScheduledPayload(card: NoteCard | TodoCard, sendAt: number, author?: CardAuthor): CardPayload {
+  const base = cardToPayload(card);
+  const {
+    archived: _archived,
+    template: _template,
+    pinnedAt: _pinnedAt,
+    telegram: _telegram,
+    reactions: _reactions,
+    viewOnly: _viewOnly,
+    feed: _feed,
+    sentTranslation: _sentTranslation,
+    editedAt: _editedAt,
+    ...shared
+  } = base;
+  if (shared.type === 'note') {
+    const { service: _service, stack: _stack, call: _call, batch: _batch, ...noteRest } = shared;
+    return {
+      ...noteRest,
+      createdAt: sendAt,
+      ...(author ? { author } : {}),
+    };
+  }
+  const { position: _position, ...todoRest } = shared;
+  return {
+    ...todoRest,
+    createdAt: sendAt,
+    ...(author ? { author } : {}),
+  };
 }

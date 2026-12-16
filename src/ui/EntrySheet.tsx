@@ -17,6 +17,9 @@ import { Icon } from './Icon';
 import { LockedVault } from './LockedVault';
 import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
+import { canRemindEveryone } from '../domain/entryReminders';
+import { ReminderDialog } from './ReminderPicker';
+import { canScheduleExistingCard, useScheduleExistingEntry } from './useScheduleExisting';
 import { StyleMenu } from './EntryStyle';
 import { useEntryActions, writeClipboard } from './entryActions';
 import { TypeSwitch, ViewOnlyButton } from './BubbleTools';
@@ -95,7 +98,9 @@ export function EntrySheet() {
 }
 
 function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard | TodoCard; fresh: boolean; edit: boolean; comments: boolean; onClose: () => void }) {
-  const { repo } = useCards();
+  const { repo, vaults, locked } = useCards();
+  const viewOnly = useViewOnly();
+  const scheduleExisting = useScheduleExistingEntry();
   const navigate = useNavigate();
   const may = usePermissions();
   const tick = useTickTodo();
@@ -111,6 +116,9 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
   const [tagging, setTagging] = useState(false);
   const [titled, setTitled] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
+  const homeVault = vaults.find((v) => v.id === card.vaultId);
+  const canScheduleLater = canScheduleExistingCard(card, homeVault, locked, can.manage, viewOnly);
   const [locating, setLocating] = useState(false);
   const toast = useToast();
   const attachLocation = async () => {
@@ -368,6 +376,11 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
         >
           <Icon name="link" />
         </button>
+        {canScheduleLater && (
+          <button type="button" className="icon-btn" aria-label="Schedule for later" title="Schedule for later…" onClick={() => setScheduling(true)}>
+            <Icon name="clock" />
+          </button>
+        )}
         {can.share && (
           <button type="button" className="icon-btn" aria-label="Share" title="Share" onClick={() => setSharing(true)}>
             <Icon name="share" />
@@ -413,6 +426,22 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
         )}
       </div>
       {sharing && <ShareDialog card={card} onClose={() => setSharing(false)} />}
+      {scheduling && (
+        <ReminderDialog
+          title="Schedule for later"
+          subtitle={displayTitle(card) || undefined}
+          note="Moves this entry out of the stream until the scheduled time."
+          submitLabel="Schedule"
+          mode="schedule"
+          canRemindEveryone={canRemindEveryone(homeVault)}
+          onClose={() => setScheduling(false)}
+          onPick={async (pick) => {
+            await scheduleExisting(card, pick);
+            setScheduling(false);
+            onClose();
+          }}
+        />
+      )}
     </>
   );
 }

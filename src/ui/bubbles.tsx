@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { albumLayout, aloneShape } from '../domain/photoLayout';
 import { MediaAlbum } from './MediaAlbum';
@@ -27,6 +27,7 @@ import { formatReminderBadge, formatReminderTime } from '../domain/entryReminder
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
+import type { ScheduledCardItem } from '../sync/protocol';
 import { deleteEntryReminder, rescheduleEntryReminder, useCardReminders } from '../state/entryReminders';
 import { ReminderDialog } from './ReminderPicker';
 import type { StreamItem } from '../domain/stream';
@@ -292,6 +293,21 @@ function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: 
   );
 }
 
+/** Context set around a pending scheduled message so `EntryBubble` renders natively while routing edit/menu/footer to scheduled actions. */
+export interface ScheduledBubbleActionCtx {
+  item: ScheduledCardItem;
+  locked: boolean;
+  readOnly?: boolean;
+  spaceName?: string;
+  busy: boolean;
+  onEdit: () => void;
+  onReschedule: () => void;
+  onSendNow: () => void;
+  onToggleTodo?: () => void;
+  onContextMenu: (e: ReactMouseEvent) => void;
+}
+export const ScheduledBubbleContext = createContext<ScheduledBubbleActionCtx | null>(null);
+
 /**
  * An entry in the stream. Drawn again only when the entry itself changes, or what it shows of others (its tags'
  * names, the titles it links to, its vault, its comments): each reads those with `useCardsSelect`, not the cards
@@ -309,13 +325,85 @@ export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }
 });
 
 function BubbleMeta({ card, at, fold, pager, lead, translateBadge }: { card: NoteCard | TodoCard; at: number; fold: Fold; pager: Pager; lead?: ReactNode; translateBadge?: ReactNode }) {
+  const sched = useContext(ScheduledBubbleContext);
   const may = usePermissions();
-  const editable = may(card).edit;
+  const editable = !sched && may(card).edit;
   // An entry's tags and a todo's dates share a row over the rest: the tags on the left, the dates on the right. The
   // first of either is added from the entry's menu, so nothing waits on hover for them.
   const tagged = useCardsSelect((v) => resolveTags(v.index, card.tags).length > 0);
   const dated = card.type === 'todo' && !!(card.due || card.start);
   const waiting = card.type === 'todo' && card.waiting && card.status === 'open';
+  if (sched) {
+    return (
+      <>
+        {(tagged || dated) && (
+          <span className="bubble__tags">
+            <TagChips tagIds={card.tags} />
+            {dated && (
+              <span className="bubble__dates">
+                {waiting && <WaitingMark />}
+                <DueLabel todo={card} className="bubble__due" />
+              </span>
+            )}
+          </span>
+        )}
+        <span className="bubble__meta">
+          <span className="bubble__end bubble__sched-end">
+            {lead}
+            {(fold.long || fold.folded) && (
+              <button type="button" className="bubble__fold" aria-expanded={!fold.folded} onClick={fold.toggle}>
+                <Icon name={fold.folded ? 'down' : 'up'} size={14} />
+                {fold.folded ? 'More' : 'Less'}
+              </button>
+            )}
+            {sched.spaceName && <span className="bubble__sched-pill">{sched.spaceName}</span>}
+            {sched.item.remind && (
+              <span className="bubble__sched-pill">
+                {sched.item.remindScope === 'everyone' ? 'Notify everyone' : 'Notify me'}
+              </span>
+            )}
+            {!sched.locked && !sched.readOnly ? (
+              <button
+                type="button"
+                className="bubble__rem-btn"
+                title={`Sends ${formatReminderTime(sched.item.sendAt)} · Click to reschedule`}
+                aria-label={`Reschedule (${formatReminderTime(sched.item.sendAt)})`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  sched.onReschedule();
+                }}
+              >
+                <Icon name="clock" size={11} />
+                <time dateTime={new Date(at).toISOString()}>{formatReminderBadge(sched.item.sendAt)}</time>
+              </button>
+            ) : (
+              <span className="bubble__sched-time">
+                <Icon name="clock" size={11} />
+                <time dateTime={new Date(at).toISOString()}>{formatReminderBadge(sched.item.sendAt)}</time>
+              </span>
+            )}
+            {!sched.locked && !sched.readOnly && (
+              <button
+                type="button"
+                className="bubble__sched-act"
+                disabled={sched.busy}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  sched.onSendNow();
+                }}
+              >
+                Send now
+              </button>
+            )}
+          </span>
+        </span>
+      </>
+    );
+  }
   return (
     <>
       {(tagged || dated) && (
@@ -907,10 +995,12 @@ function PageEdges({ pager }: { pager: Pager }) {
 /** Opens an entry in a sheet over this page: to edit, with its text focused, or (a tap on a phone) just to read. */
 /** Opens an entry in its sheet. In the Trash, where nothing is changed, a press picks it instead, to restore. */
 function useOpen(card: NoteCard | TodoCard) {
+  const sched = useContext(ScheduledBubbleContext);
   const navigate = useNavigate();
   const location = useLocation();
   const trashed = useInTrash();
   const selection = useSelection();
+  if (sched) return () => { if (!sched.locked && !sched.readOnly) sched.onEdit(); };
   if (trashed) return () => selection?.toggle(card.id);
   return (edit = false) => void navigate(cardPath(card), { state: sheetState(location, card, edit ? { edit } : {}) });
 }
@@ -1326,6 +1416,7 @@ function resolveBubbleTranslation({
 
 /** With `titleFromText`, the first line of its text is shown as its name (`title`), so it's left out of the text. */
 function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = false, skipAutoTranslate = false, mine = false) {
+  const sched = useContext(ScheduledBubbleContext);
   const { keyring, repo, latest } = useServices();
   const may = usePermissions();
   const { said } = useUndo();
@@ -1351,7 +1442,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const vaultCloudTranslate = useCardsSelect((v) => vaultAllowsCloudTranslate(v.vaults.find((x) => x.id === card.vaultId)));
   const server = !keyring.isEncrypted(card.vaultId) && vaultCloudTranslate;
   const spaceTranslate = useSpaceTranslateContext();
-  const autoOn = !skipAutoTranslate && !card.service && !!spaceTranslate?.enabled && (spaceTranslate.vaultId === card.vaultId || server);
+  const autoOn = !sched && !skipAutoTranslate && !card.service && !!spaceTranslate?.enabled && (spaceTranslate.vaultId === card.vaultId || server);
   const targetTo = autoOn ? spaceTranslate!.to : undefined;
   const requestAutoTranslate = spaceTranslate?.requestAutoTranslate;
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -1483,7 +1574,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
         ))}
       </div>
     ) : null;
-  const selectable = useSelectable(card.id, open, menu.onContextMenu);
+  const selectable = useSelectable(card.id, open, sched ? sched.onContextMenu : menu.onContextMenu);
   // ← and → on the focused bubble step through its pages.
   const onKeyDown = (e: ReactKeyboardEvent) => {
     const way = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
@@ -1508,21 +1599,22 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
 }
 
 function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
+  const sched = useContext(ScheduledBubbleContext);
   // One to three emoji alone are drawn large with no bubble, as in Telegram.
   const big = useMemo(() => bigEmojiOf(note), [note]);
   const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(note, note.title.trim(), false, !!big, !!mine);
   if (big)
     return (
-      <div className={`bubble bubble--emoji bubble--emoji-${big.count}${mine ? ' bubble--mine' : ''}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+      <div className={`bubble bubble--emoji bubble--emoji-${big.count}${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
         <BubbleTop card={note} mine={mine} grouped={grouped} />
         <p className="bubble__emoji">{big.text}</p>
         <BubbleMeta card={note} at={at} fold={NO_FOLD} pager={ONE_PAGE} />
         <BubbleCopy card={note} />
-        {menu.view}
+        {!sched && menu.view}
       </div>
     );
   return (
-    <div ref={bubbleRef} className={`bubble${mine ? ' bubble--mine' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+    <div ref={bubbleRef} className={`bubble${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
       <BubbleTop card={note} mine={mine} grouped={grouped} />
       <AttachedPhotos card={note} />
       <FeedMedia card={note} />
@@ -1537,7 +1629,7 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
       <BubbleMeta card={note} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} />
       <PageEdges pager={pager} />
       <BubbleCopy card={note} />
-      {menu.view}
+      {!sched && menu.view}
     </div>
   );
 }
@@ -1711,13 +1803,14 @@ function aloneStyles(ratio: number | undefined, look: string | undefined): { bub
  * and D1 storage shape (`['', caption]`) as note bubbles.
  */
 function useCaptionTranslate(card: NoteCard | undefined, caption: string, mine = false) {
+  const sched = useContext(ScheduledBubbleContext);
   const { keyring } = useServices();
   const toast = useToast();
   const spaceTranslate = useSpaceTranslateContext();
   const vaultCloudTranslate = useCardsSelect((v) => (card ? vaultAllowsCloudTranslate(v.vaults.find((x) => x.id === card.vaultId)) : false));
   const server = card ? !keyring.isEncrypted(card.vaultId) && vaultCloudTranslate : false;
   const hasCaption = !!card && !!caption.trim() && hasTranslatableText([caption]);
-  const autoOn = hasCaption && !!spaceTranslate?.enabled && (spaceTranslate.vaultId === card!.vaultId || server);
+  const autoOn = !sched && hasCaption && !!spaceTranslate?.enabled && (spaceTranslate.vaultId === card!.vaultId || server);
   const targetTo = autoOn ? spaceTranslate!.to : undefined;
   const requestAutoTranslate = spaceTranslate?.requestAutoTranslate;
   const pieces = useMemo(() => ['', caption], [caption]);
@@ -1848,6 +1941,7 @@ function useCaptionTranslate(card: NoteCard | undefined, caption: string, mine =
 }
 
 function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
+  const sched = useContext(ScheduledBubbleContext);
   const { repo } = useServices();
   const may = usePermissions();
   const { said } = useUndo();
@@ -1893,12 +1987,12 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
     };
     return (
       <div
-        className={`bubble bubble--media bubble--media-visual${look ? ` bubble--${look}` : ''}${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+        className={`bubble bubble--media bubble--media-visual${look ? ` bubble--${look}` : ''}${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
         style={alone.bubble}
         role="article"
         tabIndex={0}
         aria-current={selected || undefined}
-        onContextMenu={menu.onContextMenu}
+        onContextMenu={sched ? sched.onContextMenu : menu.onContextMenu}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter') {
@@ -1939,7 +2033,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
           {captionTr.renderCaption()}
           <BubbleMeta card={card} at={at} fold={NO_FOLD} pager={ONE_PAGE} />
         </div>
-        {menu.view}
+        {!sched && menu.view}
         {viewing && (
           <PhotoViewer
             ids={[item.id]}
@@ -1954,8 +2048,8 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
                 <Icon name="right" size={14} />
               </button>
             )}
-            onReply={chat ? (c) => chat.reply(c) : undefined}
-            canTrash={() => !trashed && may(card).edit}
+            onReply={!sched && chat?.reply ? (c) => chat.reply!(c) : undefined}
+            canTrash={() => !sched && !trashed && may(card).edit}
             onTrash={trashPhoto}
           />
         )}
@@ -1966,48 +2060,56 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
   if (payload.kind === 'audio') {
     return (
       <div
-        className={`bubble bubble--media bubble--media-audio${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+        className={`bubble bubble--media bubble--media-audio${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
         role="article"
         tabIndex={0}
         aria-current={selected || undefined}
         onClick={(e) => {
           if (e.target instanceof Element && e.target.closest('button, a, input, [role="slider"]')) return;
+          if (sched && !sched.locked) {
+            sched.onEdit();
+            return;
+          }
           if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) selection?.toggle(card.id, e.shiftKey);
         }}
-        onContextMenu={menu.onContextMenu}
+        onContextMenu={sched ? sched.onContextMenu : menu.onContextMenu}
       >
         <BubbleTop card={card} mine={mine} grouped={grouped} />
         <VoiceMessage
           file={payload.file}
           vaultId={card.vaultId}
-          onTranscript={(words) => void repo.update(card.id, { content: withTranscript(card.content, payload.file.id, words) })}
+          onTranscript={sched ? undefined : (words) => void repo.update(card.id, { content: withTranscript(card.content, payload.file.id, words) })}
         />
         {captionTr.renderCaption()}
         <BubbleMeta card={card} at={at} fold={NO_FOLD} pager={ONE_PAGE} translateBadge={captionTr.translateBadge} />
         {/* Its transcript, as a note's text, copied with the button beside it (since 2026-12-09; before, a Copy under it). */}
         <BubbleCopy card={card} />
-        {menu.view}
+        {!sched && menu.view}
       </div>
     );
   }
 
   return (
     <div
-      className={`bubble bubble--media bubble--media-file${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+      className={`bubble bubble--media bubble--media-file${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
       role="article"
       tabIndex={0}
       aria-current={selected || undefined}
       onClick={(e) => {
         if (e.target instanceof Element && e.target.closest('button, a')) return;
+        if (sched && !sched.locked) {
+          sched.onEdit();
+          return;
+        }
         if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) selection?.toggle(card.id, e.shiftKey);
       }}
-      onContextMenu={menu.onContextMenu}
+      onContextMenu={sched ? sched.onContextMenu : menu.onContextMenu}
     >
       <BubbleTop card={card} mine={mine} grouped={grouped} />
       <FileChip file={payload.file} vaultId={card.vaultId} />
       {captionTr.renderCaption()}
       <BubbleMeta card={card} at={at} fold={NO_FOLD} pager={ONE_PAGE} translateBadge={captionTr.translateBadge} />
-      {menu.view}
+      {!sched && menu.view}
     </div>
   );
 }
@@ -2419,6 +2521,7 @@ export function AddToStack({ stack }: { stack: NoteCard }) {
 }
 
 function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
+  const sched = useContext(ScheduledBubbleContext);
   const may = usePermissions();
   const tick = useTickTodo();
   const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(todo, displayTitle(todo), false, false, !!mine);
@@ -2427,7 +2530,7 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
   return (
     <div
       ref={bubbleRef}
-      className={`bubble bubble--todo${mine ? ' bubble--mine' : ''}${colorClass(todo)}${pagerClass(pager)}${done ? ' is-done' : ''}${selected ? ' is-selected' : ''}`}
+      className={`bubble bubble--todo${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(todo)}${pagerClass(pager)}${done ? ' is-done' : ''}${selected ? ' is-selected' : ''}`}
       role="article"
       aria-current={selected || undefined}
       {...handlers}
@@ -2437,9 +2540,9 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
         <input
           type="checkbox"
           checked={done}
-          disabled={!may(todo).edit}
+          disabled={sched ? sched.locked || !!sched.readOnly || sched.busy : !may(todo).edit}
           aria-label={`Mark "${displayTitle(todo)}" ${done ? 'not done' : 'done'}`}
-          onChange={() => tick(todo)}
+          onChange={() => (sched ? sched.onToggleTodo?.() : tick(todo))}
         />
       </label>
       <div className="bubble__body">
@@ -2455,7 +2558,7 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
       </div>
       <PageEdges pager={pager} />
       <BubbleCopy card={todo} />
-      {menu.view}
+      {!sched && menu.view}
     </div>
   );
 }

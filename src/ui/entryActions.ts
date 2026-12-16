@@ -89,9 +89,9 @@ export function useEntryActions() {
    * or by `anchor` (a copy button outside the entries, as in the batch bar); pressing one copies the entries again
    * that way. With neither, it's the toast.
    */
-  const copy = (ids: string[], style: CopyStyle = clipboardPrefs().copy, anchor?: Element | null) => {
-    const cards = ids.map((id) => latest().index.byId.get(id)).filter(copyable);
+  const copyCards = (cards: (NoteCard | TodoCard)[], style: CopyStyle = clipboardPrefs().copy, anchor?: Element | null) => {
     if (!cards.length) return;
+    const ids = cards.map((c) => c.id);
     // What was copied, in what style: "Copied as rich text", or "Copied 3 entries as Markdown" for several.
     const copiedAs = (s: CopyStyle) => `Copied ${cards.length > 1 ? `${entries(cards.length)} ` : ''}as ${COPY_WORDS[s]}`;
     // Plain text copies as it is: no style to choose, so no chip (since 2026-12-09).
@@ -105,7 +105,7 @@ export function useEntryActions() {
       // The copy button pressed, or, copied another way (Cmd+C, a menu), the entry's own on the screen.
       const used = anchor?.isConnected ? anchor : (entryOnScreen(ids)?.querySelector(':scope > .bubble__copy') ?? null);
       const offer = used instanceof HTMLElement && matchMedia('(pointer: fine)').matches ? used : null;
-      const options = (Object.keys(COPY_STYLES) as CopyStyle[]).map((s) => ({ label: COPY_STYLES[s], current: s === style, run: () => copy(ids, s, offer) }));
+      const options = (Object.keys(COPY_STYLES) as CopyStyle[]).map((s) => ({ label: COPY_STYLES[s], current: s === style, run: () => copyCards(cards, s, offer) }));
       // The toast says what was copied, as for plain text, and the copy button offers the other styles when pointed
       // at (since 2026-12-09; before, a chip beside the entry, its words only in its tooltip). With no such button (on
       // a touch screen, or a bubble with none), the toast offers them.
@@ -114,6 +114,11 @@ export function useEntryActions() {
         offerStylesOn(offer, { kind: 'copy', title, options });
       } else toast(title, { actions: options.filter((o) => !o.current) });
     });
+  };
+
+  const copy = (ids: string[], style: CopyStyle = clipboardPrefs().copy, anchor?: Element | null) => {
+    const cards = ids.map((id) => latest().index.byId.get(id)).filter(copyable);
+    copyCards(cards, style, anchor);
   };
 
   /**
@@ -250,5 +255,5 @@ export function useEntryActions() {
     said(`${on ? 'Pinned' : 'Unpinned'} ${entries(steps.length)}`, action);
   };
 
-  return { copy, cut, trash, restore, archive, move, paste, retype, pin };
+  return { copy, copyCards, cut, trash, restore, archive, move, paste, retype, pin };
 }

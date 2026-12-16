@@ -17,7 +17,8 @@ import { ShareDialog } from './ShareDialog';
 import { PlacePicker } from './PlacePicker';
 import { DuePanel } from './TodoDue';
 import { ReminderDialog } from './ReminderPicker';
-import { formatReminderTime } from '../domain/entryReminders';
+import { canScheduleExistingCard, useScheduleExistingEntry } from './useScheduleExisting';
+import { canRemindEveryone as vaultAllowsRemindEveryone, formatReminderTime } from '../domain/entryReminders';
 import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
 import { TagPicker } from './components';
 import { useCanRestore, useInTrash, usePermissions, useViewOnly } from './viewOnly';
@@ -465,7 +466,8 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const { repo, drafts, index, vaults, locked, accountId } = useCards();
   const author = useAuthor();
   const toast = useToast();
-  const [panel, setPanel] = useState<'tags' | 'due' | 'remind' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
+  const [panel, setPanel] = useState<'tags' | 'due' | 'remind' | 'schedule' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
+  const scheduleExisting = useScheduleExistingEntry();
   const cardReminders = useCardReminders(card.id);
   const activeReminder = cardReminders.find((r) => r.userId === accountId && r.scope === 'me') ?? cardReminders[0] ?? null;
   const [forwardQuery, setForwardQuery] = useState('');
@@ -804,7 +806,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   }
   if (panel === 'remind') {
     const remVault = vaults.find((v) => v.id === card.vaultId);
-    const canRemindEveryone = !!remVault && (remVault.members ?? 1) > 1 && remVault.role !== 'viewer';
+    const canRemindEveryone = vaultAllowsRemindEveryone(remVault);
     const isEncrypted = !!remVault?.encryption;
     const canEditActive =
       !!activeReminder &&
@@ -848,6 +850,26 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               }
             : undefined
         }
+      />
+    );
+  }
+  if (panel === 'schedule') {
+    const schedVault = vaults.find((v) => v.id === card.vaultId);
+    const canRemindEveryone = vaultAllowsRemindEveryone(schedVault);
+    const cardLabel = displayTitle(card);
+    return (
+      <ReminderDialog
+        title="Schedule for later"
+        subtitle={cardLabel || undefined}
+        note="Moves this entry out of the stream until the scheduled time."
+        submitLabel="Schedule"
+        onClose={onClose}
+        mode="schedule"
+        canRemindEveryone={canRemindEveryone}
+        onPick={async (pick) => {
+          await scheduleExisting(card, pick);
+          onClose();
+        }}
       />
     );
   }
@@ -942,11 +964,13 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   }
 
   const canRemind = !card.archived && !card.template && !(card.type === 'note' && card.service);
+  const canScheduleLater = canScheduleExistingCard(card, homeVaultForRead, locked, can.manage, viewOnly);
   const hasPrimary =
     !!extras.open ||
     (!!extras.reply && !viewOnly && !card.archived) ||
     canForward ||
     canRemind ||
+    canScheduleLater ||
     (can.pin && !card.archived && !card.template) ||
     !!selection ||
     useIt ||
@@ -980,6 +1004,11 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               {activeReminder
                 ? `Reminder · ${formatReminderTime(activeReminder.remindAt)}`
                 : 'Remind…'}
+            </Item>
+          )}
+          {canScheduleLater && (
+            <Item icon="clock" onClick={() => setPanel('schedule')}>
+              Schedule for later…
             </Item>
           )}
           {can.pin && !card.archived && !card.template && (

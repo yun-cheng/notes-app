@@ -1297,16 +1297,30 @@ struct SpaceMenuButton: View {
             FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .history) {
                 if here != .history { window.page = .history(StreamFilter(vaultId: vault.id, across: false)) }
             },
-            FilterPickItem(id: "settings", label: "Space settings", icon: "slider.horizontal.3", headingId: "settings", headingTitle: "Settings", checked: here == .settings) {
-                if here != .settings { window.page = .spaceSettings(vault.id) }
-            },
         ])
         if vault.isPrivate {
             items.append(FilterPickItem(id: "lock-now", label: "Lock now", icon: "lock", headingId: "settings", headingTitle: "Settings", checked: false) {
-                model.lock(vault.id)
+                model.lockNow(vault.id)
                 model.say("Space locked")
             })
         }
+        let session = vault.aiSession()
+        if model.isFeatureEnabled(FeatureFlags.aiMcp), session != nil || vault.canOpenTempAi {
+            let access: Vault.AIAccess? = session == nil ? vault.tempAiChoices.first : nil
+            items.append(FilterPickItem(
+                id: "ai-temp-session",
+                label: session != nil ? "Revoke temporary AI" : "Allow AI for 5 min",
+                icon: "clock",
+                headingId: "settings",
+                headingTitle: "Settings",
+                checked: session != nil
+            ) {
+                Task { await model.setAiSession(vault.id, access: access) }
+            })
+        }
+        items.append(FilterPickItem(id: "settings", label: "Space settings", icon: "slider.horizontal.3", headingId: "settings", headingTitle: "Settings", checked: here == .settings) {
+            if here != .settings { window.page = .spaceSettings(vault.id) }
+        })
         return items
     }
 }

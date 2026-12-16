@@ -961,7 +961,7 @@ struct Sidebar: View {
             if vault.isPrivate && !isLocked {
                 Divider()
                 Button {
-                    model.lock(vault.id)
+                    model.lockNow(vault.id)
                     model.say("Space locked")
                 } label: {
                     Label("Lock now", systemImage: "lock")

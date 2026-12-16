@@ -231,7 +231,8 @@ data class SettingsHistoryResponse(val changes: List<SettingsChange>)
 object SettingsChanges {
     val REVERTIBLE = setOf(
         "name", "description", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin",
-        "slowModeSeconds", "archiveDoneDays", "sharePlaces", "ai_access", "notify",
+        "slowModeSeconds", "archiveDoneDays", "sharePlaces", "ai_access",
+        "cloud_translate", "photo_ocr", "notify",
         "pinned", "notify_default", "ai_default", "folders",
     )
 
@@ -301,6 +302,17 @@ object SettingsChanges {
             "archiveDoneDays" -> Description("Archive done todos", archiveWords(b), archiveWords(a))
             "sharePlaces" -> Description("Share photo locations", onOff(b), onOff(a))
             "ai_access" -> Description("AI access", aiWords(b), aiWords(a))
+            "cloud_translate" -> Description("Cloud translation", onOff(b), onOff(a))
+            "photo_ocr" -> Description("Photo search & OCR", onOff(b), onOff(a))
+            "ai_session" -> {
+                val access = a.obj?.get("access")?.str
+                if (access != null) {
+                    val mins = a.obj?.get("minutes")?.long ?: 5L
+                    Description("Opened temporary AI access (${aiLabels[access] ?: access}, $mins min)")
+                } else {
+                    Description("Revoked temporary AI access")
+                }
+            }
             "private" -> Description(if (truthy(a)) "Made the space private" else "Took the space's PIN off")
             "encrypted" -> Description(if (truthy(a)) "Encrypted the space end to end" else "Stopped encrypting the space")
             "members_need_pin" -> Description(if (truthy(a)) "Asked everyone for a PIN of their own" else "No longer asks everyone for a PIN")

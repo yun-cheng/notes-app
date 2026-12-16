@@ -1228,13 +1228,14 @@ private fun PhotoInfoSheet(
                 }
 
                 // Recognized contents & OCR (photo_vision)
-                val encryptedSpace = model.vault(liveCard.vaultId)?.let { it.isEncrypted || it.isPrivate } == true
-                val recognized = if (encryptedSpace) null else model.photoVision[media.id]
+                val photoVault = model.vault(liveCard.vaultId)
+                val ocrBlocked = photoVault?.allowsPhotoOcr != true
+                val recognized = if (ocrBlocked) null else model.photoVision[media.id]
                 val scanTargetId = when (media) {
                     is Doc.Media.Photo -> PhotoMeta.displayPhotoId(media.id, liveFacts)
                     is Doc.Media.Video -> media.file.poster ?: ""
                 }
-                val canScan = canEdit && !encryptedSpace && scanTargetId.isNotEmpty()
+                val canScan = canEdit && !ocrBlocked && scanTargetId.isNotEmpty()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (isVideo) "In this video" else "In this photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
@@ -1271,7 +1272,12 @@ private fun PhotoInfoSheet(
                         }
                     }
                     when {
-                        encryptedSpace -> Text("Photos in encrypted spaces, or ones locked by a PIN, aren’t scanned.", fontSize = 13.sp, color = Theme.muted)
+                        ocrBlocked -> Text(
+                            if (photoVault?.isEncrypted == true) "Photos in encrypted spaces aren’t scanned."
+                            else "Photo search & OCR is turned off for this space.",
+                            fontSize = 13.sp,
+                            color = Theme.muted,
+                        )
                         recognized != null -> {
                             val summary = recognized.summary.trim()
                             if (summary.isNotEmpty()) Text(summary, fontSize = 14.sp, color = Theme.text)

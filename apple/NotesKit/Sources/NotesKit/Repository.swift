@@ -515,6 +515,18 @@ public actor Repository {
         return updated
     }
 
+    /// Copies only a timed AI session (`ai_temp_access`, `ai_access_until`) from the server's answer onto the stored
+    /// vault, keeping its other fields and any edits still waiting to sync. The vault as stored now, or nil if gone.
+    @discardableResult
+    public func setAiSessionLocal(_ server: Vault) throws -> Vault? {
+        guard var current = try store.listVaults().first(where: { $0.id == server.id }) else { return nil }
+        current.ai_temp_access = server.ai_temp_access
+        current.ai_access_until = server.ai_access_until
+        try store.putVaults([current])
+        changeHandler?()
+        return current
+    }
+
     /// Updates default AI access locally and queues it for sync.
     @discardableResult
     public func setAiDefaultLocal(ownerId: String, access: Vault.AIAccess) throws -> [Vault] {
@@ -585,6 +597,8 @@ public actor Repository {
                     if c.pin != s.pin { rem.pin = c.pin }
                     if c.hidden != s.hidden { rem.hidden = c.hidden }
                     if c.ai_access != s.ai_access { rem.ai_access = c.ai_access }
+                    if c.cloud_translate != s.cloud_translate { rem.cloud_translate = c.cloud_translate }
+                    if c.photo_ocr != s.photo_ocr { rem.photo_ocr = c.photo_ocr }
                     if c.encryption != s.encryption { rem.encryption = c.encryption }
                     if c.members_need_pin != s.members_need_pin { rem.members_need_pin = c.members_need_pin }
                     if c.notify != s.notify { rem.notify = c.notify }

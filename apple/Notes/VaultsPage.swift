@@ -203,29 +203,267 @@ struct ListSearch: View {
     }
 }
 
-/// A new space: its name, and a PIN to make it private, encrypted end to end unless that's turned off. Back to the list
+/// Draws `content` with the time now: each second while a timed AI session ending at `untils` is active, once more
+/// when the last one stops ending, then never again (`PrivacyTiers.ticks`).
+struct AiSessionClock<Content: View>: View {
+    let untils: [Int64]
+    let content: (Int64) -> Content
+
+    init(untils: [Int64], @ViewBuilder content: @escaping (Int64) -> Content) {
+        self.untils = untils
+        self.content = content
+    }
+
+    var body: some View {
+        let ticks = PrivacyTiers.ticks(untils: untils, from: Int64(Date().timeIntervalSince1970 * 1000))
+        TimelineView(.explicit(ticks.map { Date(timeIntervalSince1970: Double($0) / 1000) })) { context in
+            content(Int64(context.date.timeIntervalSince1970 * 1000))
+        }
+    }
+}
+
+/// A titled list of what a choice keeps or loses, one `bullet` line each.
+struct LossList: View {
+    let title: String
+    let lines: [String]
+    var bullet = "✕"
+    var titleColor: Color = Theme.alert
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(titleColor)
+            ForEach(lines, id: \.self) { line in
+                Text("\(bullet) \(line)")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// The privacy levels to pick from, the picked one showing what it keeps and what you'll lose.
+struct PrivacyTierPicker: View {
+    @Binding var selected: PrivacyTier
+    var tiers: [PrivacyTier] = PrivacyTier.allCases
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(tiers) { tier in
+                let picked = tier == selected
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: picked ? "largecircle.fill.circle" : "circle")
+                                .foregroundStyle(picked ? Theme.accent : Theme.muted)
+                            Text(tier.label)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                        }
+                        Text(tier.tagline)
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(tier.label)
+                    .accessibilityHint(tier.tagline)
+                    .accessibilityAddTraits(picked ? [.isButton, .isSelected] : [.isButton])
+                    if picked && !tier.keeps.isEmpty {
+                        LossList(title: "What you keep", lines: tier.keeps, bullet: "✓", titleColor: Theme.text)
+                    }
+                    if picked && !tier.loses.isEmpty {
+                        LossList(title: "What you'll lose", lines: tier.loses)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(picked ? Theme.sunken : Theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(picked ? Theme.accent : Theme.line, lineWidth: picked ? 1.5 : 1)
+                )
+                .contentShape(Rectangle())
+                .onTapGesture { selected = tier }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// Countdown pill in a space's toolbar while its owner's timed AI session runs, with a menu to add time or revoke.
+struct AiSessionBadge: View {
+    @Environment(AppModel.self) private var model
+    let vault: Vault
+    @State private var busy = false
+
+    var body: some View {
+        if vault.aiSession() != nil {
+            AiSessionClock(untils: vault.ai_access_until.map { [$0] } ?? []) { nowMs in
+                if let session = vault.aiSession(nowMs: nowMs) {
+                    Menu {
+                        Text("Temporary AI access (\(session.access.label)) · \(session.timeWords)")
+                        Divider()
+                        if !session.ending {
+                            ForEach(PrivacyTiers.aiSessionExtensions, id: \.self) { mins in
+                                Button("+\(mins) min") { change(session.access, minutes: mins) }
+                            }
+                        }
+                        Button("Revoke now", role: .destructive) { change(nil) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock")
+                                .imageScale(.small)
+                            Text(session.ending ? "AI ending…" : "AI \(PrivacyTiers.formatCountdown(session.remainingMs))")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(Theme.accent)
+                        .background(Theme.accent.opacity(0.14), in: Capsule())
+                        .overlay(Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 1))
+                    }
+                    .disabled(busy)
+                    .accessibilityLabel("Temporary AI session")
+                    .accessibilityValue(session.timeWords)
+                    .help("Temporary AI access (\(session.access.label)) · \(session.timeWords)")
+                }
+            }
+        }
+    }
+
+    /// Adds `minutes` to the session with `access`, or revokes it with nil.
+    private func change(_ access: Vault.AIAccess?, minutes: Int = 5) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            await model.setAiSession(vault.id, access: access, minutes: minutes, extend: access != nil)
+            busy = false
+        }
+    }
+}
+
+/// Space settings: start a timed AI session where it adds access, or add time to or revoke the running one (shown
+/// whatever the space's own AI access).
+private struct AiTemporarySessionControls: View {
+    @Environment(AppModel.self) private var model
+    let vault: Vault
+    @State private var chosen: Vault.AIAccess = .read
+    @State private var busy = false
+
+    var body: some View {
+        AiSessionClock(untils: vault.ai_access_until.map { [$0] } ?? []) { nowMs in
+            content(vault.aiSession(nowMs: nowMs))
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ session: AiSession?) -> some View {
+        if let session {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Temporary AI access")
+                    .font(.subheadline.weight(.semibold))
+                Text("Active: \(session.access.label) · \(session.timeWords). Turns off by itself when time is up.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.accent)
+                    .monospacedDigit()
+                HStack(spacing: 12) {
+                    if !session.ending {
+                        ForEach(PrivacyTiers.aiSessionExtensions, id: \.self) { mins in
+                            Button("+\(mins) min") { change(session.access, minutes: mins, extend: true) }
+                        }
+                    }
+                    Button("Revoke now", role: .destructive) { change(nil) }
+                }
+                .buttonStyle(.borderless)
+                .disabled(busy)
+            }
+            .padding(.vertical, 2)
+        } else if vault.canOpenTempAi {
+            let choices = vault.tempAiChoices
+            let access = choices.contains(chosen) ? chosen : choices[0]
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Temporary AI access")
+                    .font(.subheadline.weight(.semibold))
+                Text("Open this space to your AI app for a few minutes without leaving permanent access on.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                Picker("Temporary AI level", selection: Binding(get: { access }, set: { chosen = $0 })) {
+                    ForEach(choices, id: \.self) { a in Text(a.label).tag(a) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                HStack(spacing: 10) {
+                    ForEach(PrivacyTiers.aiSessionDurations, id: \.self) { mins in
+                        Button("Allow \(mins) min") { change(access, minutes: mins) }
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(busy)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func change(_ access: Vault.AIAccess?, minutes: Int = 5, extend: Bool = false) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            await model.setAiSession(vault.id, access: access, minutes: minutes, extend: extend)
+            busy = false
+        }
+    }
+}
+
+/// One time only, in an owned Screen-Locked space's settings: says its cloud features now stay on.
+private struct PrivacyTiersNote: View {
+    @AppStorage("privacyTiersNoteSeen") private var seen = false
+
+    var body: some View {
+        if !seen {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Cloud translation and Photo search now stay on in Screen-Locked spaces. You can turn them off below.")
+                    .font(.callout)
+                Button("Got it") { seen = true }
+                    .buttonStyle(.borderless)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+/// A new space: its name and privacy tier (Standard, Screen-Locked, or End-to-End Encrypted). Back to the list
 /// once made (an encrypted one's recovery key seen first).
 struct NewSpacePage: View {
     @Environment(AppModel.self) private var model
     let done: () -> Void
     @State private var name = ""
+    @State private var tier: PrivacyTier = .standard
     @State private var pin = ""
-    @State private var encrypt = true
     @State private var recoveryKey: String?
     @State private var working = false
     @State private var message: String?
+
+    private var needsPin: Bool { tier != .standard }
+    private var willEncrypt: Bool { tier == .encrypted }
 
     var body: some View {
         Form {
             Section {
                 TextField("Space name", text: $name)
                 if model.isFeatureEnabled(FeatureFlags.privateSpaces) {
-                    PinField("PIN (optional, makes it private)", text: $pin)
-                    if !pin.isEmpty { Toggle("Encrypt end to end", isOn: $encrypt) }
+                    PrivacyTierPicker(selected: $tier)
+                    if needsPin {
+                        PinField(willEncrypt ? "PIN (encrypts this space)" : "PIN (locks this space)", text: $pin)
+                    }
                 }
             }
             Section {
-                Button("Create space", action: create).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || working)
+                Button("Create space", action: create)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (needsPin && pin.count < VaultPin.minLength) || working)
                 if let message { Text(message).foregroundStyle(Theme.alert) }
             }
         }
@@ -236,18 +474,15 @@ struct NewSpacePage: View {
 
     private func create() {
         let n = name.trimmingCharacters(in: .whitespaces)
-        let p = pin
-        guard !n.isEmpty, p.isEmpty || p.count >= VaultPin.minLength else {
-            message = "A PIN needs at least \(VaultPin.minLength) characters."
-            return
-        }
+        let p = needsPin ? pin : ""
+        guard !n.isEmpty, !needsPin || p.count >= VaultPin.minLength else { return }
         working = true
         Task {
             defer { working = false }
             do {
-                let willEncrypt = !p.isEmpty && encrypt
-                let hashed: JSONValue? = (!p.isEmpty && !willEncrypt) ? await Task.detached { VaultPin.hash(p) }.value : nil
-                let made = willEncrypt ? try await Task.detached { try VaultKeys.create(pin: p) }.value : nil
+                let encrypt = willEncrypt
+                let hashed: JSONValue? = (needsPin && !encrypt) ? await Task.detached { VaultPin.hash(p) }.value : nil
+                let made = encrypt ? try await Task.detached { try VaultKeys.create(pin: p) }.value : nil
                 let changes = VaultChanges(
                     name: n,
                     pin: hashed.map { .some($0) },
@@ -260,7 +495,7 @@ struct NewSpacePage: View {
                     model.repo.keyring.set(vault.id, key: made.key)
                 }
                 await model.refresh()
-                if !p.isEmpty { await model.open(vault.id) }
+                if needsPin { await model.open(vault.id) }
                 model.sync?.schedule(after: 0)
                 model.say("Made \(n)")
                 if let made { recoveryKey = made.recoveryKey } else { done() }
@@ -463,7 +698,7 @@ struct VaultDetail: View {
     @State private var editingPin = false
     @State private var currentPin = ""
     @State private var encryptingNow = false
-    @State private var encryptNew = true
+    @State private var newLockTier: PrivacyTier = .locked
     @State private var busy: String?
     @State private var recoveryKey: String?
     @State private var confirmStop = false
@@ -561,11 +796,29 @@ struct VaultDetail: View {
                     }
                     VaultPeopleSection(vault: vault)
                     let showLockControls = vault.isPrivate || vault.isEncrypted || vault.isWithheld || model.isFeatureEnabled(FeatureFlags.privateSpaces)
+                    let showCloudToggles = owner && !vault.isEncrypted
                     let showAiAccess = owner && !vault.isEncrypted && model.isFeatureEnabled(FeatureFlags.aiMcp)
-                    if showLockControls || showAiAccess {
+                    if showLockControls || showCloudToggles || showAiAccess {
                         Section("Privacy") {
                             if showLockControls {
                                 lock(vault)
+                            }
+                            if showCloudToggles {
+                                if vault.isPrivate { PrivacyTiersNote() }
+                                Toggle(isOn: Binding(
+                                    get: { vault.allowsCloudTranslate },
+                                    set: { on in change(vault, VaultChanges(cloud_translate: on), done: on ? "Cloud translation turned on" : "Cloud translation turned off") }
+                                )) {
+                                    Text("Cloud translation")
+                                    Text("Uses the server's translator for higher quality; when off, only on-device translation is used and cached server translations for this space are deleted.")
+                                }
+                                Toggle(isOn: Binding(
+                                    get: { vault.allowsPhotoOcr },
+                                    set: { on in change(vault, VaultChanges(photo_ocr: on), done: on ? "Photo search & OCR turned on" : "Photo search & OCR turned off") }
+                                )) {
+                                    Text("Photo search & OCR")
+                                    Text("Recognizes text and scenes in photos for search; turning off deletes existing scan results for this space.")
+                                }
                             }
                             if showAiAccess {
                                 if vault.isPrivate {
@@ -577,7 +830,7 @@ struct VaultDetail: View {
                                         Text("Read").tag(Vault.AIAccess.read)
                                         Text("Read and write").tag(Vault.AIAccess.write)
                                     }
-                                    Text("Private spaces default to off and don't follow your account default.")
+                                    Text("Screen-Locked spaces default to off and don't follow your account default.")
                                         .font(.caption).foregroundStyle(Theme.muted)
                                 } else {
                                     let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
@@ -588,6 +841,7 @@ struct VaultDetail: View {
                                         Text("Read and write").tag(Vault.AIAccessSetting.write)
                                     }
                                 }
+                                AiTemporarySessionControls(vault: vault)
                             }
                         }
                     }
@@ -900,20 +1154,21 @@ struct VaultDetail: View {
                 Text("Asked for its key. Compare this code with the owner's: \(VaultKeys.keyCode(pub))").font(.callout)
             }
             if editingPin {
+                if !vault.isPrivate && owner {
+                    PrivacyTierPicker(selected: $newLockTier, tiers: [.locked, .encrypted])
+                }
                 PinField(vault.isPrivate ? "New PIN" : "PIN", text: $pin)
-                if !vault.isPrivate && owner { Toggle("Encrypt end to end", isOn: $encryptNew) }
                 InlineFormActions(
-                    confirm: vault.isPrivate ? "Save PIN" : owner ? "Make private" : "Lock with my PIN",
+                    confirm: vault.isPrivate ? "Save PIN" : owner ? (newLockTier == .encrypted ? "Encrypt space" : "Lock space") : "Lock with my PIN",
                     disabled: pin.count < VaultPin.minLength || busy != nil,
                     onConfirm: { setPin(vault) { editingPin = false } },
                     onCancel: { pin = ""; editingPin = false }
                 )
             } else {
-                let lockStatus = if !vault.isPrivate { "Unlocked" } else if vault.isEncrypted { "Encrypted" } else { "Locked" }
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(vault.isPrivate ? "PIN lock" : "Space lock")
-                        Text(lockStatus)
+                        Text("Privacy level")
+                        Text(vault.privacyTier.label)
                             .font(.caption).foregroundStyle(Theme.muted)
                     }
                     Spacer()
@@ -927,6 +1182,11 @@ struct VaultDetail: View {
         }
         if owner && !isDefault && vault.isPrivate && !vault.isEncrypted {
             if encryptingNow {
+                let shared = (vault.members ?? 1) > 1
+                LossList(
+                    title: "What you'll lose by encrypting",
+                    lines: PrivacyTier.encrypted.loses.filter { shared || $0 != PrivacyTiers.encryptedSharedLoss }
+                )
                 PinField("Current PIN, to encrypt with", text: $currentPin)
                 InlineFormActions(
                     confirm: "Encrypt",
@@ -935,15 +1195,16 @@ struct VaultDetail: View {
                     onCancel: { currentPin = ""; encryptingNow = false }
                 )
             } else {
-                Button("Encrypt end to end…") { encryptingNow = true }.disabled(busy != nil)
+                Button("Upgrade to End-to-End Encrypted…") { encryptingNow = true }.disabled(busy != nil)
             }
         }
         if owner && vault.isEncrypted { Button("Stop encrypting…") { confirmStop = true }.disabled(busy != nil) }
-        if owner && vault.isPrivate {
+        if owner && vault.isPrivate && !vault.isEncrypted {
             Toggle("Everyone in it needs a PIN of their own to see it", isOn: Binding(get: { vault.needsMemberPins }, set: { on in change(vault, VaultChanges(members_need_pin: on), done: on ? "Members need a PIN" : "Members need no PIN") }))
         }
         if vault.isPrivate {
             Toggle("Hide this space until it is unlocked", isOn: Binding(get: { vault.hidden }, set: { on in change(vault, VaultChanges(hidden: on), done: on ? "Hidden" : "No longer hidden") }))
+            LossList(title: "What you'll lose by hiding", lines: PrivacyTiers.hiddenSpaceLoses, bullet: "•", titleColor: Theme.muted)
             if !vault.hidden {
                 let currentMode = vault.locked_display?.mode ?? .discreet
                 Picker("When locked", selection: Binding(
@@ -979,7 +1240,7 @@ struct VaultDetail: View {
                     Text("Anyone whose \(DeviceUnlock.name == "Face ID" ? "face" : "finger") this device knows can then open this space, and family members often have theirs set up.")
                 }
             }
-            if !model.lockedVaults.contains(vault.id) { Button("Lock now") { model.lock(vault.id) } }
+            if !model.lockedVaults.contains(vault.id) { Button("Lock now") { model.lockNow(vault.id) } }
             if vault.isMemberCopy {
                 Text("Your PIN holds your copy of its key, so it can be changed but not removed. To give the space up, leave it.").font(.caption).foregroundStyle(Theme.muted)
             } else if !owner && vault.needsMemberPins {
@@ -1016,7 +1277,7 @@ struct VaultDetail: View {
         let crypt = VaultEncryption(model: model)
         if vault.isEncrypted {
             step("Changing the PIN…", onSuccess: onSuccess) { try await crypt.rewrap(vault, newPin: next); model.say("PIN changed") }
-        } else if !vault.isPrivate && vault.isOwner && encryptNew {
+        } else if !vault.isPrivate && vault.isOwner && newLockTier == .encrypted {
             step("Encrypting…", onSuccess: onSuccess) { recoveryKey = try await crypt.encrypt(vault, pin: next) }
         } else {
             let wasPrivate = vault.isPrivate

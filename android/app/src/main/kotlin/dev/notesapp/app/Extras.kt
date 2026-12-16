@@ -240,10 +240,10 @@ object Translations {
     fun translate(card: Card, model: AppModel) {
         val pieces = pieces(card, model.index)
         states[card.id] = State.Working
-        val isPrivate = model.vault(card.vaultId)?.let { it.isEncrypted || it.isPrivate } == true
+        val allowCloud = model.vault(card.vaultId)?.allowsCloudTranslate != false
         val mine = deviceLanguage
         model.scope.launch {
-            if (!isPrivate) when (val r = model.api.translate(card.id, pieces, mine, if (mine == "en") null else "en")) {
+            if (allowCloud) when (val r = model.api.translate(card.id, pieces, mine, if (mine == "en") null else "en")) {
                 is ServerApi.Translated.Done -> { states[card.id] = State.Done(Kept(pieces.joinToString("\n"), r.pieces, r.from, r.to)); return@launch }
                 is ServerApi.Translated.Same -> { states.remove(card.id); model.say("It's in your language already."); return@launch }
                 else -> {}

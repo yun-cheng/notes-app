@@ -714,6 +714,48 @@ private struct SettingsWritingPage: View {
 
 // MARK: - Privacy and security
 
+/// Settings → AI apps: the timed AI sessions on spaces this account owns, by their real names, each with Revoke.
+/// Locked spaces stay out, hidden or not, as in the list of spaces below.
+private struct ActiveAiSessions: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let locked = model.lockedVaults
+        let candidates = model.vaults.filter { !locked.contains($0.id) && $0.aiSession() != nil }
+        if !candidates.isEmpty {
+            AiSessionClock(untils: candidates.compactMap(\.ai_access_until)) { nowMs in
+                let sessions = candidates.compactMap { v -> (Vault, AiSession)? in
+                    v.aiSession(nowMs: nowMs).map { (v, $0) }
+                }
+                if !sessions.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Active temporary AI sessions")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.muted)
+                        ForEach(sessions, id: \.0.id) { vault, session in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(vault.name)
+                                    Text("\(session.access.label) · \(session.timeWords)")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.accent)
+                                        .monospacedDigit()
+                                }
+                                Spacer()
+                                Button("Revoke", role: .destructive) {
+                                    Task { await model.setAiSession(vault.id, access: nil) }
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+}
+
 private struct SettingsPrivacyPage: View {
     @Environment(AppModel.self) private var model
     @State private var apps: [ConnectedApp]?
@@ -798,8 +840,9 @@ private struct SettingsPrivacyPage: View {
                     ForEach(Vault.AIAccess.allCases, id: \.self) { a in Text(a.label).tag(a) }
                 }
                 .disabled(savingAiDefault)
-                Text("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.")
+                Text("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Screen-Locked spaces default to off; end-to-end encrypted spaces are always off.")
                     .font(.caption).foregroundStyle(Theme.muted)
+                ActiveAiSessions()
                 Toggle("Let AI apps change settings", isOn: Binding(
                     get: { settingsAllowed == true },
                     set: { on in Task { await toggleAiSettings(on) } }

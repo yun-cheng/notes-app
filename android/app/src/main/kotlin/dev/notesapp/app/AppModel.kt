@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
+import dev.notesapp.core.AI_ACCESS_LABELS
+import dev.notesapp.core.ApiError
 import dev.notesapp.core.Account
 import dev.notesapp.core.Aliases
 import dev.notesapp.core.Board
@@ -39,6 +41,7 @@ import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TelegramMediaOut
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultSeen
+import dev.notesapp.core.aiSession
 import dev.notesapp.core.bool
 import dev.notesapp.core.complete
 import dev.notesapp.core.parseJson
@@ -1867,6 +1870,50 @@ class AppModel(private val context: Context, val site: String) {
     /** Vaults with a PIN that this device hasn't opened. Their cards never reach a screen. */
     val lockedVaults: Set<String> get() = vaults.filter { it.isPrivate && it.id !in openVaults }.map { it.id }.toSet()
 
+    /**
+     * Opens a timed AI session on an owned space (`access`), adds `minutes` to the running one (`extend`), or ends it
+     * (null `access`), and says how it went. Whether it went through.
+     */
+    suspend fun setAiSession(vaultId: String, access: String?, minutes: Int = 5, extend: Boolean = false): Boolean {
+        val server = try {
+            if (access == null) api.revokeAiSession(vaultId) else api.startAiSession(vaultId, access, minutes, extend)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            say(if (e is ApiError.Offline) "Connect to the internet to change this." else "Couldn’t change temporary AI access.")
+            return false
+        }
+        keepAiSession(server)
+        say(
+            when {
+                access == null -> "Temporary AI access revoked"
+                extend -> "Added $minutes min to temporary AI access"
+                else -> "Temporary AI access (${AI_ACCESS_LABELS[access]}) opened for $minutes min"
+            },
+        )
+        return true
+    }
+
+    /**
+     * Keeps only the timed AI session from the server's answer, on disk and on screen, then syncs. Under the refresh
+     * lock, so a refresh that read the vaults before can't put the old session back.
+     */
+    private suspend fun keepAiSession(server: Vault) {
+        repo.setAiSessionLocal(server)
+        refreshLock.withLock {
+            vaults = vaults.map { if (it.id == server.id) it.copy(ai_temp_access = server.ai_temp_access, ai_access_until = server.ai_access_until) else it }
+        }
+        sync?.schedule(scope, 0)
+    }
+
+    /** Locks a space by hand ("Lock now"), also ending its owner's timed AI session, best effort. */
+    fun lockNow(vaultId: String) {
+        if (vault(vaultId)?.aiSession() != null) {
+            scope.launch { runCatching { api.revokeAiSession(vaultId) }.onSuccess { keepAiSession(it) } }
+        }
+        lock(vaultId)
+    }
+
     // While every card is read, an entry the journal shows from the preview still opens.
     fun card(id: String) = index.byId[id] ?: if (!loaded) preview?.byId?.get(id) else null
     fun vault(id: String) = vaults.firstOrNull { it.id == id }
@@ -2621,10 +2668,10 @@ class AppModel(private val context: Context, val site: String) {
 
     private val visionRowsSer = kotlinx.serialization.builtins.ListSerializer(PhotoVisionRow.serializer())
 
-    /** Shows `rows`, those of private spaces left out, each embedding decoded once, off the main thread. The rows kept. */
+    /** Shows `rows` of spaces that allow photo OCR, each embedding decoded once, off the main thread. The rows kept. */
     private suspend fun applyPhotoVision(rows: Collection<PhotoVisionRow>): List<PhotoVisionRow> {
         val from = repo
-        val hidden = vaults.filter { it.isEncrypted || it.isPrivate }.mapTo(HashSet()) { it.id }
+        val hidden = vaults.filter { !it.allowsPhotoOcr }.mapTo(HashSet()) { it.id }
         val had = photoVision
         val vectors = photoVisionVectors
         val next = HashMap<String, PhotoVisionRow>()
@@ -2697,7 +2744,10 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     suspend fun scanPhotoVision(photoId: String, vaultId: String, data: ByteArray, force: Boolean = false): String? {
-        if (vault(vaultId)?.let { it.isEncrypted || it.isPrivate } != false) return "Photos in encrypted spaces, or ones locked by a PIN, aren't scanned."
+        val target = vault(vaultId) ?: return "Space not found."
+        if (!target.allowsPhotoOcr) {
+            return if (target.isEncrypted) "Photos in encrypted spaces aren't scanned." else "Photo search & OCR is turned off for this space."
+        }
         if (!force && photoId in photoVision) return null
         val from = repo
         val prepared = withContext(Dispatchers.Default) { Attachments.prepareVision(data) } ?: data
@@ -2714,14 +2764,14 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     fun enqueuePhotoVision(photoId: String, vaultId: String, data: ByteArray) {
-        if (!Settings.photoSearch || vault(vaultId)?.let { it.isEncrypted || it.isPrivate } != false || photoId in photoVision) return
+        if (!Settings.photoSearch || vault(vaultId)?.allowsPhotoOcr != true || photoId in photoVision) return
         scope.launch { scanPhotoVision(photoId, vaultId, data, force = false) }
     }
 
     data class EligibleVisionMedia(val id: String, val displayId: String, val vaultId: String)
 
     fun eligibleVisionMedia(): List<EligibleVisionMedia> {
-        val allowed = vaults.filter { !it.isEncrypted && !it.isPrivate && !it.isWithheld && it.canPost }.mapTo(HashSet()) { it.id }
+        val allowed = vaults.filter { it.allowsPhotoOcr && !it.isWithheld && it.canPost }.mapTo(HashSet()) { it.id }
         val seen = HashSet<String>()
         val out = mutableListOf<EligibleVisionMedia>()
         for (card in index.live) {
@@ -2798,11 +2848,11 @@ class AppModel(private val context: Context, val site: String) {
 
     /**
      * Photos like what's searched for, whose words go to the server: only with Search inside photos on, and never while a
-     * private space is open among those searched (`vaultId`, or all).
+     * space that doesn't allow photo OCR is open among those searched (`vaultId`, or all).
      */
     suspend fun searchSemanticPhotos(query: String, vaultId: String? = null): Set<String> {
         val locked = lockedVaults
-        if (!Settings.photoSearch || vaults.any { (vaultId == null || it.id == vaultId) && (it.isEncrypted || it.isPrivate) && it.id !in locked }) return emptySet()
+        if (!Settings.photoSearch || vaults.any { (vaultId == null || it.id == vaultId) && !it.allowsPhotoOcr && it.id !in locked }) return emptySet()
         val clean = query.trim().lowercase(java.util.Locale.ROOT)
         if (clean.length < 2 || photoVisionVectors.isEmpty()) return emptySet()
         val qVec = if (visionQueryCache.containsKey(clean)) {

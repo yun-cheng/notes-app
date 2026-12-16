@@ -41,6 +41,7 @@ object Settings {
         feedbackLeft = prefs.getBoolean("feedbackLeft", !wide)
         feedbackY = prefs.getFloat("feedbackY", if (wide) 0.94f else 0.62f)
         feedbackOff = prefs.getBoolean("feedbackOff", false)
+        privacyTiersNoteSeen = prefs.getBoolean("privacyTiersNoteSeen", false)
         photoStacks = prefs.getBoolean("photoStacks", true)
         // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
         photoSearch = prefs.getBoolean("photoScan", false)
@@ -91,6 +92,12 @@ object Settings {
         prefs?.edit()?.putBoolean("feedbackLeft", left)?.putFloat("feedbackY", feedbackY)?.apply()
     }
     fun feedbackOffAs(off: Boolean) { feedbackOff = off; prefs?.edit()?.putBoolean("feedbackOff", off)?.apply() }
+
+    /** Whether the one-time note that Screen-Locked spaces now keep Cloud translation and Photo search was dismissed. */
+    var privacyTiersNoteSeen by mutableStateOf(false)
+        private set
+
+    fun privacyTiersNoteSeenNow() { privacyTiersNoteSeen = true; prefs?.edit()?.putBoolean("privacyTiersNoteSeen", true)?.apply() }
 
     private fun save(key: String, value: String) { prefs?.edit()?.putString(key, value)?.apply() }
 

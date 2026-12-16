@@ -492,6 +492,12 @@ extension AppModel {
             case "ai_access":
                 guard let raw = c.before?.stringValue, let setting = Vault.AIAccessSetting(rawValue: raw) else { throw APIError.status(400) }
                 _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(ai_access: setting))
+            case "cloud_translate":
+                let on = c.before?.boolValue ?? ((c.before?.intValue ?? 1) != 0)
+                _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(cloud_translate: on))
+            case "photo_ocr":
+                let on = c.before?.boolValue ?? ((c.before?.intValue ?? 1) != 0)
+                _ = try await repo.updateVaultLocal(id: vid, changes: VaultChanges(photo_ocr: on))
             case "notify":
                 let notify: VaultNotify?
                 if let b = c.before, !b.isNull {

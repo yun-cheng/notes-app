@@ -1602,6 +1602,52 @@ final class AppModel {
         Set(vaults.filter { $0.isPrivate && !openVaults.contains($0.id) }.map(\.id))
     }
 
+    /// Opens a timed AI session on an owned space (`access`), adds `minutes` to the running one (`extend`), or ends it
+    /// (nil `access`), and says how it went. Whether it went through.
+    @discardableResult
+    func setAiSession(_ vaultId: String, access: Vault.AIAccess?, minutes: Int = 5, extend: Bool = false) async -> Bool {
+        let server: Vault
+        do {
+            if let access {
+                server = try await api.startAiSession(vaultId, access: access, minutes: minutes, extend: extend)
+            } else {
+                server = try await api.revokeAiSession(vaultId)
+            }
+        } catch {
+            say((error as? APIError) == .offline ? "Connect to the internet to change this." : "Couldn’t change temporary AI access.")
+            return false
+        }
+        await keepAiSession(server)
+        if let access {
+            say(extend ? "Added \(minutes) min to temporary AI access" : "Temporary AI access (\(access.label)) opened for \(minutes) min")
+        } else {
+            say("Temporary AI access revoked")
+        }
+        return true
+    }
+
+    /// Keeps only the timed AI session from the server's answer, on disk and on screen, then syncs. A refresh already
+    /// reading the vaults is dropped (`refreshes`), and the repository's change note starts a fresh one.
+    private func keepAiSession(_ server: Vault) async {
+        _ = try? await repo.setAiSessionLocal(server)
+        refreshes += 1
+        if let idx = vaults.firstIndex(where: { $0.id == server.id }) {
+            vaults[idx].ai_temp_access = server.ai_temp_access
+            vaults[idx].ai_access_until = server.ai_access_until
+        }
+        sync?.schedule(after: 0)
+    }
+
+    /// Locks a space by hand ("Lock now"), also ending its owner's timed AI session, best effort.
+    func lockNow(_ vaultId: String) {
+        if vault(vaultId)?.aiSession() != nil {
+            Task {
+                if let server = try? await api.revokeAiSession(vaultId) { await keepAiSession(server) }
+            }
+        }
+        lock(vaultId)
+    }
+
     func card(_ id: String) -> Card? { index.byId[id] }
     func vault(_ id: String) -> Vault? { vaults.first { $0.id == id } }
     var mainVault: Vault? { vaults.first { $0.isDefault(of: accountId) } ?? vaults.first }
@@ -2630,11 +2676,11 @@ extension AppModel {
 
     // MARK: Photo vision
 
-    /// Shows `rows`, those of private spaces left out, each embedding decoded once, off the main actor. The rows kept.
+    /// Shows `rows` of spaces that allow photo OCR, each embedding decoded once, off the main actor. The rows kept.
     @discardableResult
     private func applyPhotoVision(_ rows: [PhotoVisionRow]) async -> [PhotoVisionRow] {
         let from = repo
-        let hidden = Set(vaults.filter { $0.isEncrypted || $0.isPrivate }.map(\.id))
+        let hidden = Set(vaults.filter { !$0.allowsPhotoOcr }.map(\.id))
         let (had, vectors) = (photoVision, photoVisionVectors)
         let (next, vecs) = await Task.detached {
             var next: [String: PhotoVisionRow] = [:]
@@ -2693,7 +2739,10 @@ extension AppModel {
     /// Scans one non-encrypted photo (or video still) via Workers AI, caching the result offline. Returns an error message on failure.
     @discardableResult
     func scanPhotoVision(photoId: String, vaultId: String, data: Data, force: Bool = false) async -> String? {
-        guard let v = vault(vaultId), !v.isEncrypted, !v.isPrivate else { return "Photos in encrypted spaces, or ones locked by a PIN, aren't scanned." }
+        guard let v = vault(vaultId) else { return "Space not found." }
+        guard v.allowsPhotoOcr else {
+            return v.isEncrypted ? "Photos in encrypted spaces aren't scanned." : "Photo search & OCR is turned off for this space."
+        }
         if !force, photoVision[photoId] != nil { return nil }
         let from = repo
         let prepared = await Task.detached(operation: { Attachments.prepareVision(data) }).value ?? data
@@ -2708,15 +2757,15 @@ extension AppModel {
         }
     }
 
-    /// Automatically scans a freshly uploaded non-encrypted photo in the background when Search inside photos is on.
+    /// Automatically scans a freshly uploaded photo in the background when Search inside photos is on and the space allows OCR.
     func enqueuePhotoVision(photoId: String, vaultId: String, data: Data) {
-        guard DisplayPrefs.shared.photoSearch, let v = vault(vaultId), !v.isEncrypted, !v.isPrivate, photoVision[photoId] == nil else { return }
+        guard DisplayPrefs.shared.photoSearch, let v = vault(vaultId), v.allowsPhotoOcr, photoVision[photoId] == nil else { return }
         Task { _ = await self.scanPhotoVision(photoId: photoId, vaultId: vaultId, data: data, force: false) }
     }
 
-    /// All non-encrypted, writable photos and video stills eligible for vision indexing.
+    /// All writable photos and video stills eligible for vision indexing.
     func eligibleVisionMedia() -> [(id: String, displayId: String, vaultId: String)] {
-        let allowed = Set(vaults.filter { !$0.isEncrypted && !$0.isPrivate && $0.withheld != true && $0.canPost }.map(\.id))
+        let allowed = Set(vaults.filter { $0.allowsPhotoOcr && $0.withheld != true && $0.canPost }.map(\.id))
         var seen: Set<String> = []
         var out: [(id: String, displayId: String, vaultId: String)] = []
         for card in index.live where card.type != .tag && allowed.contains(card.vaultId) {
@@ -2796,9 +2845,9 @@ extension AppModel {
     }
 
     /// Embeds a query on the server (cached in memory) and returns matching photo IDs by Int8 cosine similarity. Only with
-    /// Search inside photos on, and never while a private space is open among those searched (`vaultId`, or all).
+    /// Search inside photos on, and never while a space that doesn't allow photo OCR is open among those searched (`vaultId`, or all).
     func searchSemanticPhotos(_ query: String, vaultId: String? = nil) async -> Set<String> {
-        let among = vaults.contains { (vaultId == nil || $0.id == vaultId) && ($0.isEncrypted || $0.isPrivate) && !lockedVaults.contains($0.id) }
+        let among = vaults.contains { (vaultId == nil || $0.id == vaultId) && !$0.allowsPhotoOcr && !lockedVaults.contains($0.id) }
         guard DisplayPrefs.shared.photoSearch, !among else { return [] }
         let clean = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard clean.count >= 2, !photoVisionVectors.isEmpty else { return [] }

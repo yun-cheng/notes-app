@@ -215,4 +215,70 @@ final class VaultLockAndEncryptionTests: XCTestCase {
         model.onLockAfterChanged()
         XCTAssertTrue(model.lockedVaults.contains(lockedVault.id))
     }
+
+    /// A Screen-Locked space of this account's own, synced to the model.
+    private func addScreenLockedVault(_ change: (inout Vault) -> Void = { _ in }) async throws -> Vault {
+        let account = server.snapshot().account
+        var vault = FakeNotesHttpServer.makeVault(
+            id: "v-timed-ai-\(account.id)",
+            name: "Personal",
+            ownerId: account.id,
+            lock: .pin,
+            pin: VaultPin.hash("2468")
+        )
+        change(&vault)
+        let added = vault
+        server.withState { s in s.vaults.append(added) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(added.id) != nil }
+        return added
+    }
+
+    func testTimedAiSessionStartsExtendsAndRevokes() async throws {
+        let vault = try await addScreenLockedVault()
+
+        let started = await model.setAiSession(vault.id, access: .read)
+        XCTAssertTrue(started)
+        let session = try XCTUnwrap(model.vault(vault.id)?.aiSession())
+        XCTAssertEqual(session.access, .read)
+        XCTAssertFalse(session.ending)
+
+        // +15 min adds to the time left.
+        let extended = await model.setAiSession(vault.id, access: .read, minutes: 15, extend: true)
+        XCTAssertTrue(extended)
+        let until = try XCTUnwrap(model.vault(vault.id)?.ai_access_until)
+        XCTAssertEqual(until - session.until, 15 * 60_000)
+        XCTAssertEqual(server.snapshot().vaults.first { $0.id == vault.id }?.ai_access_until, until)
+
+        let revoked = await model.setAiSession(vault.id, access: nil)
+        XCTAssertTrue(revoked)
+        XCTAssertNil(model.vault(vault.id)?.ai_temp_access)
+        XCTAssertNil(model.vault(vault.id)?.aiSession())
+    }
+
+    func testLockNowEndsTheTimedAiSession() async throws {
+        let vault = try await addScreenLockedVault()
+        let stored = try XCTUnwrap(model.vault(vault.id))
+        let opened = await model.unlock(stored, pin: "2468", recoveryKey: false)
+        XCTAssertTrue(opened)
+        await model.setAiSession(vault.id, access: .write)
+        XCTAssertNotNil(model.vault(vault.id)?.aiSession())
+
+        model.lockNow(vault.id)
+        XCTAssertTrue(model.lockedVaults.contains(vault.id))
+        try await NotesTestEnv.waitUntil {
+            self.server.snapshot().vaults.first { $0.id == vault.id }?.ai_temp_access == nil
+                && self.model.vault(vault.id)?.ai_temp_access == nil
+        }
+    }
+
+    func testPhotosAreScannedOnlyInKnownSpacesThatAllowIt() async throws {
+        let vault = try await addScreenLockedVault { $0.photo_ocr = false }
+        let data = Data([0, 1, 2, 3])
+        let missing = await model.scanPhotoVision(photoId: "p1", vaultId: "v-missing", data: data)
+        XCTAssertEqual(missing, "Space not found.")
+        let off = await model.scanPhotoVision(photoId: "p1", vaultId: vault.id, data: data)
+        XCTAssertEqual(off, "Photo search & OCR is turned off for this space.")
+        XCTAssertFalse(model.eligibleVisionMedia().contains { $0.vaultId == vault.id })
+    }
 }

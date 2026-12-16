@@ -188,6 +188,14 @@ data class Vault(
     val withheld: Boolean? = null,
     /** Explicit per-vault override, or null when following the owner's default AI access. */
     val ai_access_override: String? = null,
+    /** The owner's timed AI access (`read` or `write`) until `ai_access_until`; sent only to the owner. */
+    val ai_temp_access: String? = null,
+    /** Epoch ms when `ai_temp_access` ends, or null when there's no session. */
+    val ai_access_until: Long? = null,
+    /** Owner-controlled toggle for server-side Cloud translation (always false for E2EE). Missing defaults to true. */
+    val cloud_translate: Boolean? = null,
+    /** Owner-controlled toggle for server-side photo OCR & object search (always false for E2EE). Missing defaults to true. */
+    val photo_ocr: Boolean? = null,
     /** This account's notification settings for this vault (mode, throttle, mute, quiet schedule). */
     val notify: VaultNotify? = null,
     /** Admin-controlled room settings (description, broadcast mode, pin restriction, slow mode). */
@@ -211,6 +219,13 @@ data class Vault(
     val needsMemberPins get() = members_need_pin == true
     val isMemberCopy get() = encryption.obj?.containsKey("member") == true
     val aiAccessSetting get() = ai_access_override ?: "default"
+    val privacyTier: PrivacyTier get() = when {
+        isEncrypted -> PrivacyTier.Encrypted
+        isPrivate -> PrivacyTier.Locked
+        else -> PrivacyTier.Standard
+    }
+    val allowsCloudTranslate: Boolean get() = !isEncrypted && cloud_translate != false
+    val allowsPhotoOcr: Boolean get() = !isEncrypted && photo_ocr != false
     fun isDiary(userId: String) = id == "diary-$userId"
     fun isDefault(userId: String) = id == "vault-$userId"
     fun isReports(userId: String) = id == "reports-$userId"

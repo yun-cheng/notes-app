@@ -71,7 +71,9 @@ public enum VaultOps {
             withheld: nil,
             ai_access_override: override,
             chat: changes.chat ?? nil,
-            locked_display: lockedDisplay
+            locked_display: lockedDisplay,
+            cloud_translate: encryption == nil && changes.cloud_translate != false,
+            photo_ocr: encryption == nil && changes.photo_ocr != false
         )
     }
 
@@ -132,15 +134,30 @@ public enum VaultOps {
             out.members_need_pin = false
         }
         var override = vault.ai_access_override
+        let becamePrivate = hasLock && !vault.isPrivate
         if hasActiveEnc {
             override = nil
         } else if let req = changes.ai_access {
             override = req == .default ? nil : Vault.AIAccess(rawValue: req.rawValue)
-        } else if hasLock && !vault.isPrivate {
+        } else if becamePrivate {
             override = nil
         }
         out.ai_access_override = override
         out.ai_access = hasActiveEnc ? .off : (override ?? (hasLock ? .off : defaultAi))
+        if hasActiveEnc {
+            out.cloud_translate = false
+            out.photo_ocr = false
+        } else {
+            // Once encryption stops they stay off, unless the same change turns them on.
+            if let ct = changes.cloud_translate { out.cloud_translate = ct }
+            else if vault.isEncrypted { out.cloud_translate = false }
+            if let po = changes.photo_ocr { out.photo_ocr = po }
+            else if vault.isEncrypted { out.photo_ocr = false }
+        }
+        if hasActiveEnc || becamePrivate {
+            out.ai_temp_access = nil
+            out.ai_access_until = nil
+        }
         return out
     }
 

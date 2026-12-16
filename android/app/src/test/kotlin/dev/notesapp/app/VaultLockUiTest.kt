@@ -6,15 +6,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.CardRecord
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultPin
+import dev.notesapp.core.aiSession
 import dev.notesapp.core.j
 import dev.notesapp.core.jarr
 import dev.notesapp.core.jobj
@@ -28,6 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
@@ -221,5 +226,99 @@ class VaultLockUiTest {
         } finally {
             Settings.lockAfterAs(prevLockAfter)
         }
+    }
+
+    private fun showRoot() {
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun badges() = composeRule.onAllNodesWithContentDescription("Temporary AI session").fetchSemanticsNodes()
+
+    @Test
+    fun timedAiSessionStartsExtendsAndRevokes() {
+        // Unlocked after the first layout, as cards arriving during it trip up the lazy list in Robolectric.
+        NotesUiTestEnv.awaitMainIdle { model.page = Page.Journal(StreamFilter(vaultId = lockedVault.id)) }
+        showRoot()
+        NotesUiTestEnv.awaitMainIdle { model.unlock(lockedVault, "2468", false) }
+
+        assertTrue(NotesUiTestEnv.awaitMainIdle { model.setAiSession(lockedVault.id, "read", 5) })
+        NotesUiTestEnv.waitUntilUi(composeRule) { badges().isNotEmpty() }
+        val started = model.vault(lockedVault.id)!!.aiSession()!!
+        assertEquals("read", started.access)
+        assertFalse(started.ending)
+
+        // +15 min adds to the time left.
+        assertTrue(NotesUiTestEnv.awaitMainIdle { model.setAiSession(lockedVault.id, "read", 15, extend = true) })
+        val extended = model.vault(lockedVault.id)!!.ai_access_until!!
+        assertEquals(15 * 60_000L, extended - started.until)
+        assertEquals(extended, server.vaults.first { it.id == lockedVault.id }.ai_access_until)
+
+        assertTrue(NotesUiTestEnv.awaitMainIdle { model.setAiSession(lockedVault.id, null) })
+        assertNull(model.vault(lockedVault.id)!!.ai_temp_access)
+        NotesUiTestEnv.waitUntilUi(composeRule) { badges().isEmpty() }
+    }
+
+    @Test
+    fun lockNowEndsTheTimedAiSession() {
+        NotesUiTestEnv.awaitMainIdle {
+            model.unlock(lockedVault, "2468", false)
+            model.setAiSession(lockedVault.id, "write", 5)
+        }
+        assertTrue(model.vault(lockedVault.id)!!.aiSession() != null)
+        NotesUiTestEnv.awaitMainIdle { model.lockNow(lockedVault.id) }
+        NotesUiTestEnv.waitUntil {
+            server.vaults.first { it.id == lockedVault.id }.ai_temp_access == null && model.vault(lockedVault.id)?.ai_temp_access == null
+        }
+        assertTrue(lockedVault.id in model.lockedVaults)
+    }
+
+    @Test
+    fun settingsListsTimedAiSessionsOfUnlockedSpacesOnly() {
+        val until = System.currentTimeMillis() + 10 * 60_000L
+        val work = Vault(id = "v-work", name = "Work", owner_id = server.account.id, created_at = 3_000L, ai_temp_access = "read", ai_access_until = until)
+        server.vaults.add(work)
+        val idx = server.vaults.indexOfFirst { it.id == lockedVault.id }
+        server.vaults[idx] = server.vaults[idx].copy(ai_temp_access = "write", ai_access_until = until)
+        NotesUiTestEnv.awaitMainIdle {
+            model.sync?.sync()
+            model.refresh()
+            model.page = Page.Settings
+        }
+        assertTrue(lockedVault.id in model.lockedVaults)
+        assertTrue(model.vault(lockedVault.id)!!.aiSession() != null)
+        showRoot()
+
+        composeRule.onNodeWithText("Privacy and security").performScrollTo().performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Active temporary AI sessions").fetchSemanticsNodes().isNotEmpty()
+        }
+        // Work's session (Read) is listed; the locked Diary's (Read and write) isn't, by any name.
+        composeRule.onNodeWithText("Read · ", substring = true).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Read and write · ", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Diary").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun photosAreScannedOnlyInKnownSpacesThatAllowIt() {
+        val idx = server.vaults.indexOfFirst { it.id == lockedVault.id }
+        server.vaults[idx] = server.vaults[idx].copy(photo_ocr = false)
+        NotesUiTestEnv.awaitMainIdle {
+            model.sync?.sync()
+            model.refresh()
+        }
+        val bytes = ByteArray(4)
+        assertEquals("Space not found.", NotesUiTestEnv.awaitMainIdle { model.scanPhotoVision("p1", "v-missing", bytes) })
+        assertEquals(
+            "Photo search & OCR is turned off for this space.",
+            NotesUiTestEnv.awaitMainIdle { model.scanPhotoVision("p1", lockedVault.id, bytes) },
+        )
+        assertTrue(model.eligibleVisionMedia().none { it.vaultId == lockedVault.id })
     }
 }

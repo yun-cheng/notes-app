@@ -481,6 +481,34 @@ final class FakeNotesHttpServer: Sendable {
                 if rest.hasSuffix("/purge-plaintext") {
                     return (200, "application/json", Data(#"{"ok":true}"#.utf8))
                 }
+                if rest.hasSuffix("/ai-session") {
+                    let vid = String(rest.dropLast("/ai-session".count))
+                    guard let idx = s.vaults.firstIndex(where: { $0.id == vid }) else {
+                        return (404, "application/json", Data(#"{"error":"not found"}"#.utf8))
+                    }
+                    var cur = s.vaults[idx]
+                    if method == "POST" {
+                        let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                        let accessRaw = obj["access"]?.stringValue ?? "read"
+                        let ms = Int64(obj["minutes"]?.intValue ?? 5) * 60_000
+                        let now = Int64(Date().timeIntervalSince1970 * 1000)
+                        cur.ai_temp_access = Vault.AIAccess(rawValue: accessRaw) ?? .read
+                        // As the server: `extend` adds to the time left of a running session, at most an hour from now.
+                        if obj["extend"]?.boolValue == true, let running = cur.ai_access_until, running > now {
+                            cur.ai_access_until = min(running + ms, now + 60 * 60_000)
+                        } else {
+                            cur.ai_access_until = now + ms
+                        }
+                        s.vaults[idx] = cur
+                        return encodeJSON(cur)
+                    }
+                    if method == "DELETE" {
+                        cur.ai_temp_access = nil
+                        cur.ai_access_until = nil
+                        s.vaults[idx] = cur
+                        return encodeJSON(cur)
+                    }
+                }
                 let vid = rest
                 if method == "DELETE" {
                     let removed = s.vaults.contains { $0.id == vid }
@@ -496,6 +524,7 @@ final class FakeNotesHttpServer: Sendable {
                     var cur = s.vaults[idx]
                     if let name = obj["name"]?.stringValue { cur.name = name }
                     if let hidden = obj["hidden"]?.boolValue { cur.hidden = hidden }
+                    let was = cur
                     if let pinVal = obj["pin"] {
                         if pinVal.isNull { cur.lock = .none; cur.pin = nil }
                         else { cur.lock = .pin; cur.pin = pinVal }
@@ -503,6 +532,20 @@ final class FakeNotesHttpServer: Sendable {
                     if let encVal = obj["encryption"] {
                         if encVal.isNull { cur.encryption = nil }
                         else { cur.lock = .pin; cur.encryption = encVal }
+                    }
+                    // As the server: encrypting turns the cloud features off, and they stay off once it stops unless
+                    // the same change turns them on; encrypting or locking a space ends its timed AI session.
+                    let stoppedEncrypting = was.isEncrypted && !cur.isEncrypted
+                    if cur.isEncrypted {
+                        cur.cloud_translate = false
+                        cur.photo_ocr = false
+                    } else {
+                        if let ct = obj["cloud_translate"]?.boolValue { cur.cloud_translate = ct } else if stoppedEncrypting { cur.cloud_translate = false }
+                        if let po = obj["photo_ocr"]?.boolValue { cur.photo_ocr = po } else if stoppedEncrypting { cur.photo_ocr = false }
+                    }
+                    if cur.isEncrypted || (!was.isPrivate && cur.isPrivate) {
+                        cur.ai_temp_access = nil
+                        cur.ai_access_until = nil
                     }
                     s.vaults[idx] = cur
                     return encodeJSON(cur)

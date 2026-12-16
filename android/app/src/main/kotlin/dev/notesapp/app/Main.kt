@@ -538,7 +538,7 @@ private fun Sidebar(
                     { model.markVaultUnread(vault.id) }
                 } else null,
                 onLock = if (vault.isPrivate && vault.id !in model.lockedVaults) {
-                    { model.lock(vault.id) }
+                    { model.lockNow(vault.id) }
                 } else null,
             ) {
                 go(Page.forSpace(vault, vault.id in model.lockedVaults))

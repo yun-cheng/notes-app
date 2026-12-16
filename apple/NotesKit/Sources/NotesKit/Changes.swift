@@ -279,7 +279,8 @@ public enum SettingsChanges {
     /// Fields whose changes can be taken back with one press, matching `REVERTIBLE` on the web.
     public static let revertible: Set<String> = [
         "name", "description", "icon", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin",
-        "slowModeSeconds", "archiveDoneDays", "sharePlaces", "ai_access", "notify",
+        "slowModeSeconds", "archiveDoneDays", "sharePlaces", "ai_access",
+        "cloud_translate", "photo_ocr", "notify",
         "pinned", "notify_default", "ai_default", "folders",
     ]
 
@@ -372,6 +373,16 @@ public enum SettingsChanges {
             let bs = b?.stringValue ?? ""
             let as_ = a?.stringValue ?? ""
             return Description(what: "AI access", from: aiLabels[bs] ?? bs, to: aiLabels[as_] ?? as_)
+        case "cloud_translate":
+            return Description(what: "Cloud translation", from: onOff(b), to: onOff(a))
+        case "photo_ocr":
+            return Description(what: "Photo search & OCR", from: onOff(b), to: onOff(a))
+        case "ai_session":
+            if let obj = a?.objectValue, let access = obj["access"]?.stringValue {
+                let mins = obj["minutes"]?.intValue.map { "\($0)" } ?? "5"
+                return Description(what: "Opened temporary AI access (\(aiLabels[access] ?? access), \(mins) min)")
+            }
+            return Description(what: "Revoked temporary AI access")
         case "private":
             return Description(what: truthy(a) ? "Made the space private" : "Took the space's PIN off")
         case "encrypted":

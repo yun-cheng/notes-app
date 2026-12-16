@@ -282,6 +282,14 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var peer: Peer? = nil
     /// How this account wants this private space presented while locked.
     public var locked_display: LockedDisplay? = nil
+    /// The owner's timed AI access (`read` or `write`) until `ai_access_until`; sent only to the owner.
+    public var ai_temp_access: AIAccess? = nil
+    /// Epoch ms when `ai_temp_access` ends (server-enforced), or nil when there's no session.
+    public var ai_access_until: Int64? = nil
+    /// Whether server Cloud translation is allowed for this space (default true unless encrypted).
+    public var cloud_translate: Bool? = nil
+    /// Whether server photo OCR & semantic search are allowed for this space (default true unless encrypted).
+    public var photo_ocr: Bool? = nil
 
     public func resolveLockedDisplay(locked: Bool) -> ResolvedLockedDisplay {
         guard locked else {
@@ -319,6 +327,13 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
 
     public var isPrivate: Bool { lock == .pin }
     public var isEncrypted: Bool { encryption.map { !$0.isNull } ?? false }
+    public var privacyTier: PrivacyTier {
+        if isEncrypted { return .encrypted }
+        if isPrivate { return .locked }
+        return .standard
+    }
+    public var allowsCloudTranslate: Bool { !isEncrypted && cloud_translate != false }
+    public var allowsPhotoOcr: Bool { !isEncrypted && photo_ocr != false }
     public var isOwner: Bool { (role ?? .owner) == .owner }
     public var isAdmin: Bool { let r = role ?? .owner; return r == .owner || r == .admin }
     public var canPost: Bool {

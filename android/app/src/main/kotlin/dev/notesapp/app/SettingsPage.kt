@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import dev.notesapp.core.AI_ACCESS_LABELS
 import dev.notesapp.core.AccountSummary
 import dev.notesapp.core.Backup
 import dev.notesapp.core.ConnectedApp
@@ -79,6 +80,8 @@ import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TimeKey
 import dev.notesapp.core.VaultChanges
 import dev.notesapp.core.VaultNotify
+import dev.notesapp.core.aiSession
+import dev.notesapp.core.formatAiCountdown
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -886,7 +889,8 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                         }
                     }
                 }
-                FormText("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.")
+                FormText("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Screen-Locked spaces default to off; end-to-end encrypted spaces are always off.")
+                ActiveAiSessions()
                 FormDivider()
                 SwitchRow("Let AI apps change settings", settingsAllowed == true) { on ->
                     if (settingsAllowed == null) return@SwitchRow
@@ -1465,4 +1469,28 @@ fun driveResult(result: String?): String = when (result) {
     "denied" -> "Google Drive was not connected."
     "expired" -> "That took too long. Try connecting Google Drive again."
     else -> "Google Drive couldn't be connected. Try again."
+}
+
+/**
+ * Settings → AI apps: the timed AI sessions on spaces this account owns, by their real names, each with Revoke.
+ * Locked spaces stay out, hidden or not, as in the list of spaces below.
+ */
+@Composable
+private fun ActiveAiSessions() {
+    val model = LocalModel.current
+    val locked = model.lockedVaults
+    val candidates = model.vaults.filter { it.ai_access_until != null && it.id !in locked }
+    val now = rememberAiSessionNow(candidates.mapNotNull { it.ai_access_until })
+    val sessions = candidates.mapNotNull { v -> v.aiSession(now)?.let { v to it } }
+    if (sessions.isEmpty()) return
+    FormDivider()
+    FormText("Active temporary AI sessions")
+    for ((v, session) in sessions) {
+        val time = if (session.ending) "Ending…" else "${formatAiCountdown(session.remainingMs)} left"
+        FormRow(v.name, "${AI_ACCESS_LABELS[session.access]} · $time") {
+            TextButton(onClick = { model.scope.launch { model.setAiSession(v.id, null) } }) {
+                Text("Revoke", color = Theme.alert)
+            }
+        }
+    }
 }

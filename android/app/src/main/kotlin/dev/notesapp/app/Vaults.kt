@@ -702,7 +702,7 @@ private fun AiTemporarySessionControls(vault: Vault) {
     val session = vault.aiSession(now)
     if (session == null && !vault.canOpenTempAi) return
     val choices = vault.tempAiChoices
-    var chosen by remember(vault.id) { mutableStateOf("read") }
+    var chosen by remember(vault.id) { mutableStateOf("write") }
     val access = if (chosen in choices) chosen else choices.first()
     var busy by remember(vault.id) { mutableStateOf(false) }
     fun change(access: String?, minutes: Int = 5, extend: Boolean = false) {

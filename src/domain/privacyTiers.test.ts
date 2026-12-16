@@ -126,8 +126,7 @@ describe('privacyTiers', () => {
     expect(canOpenAiSession(makeVault({ lock: 'pin', encryption: enc }))).toBe(false);
     expect(aiSessionAccessOptions(makeVault({ ai_access: 'off' }))).toEqual(['read', 'write']);
     expect(aiSessionAccessOptions(makeVault({ ai_access: 'read' }))).toEqual(['write']);
-    expect(quickAiSessionAccess(makeVault({ ai_access: 'read' }))).toBe('write');
-    expect(quickAiSessionAccess(makeVault({ ai_access: 'off' }))).toBe('read');
+    expect(quickAiSessionAccess()).toBe('write');
   });
 
   it('formats the countdown', () => {

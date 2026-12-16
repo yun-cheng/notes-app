@@ -193,9 +193,9 @@ export function aiSessionAccessOptions(vault: Pick<Vault, 'ai_access'>): readonl
   return vault.ai_access === 'off' ? ['read', 'write'] : vault.ai_access === 'read' ? ['write'] : [];
 }
 
-/** What the one-click "Allow AI for 5 min" opens: write when permanent access is already read, else read. */
-export function quickAiSessionAccess(vault: Pick<Vault, 'ai_access'>): TempAiAccess {
-  return vault.ai_access === 'read' ? 'write' : 'read';
+/** What the one-click "Allow AI for 5 min" opens: Read and write. */
+export function quickAiSessionAccess(): TempAiAccess {
+  return 'write';
 }
 
 /** Formats remaining milliseconds for a live countdown (e.g. `4:32` or `0:08`). */

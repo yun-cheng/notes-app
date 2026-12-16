@@ -1306,7 +1306,7 @@ struct SpaceMenuButton: View {
         }
         let session = vault.aiSession()
         if model.isFeatureEnabled(FeatureFlags.aiMcp), session != nil || vault.canOpenTempAi {
-            let access: Vault.AIAccess? = session == nil ? vault.tempAiChoices.first : nil
+            let access: Vault.AIAccess? = session == nil ? .write : nil
             items.append(FilterPickItem(
                 id: "ai-temp-session",
                 label: session != nil ? "Revoke temporary AI" : "Allow AI for 5 min",

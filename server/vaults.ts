@@ -173,7 +173,7 @@ export async function getVault(db: Database, userId: string, id: string, now = D
 
 export async function getAiDefaultAccess(db: Database, userId: string): Promise<AiAccess> {
   const row = await db.prepare(`SELECT ai_default_access FROM users WHERE id = ?`).bind(userId).first<{ ai_default_access: AiAccess }>();
-  return row?.ai_default_access ?? 'off';
+  return row?.ai_default_access ?? 'write';
 }
 
 /** The account's default for its shared spaces' notifications, kept in its settings history. */

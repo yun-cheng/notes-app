@@ -12,8 +12,8 @@ describe('sign-in', () => {
     const { user, vaults, res } = await signIn('ann');
     expect(user.email).toBe('ann@example.com');
     expect(vaults.map((v) => [v.id, v.name])).toEqual([[`vault-${user.id}`, 'Personal'], [`diary-${user.id}`, 'Diary'], [`notes-${user.id}`, 'Quick notes']]);
-    expect(vaults[0]).toMatchObject({ owner_id: user.id, lock: 'none', ai_access: 'off' });
-    expect(vaults[1]).toMatchObject({ owner_id: user.id, lock: 'none', ai_access: 'off', role: 'owner', members: 1 });
+    expect(vaults[0]).toMatchObject({ owner_id: user.id, lock: 'none', ai_access: 'write' });
+    expect(vaults[1]).toMatchObject({ owner_id: user.id, lock: 'none', ai_access: 'write', role: 'owner', members: 1 });
     const cookie = res.headers.get('set-cookie')!;
     expect(cookie).toMatch(/HttpOnly/);
     expect(cookie).toMatch(/SameSite=Strict/);

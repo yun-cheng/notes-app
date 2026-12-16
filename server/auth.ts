@@ -60,7 +60,7 @@ export async function hashToken(token: string): Promise<string> {
 export async function upsertUser(db: Database, identity: GoogleIdentity, now: number): Promise<Account> {
   const user = await db
     .prepare(
-      `INSERT INTO users (id, google_sub, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO users (id, google_sub, email, name, picture, ai_default_access, created_at) VALUES (?, ?, ?, ?, ?, 'write', ?)
        ON CONFLICT(google_sub) DO UPDATE SET email = excluded.email, name = excluded.name, picture = excluded.picture
        RETURNING id, email, name, COALESCE(avatar, picture) AS picture`,
     )
@@ -72,18 +72,19 @@ export async function upsertUser(db: Database, identity: GoogleIdentity, now: nu
   const vaultId = defaultVaultId(user.id);
   const diaryId = diaryVaultId(user.id);
   const quickId = quickNotesVaultId(user.id);
+  const defaultAiSql = `COALESCE((SELECT ai_default_access FROM users WHERE id = ?), 'write')`;
   const ownMember = (id: string) =>
     db.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) SELECT ?, ?, 'owner' WHERE EXISTS (SELECT 1 FROM vaults WHERE id = ? AND owner_id = ?)`).bind(id, user.id, id, user.id);
   await db.batch([
     db
-      .prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Personal', ?)`)
-      .bind(vaultId, user.id, now),
+      .prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, ai_access, created_at) VALUES (?, ?, 'Personal', ${defaultAiSql}, ?)`)
+      .bind(vaultId, user.id, user.id, now),
     ownMember(vaultId),
     // The diary, a moment younger so the default vault stays first. An account from before it existed gets it here.
-    db.prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Diary', ?)`).bind(diaryId, user.id, now + 1),
+    db.prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, ai_access, created_at) VALUES (?, ?, 'Diary', ${defaultAiSql}, ?)`).bind(diaryId, user.id, user.id, now + 1),
     ownMember(diaryId),
     // Quick notes, for what's written outside any vault; an account from before it gets it here too.
-    db.prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Quick notes', ?)`).bind(quickId, user.id, now + 2),
+    db.prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, ai_access, created_at) VALUES (?, ?, 'Quick notes', ${defaultAiSql}, ?)`).bind(quickId, user.id, user.id, now + 2),
     ownMember(quickId),
     // Whatever was shared with this email before the account existed now belongs to it.
     db

@@ -235,7 +235,7 @@ export const answerOAuth = async (params: Record<string, string>, approve: boole
 
 export const fetchAiApps = async (): Promise<{ apps: AiAppsResponse['apps']; default_access: AiAccess; settings: boolean }> => {
   const res = await request<AiAppsResponse>('/ai/apps');
-  return { apps: res.apps, default_access: res.default_access ?? 'off', settings: !!res.settings };
+  return { apps: res.apps, default_access: res.default_access ?? 'write', settings: !!res.settings };
 };
 
 /** Recent card edits and settings changes made by AI apps on this account's behalf. Pass limit=0 for 7-day counts only. */

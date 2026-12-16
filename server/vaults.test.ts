@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Vault } from '../src/domain/types';
 import { rec, setup } from './testHarness';
@@ -182,24 +183,25 @@ describe('vaults', () => {
     const { signIn, create, patch, call } = vaultApi();
     const { cookie, vault: personal } = await signIn('ann');
     const { vault: locked } = await create(cookie, { name: 'Secret', pin });
+    expect((await create(cookie, { name: 'Initial Open' })).vault).toMatchObject({ ai_access: 'write', ai_access_override: null });
     await patch(cookie, personal, { ai_access: 'off' });
 
-    const res = await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access: 'write' }) }, cookie);
+    const res = await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access: 'read' }) }, cookie);
     expect(res.status).toBe(200);
     const updated = (await res.json()) as { default_access: string; vaults: Vault[] };
-    expect(updated.default_access).toBe('write');
+    expect(updated.default_access).toBe('read');
     expect(updated.vaults.find((v) => v.id === personal)).toMatchObject({ ai_access: 'off', ai_access_override: 'off' });
-    expect(updated.vaults.find((v) => v.name === 'Diary')).toMatchObject({ ai_access: 'write', ai_access_override: null });
+    expect(updated.vaults.find((v) => v.name === 'Diary')).toMatchObject({ ai_access: 'read', ai_access_override: null });
     expect(updated.vaults.find((v) => v.id === locked.id)).toMatchObject({ ai_access: 'off', ai_access_override: null });
 
     // A new open vault inherits the default; a new private one stays off.
     const { vault: work } = await create(cookie, { name: 'Work' });
-    expect(work).toMatchObject({ ai_access: 'write', ai_access_override: null });
+    expect(work).toMatchObject({ ai_access: 'read', ai_access_override: null });
     const { vault: secret2 } = await create(cookie, { name: 'Secret 2', pin });
     expect(secret2).toMatchObject({ ai_access: 'off', ai_access_override: null });
 
     // Resetting an override falls back to the current account default.
-    expect((await patch(cookie, personal, { ai_access: 'default' })).vault).toMatchObject({ ai_access: 'write', ai_access_override: null });
+    expect((await patch(cookie, personal, { ai_access: 'default' })).vault).toMatchObject({ ai_access: 'read', ai_access_override: null });
     expect((await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access: 'bad' }) }, cookie)).status).toBe(400);
   });
   it('refuses to lock the default vault, but allows renaming it', async () => {
@@ -245,5 +247,27 @@ describe('vaults', () => {
     expect((await create(ann.cookie, { id: 'diary-spoof', name: 'Bad' })).status).toBe(400);
     expect((await create(ann.cookie, { id: 'notes-spoof', name: 'Bad' })).status).toBe(400);
     expect((await create(ann.cookie, { id: 'reports-spoof', name: 'Bad' })).status).toBe(400);
+  });
+  it('migration 0063 upgrades off default for open spaces while respecting overrides and locked spaces', async () => {
+    const { db, signIn, create, patch, call } = vaultApi();
+    const { cookie, user, vault: personal } = await signIn('ann');
+    const { vault: openDefault } = await create(cookie, { name: 'Open' });
+    const { vault: openOverride } = await create(cookie, { name: 'Explicit Off', ai_access: 'off' });
+    const { vault: locked } = await create(cookie, { name: 'Secret', pin });
+    // Simulate a legacy account still on default_access = 'off'.
+    await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access: 'off' }) }, cookie);
+    await patch(cookie, openOverride.id, { ai_access: 'off' });
+
+    const migrationSql = readFileSync(new URL('../migrations/0063_ai_default_write.sql', import.meta.url), 'utf8');
+    db.raw.exec(migrationSql);
+
+    const me = (await (await call('/api/me', {}, cookie)).json()) as { vaults: Vault[] };
+    expect(me.vaults.find((v) => v.id === personal)).toMatchObject({ ai_access: 'write', ai_access_override: null });
+    expect(me.vaults.find((v) => v.id === openDefault.id)).toMatchObject({ ai_access: 'write', ai_access_override: null });
+    expect(me.vaults.find((v) => v.id === openOverride.id)).toMatchObject({ ai_access: 'off', ai_access_override: 'off' });
+    expect(me.vaults.find((v) => v.id === locked.id)).toMatchObject({ ai_access: 'off', ai_access_override: null });
+    const apps = (await (await call('/api/ai/apps', {}, cookie)).json()) as { default_access: string };
+    expect(apps.default_access).toBe('write');
+    expect(user.id).toBeTruthy();
   });
 });

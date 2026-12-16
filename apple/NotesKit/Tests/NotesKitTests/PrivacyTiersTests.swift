@@ -106,14 +106,17 @@ import Testing
         #expect(!sampleVault(role: .editor).canOpenTempAi)
     }
 
-    @Test func newLocalVaultSetsCloudTogglesByTier() {
+    @Test func newLocalVaultSetsCloudTogglesAndAiByTier() {
         let standard = VaultOps.newLocalVault(id: "a", ownerId: "u1", changes: VaultChanges(name: "A"), now: 1)
+        #expect(standard.ai_access == .write)
         #expect(standard.cloud_translate == true)
         #expect(standard.photo_ocr == true)
         let off = VaultOps.newLocalVault(id: "b", ownerId: "u1", changes: VaultChanges(name: "B", pin: pinHash, photo_ocr: false), now: 1)
+        #expect(off.ai_access == .off)
         #expect(off.cloud_translate == true)
         #expect(off.photo_ocr == false)
         let e2ee = VaultOps.newLocalVault(id: "c", ownerId: "u1", changes: VaultChanges(name: "C", cloud_translate: true, encryption: encryption), now: 1)
+        #expect(e2ee.ai_access == .off)
         #expect(e2ee.cloud_translate == false)
         #expect(e2ee.photo_ocr == false)
     }

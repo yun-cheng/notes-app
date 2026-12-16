@@ -249,7 +249,7 @@ export function AiAppsSection() {
 
   const ownedOpen = vaults.filter((v) => (v.role ?? 'owner') === 'owner' && v.lock === 'none');
   const ownedConfigurable = vaults.filter((v) => (v.role ?? 'owner') === 'owner' && !v.encryption && (v.lock === 'none' || !locked.has(v.id)));
-  const shownDefault: AiAccess = defaultAccess ?? ownedOpen.find((v) => !v.ai_access_override)?.ai_access ?? 'off';
+  const shownDefault: AiAccess = defaultAccess ?? ownedOpen.find((v) => !v.ai_access_override)?.ai_access ?? 'write';
   const lockedPrivateCount = vaults.filter(
     (v) => (v.role ?? 'owner') === 'owner' && v.lock === 'pin' && !v.encryption && locked.has(v.id) && !v.hidden,
   ).length;

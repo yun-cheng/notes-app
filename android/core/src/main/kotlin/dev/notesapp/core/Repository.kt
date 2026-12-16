@@ -418,7 +418,7 @@ class Repository(
     suspend fun createVaultLocal(ownerId: String, asked: VaultChanges): Vault = locked {
         val changes = asked.copy(name = VaultOps.spaceName(asked.name))
         val id = changes.id ?: newId()
-        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
+        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "write"
         val vault = VaultOps.newLocalVault(id, ownerId, changes, now(), defaultAi)
         store.putVaults(listOf(vault))
         keyring.setVaults(store.listVaults())
@@ -430,7 +430,7 @@ class Repository(
     /** Updates a vault locally right away and queues the patch for sync. */
     suspend fun updateVaultLocal(id: String, changes: VaultChanges): Vault = locked {
         val current = store.listVaults().firstOrNull { it.id == id } ?: throw ApiError.Status(404)
-        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
+        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "write"
         val updated = VaultOps.apply(changes, current, defaultAi)
         store.putVaults(listOf(updated))
         keyring.setVaults(store.listVaults())
@@ -556,7 +556,7 @@ class Repository(
         val known = store.listVaults()
         val knownShared = meta(SHARED_KEY, sharedCardsSer).orEmpty()
         val pendingOps = readPendingOps()
-        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
+        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "write"
         val effectiveVaults = VaultOps.overlay(vaults, known, pendingOps, defaultAi)
         val vaultIds = effectiveVaults.filterNot { it.isWithheld }.map { it.id }.toSet()
         val sharedIds = shared.map { it.card_id }.toSet()

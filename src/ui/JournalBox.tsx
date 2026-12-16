@@ -29,9 +29,8 @@ import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { cardPayloadTitle, formatReminderTime } from '../domain/entryReminders';
 import { EMPTY_DOC, type CardLocation, type CardPayload, type CardReply, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
 import type { EntryReminderScope } from '../sync/protocol';
-import { addScheduledCard, setEntryReminder, useVaultScheduleCounts } from '../state/entryReminders';
+import { addScheduledCard, setEntryReminder } from '../state/entryReminders';
 import { ReminderPicker } from './ReminderPicker';
-const ScheduledDrawer = lazy(() => import('./ScheduledDrawer').then((m) => ({ default: m.ScheduledDrawer })));
 import { authorForVault } from './spaceMembers';
 import { useAuthor } from './useSaveEntry';
 import { getCurrentLocation, warmPlace } from './location';
@@ -212,7 +211,6 @@ export function JournalBox({
   const [plusOpen, setPlusOpen] = useState(false);
   const [stickersOpen, setStickersOpen] = useState(false);
   const [sendMenuMode, setSendMenuMode] = useState<'choices' | 'schedule' | 'remind' | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [location, setLocation] = useState<CardLocation | null>(null);
   // Where it's written, picked on a map instead of where the device is (`PlacePicker`).
   const [placing, setPlacing] = useState(false);
@@ -291,7 +289,6 @@ export function JournalBox({
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
-  const vaultScheduleCounts = useVaultScheduleCounts(photoVault);
   const scheduleVault = photoVault ? vaults.find((v) => v.id === photoVault) : undefined;
   const canRemindEveryoneHere = !!scheduleVault && (scheduleVault.members ?? 1) > 1 && scheduleVault.role !== 'viewer';
   const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview });
@@ -469,6 +466,17 @@ export function JournalBox({
   ) => {
     const editor = editorRef.current;
     if (!editor || submittingRef.current || latest.current.saving || latest.current.translatingDraft) return;
+    // In `Type: Scheduled` or `Type: Reminders`, submitting opens the matching time picker directly.
+    if (!afterSaveReminder && !skipOutgoingTranslate) {
+      if (latest.current.filter.scheduled) {
+        setSendMenuMode('schedule');
+        return;
+      }
+      if (latest.current.filter.reminder) {
+        setSendMenuMode('remind');
+        return;
+      }
+    }
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
       return;
@@ -1437,19 +1445,6 @@ export function JournalBox({
           <EditorContent editor={editor} className="composer__editor" />
         </FileVault.Provider>
         {textMenu.view}
-        {photoVault && vaultScheduleCounts.total > 0 && (
-          <button
-            type="button"
-            className="composer__sched-btn"
-            aria-label={`Scheduled & reminders (${vaultScheduleCounts.total})`}
-            title={`Scheduled & reminders (${vaultScheduleCounts.total})`}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setDrawerOpen(true)}
-          >
-            <Icon name={vaultScheduleCounts.scheduled > 0 ? 'clock' : 'bell'} size={17} />
-            <span className="composer__sched-count">{vaultScheduleCounts.total}</span>
-          </button>
-        )}
         <button
           type="button"
           className={`composer__kind${stickersOpen ? ' is-active' : ''}`}
@@ -1469,13 +1464,25 @@ export function JournalBox({
             <button
               type="submit"
               className="composer__send"
-              aria-label={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(effectiveSendTo)} and send` : 'Save'}
+              aria-label={
+                filter.scheduled
+                  ? 'Schedule message'
+                  : filter.reminder
+                    ? 'Send and set reminder'
+                    : spaceTranslate?.sendEnabled && !filter.template
+                      ? `Translate to ${languageName(effectiveSendTo)} and send`
+                      : 'Save'
+              }
               title={
                 filter.template
                   ? 'Save template'
-                  : spaceTranslate?.sendEnabled
-                    ? `Translate to ${languageName(effectiveSendTo)} and send (right-click to schedule)`
-                    : 'Send (right-click or hold to schedule / remind)'
+                  : filter.scheduled
+                    ? 'Schedule message'
+                    : filter.reminder
+                      ? 'Send & set reminder'
+                      : spaceTranslate?.sendEnabled
+                        ? `Translate to ${languageName(effectiveSendTo)} and send (right-click to schedule)`
+                        : 'Send (right-click or hold to schedule / remind)'
               }
               disabled={saving || translatingDraft}
               onContextMenu={(e) => {
@@ -1511,7 +1518,7 @@ export function JournalBox({
                 }
               }}
             >
-              <Icon name="send" size={20} />
+              <Icon name={filter.scheduled ? 'clock' : filter.reminder ? 'bell' : 'send'} size={20} />
             </button>
             {sendMenuMode && !filter.template && (
               <div className={`composer__send-menu${sendMenuMode !== 'choices' ? ' is-picker' : ''}`} role="dialog" aria-label="Schedule or set reminder">
@@ -1558,11 +1565,6 @@ export function JournalBox({
               </div>
             )}
           </div>
-        )}
-        {drawerOpen && photoVault && (
-          <Suspense fallback={null}>
-            <ScheduledDrawer vaultId={photoVault} onClose={() => setDrawerOpen(false)} />
-          </Suspense>
         )}
         {photoInput.input}
         {/* Back to where the newest entries are: the bottom in a chat, the top in other orders. */}

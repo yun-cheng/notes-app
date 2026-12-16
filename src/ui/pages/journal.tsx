@@ -40,6 +40,7 @@ import { Board, BoardSetup, useBoardKind } from './board';
 
 const AccountTab = lazy(() => import('./SettingsPage').then((m) => ({ default: m.AccountTab })));
 const SetOwnPin = lazy(() => import('./vaults').then((m) => ({ default: m.SetOwnPin })));
+const ScheduledAndRemindersBody = lazy(() => import('../ScheduledDrawer').then((m) => ({ default: m.ScheduledAndRemindersBody })));
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
@@ -85,7 +86,7 @@ function SpaceOrSpaces() {
   const { vaults, locked, accountId, index } = useCards();
   const sync = useSyncStatus();
   const wide = useWide();
-  const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.when;
+  const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.scheduled && !filter.reminder && !filter.when;
   if (!mixed) return <JournalStream />;
   const open = (id: string | null | undefined) => vaults.find((v) => v.id === id && !(v.hidden && locked.has(v.id)));
   const entryId = pathname.startsWith('/journal/') ? decodeURIComponent(pathname.slice('/journal/'.length)) : null;
@@ -179,15 +180,16 @@ function JournalStream() {
   const filtered = isFiltered(filter);
   const vaultLocked = !!vault && locked.has(vault.id);
   const lockedDisplay = vault ? resolveLockedDisplay(vault, vaultLocked) : null;
+  const scheduleView = !!(filter.scheduled || filter.reminder);
   const pinnedEntries = useMemo(() => {
-    if (!vault || vaultLocked || vault.withheld || filter.archived || filter.template || filter.board) return [];
+    if (!vault || vaultLocked || vault.withheld || filter.archived || filter.template || scheduleView || filter.board) return [];
     return index.live
       .filter(
         (c): c is NoteCard | TodoCard =>
           c.type !== 'tag' && !c.archived && !c.template && !!c.pinnedAt && (c.vaultId === vault.id || !!sharedInto.get(c.id)?.includes(vault.id)),
       )
       .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
-  }, [vault, vaultLocked, filter.archived, filter.template, filter.board, index.live, sharedInto]);
+  }, [vault, vaultLocked, filter.archived, filter.template, scheduleView, filter.board, index.live, sharedInto]);
   // The title bar's search narrows what the filter shows, as words are typed. The newest found are at the foot in written order.
   // The field takes the title's place, so it names the space it searches.
   const search = usePageSearch({ placeholder: vault && !filter.archived && !filter.template ? `Search ${vault.name}` : 'Search entries', fromFoot: (filter.sort ?? 'written') === 'written' && !filter.board, off: vaultLocked });
@@ -485,7 +487,7 @@ function JournalStream() {
         ? formatTelegramTyping(tgPresence.typing)
         : '';
 
-  const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template ? openReadableVaultId : null;
+  const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template && !scheduleView ? openReadableVaultId : null;
   const translatableCards = useMemo(() => items.map((i) => i.card), [items]);
   const showTitleAvatar =
     !selecting &&
@@ -529,6 +531,10 @@ function JournalStream() {
                     ? 'Templates'
                     : vault
                       ? vault.name
+                    : filter.scheduled
+                      ? 'Scheduled'
+                    : filter.reminder
+                      ? 'Reminders'
                     : tag
                       ? tag.title
                       : // A view across spaces is named by what it shows: Due today, Waiting, a day.
@@ -564,16 +570,18 @@ function JournalStream() {
               <FilterBar
                 filter={filter}
                 end={
-                  <>
-                    {filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />}
-                    <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />
-                  </>
+                  !scheduleView && (
+                    <>
+                      {filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />}
+                      <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />
+                    </>
+                  )
                 }
               />
-              {vault && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && (
+              {vault && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && !scheduleView && (
                 <div className="vault-topic">{vault.chat.description}</div>
               )}
-              {vault && !vault.withheld && !filter.archived && !filter.template && <SpaceCallBanner vaultId={vault.id} />}
+              {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && <SpaceCallBanner vaultId={vault.id} />}
               <SpaceTranslateBar />
               <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
             </>
@@ -600,6 +608,18 @@ function JournalStream() {
             <SpaceMembersProvider members={spaceMembers}>
             <SpacePresenceProvider value={spacePresence}>
             <OneOnOneProvider value={effectiveOneOnOne}>
+            {scheduleView ? (
+              <div className="stream sched-stream">
+                <Suspense fallback={null}>
+                  <ScheduledAndRemindersBody
+                    mode={filter.scheduled ? 'scheduled' : 'reminders'}
+                    vaultId={filter.vaultId}
+                    vaultIds={filter.vaultIds}
+                    search={words}
+                  />
+                </Suspense>
+              </div>
+            ) : (
             <Stream
               key={`stream:${journalPath(filter)}`}
               place={`stream:${journalPath(filter)}`}
@@ -625,6 +645,7 @@ function JournalStream() {
                     : 'Nothing written yet. Write a note below, or start with [] for a todo.'
               }
             />
+            )}
             {/* The bars at the foot of the journal, on a ground of their own, so entries scroll away behind them, not under and past them. */}
             {filter.archived ? (
               // Archived entries are only put away, not written: no box, so the bars float.

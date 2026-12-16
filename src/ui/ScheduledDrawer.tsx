@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { cardPayloadTitle, formatReminderTime, scheduledPayloadPreview } from '../domain/entryReminders';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
@@ -18,9 +17,6 @@ import { Icon } from './Icon';
 import { entryPath } from './paths';
 import { ReminderPicker } from './ReminderPicker';
 import { useToast } from './Toast';
-import { useBackToClose } from './backStack';
-import { useBackdropClose } from './useBackdrop';
-import { useDialogFocus } from './useDialogFocus';
 
 function useDecodedScheduledPreview(item: ScheduledCardItem, locked: boolean): string {
   const { keyring } = useServices();
@@ -236,34 +232,58 @@ function EntryReminderRow({
   );
 }
 
-/** Shared body used by both the space ScheduledDrawer modal and the global `/reminders` page. */
-function ScheduledAndRemindersBody({
+/** Shared list used by the journal `Type: Scheduled` / `Type: Reminders` views and the global `/reminders` page. */
+export function ScheduledAndRemindersBody({
+  mode = 'both',
   vaultId,
+  vaultIds,
+  search,
   onClose,
 }: {
+  mode?: 'both' | 'scheduled' | 'reminders';
   vaultId?: string;
+  vaultIds?: readonly string[];
+  search?: string;
   onClose?: () => void;
 }) {
   const { accountId } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
   const locked = useCardsSelect((v) => v.locked);
+  const index = useCardsSelect((v) => v.index);
   const { reminders, scheduled } = useEntryRemindersState();
   const navigate = useNavigate();
   const location = useLocation();
 
   const vaultById = new Map(vaults.map((v) => [v.id, v]));
-  const visibleScheduled = scheduled.filter((s) => {
-    if (vaultId && s.vaultId !== vaultId) return false;
-    const v = vaultById.get(s.vaultId);
-    if (v?.hidden && locked.has(v.id)) return false;
-    return true;
-  });
-  const visibleReminders = reminders.filter((r) => {
-    if (vaultId && r.vaultId !== vaultId) return false;
-    const v = vaultById.get(r.vaultId);
-    if (v?.hidden && locked.has(v.id)) return false;
-    return true;
-  });
+  const needle = search?.trim().toLowerCase() ?? '';
+  const allowedVaults = vaultIds ? new Set(vaultIds) : null;
+
+  const visibleScheduled =
+    mode === 'reminders'
+      ? []
+      : scheduled.filter((s) => {
+          if (vaultId && s.vaultId !== vaultId) return false;
+          if (!vaultId && allowedVaults && !allowedVaults.has(s.vaultId)) return false;
+          const v = vaultById.get(s.vaultId);
+          if (v?.hidden && locked.has(v.id)) return false;
+          if (needle && !locked.has(s.vaultId) && !scheduledPayloadPreview(s.payload).toLowerCase().includes(needle)) return false;
+          return true;
+        });
+  const visibleReminders =
+    mode === 'scheduled'
+      ? []
+      : reminders.filter((r) => {
+          if (vaultId && r.vaultId !== vaultId) return false;
+          if (!vaultId && allowedVaults && !allowedVaults.has(r.vaultId)) return false;
+          const v = vaultById.get(r.vaultId);
+          if (v?.hidden && locked.has(v.id)) return false;
+          if (needle && !locked.has(r.vaultId)) {
+            const card = index.byId.get(r.cardId);
+            const title = (card ? cardPayloadTitle(card) : '') || r.title || '';
+            if (!title.toLowerCase().includes(needle)) return false;
+          }
+          return true;
+        });
 
   const spaceNameOf = (vid: string) => {
     if (vaultId) return undefined;
@@ -278,21 +298,26 @@ function ScheduledAndRemindersBody({
   };
 
   if (!visibleScheduled.length && !visibleReminders.length) {
-    return (
-      <p className="sched-empty">
-        No upcoming reminders or scheduled messages. Right-click any entry to set a reminder, or right-click Send to schedule a message.
-      </p>
-    );
+    const emptyText = needle
+      ? `Nothing here has “${search?.trim()}” in it.`
+      : mode === 'scheduled'
+        ? 'No scheduled messages here yet. Write below to schedule a message for later.'
+        : mode === 'reminders'
+          ? 'No upcoming reminders here yet. Right-click any entry to set a reminder, or write below to send and set a reminder.'
+          : 'No upcoming reminders or scheduled messages. Right-click any entry to set a reminder, or right-click Send to schedule a message.';
+    return <p className="sched-empty">{emptyText}</p>;
   }
 
   return (
     <div className="sched-list">
       {visibleScheduled.length > 0 && (
         <section className="sched-section">
-          <h3 className="sched-section__title">
-            <Icon name="clock" size={14} />
-            <span>Scheduled messages ({visibleScheduled.length})</span>
-          </h3>
+          {mode === 'both' && (
+            <h3 className="sched-section__title">
+              <Icon name="clock" size={14} />
+              <span>Scheduled messages ({visibleScheduled.length})</span>
+            </h3>
+          )}
           {visibleScheduled.map((item) => {
             const v = vaultById.get(item.vaultId);
             const canRemindEveryone = !!v && (v.members ?? 1) > 1 && v.role !== 'viewer';
@@ -311,10 +336,12 @@ function ScheduledAndRemindersBody({
 
       {visibleReminders.length > 0 && (
         <section className="sched-section">
-          <h3 className="sched-section__title">
-            <Icon name="bell" size={14} />
-            <span>Reminders ({visibleReminders.length})</span>
-          </h3>
+          {mode === 'both' && (
+            <h3 className="sched-section__title">
+              <Icon name="bell" size={14} />
+              <span>Reminders ({visibleReminders.length})</span>
+            </h3>
+          )}
           {visibleReminders.map((item) => {
             const v = vaultById.get(item.vaultId);
             const canRemindEveryone = !!v && (v.members ?? 1) > 1 && v.role !== 'viewer';
@@ -337,47 +364,12 @@ function ScheduledAndRemindersBody({
   );
 }
 
-/** Modal drawer opened from the composer's Telegram-style schedule badge button for one space. */
-export function ScheduledDrawer({ vaultId, onClose }: { vaultId: string; onClose: () => void }) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const backdrop = useBackdropClose(onClose);
-  useDialogFocus(dialogRef);
-  useBackToClose(onClose);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
-
-  return createPortal(
-    <div className="dialog-backdrop" role="presentation" {...backdrop}>
-      <div ref={dialogRef} className="dialog sched-dialog" role="dialog" aria-modal="true" aria-label="Scheduled & reminders" tabIndex={-1}>
-        <div className="sched-dialog__head">
-          <h2>Scheduled &amp; reminders</h2>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon name="close" size={18} />
-          </button>
-        </div>
-        <ScheduledAndRemindersBody vaultId={vaultId} onClose={onClose} />
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
 /** Global `/reminders` page reachable from the sidebar More tab. */
 export function RemindersPage() {
   return (
     <Page title="Reminders" viewOnly={false}>
       <div className="sched-page">
-        <ScheduledAndRemindersBody />
+        <ScheduledAndRemindersBody mode="both" />
       </div>
     </Page>
   );

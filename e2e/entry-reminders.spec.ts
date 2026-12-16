@@ -60,22 +60,23 @@ test('Telegram-style entry reminders and scheduled messages: Remind menu, bubble
     await page.getByRole('button', { name: 'Schedule message…' }).click();
     await page.locator('.composer__send-menu').getByRole('button', { name: /In 3 hours/ }).click();
 
-    // Message is NOT in the stream yet, and the Telegram-style scheduled badge button appears in the composer.
+    // Message is NOT in the stream yet; the Scheduled chip appears in the FilterBar (not the input box).
     await expect(page.locator('.bubble', { hasText: schedMsg })).toHaveCount(0);
-    const schedBtn = page.locator('.composer__sched-btn');
-    await expect(schedBtn).toBeVisible();
-    await expect(schedBtn).toContainText('1');
+    await expect(page.locator('.composer__sched-btn')).toHaveCount(0);
+    const schedChip = page.locator('.filter-bar').getByRole('switch', { name: /Scheduled · 1/ });
+    await expect(schedChip).toBeVisible();
 
-    // Open Scheduled & reminders drawer and click "Send now" -> publishes straight into the chat stream.
-    await schedBtn.click();
-    const drawer = page.getByRole('dialog', { name: 'Scheduled & reminders' });
-    await expect(drawer).toBeVisible();
-    await expect(drawer).toContainText(schedMsg);
-    await drawer.getByRole('button', { name: 'Send now' }).click();
-    await drawer.getByRole('button', { name: 'Close' }).click();
+    // Click the FilterBar chip -> switches journal to Type: Scheduled inline -> click "Send now" -> publishes straight into the chat stream.
+    await schedChip.click();
+    await page.waitForURL((u) => u.searchParams.get('scheduled') === '1');
+    const schedList = page.locator('.sched-stream');
+    await expect(schedList).toBeVisible();
+    await expect(schedList).toContainText(schedMsg);
+    await schedList.getByRole('button', { name: 'Send now' }).click();
+    await page.locator('.filter-bar').getByRole('link', { name: 'Clear all' }).click();
     await expect(page.locator('.bubble', { hasText: schedMsg })).toBeVisible({ timeout: 15_000 });
 
-    // 3. Send & set reminder… via composer right-click Send menu -> sends immediately AND attaches reminder badge.
+    // 3. Send & set reminder… via composer right-click Send menu -> sends immediately, attaches reminder badge, and shows Reminders chip in FilterBar.
     const sendRemMsg = `Pay invoice ${stamp}`;
     await composer.click();
     await composer.fill(sendRemMsg);
@@ -85,6 +86,11 @@ test('Telegram-style entry reminders and scheduled messages: Remind menu, bubble
     const sendRemBubble = page.locator('.bubble', { hasText: sendRemMsg });
     await expect(sendRemBubble).toBeVisible();
     await expect(sendRemBubble.locator('.bubble__rem-btn')).toBeVisible({ timeout: 10_000 });
+    const remChip = page.locator('.filter-bar').getByRole('switch', { name: /Reminders · 1/ });
+    await expect(remChip).toBeVisible();
+    await remChip.click();
+    await page.waitForURL((u) => u.searchParams.get('reminder') === '1');
+    await expect(page.locator('.sched-stream')).toContainText(sendRemMsg);
 
     // 4. Global /reminders page lists the active reminder and renders cleanly.
     await page.goto('/reminders');

@@ -26,13 +26,20 @@ import { displayTitle, formatLocation, previewParts } from '../domain/content';
 import { applyEntriesPieces, extractEntriesPieces } from '../domain/translateDoc';
 import { trackEvent } from '../state/telemetry';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
-import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
+import { cardPayloadTitle, formatReminderTime } from '../domain/entryReminders';
+import type { CardLocation, CardPayload, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
+import type { EntryReminderScope } from '../sync/protocol';
+import { addScheduledCard, setEntryReminder, useVaultScheduleCounts } from '../state/entryReminders';
+import { ReminderPicker } from './ReminderPicker';
+const ScheduledDrawer = lazy(() => import('./ScheduledDrawer').then((m) => ({ default: m.ScheduledDrawer })));
+import { authorForVault } from './spaceMembers';
+import { useAuthor } from './useSaveEntry';
 import { getCurrentLocation, warmPlace } from './location';
 import { ANDROID_LOCATION_NOTE, isAndroidBrowser } from '../photos/raw';
 import { MediaSendSheet, type StagedMediaSendItem } from './MediaSendSheet';
 import { PlacePicker } from './PlacePicker';
 import { usePlaceName } from './placeNames';
-import { useCards, useToday } from '../state/CardsContext';
+import { useCards, useServices, useToday } from '../state/CardsContext';
 import { linkTitle } from '../domain/cardIndex';
 import { clipboardProps, titleResolver } from './editor/clipboardStyle';
 import { ClipboardChoices } from './editor/clipboardChoices';
@@ -162,6 +169,8 @@ export function JournalBox({
   telegramTypingVaultId?: string | null;
 }) {
   const { index, vaults, accountId, locked, drafts, sharedInto, photos } = useCards();
+  const { keyring } = useServices();
+  const author = useAuthor();
   const today = useToday();
   const keptHere = useKeptHere();
   useKeyboardLift();
@@ -202,6 +211,8 @@ export function JournalBox({
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [stickersOpen, setStickersOpen] = useState(false);
+  const [sendMenuMode, setSendMenuMode] = useState<'choices' | 'schedule' | 'remind' | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [location, setLocation] = useState<CardLocation | null>(null);
   // Where it's written, picked on a map instead of where the device is (`PlacePicker`).
   const [placing, setPlacing] = useState(false);
@@ -210,6 +221,9 @@ export function JournalBox({
   const [slowUntil, setSlowUntil] = useState<number>(0);
   const [nowSec, setNowSec] = useState(() => Date.now());
   const plusRef = useRef<HTMLDivElement>(null);
+  const sendMenuRef = useRef<HTMLDivElement>(null);
+  const longPressRef = useRef<number | null>(null);
+  const longPressedRef = useRef(false);
 
   const activeVault = filter.vaultId ? vaults.find((v) => v.id === filter.vaultId) : undefined;
   const slowSeconds = activeVault ? slowSecondsFor(activeVault.role, activeVault.chat) : 0;
@@ -249,9 +263,28 @@ export function JournalBox({
     };
   }, [plusOpen]);
 
+  useEffect(() => {
+    if (!sendMenuMode) return;
+    const onDown = (e: PointerEvent) => {
+      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) setSendMenuMode(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSendMenuMode(null);
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [sendMenuMode]);
+
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
+  const vaultScheduleCounts = useVaultScheduleCounts(photoVault);
+  const scheduleVault = photoVault ? vaults.find((v) => v.id === photoVault) : undefined;
+  const canRemindEveryoneHere = !!scheduleVault && (scheduleVault.members ?? 1) > 1 && scheduleVault.role !== 'viewer';
   const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview });
   latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview };
 
@@ -421,7 +454,10 @@ export function JournalBox({
   };
 
   const submittingRef = useRef(false);
-  const submit = async (skipOutgoingTranslate = false) => {
+  const submit = async (
+    skipOutgoingTranslate = false,
+    afterSaveReminder?: { at: number; scope: EntryReminderScope },
+  ) => {
     const editor = editorRef.current;
     if (!editor || submittingRef.current || latest.current.saving || latest.current.translatingDraft) return;
     if (latest.current.slowRemaining > 0) {
@@ -526,6 +562,33 @@ export function JournalBox({
       const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
+        if (afterSaveReminder && result.ids[0]) {
+          const targetVaultId = targetVaultIds(entries, f, vs)[0] ?? latest.current.photoVault;
+          const targetVaultObj = targetVaultId ? vs.find((v) => v.id === targetVaultId) : undefined;
+          const firstEntry = entries[0];
+          const previewTitle = targetVaultObj?.encryption
+            ? ''
+            : firstEntry
+              ? firstEntry.title || cardPayloadTitle({ type: 'note', title: firstEntry.title, content: firstEntry.content, tags: [], createdAt: Date.now() })
+              : '';
+          if (targetVaultId) {
+            void setEntryReminder({
+              cardId: result.ids[0],
+              vaultId: targetVaultId,
+              remindAt: afterSaveReminder.at,
+              scope: afterSaveReminder.scope,
+              title: previewTitle,
+            })
+              .then(() =>
+                toast(
+                  afterSaveReminder.scope === 'everyone'
+                    ? `Sent · reminder set for everyone (${formatReminderTime(afterSaveReminder.at)})`
+                    : `Sent · reminder set (${formatReminderTime(afterSaveReminder.at)})`,
+                ),
+              )
+              .catch(() => toast('Sent, but couldn’t set reminder'));
+          }
+        }
         sent(f, clearReply);
       }
     } catch (err) {
@@ -539,6 +602,75 @@ export function JournalBox({
   };
   const submitRef = useRef(submit);
   submitRef.current = submit;
+
+  /** Schedules the current composer draft to publish automatically at `sendAt` (Telegram-style Schedule message). */
+  const scheduleDraft = async ({ at: sendAt, scope, remind = true }: { at: number; scope: EntryReminderScope; remind?: boolean }) => {
+    const editor = editorRef.current;
+    if (!editor || submittingRef.current || latest.current.saving) return;
+    const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply, vaults: vs, photoVault: fallbackVault } = latest.current;
+    const docJsonObj = editor.getJSON() as JSONNode;
+    const entries = entriesFromDoc(docJsonObj, day);
+    if (!entries.length) {
+      toast('Type a message first to schedule it.');
+      return;
+    }
+    const entry = entries[0];
+    const targetVaultId = targetVaultIds([entry], f, vs)[0] ?? fallbackVault;
+    if (!targetVaultId) return;
+    if (latest.current.locked.has(targetVaultId)) {
+      setUnlock(targetVaultId);
+      setSendMenuMode(null);
+      return;
+    }
+    const targetVaultObj = vs.find((v) => v.id === targetVaultId);
+    const cardId = crypto.randomUUID();
+    const common = {
+      createdAt: sendAt,
+      title: entry.title,
+      content: entry.content,
+      tags: f.tagId ? [f.tagId] : [],
+      ...(loc ? { location: loc } : {}),
+      ...(authorForVault(author, targetVaultObj) ? { author: authorForVault(author, targetVaultObj) } : {}),
+      ...(target ? { replyTo: replyOf(target) } : {}),
+    };
+    const cardPayload: CardPayload =
+      entry.kind === 'todo'
+        ? {
+            ...common,
+            type: 'todo',
+            status: entry.done ? 'done' : 'open',
+            due: entry.due ?? null,
+            completedAt: entry.done ? sendAt : null,
+            ...(entry.start ? { start: entry.start } : {}),
+            ...(entry.dueTime ? { dueTime: entry.dueTime } : {}),
+            ...(entry.repeat ? { repeat: entry.repeat } : {}),
+          }
+        : {
+            ...common,
+            type: 'note',
+          };
+    submittingRef.current = true;
+    setSaving(true);
+    try {
+      const encoded = await keyring.encode(cardPayload, { id: cardId, vaultId: targetVaultId });
+      await addScheduledCard({
+        id: cardId,
+        vaultId: targetVaultId,
+        sendAt,
+        payload: encoded,
+        remind,
+        remindScope: scope,
+      });
+      setSendMenuMode(null);
+      sent(f, clearReply);
+      toast(`Scheduled · ${formatReminderTime(sendAt)}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Couldn’t schedule message.');
+    } finally {
+      submittingRef.current = false;
+      setSaving(false);
+    }
+  };
 
   const sendSticker = async (picked: PickedSticker) => {
     if (latest.current.saving) return;
@@ -1132,6 +1264,36 @@ export function JournalBox({
                   <Icon name="map" size={18} />
                   <span>Choose on map</span>
                 </button>
+                {!empty && !filter.template && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="composer__menu-item"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setPlusOpen(false);
+                        setSendMenuMode('schedule');
+                      }}
+                    >
+                      <Icon name="clock" size={18} />
+                      <span>Schedule message…</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="composer__menu-item"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setPlusOpen(false);
+                        setSendMenuMode('remind');
+                      }}
+                    >
+                      <Icon name="bell" size={18} />
+                      <span>Send &amp; set reminder…</span>
+                    </button>
+                  </>
+                )}
                 {spaceTranslate && !filter.template && (
                   <button
                     type="button"
@@ -1163,6 +1325,19 @@ export function JournalBox({
           <EditorContent editor={editor} className="composer__editor" />
         </FileVault.Provider>
         {textMenu.view}
+        {photoVault && vaultScheduleCounts.total > 0 && (
+          <button
+            type="button"
+            className="composer__sched-btn"
+            aria-label={`Scheduled & reminders (${vaultScheduleCounts.total})`}
+            title={`Scheduled & reminders (${vaultScheduleCounts.total})`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setDrawerOpen(true)}
+          >
+            <Icon name={vaultScheduleCounts.scheduled > 0 ? 'clock' : 'bell'} size={17} />
+            <span className="composer__sched-count">{vaultScheduleCounts.total}</span>
+          </button>
+        )}
         <button
           type="button"
           className={`composer__kind${stickersOpen ? ' is-active' : ''}`}
@@ -1178,15 +1353,98 @@ export function JournalBox({
           <Icon name="mic" size={20} />
         </button>
         {!empty && (
-          <button
-            type="submit"
-            className="composer__send"
-            aria-label={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(effectiveSendTo)} and send` : 'Save'}
-            title={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(effectiveSendTo)} and send` : 'Save'}
-            disabled={saving || translatingDraft}
-          >
-            <Icon name="send" size={20} />
-          </button>
+          <div ref={sendMenuRef} className="composer__send-wrap">
+            <button
+              type="submit"
+              className="composer__send"
+              aria-label={spaceTranslate?.sendEnabled && !filter.template ? `Translate to ${languageName(effectiveSendTo)} and send` : 'Save'}
+              title={
+                filter.template
+                  ? 'Save template'
+                  : spaceTranslate?.sendEnabled
+                    ? `Translate to ${languageName(effectiveSendTo)} and send (right-click to schedule)`
+                    : 'Send (right-click or hold to schedule / remind)'
+              }
+              disabled={saving || translatingDraft}
+              onContextMenu={(e) => {
+                if (filter.template) return;
+                e.preventDefault();
+                setSendMenuMode('choices');
+              }}
+              onPointerDown={(e) => {
+                if (filter.template || e.pointerType === 'mouse') return;
+                longPressedRef.current = false;
+                if (longPressRef.current) window.clearTimeout(longPressRef.current);
+                longPressRef.current = window.setTimeout(() => {
+                  longPressedRef.current = true;
+                  setSendMenuMode('choices');
+                }, 450);
+              }}
+              onPointerUp={() => {
+                if (longPressRef.current) {
+                  window.clearTimeout(longPressRef.current);
+                  longPressRef.current = null;
+                }
+              }}
+              onPointerCancel={() => {
+                if (longPressRef.current) {
+                  window.clearTimeout(longPressRef.current);
+                  longPressRef.current = null;
+                }
+              }}
+              onClick={(e) => {
+                if (longPressedRef.current) {
+                  longPressedRef.current = false;
+                  e.preventDefault();
+                }
+              }}
+            >
+              <Icon name="send" size={20} />
+            </button>
+            {sendMenuMode && !filter.template && (
+              <div className={`composer__send-menu${sendMenuMode !== 'choices' ? ' is-picker' : ''}`} role="dialog" aria-label="Schedule or set reminder">
+                {sendMenuMode === 'choices' ? (
+                  <div className="style-menu__group">
+                    <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('schedule')}>
+                      <Icon name="clock" size={16} />
+                      <span>Schedule message…</span>
+                    </button>
+                    <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('remind')}>
+                      <Icon name="bell" size={16} />
+                      <span>Send &amp; set reminder…</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="composer__send-picker">
+                    <div className="composer__send-picker-head">
+                      <span>{sendMenuMode === 'schedule' ? 'Schedule message' : 'Send & set reminder'}</span>
+                      <button type="button" className="icon-btn" aria-label="Close" onClick={() => setSendMenuMode(null)}>
+                        <Icon name="close" size={14} />
+                      </button>
+                    </div>
+                    <ReminderPicker
+                      mode={sendMenuMode === 'schedule' ? 'schedule' : 'remind'}
+                      canRemindEveryone={canRemindEveryoneHere}
+                      submitLabel={sendMenuMode === 'schedule' ? 'Schedule' : 'Send & remind'}
+                      onPick={async (picked) => {
+                        if (sendMenuMode === 'schedule') {
+                          await scheduleDraft(picked);
+                        } else {
+                          setSendMenuMode(null);
+                          await submit(false, { at: picked.at, scope: picked.scope });
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {drawerOpen && photoVault && (
+          <Suspense fallback={null}>
+            <ScheduledDrawer vaultId={photoVault} onClose={() => setDrawerOpen(false)} />
+          </Suspense>
         )}
         {photoInput.input}
         {/* Back to where the newest entries are: the bottom in a chat, the top in other orders. */}

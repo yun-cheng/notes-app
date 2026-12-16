@@ -33,6 +33,7 @@ import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
 import { useDriveAutoBackup } from './useDriveAutoBackup';
 import { CallProvider, useCalls } from '../state/CallContext';
+import { useEntryRemindersWatcher } from '../state/entryReminders';
 import { SpaceFocusLock } from './spaceFocusLock';
 
 const CallOverlay = lazy(() => import('./CallOverlay'));
@@ -67,6 +68,7 @@ const MapPage = lazy(() => import('./pages/map').then((m) => ({ default: m.MapPa
 const FeedbackPage = lazy(() => import('./pages/feedback').then((m) => ({ default: m.FeedbackPage })));
 const ReportPage = lazy(() => import('./pages/feedback').then((m) => ({ default: m.ReportPage })));
 const AdminHealthPage = lazy(() => import('./pages/admin').then((m) => ({ default: m.AdminHealthPage })));
+const RemindersPage = lazy(() => import('./ScheduledDrawer').then((m) => ({ default: m.RemindersPage })));
 const JoinPage = lazy(() => import('./pages/join').then((m) => ({ default: m.JoinPage })));
 const CapturePage = lazy(() => import('./CapturePage').then((m) => ({ default: m.CapturePage })));
 
@@ -115,6 +117,7 @@ function Layout() {
   useNotionAutoSync();
   useCalendarAutoSync();
   useDriveAutoBackup();
+  useEntryRemindersWatcher();
   useTabTitle();
   const toast = useToast();
   const { locks } = useServices();
@@ -318,6 +321,7 @@ function SignedInApp() {
             <Route path="today" element={<Navigate to={journalPath({ status: 'today' })} replace />} />
             <Route path="upcoming" element={<Navigate to={journalPath({ status: 'upcoming' })} replace />} />
             <Route path="calendar" element={<CalendarPage />} />
+            <Route path="reminders" element={<RemindersPage />} />
             <Route path="timeline" element={<TimelinePage />} />
             <Route path="photos" element={<PhotosPage />} />
             <Route path="map" element={<MapPage />} />

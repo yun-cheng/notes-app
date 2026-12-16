@@ -10,7 +10,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -1174,6 +1174,47 @@ export async function sendTelemetryEvents(payload: {
     body: JSON.stringify(payload),
   }).catch(() => undefined);
 }
+
+/** Telegram-style per-entry reminders & scheduled messages API. */
+export const fetchEntryReminders = (vaultId?: string) =>
+  request<EntryRemindersResponse>(vaultId ? `/entry-reminders?vaultId=${encodeURIComponent(vaultId)}` : '/entry-reminders');
+
+export const createEntryReminder = (body: {
+  cardId: string;
+  vaultId: string;
+  remindAt: number;
+  scope?: EntryReminderScope;
+  title?: string;
+}) => request<{ reminder: EntryReminderItem }>('/entry-reminders', { method: 'POST', body: JSON.stringify(body) });
+
+export const updateEntryReminder = (id: string, patch: { remindAt?: number; scope?: EntryReminderScope }) =>
+  request<{ reminder: EntryReminderItem }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+
+export const removeEntryReminder = (id: string) =>
+  request<{ ok: true }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const scheduleCard = (body: {
+  id?: string;
+  vaultId: string;
+  sendAt: number;
+  payload: string;
+  remind?: boolean;
+  remindScope?: EntryReminderScope;
+}) => request<{ scheduled: ScheduledCardItem }>('/scheduled-cards', { method: 'POST', body: JSON.stringify(body) });
+
+export const updateScheduledCard = (
+  id: string,
+  patch: { sendAt?: number; payload?: string; remind?: boolean; remindScope?: EntryReminderScope },
+) => request<{ scheduled: ScheduledCardItem }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+
+export const publishScheduledCardNow = (id: string) =>
+  request<{ ok: true; cardId: string }>(`/scheduled-cards/${encodeURIComponent(id)}/send-now`, { method: 'POST' });
+
+export const cancelScheduledCard = (id: string) =>
+  request<{ ok: true }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const deliverDueEntryReminders = () =>
+  request<{ published: number; reminded: number }>('/entry-reminders/deliver-due', { method: 'POST' });
 
 /** Sends a scrubbed client crash/error summary when signed in (best-effort, never throws). */
 export async function sendTelemetryError(payload: {

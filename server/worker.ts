@@ -2,6 +2,7 @@ import { createApp } from './app';
 import { removeExpired } from './cleanup';
 import type { Bindings } from './db';
 import { runReminders } from './reminders';
+import { runEntryRemindersAndScheduled } from './entryReminders';
 import { fillReportsSpace } from './reportsSpace';
 import { driveConfigFor, runDriveDeletions } from './driveDeletions';
 import { checkMonitoringAlerts } from './monitoringAlerts';
@@ -69,7 +70,10 @@ export default {
     } else {
       ctx.waitUntil(
         Promise.allSettled([
-          recordCronRun(env.DB, 'reminders', () => runReminders(env, at), at),
+          recordCronRun(env.DB, 'reminders', async () => {
+            await runReminders(env, at);
+            await runEntryRemindersAndScheduled(env, at);
+          }, at),
           recordCronRun(env.DB, 'reports_space', () => fillReportsSpace(env.DB, env, at), at),
           recordCronRun(env.DB, 'drive_deletions', () => runDriveDeletions(env.DB, driveConfigFor(env), at), at),
         ]).then(() => recordCronRun(env.DB, 'monitoring_alerts', () => checkMonitoringAlerts(env.DB, env, at), at)),

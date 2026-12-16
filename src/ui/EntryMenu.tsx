@@ -15,6 +15,9 @@ import { useSelection } from './selection';
 import { ShareDialog } from './ShareDialog';
 import { PlacePicker } from './PlacePicker';
 import { DuePanel } from './TodoDue';
+import { ReminderPicker } from './ReminderPicker';
+import { formatReminderTime } from '../domain/entryReminders';
+import { deleteEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
 import { TagPicker } from './components';
 import { useCanRestore, useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
@@ -461,7 +464,9 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const { repo, drafts, index, vaults, locked, accountId } = useCards();
   const author = useAuthor();
   const toast = useToast();
-  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
+  const [panel, setPanel] = useState<'tags' | 'due' | 'remind' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
+  const cardReminders = useCardReminders(card.id);
+  const activeReminder = cardReminders.find((r) => r.userId === accountId && r.scope === 'me') ?? cardReminders[0] ?? null;
   const [forwardQuery, setForwardQuery] = useState('');
   const [newStickerCol, setNewStickerCol] = useState('');
   const [newStickerColOpen, setNewStickerColOpen] = useState(false);
@@ -796,6 +801,48 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
       </ContextMenu>
     );
   }
+  if (panel === 'remind') {
+    const remVault = vaults.find((v) => v.id === card.vaultId);
+    const canRemindEveryone = !!remVault && (remVault.members ?? 1) > 1 && remVault.role !== 'viewer';
+    const isEncrypted = !!remVault?.encryption;
+    return (
+      <ContextMenu at={at} label="Set reminder" onClose={onClose} wide layout={panel}>
+        <PanelHeader title={activeReminder ? 'Edit reminder' : 'Remind me'} onBack={() => setPanel(null)} />
+        <div className="context-menu__panel">
+          <ReminderPicker
+            mode="remind"
+            initialAt={activeReminder?.remindAt}
+            initialScope={activeReminder?.scope ?? 'me'}
+            canRemindEveryone={canRemindEveryone}
+            onPick={async ({ at: remindAt, scope }) => {
+              await setEntryReminder({
+                cardId: card.id,
+                vaultId: card.vaultId,
+                remindAt,
+                scope,
+                title: isEncrypted ? '' : displayTitle(card),
+              });
+              toast(
+                scope === 'everyone'
+                  ? `Reminder set for everyone · ${formatReminderTime(remindAt)}`
+                  : `Reminder set · ${formatReminderTime(remindAt)}`,
+              );
+              onClose();
+            }}
+            onClear={
+              activeReminder
+                ? async () => {
+                    await deleteEntryReminder(activeReminder.id);
+                    toast('Reminder cleared');
+                    onClose();
+                  }
+                : undefined
+            }
+          />
+        </div>
+      </ContextMenu>
+    );
+  }
 
   const to = card.type === 'note' ? 'todo' : 'note';
   const useIt = !viewOnly && !!card.template;
@@ -886,10 +933,12 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     );
   }
 
+  const canRemind = !card.archived && !card.template && !(card.type === 'note' && card.service);
   const hasPrimary =
     !!extras.open ||
     (!!extras.reply && !viewOnly && !card.archived) ||
     canForward ||
+    canRemind ||
     (can.pin && !card.archived && !card.template) ||
     !!selection ||
     useIt ||
@@ -916,6 +965,13 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           {canForward && (
             <Item icon="forward" onClick={() => setPanel('forward')}>
               Forward to…
+            </Item>
+          )}
+          {canRemind && (
+            <Item icon="bell" onClick={() => setPanel('remind')}>
+              {activeReminder
+                ? `Reminder · ${formatReminderTime(activeReminder.remindAt)}`
+                : 'Remind…'}
             </Item>
           )}
           {can.pin && !card.archived && !card.template && (

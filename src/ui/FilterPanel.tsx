@@ -22,6 +22,7 @@ import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
 import { deviceTimeZone, effectiveNotify, isMutedNow } from '../domain/notifications';
 import { useNotifyDefault } from '../state/notifyDefault';
+import { useEntryRemindersState } from '../state/entryReminders';
 import { extractCardTranslationPieces, matchesSkipLang, translatedSnippet } from '../domain/translatePieces';
 import { useSkipLangs, useSpaceTranslateConfig } from './spaceTranslate';
 import { requestSidebarTranslate, sameLanguageCode, useTranslation, useTranslationsHydrated, type Translation } from './translate';
@@ -1393,6 +1394,10 @@ export const FilterPanel = memo(function FilterPanel({
   const planningOn = useFeature('planning');
   const onlineSpaces = useOnlineSpaces(hasSharedSpaces);
   const tgPresenceMap = useTelegramPresenceMap(accountId);
+  const { reminders: allEntryReminders, scheduled: allScheduledCards } = useEntryRemindersState();
+  const visibleUpcomingCount =
+    allEntryReminders.filter((r) => !(vaults.find((v) => v.id === r.vaultId)?.hidden && locked.has(r.vaultId))).length +
+    allScheduledCards.filter((s) => !(vaults.find((v) => v.id === s.vaultId)?.hidden && locked.has(s.vaultId))).length;
   const now = Date.now();
   const tz = deviceTimeZone();
 
@@ -1403,6 +1408,7 @@ export const FilterPanel = memo(function FilterPanel({
           <nav aria-label="More">
             {/* Open todos due by today, across the spaces in the folder picked: the most used view, so first. */}
             {link('today', 'Today', journalPath({ sort: filter.sort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
+            {link('reminders', 'Reminders', '/reminders', pathname === '/reminders', 'bell', visibleUpcomingCount)}
             {link('history', 'History', historyPath({ ...(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), across: true }), onHistory && across, 'history')}
             {/* Across every space (the folder picked): the calendar, the timeline, Photos, Links and Files, whose Space
                 chip narrows them. A space's own are in its Layout menu (`LayoutMenu`). */}

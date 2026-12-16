@@ -49,7 +49,8 @@ export async function syncReminders(db: Database, records: CardRecord[]): Promis
           )
           .bind(r.id, r.vault_id, reminder.title.slice(0, 200), reminder.due, reminder.due_time)
       : db.prepare(`DELETE FROM reminders WHERE card_id = ?`).bind(r.id);
-    return [kept, ...unsealed];
+    const dropEntryReminders = r.deleted ? [db.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND sent_at IS NULL`).bind(r.id)] : [];
+    return [kept, ...unsealed, ...dropEntryReminders];
   });
   await db.batch(statements.flat());
 }

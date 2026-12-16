@@ -263,6 +263,43 @@ export interface TranslationsResponse {
   more: boolean;
 }
 
+/** Who receives an entry reminder: only the person who set it (`me`) or everyone in the space (`everyone`). */
+export type EntryReminderScope = 'me' | 'everyone';
+
+/** An upcoming reminder attached to an existing entry (note, todo, photo, or chat message). */
+export interface EntryReminderItem {
+  id: string;
+  cardId: string;
+  vaultId: string;
+  userId: string;
+  scope: EntryReminderScope;
+  remindAt: number;
+  /** Preview title for notifications (empty string for encrypted vaults so server never holds plaintext). */
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A Telegram-style scheduled message waiting to be published at `sendAt`. */
+export interface ScheduledCardItem {
+  id: string;
+  vaultId: string;
+  userId: string;
+  sendAt: number;
+  /** Card JSON payload (or `e1:` ciphertext for encrypted vaults). */
+  payload: string;
+  /** Whether to also send a reminder notification when published. */
+  remind: boolean;
+  remindScope: EntryReminderScope;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EntryRemindersResponse {
+  reminders: EntryReminderItem[];
+  scheduled: ScheduledCardItem[];
+}
+
 /** What the server heard in one piece of a voice message: its words, their language, and when each stretch starts, in seconds. */
 export interface ServerTranscript {
   text: string;

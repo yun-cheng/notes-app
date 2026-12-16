@@ -64,6 +64,8 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM active_users_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
     db.prepare(`DELETE FROM slow_requests_daily WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
     db.prepare(`DELETE FROM monitoring_alerts_sent WHERE last_sent_at < ?`).bind(now - ALERT_STATE_RETENTION_MS),
+    db.prepare(`DELETE FROM entry_reminders WHERE sent_at IS NOT NULL AND sent_at < ?`).bind(now - 7 * 86_400_000),
+    db.prepare(`DELETE FROM scheduled_cards WHERE sent_at IS NOT NULL AND sent_at < ?`).bind(now - 7 * 86_400_000),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
 }

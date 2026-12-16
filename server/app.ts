@@ -36,6 +36,7 @@ import { publicRoutes, shareRoutes } from './shares';
 import { syncRoutes } from './sync';
 import { liveRoutes } from './live';
 import { reminderRoutes } from './reminders';
+import { entryReminderRoutes } from './entryReminders';
 import { listVaults, vaultRoutes } from './vaults';
 import { versionRoutes } from './versions';
 import { transcribeRoutes } from './transcribe';
@@ -293,6 +294,7 @@ export function createApp({
   commentRoutes(app, now, sendPush);
   pairingSessionRoutes(app, now);
   reminderRoutes(app, now);
+  entryReminderRoutes(app, now, sendPush);
   draftRoutes(app, now);
   reportRoutes(app, now, sendPush);
   callRoutes(app, now, sendPush, webFetch);

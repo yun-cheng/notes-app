@@ -390,7 +390,7 @@ struct JournalBox: View {
                 #endif
                 VoiceRecordButton(vaultId: targetVault, recording: recording, start: recordNow) { node in attached.append(node) }
                 if !empty {
-                    Button(action: send) {
+                    Button(action: { send() }) {
                         Image(systemName: "arrow.up")
                             .font(.body.weight(.semibold))
                             .frame(width: 32, height: 32)

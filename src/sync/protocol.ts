@@ -4,7 +4,7 @@ import type { ServerFeatureFlags, UserFeaturesState } from '../domain/features';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
-import type { AiAccess, CardRecord, Vault } from '../domain/types';
+import type { AiAccess, CardRecord, FeedPlatform, Vault } from '../domain/types';
 
 export const PUSH_LIMIT = 40;
 export const PULL_LIMIT = 200;
@@ -632,4 +632,42 @@ export interface AdminHealthResponse {
     totalWindow: number;
     recent: AdminServerErrorRow[];
   };
+}
+
+export type SpaceFeedKind = 'rss' | 'push';
+
+export interface SpaceFeedItem {
+  id: string;
+  vaultId: string;
+  kind: SpaceFeedKind;
+  platform: FeedPlatform;
+  url: string | null;
+  title: string;
+  intervalMinutes: number;
+  nextPollAt: number;
+  lastPolledAt: number | null;
+  lastError: string | null;
+  lastItemCount: number;
+  paused: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SpaceFeedListResponse {
+  feeds: SpaceFeedItem[];
+}
+
+export interface CreateSpaceFeedResponse {
+  feed: SpaceFeedItem;
+  imported?: number;
+  skipped?: number;
+  /** Returned ONCE when creating or rotating a `push` bridge feed. */
+  token?: string;
+  pushUrl?: string;
+}
+
+export interface SyncSpaceFeedResponse {
+  feed: SpaceFeedItem;
+  imported: number;
+  skipped: number;
 }

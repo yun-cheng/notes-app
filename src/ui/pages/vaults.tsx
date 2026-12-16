@@ -21,6 +21,7 @@ import {
   type PrivacyTier,
 } from '../../domain/privacyTiers';
 import { PrivacyTierPicker } from '../PrivacyTierPicker';
+import { FeedSourcesSection } from '../FeedSourcesSection';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
 import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
 import { useTelegramStatus } from '../../telegram/status';
@@ -1625,6 +1626,7 @@ export function VaultPage() {
       {/* By who it affects (since 2026-12-05): the space, for everyone; its people; who can see it; then this member's own. */}
       {!vault.withheld && <ThisSpaceSection key={`space-${vault.id}`} vault={vault} />}
       {!vault.withheld && vault.chat?.telegram && <TelegramLinkSection key={`telegram-${vault.id}`} vault={vault} />}
+      {!vault.withheld && <FeedSourcesSection key={`feeds-${vault.id}`} vault={vault} />}
       <VaultPeopleSection key={`people-${vault.id}`} vault={vault} />
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
       {!vault.withheld && <JustForYouSection vault={vault} />}

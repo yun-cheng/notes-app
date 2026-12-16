@@ -1,0 +1,84 @@
+# Social Feed Bridges for Notes
+
+Connect **Instagram, Threads, X (Twitter), Facebook, YouTube, Reddit, Bluesky, or any RSS/Atom/JSON feed** to any regular (non-E2EE) Space in Notes — for example, create an **Instagram** Space, a **Threads** Space, and an **X** Space.
+
+Open **Space → Settings → Feed sources** to manage feeds for that Space.
+
+---
+
+## Option 1 — Self-Hosted RSSHub (Recommended for most platforms)
+
+[DIYgod/RSSHub](https://github.com/DIYgod/RSSHub) turns 1,000+ social sites into standard JSON/RSS feeds and is maintained by a large open-source community.
+
+1. Start RSSHub locally or on a small VPS using `docker-compose.rsshub.yml`:
+   ```bash
+   docker compose -f bridges/docker-compose.rsshub.yml up -d
+   ```
+2. Expose RSSHub over HTTPS (e.g. Cloudflare Tunnel, Caddy, or Tailscale Funnel) so your Notes Worker can poll it.
+3. In **Space → Settings → Feed sources → RSS / RSSHub URL**, paste any RSSHub route (append `?format=json` for fastest parsing):
+   - Instagram user: `https://your-rsshub.example/instagram/user/<username>?format=json`
+   - Threads user: `https://your-rsshub.example/threads/<username>?format=json`
+   - X / Twitter user: `https://your-rsshub.example/twitter/user/<username>?format=json`
+   - YouTube channel (native, no RSSHub needed): `https://www.youtube.com/feeds/videos.xml?channel_id=<id>`
+   - Reddit subreddit (native): `https://www.reddit.com/r/<subreddit>/.rss`
+   - Bluesky profile (native): `https://bsky.app/profile/<handle>/rss`
+
+> **Tip:** To avoid manually refreshing Instagram/X/Facebook cookies in `.env`, pair RSSHub with [easychen/CookieCloud](https://github.com/easychen/CookieCloud).
+
+---
+
+## Option 2 — Push Bridge for Logged-In Home Feeds (`instagrapi` / `twikit` / Custom)
+
+If you want your **actual Following / Home feed** (including private friends' posts), create a **Push bridge token** inside **Space → Settings → Feed sources → Push bridge token** and run one of the lightweight local bridge scripts below on your Mac/Linux machine (e.g. every 30 minutes via `cron` or `launchd`).
+
+### Instagram Home Feed (`instagram_home_bridge.py`)
+Uses [subzeroid/instagrapi](https://github.com/subzeroid/instagrapi) to pull your Instagram timeline and push new posts (with captions and carousel photos) to your Instagram Space:
+
+```bash
+pip install instagrapi requests
+export NOTES_PUSH_URL="https://your-notes-app.example/api/feeds/push"
+export NOTES_FEED_TOKEN="<paste token from Space Settings>"
+export IG_SESSION_FILE="$HOME/.config/notes-bridges/ig-session.json"
+python3 bridges/instagram_home_bridge.py
+```
+
+### X / Twitter Following Timeline (`x_home_bridge.py`)
+Uses [d60/twikit](https://github.com/d60/twikit) with your browser cookies (`auth_token`, `ct0`) to pull your chronological X Following feed:
+
+```bash
+pip install twikit requests
+export NOTES_PUSH_URL="https://your-notes-app.example/api/feeds/push"
+export NOTES_FEED_TOKEN="<paste token from Space Settings>"
+export X_COOKIES_FILE="$HOME/.config/notes-bridges/x-cookies.json"
+python3 bridges/x_home_bridge.py
+```
+
+---
+
+## Push API Contract (`POST /api/feeds/push`)
+
+Any custom script, browser extension, or n8n/Shortcuts workflow can push posts directly into a Space:
+
+```http
+POST /api/feeds/push
+Authorization: Bearer <feed_token>
+Content-Type: application/json
+
+{
+  "items": [
+    {
+      "externalId": "ig-351234567890",
+      "platform": "instagram",
+      "author": "@natgeo",
+      "title": "",
+      "text": "Golden hour in Patagonia",
+      "url": "https://www.instagram.com/p/ABC123/",
+      "publishedAt": 1765843200000,
+      "images": ["https://cdn.example.com/photo1.jpg"]
+    }
+  ]
+}
+```
+
+- Up to **50 items** per request.
+- Posts are automatically **deduplicated** by `externalId` per Space, so re-pushing the same timeline is always safe and idempotent.

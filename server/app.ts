@@ -37,6 +37,7 @@ import { syncRoutes } from './sync';
 import { liveRoutes } from './live';
 import { reminderRoutes } from './reminders';
 import { entryReminderRoutes } from './entryReminders';
+import { spaceFeedPublicRoutes, spaceFeedSessionRoutes } from './spaceFeeds';
 import { listVaults, vaultRoutes } from './vaults';
 import { versionRoutes } from './versions';
 import { transcribeRoutes } from './transcribe';
@@ -219,6 +220,7 @@ export function createApp({
   googlePhotosPublicRoutes(app, googleFetch, now);
   googleCalendarPublicRoutes(app, googleFetch, now);
   captureExportPublicRoutes(app, now);
+  spaceFeedPublicRoutes(app, now);
   publicRoutes(app, googleFetch, now);
   callPublicRoutes(app, now, webFetch);
   inviteLinkPublicRoutes(app, now);
@@ -295,6 +297,7 @@ export function createApp({
   pairingSessionRoutes(app, now);
   reminderRoutes(app, now);
   entryReminderRoutes(app, now, sendPush);
+  spaceFeedSessionRoutes(app, webFetch, now);
   draftRoutes(app, now);
   reportRoutes(app, now, sendPush);
   callRoutes(app, now, sendPush, webFetch);

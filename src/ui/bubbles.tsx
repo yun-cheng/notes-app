@@ -24,6 +24,7 @@ import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
+import { feedPlatformLabel } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import { deleteEntryReminder, rescheduleEntryReminder, useCardReminders } from '../state/entryReminders';
@@ -174,15 +175,86 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   );
 }
 
-/** Top strip of a bubble (sender header + quoted reply), omitted when neither is shown. */
+/** Social / RSS feed attribution bar (platform pill, author/source, and external link). */
+function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
+  const feed = card.feed;
+  if (!feed) return null;
+  const who = feed.author || feed.source;
+  const secondary = feed.author && feed.source && feed.source !== feed.author ? feed.source : null;
+  return (
+    <div className="bubble__feed-head">
+      <span className={`bubble__feed-badge bubble__feed-badge--${feed.platform}`}>
+        {feedPlatformLabel(feed.platform)}
+      </span>
+      {who && <span className="bubble__feed-author">{who}</span>}
+      {secondary && <span className="bubble__feed-source">· {secondary}</span>}
+      {feed.url && (
+        <a
+          className="bubble__feed-link"
+          href={feed.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open original post"
+          onClick={(e) => e.stopPropagation()}
+        >
+          Open ↗
+        </a>
+      )}
+    </div>
+  );
+}
+
+/** Responsive media strip for external preview images imported from a connected feed. */
+function FeedMedia({ card }: { card: NoteCard }) {
+  const images = card.feed?.images;
+  const [broken, setBroken] = useState<Set<string>>(() => new Set());
+  if (!images || !images.length) return null;
+  const visible = images.filter((src) => !broken.has(src));
+  if (!visible.length) return null;
+  const layoutClass = visible.length === 1 ? 'bubble__feed-media--1' : visible.length === 2 ? 'bubble__feed-media--2' : 'bubble__feed-media--multi';
+  return (
+    <div className={`bubble__feed-media ${layoutClass}`}>
+      {visible.map((src, idx) => (
+        <a
+          key={src}
+          href={card.feed?.url || src}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="bubble__feed-img-link"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <img
+            src={src}
+            alt={card.title ? `${card.title} (${idx + 1})` : `Feed photo ${idx + 1}`}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            className="bubble__feed-img"
+            onError={() =>
+              setBroken((cur) => {
+                if (cur.has(src)) return cur;
+                const next = new Set(cur);
+                next.add(src);
+                return next;
+              })
+            }
+          />
+        </a>
+      ))}
+    </div>
+  );
+}
+
+/** Top strip of a bubble (sender header + feed source + quoted reply), omitted when none is shown. */
 function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: boolean; grouped?: boolean }) {
   const { accountId } = useServices();
   const oneOnOne = useContext(OneOnOneContext);
   const showSender = !mine && !grouped && !oneOnOne && !!card.author && card.author.id !== accountId;
+  const showFeed = !!card.feed;
   const showReply = !!card.replyTo;
-  if (!showSender && !showReply && !card.forwardedFrom) return null;
+  if (!showSender && !showFeed && !showReply && !card.forwardedFrom) return null;
   return (
     <div className="bubble__top">
+      {showFeed && <FeedSourceHead card={card} />}
       {showSender && <SenderHeader author={card.author!} />}
       {card.forwardedFrom && (
         <span className="bubble__forwarded">
@@ -1425,6 +1497,7 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
     <div ref={bubbleRef} className={`bubble${mine ? ' bubble--mine' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
       <BubbleTop card={note} mine={mine} grouped={grouped} />
       <AttachedPhotos card={note} />
+      <FeedMedia card={note} />
       {title && (
         <strong className="bubble__title">
           <LinkedText text={title} />

@@ -4,13 +4,13 @@ import type { CalendarEvent } from '../domain/calendarImport';
 import type { ChatFolder } from '../domain/chatFolders';
 import type { StoredAttachment } from '../domain/attachments';
 import type { AiSessionMinutes, TempAiAccess } from '../domain/privacyTiers';
-import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
+import type { AiAccess, CardRecord, FeedPlatform, JSONNode, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoTransport, UploadResult } from '../photos/types';
 import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, DraftChange, DraftsResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpacePresenceResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -1225,6 +1225,53 @@ export const cancelScheduledCard = (id: string) =>
 
 export const deliverDueEntryReminders = () =>
   reminderRequest<{ published: number; reminded: number }>('/entry-reminders/deliver-due', { method: 'POST' });
+
+export const listSpaceFeeds = (vaultId: string) =>
+  reminderRequest<SpaceFeedListResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds`).then((r) => r.feeds);
+
+export const createSpaceFeed = (
+  vaultId: string,
+  body: {
+    kind: SpaceFeedKind;
+    url?: string;
+    title?: string;
+    platform?: FeedPlatform;
+    intervalMinutes?: number;
+    syncNow?: boolean;
+  },
+) =>
+  reminderRequest<CreateSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+export const updateSpaceFeed = (
+  vaultId: string,
+  feedId: string,
+  patch: {
+    title?: string;
+    platform?: FeedPlatform;
+    paused?: boolean;
+    intervalMinutes?: number;
+    rotateToken?: boolean;
+  },
+) =>
+  reminderRequest<CreateSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+
+export const deleteSpaceFeed = (vaultId: string, feedId: string) =>
+  reminderRequest<{ ok: true }>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}`, {
+    method: 'DELETE',
+  });
+
+export const syncSpaceFeedNow = (vaultId: string, feedId: string) =>
+  reminderRequest<SyncSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}/sync`, {
+    method: 'POST',
+  });
+
+export type { SpaceFeedItem };
 
 /** Sends a scrubbed client crash/error summary when signed in (best-effort, never throws). */
 export async function sendTelemetryError(payload: {

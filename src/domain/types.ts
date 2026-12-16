@@ -111,6 +111,8 @@ interface CardCommon extends CardEnvelope {
   pinnedAt?: number | null;
   /** The Telegram message it was imported from (since 2026-12-10, `telegramImport.ts`). Missing on most cards. */
   telegram?: TelegramSource | null;
+  /** Social / RSS feed attribution when imported into a Feed-Linked Space. Missing on most cards. */
+  feed?: CardFeedSource | null;
   /** Who it was forwarded from, shown over it as Telegram shows it. Missing on most cards. */
   forwardedFrom?: string | null;
   /** When its words were last changed after it was sent, shown as "edited". Only imported messages have it so far. */
@@ -147,6 +149,24 @@ export interface SentTranslation {
   via?: 'server' | 'device';
   /** Server HMAC proof returned by `/api/translate/text` so sync push can verify Gemma 4 provenance before caching in D1. */
   sig?: string;
+}
+
+/** Supported social / feed platforms for Feed-Linked Spaces. */
+export type FeedPlatform = 'instagram' | 'threads' | 'x' | 'facebook' | 'youtube' | 'reddit' | 'bluesky' | 'mastodon' | 'rss' | 'web';
+
+/** Origin metadata stored on entries imported from a connected RSS / RSSHub / social push feed. */
+export interface CardFeedSource {
+  platform: FeedPlatform;
+  /** Human-readable source label (e.g. "Instagram @natgeo" or "RSSHub Threads"). */
+  source?: string;
+  /** Original post author name or @handle. */
+  author?: string;
+  /** Original post permalink. */
+  url?: string;
+  /** Up to 6 HTTPS media preview URLs (shown inline when not yet archived to Drive). */
+  images?: string[];
+  /** Stable deduplication ID from the upstream feed or bridge. */
+  externalId?: string;
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */

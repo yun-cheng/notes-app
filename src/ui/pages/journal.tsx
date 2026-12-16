@@ -2,16 +2,17 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useM
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
-import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
+import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
 import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
-import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
+import { useCards, useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
 import { useFeature } from '../../state/features';
-import { scheduledPayloadPreview } from '../../domain/entryReminders';
+import { plainText } from '../../domain/content';
+import { cardPayloadTitle, scheduledPlainSearchText } from '../../domain/entryReminders';
 import { useEntryRemindersState } from '../../state/entryReminders';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
@@ -172,6 +173,7 @@ function useWide() {
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
   const { index, vaults, locked, locks, accountId, sharedInto } = useCards();
+  const { keyring } = useServices();
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const viewOnly = useViewOnly();
   const today = useToday();
@@ -196,7 +198,8 @@ function JournalStream() {
   // The field takes the title's place, so it names the space it searches.
   const search = usePageSearch({ placeholder: vault && !filter.archived && !filter.template ? `Search ${vault.name}` : 'Search entries', fromFoot: (filter.sort ?? 'written') === 'written' && !filter.board, off: vaultLocked });
   const { words, found } = search;
-  const { reminders: activeReminders, scheduled: activeScheduled } = useEntryRemindersState();
+  const { reminders: activeReminders, scheduled: activeScheduled } = useEntryRemindersState(scheduleView);
+  const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
   const remindedCardIds = useMemo(() => {
     if (!scheduleView) return null;
     const allowedVaults = filter.vaultIds ? new Set(filter.vaultIds) : null;
@@ -204,32 +207,72 @@ function JournalStream() {
     for (const r of activeReminders) {
       if (filter.vaultId && r.vaultId !== filter.vaultId) continue;
       if (!filter.vaultId && allowedVaults && !allowedVaults.has(r.vaultId)) continue;
-      const rv = vaults.find((v) => v.id === r.vaultId);
+      const rv = vaultById.get(r.vaultId);
       if (rv?.hidden && locked.has(rv.id)) continue;
       set.add(r.cardId);
     }
     return set;
-  }, [scheduleView, activeReminders, filter.vaultId, filter.vaultIds, vaults, locked]);
+  }, [scheduleView, activeReminders, filter.vaultId, filter.vaultIds, vaultById, locked]);
+
+  // Decode unlocked E2EE scheduled payloads only when actively searching inside `Type: Reminders`.
+  const [decodedSchedSearch, setDecodedSchedSearch] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const needle = words.trim().toLowerCase();
+  useEffect(() => {
+    if (!scheduleView || !needle) return;
+    const cipherItems = activeScheduled.filter((s) => s.payload.startsWith('e1:') && !locked.has(s.vaultId));
+    if (!cipherItems.length) return;
+    let live = true;
+    void Promise.all(
+      cipherItems.map(async (s) => {
+        const decoded = await keyring.decode(s.payload, { id: s.id, vaultId: s.vaultId }).catch(() => null);
+        if (!decoded) return [s.id, ''] as const;
+        const body = decoded.type === 'tag' ? '' : plainText(decoded.content);
+        const text = `${cardPayloadTitle(decoded)} ${body}`.toLowerCase();
+        return [s.id, text] as const;
+      }),
+    ).then((entries) => {
+      if (live) setDecodedSchedSearch(new Map(entries));
+    });
+    return () => {
+      live = false;
+    };
+  }, [scheduleView, needle, activeScheduled, locked, keyring]);
+
   const visibleScheduled = useMemo(() => {
     if (!scheduleView) return [];
     const allowedVaults = filter.vaultIds ? new Set(filter.vaultIds) : null;
-    const needle = words.trim().toLowerCase();
     return activeScheduled.filter((s) => {
       if (filter.vaultId && s.vaultId !== filter.vaultId) return false;
       if (!filter.vaultId && allowedVaults && !allowedVaults.has(s.vaultId)) return false;
-      const sv = vaults.find((v) => v.id === s.vaultId);
+      const sv = vaultById.get(s.vaultId);
       if (sv?.hidden && locked.has(sv.id)) return false;
-      if (needle && !locked.has(s.vaultId) && !scheduledPayloadPreview(s.payload).toLowerCase().includes(needle)) return false;
+      if (needle) {
+        if (locked.has(s.vaultId)) return false;
+        const hay = s.payload.startsWith('e1:') ? (decodedSchedSearch.get(s.id) ?? '') : scheduledPlainSearchText(s.payload);
+        if (!hay.includes(needle)) return false;
+      }
       return true;
     });
-  }, [scheduleView, activeScheduled, filter.vaultId, filter.vaultIds, vaults, locked, words]);
+  }, [scheduleView, activeScheduled, filter.vaultId, filter.vaultIds, vaultById, locked, needle, decodedSchedSearch]);
   // Worked out again only when the cards, the filter, the day or what's found change: not on every redraw, a
   // keystroke in the search field that finds the same entries or a pick included.
   const filterKey = JSON.stringify(filter);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const listed = useMemo(() => {
     if (scheduleView && remindedCardIds) {
-      return streamItems(index, { ...filter, reminder: undefined }, today, sharedInto).filter((i) => remindedCardIds.has(i.card.id));
+      // Strip hidden filters (has/when/tagId) and also include archived/template reminded entries so every badge-counted reminder shows.
+      const base = streamItems(index, { vaultId: filter.vaultId, vaultIds: filter.vaultIds, sort: filter.sort }, today, sharedInto).filter((i) =>
+        remindedCardIds.has(i.card.id),
+      );
+      const seen = new Set(base.map((i) => i.card.id));
+      for (const id of remindedCardIds) {
+        if (seen.has(id)) continue;
+        const c = index.byId.get(id);
+        if (!c || c.type === 'tag' || c.deleted) continue;
+        const at = c.createdAt;
+        base.push({ card: c, day: toDateKey(new Date(at)), at });
+      }
+      return base;
     }
     return streamItems(index, filter, today, sharedInto);
   }, [index, filterKey, today, sharedInto, scheduleView, remindedCardIds]);
@@ -431,9 +474,9 @@ function JournalStream() {
 
   const selecting = selection.selecting;
   // The list of entries, which keeps its own place once it has any, rather than the board or a vault's lock.
-  const streamShown = !(vault && vaultLocked) && !vault?.withheld && !filter.board && items.length > 0;
+  const streamShown = !(vault && vaultLocked) && !vault?.withheld && !filter.board && (items.length > 0 || visibleScheduled.length > 0);
   // How many entries are on screen, beside the title; while picking, the title says how many are picked.
-  const shown = vaultLocked ? 0 : order.length;
+  const shown = vaultLocked ? 0 : selecting ? order.length : order.length + visibleScheduled.length;
   const count = shown > 0 && (
     <span className="page__count" title={entries(shown)}>
       {selecting ? `of ${shown}` : shown}
@@ -799,7 +842,7 @@ export function Stream({
   // Once, when the first entries show: they can arrive after the page does. The stream remounts when the filter changes.
   const scrolled = useRef(false);
   useLayoutEffect(() => {
-    if (scrolled.current || !items.length) return;
+    if (scrolled.current || (!items.length && !tail)) return;
     scrolled.current = true;
     const el = show && root.current?.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(show)}"], [data-entry-id="${CSS.escape(show)}"]`);
     if (!el) {
@@ -829,7 +872,7 @@ export function Stream({
     setTimeout(() => el.classList.remove('is-shown'), 2400);
     // Shown once: not again on a reload or coming back to the page.
     void navigate(location.pathname + location.search, { replace: true, state: null });
-  }, [items.length, chat]);
+  }, [items.length, !!tail, chat]);
 
   const group = sortGroup(sort, index.tagGroups.groups);
   const label = (day: string) => {

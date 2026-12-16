@@ -385,3 +385,14 @@ describe('Telegram duplicate entry deduplication', () => {
   });
 });
 
+describe('unified reminder filter', () => {
+  it('parses ?reminder=1 and legacy ?scheduled=1 alias, serializes to reminder=1, and excludes dated views', () => {
+    expect(parseFilter(new URLSearchParams('reminder=1&vault=v1'))).toEqual({ reminder: true, vaultId: 'v1' });
+    expect(parseFilter(new URLSearchParams('scheduled=1&vault=v1'))).toEqual({ reminder: true, vaultId: 'v1' });
+    expect(filterParams({ reminder: true, vaultId: 'v1' }).toString()).toBe('vault=v1&reminder=1');
+    expect(isFiltered({ reminder: true })).toBe(true);
+    expect(datedFilter({ reminder: true })).toBeNull();
+    expect(filterParts({ reminder: true, vaultId: 'v1' }).map((p) => p.part)).toEqual(['vaultId', 'reminder']);
+  });
+});
+

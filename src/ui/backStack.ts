@@ -81,7 +81,7 @@ function opensOverHome(location: Location): boolean {
   if (pathname === '/' || /^\/(s|pair|oauth)\b/.test(pathname)) return false;
   if (pathname !== '/journal') return true;
   const f = parseFilter(new URLSearchParams(location.search));
-  return !!(f.vaultId || f.tagId || f.status || f.template || f.when || f.archived);
+  return !!(f.vaultId || f.tagId || f.status || f.template || f.reminder || f.when || f.archived);
 }
 
 /** Watches the history for `useBackToClose`. Placed after the routes, so what a page opens registers first. */

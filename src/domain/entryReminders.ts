@@ -1,4 +1,4 @@
-import { displayTitle } from './content';
+import { displayTitle, plainText } from './content';
 import { parsePayload } from './payload';
 import type { Card, CardPayload } from './types';
 
@@ -154,5 +154,18 @@ export function scheduledPayloadPreview(payload: string): string {
     return cardPayloadTitle(parsed) || 'Scheduled entry';
   } catch {
     return 'Scheduled entry';
+  }
+}
+
+/** Extracts full lowercased searchable text (title + body) for a plaintext scheduled payload; returns '' for `e1:` ciphertext. */
+export function scheduledPlainSearchText(payload: string): string {
+  if (!payload || payload.startsWith('e1:')) return '';
+  try {
+    const parsed = parsePayload(payload);
+    const title = cardPayloadTitle(parsed);
+    const body = parsed.type === 'tag' ? '' : plainText(parsed.content);
+    return `${title} ${body}`.toLowerCase();
+  } catch {
+    return scheduledPayloadPreview(payload).toLowerCase();
   }
 }

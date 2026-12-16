@@ -961,7 +961,7 @@ function ReminderMark({ card }: { card: NoteCard | TodoCard }) {
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [open, editing, selectedId, reminders.length]);
+  }, [open, selectedId, reminders.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -969,21 +969,19 @@ function ReminderMark({ card }: { card: NoteCard | TodoCard }) {
       const target = e.target as Node;
       if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
-      setEditing(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         setOpen(false);
-        setEditing(false);
       }
     };
     document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
 

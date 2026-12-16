@@ -148,11 +148,12 @@ export function ReminderPicker({
       )}
 
       <div className="rem-picker__presets">
-        {presets.map((p) => (
+        {presets.map((p, idx) => (
           <button
             key={p.id}
             type="button"
             className="rem-picker__preset"
+            autoFocus={idx === 0}
             disabled={busy}
             onClick={() => commitPreset(p.id, p.at)}
           >
@@ -214,7 +215,7 @@ export function ReminderPicker({
   );
 }
 
-/** Centered modal dialog wrapping `ReminderPicker` so date/time picking is roomy and accessible on desktop & mobile. */
+/** Modal dialog wrapping `ReminderPicker` (centered on desktop, bottom sheet on mobile). */
 export function ReminderDialog({
   title,
   subtitle,
@@ -226,35 +227,39 @@ export function ReminderDialog({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   const backdrop = useBackdropClose(onClose);
   useDialogFocus(dialogRef);
   useBackToClose(onClose);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.isComposing) {
         e.preventDefault();
-        e.stopPropagation();
-        onClose();
+        e.stopImmediatePropagation();
+        closeRef.current();
       }
     };
-    document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
 
   return createPortal(
     <div
-      className="dialog-backdrop"
+      className="dialog-backdrop rem-dialog-backdrop"
       role="presentation"
-      {...backdrop}
       onPointerDown={(e) => {
         e.stopPropagation();
         backdrop.onPointerDown(e);
       }}
+      onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
         backdrop.onClick(e);
       }}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.stopPropagation()}
     >
       <div
         ref={dialogRef}

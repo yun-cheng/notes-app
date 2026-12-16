@@ -2182,9 +2182,10 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .rem-picker__submit { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px; font-size: 13px; }
 .rem-picker__clear { padding: 7px 10px; font-size: 12.5px; color: var(--alert); }
 
+.rem-dialog-backdrop { z-index: 70; }
 .rem-dialog {
-  max-width: 400px; display: flex; flex-direction: column; gap: 14px;
-  max-height: min(86dvh, 620px); overflow-y: auto;
+  max-width: 400px; gap: 14px;
+  max-height: min(86dvh, 620px);
 }
 @media (min-width: 860px) {
   .rem-dialog { width: calc(100vw - 32px); }
@@ -2212,14 +2213,20 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .filter-chip--sched:hover { background: var(--accent-soft); }
 .filter-chip--sched.is-set { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 
-.bubble--scheduled {
+.bubble.bubble--scheduled,
+.bubble.bubble--scheduled:hover,
+.bubble.bubble--scheduled.bubble--mine:not(.tint) {
   border-style: dashed;
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .bubble__sched-meta {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px;
 }
-.bubble__sched-time { cursor: default; }
+.bubble__sched-time {
+  display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 6px;
+  border-radius: 999px; background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
+  color: var(--accent); font: 600 11px/1 var(--sans); white-space: nowrap;
+}
 .bubble__sched-pill {
   padding: 1px 6px; border-radius: 999px; background: var(--sunken);
   color: var(--muted); font-size: 11px; font-weight: 500;
@@ -2254,7 +2261,6 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .sched-row__meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .sched-row__tag { padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 600; }
 .sched-row__actions { display: flex; align-items: center; gap: 4px; }
-.sched-row__edit { flex-basis: 100%; padding-top: 8px; border-top: 1px solid var(--line); }
 .bubble__bilingual {
   margin-top: 5px; padding: 5px 0 1px 9px;
   border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);

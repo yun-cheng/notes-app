@@ -246,7 +246,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
             label: vaultScheduleCounts.total > 0 ? `Reminders (${vaultScheduleCounts.total})` : 'Reminders',
             icon: 'bell' as const,
             checked: !!filter.reminder,
-            next: { ...filter, type: undefined, status: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
+            next: { ...filter, type: undefined, status: undefined, has: undefined, when: undefined, tagId: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
           },
         ]
       : []),
@@ -374,7 +374,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
           to={path(
             filter.reminder
               ? without('reminder')
-              : { ...filter, type: undefined, status: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
+              : { ...filter, type: undefined, status: undefined, has: undefined, when: undefined, tagId: undefined, ...clearSpecialTypes, reminder: true, board: undefined },
           )}
           aria-label={`Scheduled & reminders (${vaultScheduleCounts.total})`}
           title={`Scheduled & reminders (${vaultScheduleCounts.total})`}

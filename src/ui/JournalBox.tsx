@@ -272,17 +272,26 @@ export function JournalBox({
 
   useEffect(() => {
     if (sendMenuMode !== 'choices') return;
+    // Move keyboard focus into the choice menu so pressing Enter selects "Schedule message…" instead of re-opening it.
+    requestAnimationFrame(() => {
+      sendMenuRef.current?.querySelector<HTMLButtonElement>('.composer__send-menu button')?.focus();
+    });
     const onDown = (e: PointerEvent) => {
       if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) setSendMenuMode(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSendMenuMode(null);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setSendMenuMode(null);
+        editorRef.current?.commands.focus();
+      }
     };
     document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [sendMenuMode]);
 
@@ -466,15 +475,6 @@ export function JournalBox({
   ) => {
     const editor = editorRef.current;
     if (!editor || submittingRef.current || latest.current.saving || latest.current.translatingDraft) return;
-    // In `Type: Reminders`, submitting opens the Schedule / Send & remind choice menu directly.
-    if (!afterSaveReminder && !skipOutgoingTranslate && latest.current.filter.reminder) {
-      setSendMenuMode('choices');
-      return;
-    }
-    if (latest.current.slowRemaining > 0) {
-      toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
-      return;
-    }
     const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply, vaults: vs, spaceTranslate: st } = latest.current;
     const docJsonObj = editor.getJSON() as JSONNode;
     const read = entriesFromDoc(docJsonObj, day);
@@ -488,6 +488,15 @@ export function JournalBox({
       ];
     }
     if (!entries.length) return;
+    // In `Type: Reminders`, submitting a non-empty draft opens the Schedule / Send & remind choice menu directly.
+    if (!afterSaveReminder && !skipOutgoingTranslate && f.reminder) {
+      setSendMenuMode('choices');
+      return;
+    }
+    if (latest.current.slowRemaining > 0) {
+      toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
+      return;
+    }
 
     // Ask to unlock a locked target vault before spending translation quota or latency.
     const lockedTarget = targetVaultIds(entries, f, vs).find((id) => latest.current.locked.has(id));

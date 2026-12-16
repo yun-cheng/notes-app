@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { plainText } from '../domain/content';
 import { cardPayloadTitle, formatReminderTime, scheduledPayloadPreview } from '../domain/entryReminders';
@@ -27,6 +27,18 @@ interface DecodedScheduledView {
   preview: string;
 }
 
+const LOCKED_VIEW: DecodedScheduledView = {
+  title: '',
+  body: 'Private scheduled message',
+  preview: 'Private scheduled message',
+};
+
+const ENCRYPTED_VIEW: DecodedScheduledView = {
+  title: '',
+  body: 'Encrypted scheduled message',
+  preview: 'Encrypted scheduled message',
+};
+
 function viewFromPayload(decoded: CardPayload): DecodedScheduledView {
   if (decoded.type === 'tag') {
     const title = decoded.title || 'Scheduled entry';
@@ -38,63 +50,51 @@ function viewFromPayload(decoded: CardPayload): DecodedScheduledView {
   return { title, body: body && body !== title ? body : !title ? preview : '', preview };
 }
 
-function initialScheduledView(item: ScheduledCardItem, locked: boolean): DecodedScheduledView {
-  if (locked) return { title: '', body: 'Private scheduled message', preview: 'Private scheduled message' };
-  if (item.payload.startsWith('e1:')) return { title: '', body: 'Encrypted scheduled message', preview: 'Encrypted scheduled message' };
-  try {
-    return viewFromPayload(parsePayload(item.payload));
-  } catch {
-    const preview = scheduledPayloadPreview(item.payload);
-    return { title: '', body: preview, preview };
-  }
-}
-
+/**
+ * Decodes a scheduled card for display. Locked and plaintext views are derived synchronously via `useMemo`
+ * (preventing any 1-frame plaintext flash on lock or redundant mount parses); only `e1:` ciphertext decodes async.
+ */
 function useDecodedScheduledView(item: ScheduledCardItem, locked: boolean): DecodedScheduledView {
   const { keyring } = useServices();
-  const [view, setView] = useState<DecodedScheduledView>(() => initialScheduledView(item, locked));
+  const isCipher = item.payload.startsWith('e1:');
+  const cacheKey = `${item.id}:${item.payload}`;
+  const [decodedCipher, setDecodedCipher] = useState<{ key: string; view: DecodedScheduledView } | null>(null);
+
+  const syncView = useMemo<DecodedScheduledView>(() => {
+    if (locked) return LOCKED_VIEW;
+    if (isCipher) return ENCRYPTED_VIEW;
+    try {
+      return viewFromPayload(parsePayload(item.payload));
+    } catch {
+      const preview = scheduledPayloadPreview(item.payload);
+      return { title: '', body: preview, preview };
+    }
+  }, [item.payload, isCipher, locked]);
 
   useEffect(() => {
-    if (locked || !item.payload.startsWith('e1:')) {
-      setView(initialScheduledView(item, locked));
-      return;
-    }
+    if (locked || !isCipher) return;
     let live = true;
     void keyring
       .decode(item.payload, { id: item.id, vaultId: item.vaultId })
       .then((decoded) => {
         if (!live) return;
-        if (!decoded) {
-          setView({ title: '', body: 'Encrypted scheduled message', preview: 'Encrypted scheduled message' });
-          return;
-        }
-        setView(viewFromPayload(decoded));
+        setDecodedCipher({ key: cacheKey, view: decoded ? viewFromPayload(decoded) : ENCRYPTED_VIEW });
       })
-      .catch(() => live && setView({ title: '', body: 'Encrypted scheduled message', preview: 'Encrypted scheduled message' }));
+      .catch(() => live && setDecodedCipher({ key: cacheKey, view: ENCRYPTED_VIEW }));
     return () => {
       live = false;
     };
-  }, [item.id, item.vaultId, item.payload, locked, keyring]);
+  }, [item.id, item.vaultId, item.payload, isCipher, locked, keyring, cacheKey]);
 
-  return view;
+  if (locked) return LOCKED_VIEW;
+  if (isCipher) return decodedCipher?.key === cacheKey ? decodedCipher.view : ENCRYPTED_VIEW;
+  return syncView;
 }
 
-/** One scheduled message rendered in the journal's native entry bubble style (inside `<Stream tail={...}>`). */
-function ScheduledBubbleItem({
-  item,
-  spaceName,
-  locked,
-  canRemindEveryone,
-  chatRoom,
-}: {
-  item: ScheduledCardItem;
-  spaceName?: string;
-  locked: boolean;
-  canRemindEveryone: boolean;
-  chatRoom: boolean;
-}) {
+/** Shared actions & reschedule modal state for a scheduled card (reused by journal bubbles and `/reminders` rows). */
+function useScheduledCardActions(item: ScheduledCardItem, preview: string, canRemindEveryone: boolean) {
   const { engine } = useServices();
   const toast = useToast();
-  const view = useDecodedScheduledView(item, locked);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -125,6 +125,45 @@ function ScheduledBubbleItem({
     }
   };
 
+  const dialog = editing ? (
+    <ReminderDialog
+      title="Reschedule message"
+      subtitle={preview}
+      onClose={() => setEditing(false)}
+      mode="schedule"
+      initialAt={item.sendAt}
+      initialScope={item.remindScope}
+      initialRemind={item.remind}
+      canRemindEveryone={canRemindEveryone}
+      submitLabel="Update"
+      onPick={async ({ at, scope, remind }) => {
+        await editScheduledCard(item.id, { sendAt: at, remindScope: scope, remind });
+        toast(`Rescheduled · ${formatReminderTime(at)}`);
+        setEditing(false);
+      }}
+    />
+  ) : null;
+
+  return { busy, openEdit: () => setEditing(true), sendNow, remove, dialog };
+}
+
+/** One scheduled message rendered in the journal's native entry bubble style (inside `<Stream tail={...}>`). */
+function ScheduledBubbleItem({
+  item,
+  spaceName,
+  locked,
+  canRemindEveryone,
+  chatRoom,
+}: {
+  item: ScheduledCardItem;
+  spaceName?: string;
+  locked: boolean;
+  canRemindEveryone: boolean;
+  chatRoom: boolean;
+}) {
+  const view = useDecodedScheduledView(item, locked);
+  const { busy, openEdit, sendNow, remove, dialog } = useScheduledCardActions(item, view.preview, canRemindEveryone);
+
   return (
     <div className={`stream__item${chatRoom ? ' stream__item--mine' : ''}`}>
       <div className={`stream__entry${chatRoom ? ' stream__entry--mine' : ''}`}>
@@ -134,7 +173,7 @@ function ScheduledBubbleItem({
             {view.body && <p className="bubble__text bubble__lines">{view.body}</p>}
           </div>
           <div className="bubble__meta bubble__sched-meta">
-            <span className="bubble__rem-btn bubble__sched-time">
+            <span className="bubble__sched-time">
               <Icon name="clock" size={11} />
               <span>Sends {formatReminderTime(item.sendAt)}</span>
             </span>
@@ -144,38 +183,23 @@ function ScheduledBubbleItem({
               </span>
             )}
             {spaceName && <span className="bubble__sched-pill">{spaceName}</span>}
-            <span className="bubble__sched-actions">
-              <button type="button" className="bubble__sched-act" disabled={busy} onClick={() => void sendNow()}>
-                Send now
-              </button>
-              <button type="button" className="bubble__sched-act" disabled={busy} onClick={() => setEditing(true)}>
-                Reschedule
-              </button>
-              <button type="button" className="bubble__sched-act is-danger" disabled={busy} onClick={() => void remove()}>
-                Cancel
-              </button>
-            </span>
+            {!locked && (
+              <span className="bubble__sched-actions">
+                <button type="button" className="bubble__sched-act" disabled={busy} onClick={() => void sendNow()}>
+                  Send now
+                </button>
+                <button type="button" className="bubble__sched-act" disabled={busy} onClick={openEdit}>
+                  Reschedule
+                </button>
+                <button type="button" className="bubble__sched-act is-danger" disabled={busy} onClick={() => void remove()}>
+                  Cancel
+                </button>
+              </span>
+            )}
           </div>
         </article>
       </div>
-      {editing && (
-        <ReminderDialog
-          title="Reschedule message"
-          subtitle={view.preview}
-          onClose={() => setEditing(false)}
-          mode="schedule"
-          initialAt={item.sendAt}
-          initialScope={item.remindScope}
-          initialRemind={item.remind}
-          canRemindEveryone={canRemindEveryone}
-          submitLabel="Update"
-          onPick={async ({ at, scope, remind }) => {
-            await editScheduledCard(item.id, { sendAt: at, remindScope: scope, remind });
-            toast(`Rescheduled · ${formatReminderTime(at)}`);
-            setEditing(false);
-          }}
-        />
-      )}
+      {!locked && dialog}
     </div>
   );
 }
@@ -192,8 +216,8 @@ export function ScheduledStreamGroup({
 }) {
   const vaults = useCardsSelect((v) => v.vaults);
   const locked = useCardsSelect((v) => v.locked);
+  const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
   if (!items.length) return null;
-  const vaultById = new Map(vaults.map((v) => [v.id, v]));
 
   return (
     <section className="stream__group" aria-label="Scheduled messages">
@@ -229,38 +253,8 @@ function ScheduledCardRow({
   locked: boolean;
   canRemindEveryone: boolean;
 }) {
-  const { engine } = useServices();
-  const toast = useToast();
   const view = useDecodedScheduledView(item, locked);
-  const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const sendNow = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await sendScheduledCardNow(item.id);
-      void engine.sync();
-      toast('Sent');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Couldn’t send scheduled message');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await deleteScheduledCard(item.id);
-      toast('Scheduled message cancelled');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Couldn’t cancel scheduled message');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { busy, openEdit, sendNow, remove, dialog } = useScheduledCardActions(item, view.preview, canRemindEveryone);
 
   return (
     <div className="sched-row">
@@ -279,35 +273,20 @@ function ScheduledCardRow({
           )}
         </div>
       </div>
-      <div className="sched-row__actions">
-        <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => void sendNow()}>
-          Send now
-        </button>
-        <button type="button" className="icon-btn" aria-label="Reschedule" title="Reschedule" disabled={busy} onClick={() => setEditing(true)}>
-          <Icon name="calendar" size={15} />
-        </button>
-        <button type="button" className="icon-btn" aria-label="Cancel scheduled message" title="Cancel" disabled={busy} onClick={() => void remove()}>
-          <Icon name="trash" size={15} />
-        </button>
-      </div>
-      {editing && (
-        <ReminderDialog
-          title="Reschedule message"
-          subtitle={view.preview}
-          onClose={() => setEditing(false)}
-          mode="schedule"
-          initialAt={item.sendAt}
-          initialScope={item.remindScope}
-          initialRemind={item.remind}
-          canRemindEveryone={canRemindEveryone}
-          submitLabel="Update"
-          onPick={async ({ at, scope, remind }) => {
-            await editScheduledCard(item.id, { sendAt: at, remindScope: scope, remind });
-            toast(`Rescheduled · ${formatReminderTime(at)}`);
-            setEditing(false);
-          }}
-        />
+      {!locked && (
+        <div className="sched-row__actions">
+          <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => void sendNow()}>
+            Send now
+          </button>
+          <button type="button" className="icon-btn" aria-label="Reschedule" title="Reschedule" disabled={busy} onClick={openEdit}>
+            <Icon name="calendar" size={15} />
+          </button>
+          <button type="button" className="icon-btn" aria-label="Cancel scheduled message" title="Cancel" disabled={busy} onClick={() => void remove()}>
+            <Icon name="trash" size={15} />
+          </button>
+        </div>
       )}
+      {!locked && dialog}
     </div>
   );
 }
@@ -362,7 +341,7 @@ function EntryReminderRow({
           <span className="sched-row__tag">{item.scope === 'everyone' ? 'Everyone' : 'Only me'}</span>
         </div>
       </button>
-      {canEdit && (
+      {canEdit && !locked && (
         <div className="sched-row__actions">
           <button type="button" className="icon-btn" aria-label="Change reminder time" title="Change time" disabled={busy} onClick={() => setEditing(true)}>
             <Icon name="calendar" size={15} />
@@ -372,7 +351,7 @@ function EntryReminderRow({
           </button>
         </div>
       )}
-      {editing && canEdit && (
+      {editing && canEdit && !locked && (
         <ReminderDialog
           title="Edit reminder"
           subtitle={label}
@@ -407,7 +386,7 @@ export function RemindersPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const vaultById = new Map(vaults.map((v) => [v.id, v]));
+  const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
   const visibleScheduled = scheduled.filter((s) => {
     const v = vaultById.get(s.vaultId);
     return !(v?.hidden && locked.has(v.id));

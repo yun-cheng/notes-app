@@ -26,6 +26,8 @@ interface EntryRemindersState {
 
 const EMPTY_REMINDERS: readonly EntryReminderItem[] = [];
 const EMPTY_SCHEDULED: readonly ScheduledCardItem[] = [];
+const EMPTY_SNAPSHOT = { reminders: EMPTY_REMINDERS, scheduled: EMPTY_SCHEDULED, loaded: false } as const;
+const NOOP_SUBSCRIBE = () => () => undefined;
 const BACKOFF_MS = [5_000, 15_000, 45_000, 120_000];
 
 let state: EntryRemindersState = { accountId: null, reminders: [], scheduled: [], loaded: false };
@@ -251,9 +253,9 @@ export function useCardReminders(cardId: string): readonly EntryReminderItem[] {
   );
 }
 
-/** Count of upcoming reminders + scheduled messages in one space (for the composer Telegram-style schedule badge). */
+/** Count of upcoming reminders + scheduled messages in one space (for the FilterBar compact icon+count chip). */
 export function useVaultScheduleCounts(vaultId: string | undefined): { reminders: number; scheduled: number; total: number } {
-  const snap = useSyncExternalStore(subscribe, () => state);
+  const snap = useSyncExternalStore(vaultId ? subscribe : NOOP_SUBSCRIBE, () => (vaultId ? state : EMPTY_SNAPSHOT));
   if (!vaultId) return { reminders: 0, scheduled: 0, total: 0 };
   let reminders = 0;
   let scheduled = 0;
@@ -262,13 +264,14 @@ export function useVaultScheduleCounts(vaultId: string | undefined): { reminders
   return { reminders, scheduled, total: reminders + scheduled };
 }
 
-/** Full list of upcoming entry reminders and scheduled messages across all spaces. */
-export function useEntryRemindersState(): {
+/** Full list of upcoming entry reminders and scheduled messages across all spaces. Pass `enabled = false` to skip subscribing. */
+export function useEntryRemindersState(enabled = true): {
   reminders: readonly EntryReminderItem[];
   scheduled: readonly ScheduledCardItem[];
   loaded: boolean;
 } {
-  const snap = useSyncExternalStore(subscribe, () => state);
+  const snap = useSyncExternalStore(enabled ? subscribe : NOOP_SUBSCRIBE, () => (enabled ? state : EMPTY_SNAPSHOT));
+  if (!enabled) return EMPTY_SNAPSHOT;
   return {
     reminders: snap.reminders.length ? snap.reminders : EMPTY_REMINDERS,
     scheduled: snap.scheduled.length ? snap.scheduled : EMPTY_SCHEDULED,

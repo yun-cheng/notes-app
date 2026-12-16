@@ -142,4 +142,55 @@ describe('build-gallery.mjs', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('prunes old videos first and oldest snapshots to stay within --max-total-mb while keeping at least 2 snapshots', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'notes-gallery-budget-'));
+    try {
+      const siteDir = join(tmp, 'site');
+      const pngBytes = Buffer.alloc(120 * 1024, 0x41);
+      const videoBytes = Buffer.alloc(200 * 1024, 0x56);
+
+      const addSnap = (id, budgetMb) => {
+        const snapIn = join(tmp, `in-${id}`);
+        mkdirSync(join(snapIn, 'web-desktop-light'), { recursive: true });
+        writeFileSync(join(snapIn, 'web-desktop-light', 'journal.png'), pngBytes);
+        writeFileSync(join(snapIn, 'web-desktop-light', 'flow-context-menu.mp4'), videoBytes);
+        execFileSync(
+          process.execPath,
+          [
+            join(__dirname, 'build-gallery.mjs'),
+            '--site-dir', siteDir,
+            '--add-snapshot', snapIn,
+            '--snapshot-id', id,
+            '--sha', 'abc1234',
+            '--ref', 'main',
+            '--max-snapshots', '5',
+            '--max-video-snapshots', '3',
+            '--max-total-mb', String(budgetMb),
+          ],
+          { stdio: 'pipe' },
+        );
+      };
+
+      // Build 4 snapshots uncapped (~320 KB each = ~1.28 MB total).
+      addSnap('2026-12-13_000000_aaa', 0);
+      addSnap('2026-12-14_000000_bbb', 0);
+      addSnap('2026-12-15_000000_ccc', 0);
+      // 4th snapshot with a 0.5 MB (~512 KB) budget:
+      // - Strips older videos first (leaving newest 320 KB + three 120 KB PNG-only = 680 KB > 512 KB)
+      // - Drops oldest snapshots down to 2 (newest 320 KB with video + 2nd newest 120 KB PNG-only = 440 KB <= 512 KB).
+      addSnap('2026-12-16_000000_ddd', 0.5);
+
+      const manifest = JSON.parse(readFileSync(join(siteDir, 'manifest.json'), 'utf8'));
+      assert.deepEqual(
+        manifest.snapshots.map((s) => s.id),
+        ['2026-12-16_000000_ddd', '2026-12-15_000000_ccc'],
+      );
+      assert.deepEqual(manifest.snapshots[0].videoFiles['web-desktop-light'], [{ id: 'flow-context-menu', ext: 'mp4' }]);
+      assert.equal(manifest.snapshots[1].videoFiles['web-desktop-light'], undefined);
+      assert.deepEqual(manifest.snapshots[1].files['web-desktop-light'], ['journal']);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

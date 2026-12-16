@@ -114,6 +114,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URI
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 
 @Composable
@@ -336,7 +337,7 @@ private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
             }
             Column(Modifier.fillMaxSize().background(Theme.bg)) {
                 TopBar(lockedVault.resolveLockedDisplay(true).name, openDrawer, filters = false, eye = false)
-                UnlockView(lockedVault, Modifier.weight(1f))
+                UnlockView(lockedVault, Modifier.weight(1f).navigationBarsPadding().imePadding())
             }
             return
         }

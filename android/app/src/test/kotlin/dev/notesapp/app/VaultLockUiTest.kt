@@ -2,7 +2,14 @@ package dev.notesapp.app
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -13,6 +20,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.CardRecord
 import dev.notesapp.core.StreamFilter
@@ -320,5 +329,31 @@ class VaultLockUiTest {
             NotesUiTestEnv.awaitMainIdle { model.scanPhotoVision("p1", lockedVault.id, bytes) },
         )
         assertTrue(model.eligibleVisionMedia().none { it.vaultId == lockedVault.id })
+    }
+
+    @Test
+    fun unlockViewMovesPinInputUpWhenKeyboardOpens() {
+        var imeBottomPx by mutableIntStateOf(0)
+        composeRule.setContent {
+            val insets = WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, imeBottomPx))
+                .setVisible(WindowInsetsCompat.Type.ime(), imeBottomPx > 0)
+                .build()
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) {
+                        UnlockView(lockedVault, Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val beforeBottom = composeRule.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot.bottom
+
+        imeBottomPx = 300
+        composeRule.waitForIdle()
+
+        val afterBottom = composeRule.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot.bottom
+        assertEquals(beforeBottom - 300f, afterBottom, 1f)
     }
 }

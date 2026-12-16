@@ -19,7 +19,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -112,6 +116,7 @@ private data class UnlockSaid(val id: Int, val text: String, val alert: Boolean 
  * starts with an empty stream (no padlock or "locked" banner so the space blends in); the PIN goes in the
  * usual composer dock as dots, whose `+` menu offers Fingerprint / Forgot PIN? / Use my PIN while recovering.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
     val model = LocalModel.current
@@ -208,10 +213,13 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
         }
     }
 
+    val typing = WindowInsets.isImeVisible
     LaunchedEffect(vault.id) { if (deviceOn) useDevice() }
-    LaunchedEffect(said.size, weakWarning) { scroll.animateScrollTo(scroll.maxValue) }
+    LaunchedEffect(said.size, weakWarning, typing) {
+        if (said.isNotEmpty() || weakWarning != null) scroll.animateScrollTo(scroll.maxValue)
+    }
 
-    Column(modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth().imePadding()) {
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -451,7 +459,7 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
                 }
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
             if (tab == VaultsTab.Spaces) {
                 SpacesTabContent(query, onQuery = { query = it }, onOpen = { route = it })
             } else {
@@ -810,7 +818,7 @@ private fun NewSpacePage(back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("New space", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
             FormSection {
                 FormField(name, { name = it }, "Space name")
                 if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)) {
@@ -881,7 +889,7 @@ fun HiddenSpacePage(back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Open a hidden space", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
             if (!recovering) {
                 FormSection(footer = "A hidden space stays out of the app until its PIN is entered here.") {
                     PinField(pin, { pin = it }, onDone = ::open)
@@ -942,7 +950,7 @@ private fun FolderPage(id: String?, back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(folder?.name ?: "New folder", null, filters = false, eye = false, back = back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
             FormSection { FormField(name, { name = it.take(40) }, "Folder name (e.g. Work, Family)…") }
             ListSearch(query) { query = it }
             FormSection("Spaces in it (${picked.size})") {
@@ -1021,7 +1029,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
         }
         vault ?: return@Column
         if (isLocked) {
-            if (!vault.hidden) UnlockView(vault, Modifier.weight(1f))
+            if (!vault.hidden) UnlockView(vault, Modifier.weight(1f).navigationBarsPadding().imePadding())
             return@Column
         }
         val owner = vault.isOwner
@@ -1065,7 +1073,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 model.say("Location access is turned off. Allow it in Android's settings.")
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(bottom = 24.dp)) {
             if (!vault.isWithheld) {
                 val chat = vault.chat ?: VaultChatSettings()
                 val isRoom = (vault.members ?: 1) > 1 || chat.hasRoomSettings

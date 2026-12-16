@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -482,7 +484,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         BackHandler(searching) { searching = false; query = "" }
         BackHandler(picked.isNotEmpty()) { picked = emptySet() }
         when {
-            locked != null -> UnlockView(locked, Modifier.weight(1f))
+            locked != null -> UnlockView(locked, Modifier.weight(1f).navigationBarsPadding().imePadding())
             // A search, a filter or a board needs every card: it waits for them, rather than showing too few.
             partial && (searching || filter.isFiltered || filter.board != null) -> LoadingNotes(Modifier.weight(1f))
             searching && query.isNotBlank() && model.readySearch == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Searching…", color = Theme.muted) }

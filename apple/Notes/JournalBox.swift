@@ -122,6 +122,51 @@ struct JournalBox: View {
         )
     }
 
+    private func previewSendTranslation(to toLang: String, allowCloud: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !previewingSend else { return }
+        previewingSend = true
+        Task {
+            defer { previewingSend = false }
+            let res = await Translations.shared.translateDraftText(pieces: ["", trimmed], to: toLang, allowCloud: allowCloud, model: model)
+            switch res.kind {
+            case "done":
+                let joined = res.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+                sendPreview = (joined, res.via)
+            case "same":
+                model.say("Already in \(TranslationCore.languageName(toLang)).")
+            case "limit":
+                model.say("Daily translation limit reached. More tomorrow.")
+            default:
+                model.say("Couldn’t preview translation just now.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func composerTranslateSection(cfg: SpaceTranslateConfig, sendTarget: InferredSendLanguage, allowCloud: Bool) -> some View {
+        if cfg.sendEnabled && !targetVault.isEmpty {
+            ComposerTranslateBar(
+                sendTo: cfg.sendTo,
+                effectiveTarget: sendTarget,
+                previewText: sendPreview?.text,
+                previewEngine: sendPreview?.engine,
+                previewing: previewingSend,
+                canPreview: !TodoLines.isBlank(text) && !sending,
+                onPickTarget: { next in
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendTo = next }
+                    sendPreview = nil
+                },
+                onPreview: { previewSendTranslation(to: sendTarget.code, allowCloud: allowCloud) },
+                onDismissPreview: { sendPreview = nil },
+                onTurnOff: {
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendEnabled = false }
+                    sendPreview = nil
+                }
+            )
+        }
+    }
+
     var body: some View {
         let tr = Translations.shared
         let _ = tr.revision
@@ -238,45 +283,7 @@ struct JournalBox: View {
                     Spacer()
                 }
             }
-            if spaceTrCfg.sendEnabled && !targetVault.isEmpty {
-                ComposerTranslateBar(
-                    sendTo: spaceTrCfg.sendTo,
-                    effectiveTarget: sendTarget,
-                    previewText: sendPreview?.text,
-                    previewEngine: sendPreview?.engine,
-                    previewing: previewingSend,
-                    canPreview: !TodoLines.isBlank(text) && !sending,
-                    onPickTarget: { next in
-                        tr.updateSpaceConfig(targetVault) { $0.sendTo = next }
-                        sendPreview = nil
-                    },
-                    onPreview: {
-                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty, !previewingSend else { return }
-                        previewingSend = true
-                        let toLang = sendTarget.code
-                        Task {
-                            defer { previewingSend = false }
-                            let res = await Translations.shared.translateDraftText(pieces: ["", trimmed], to: toLang, allowCloud: allowCloudTranslate, model: model)
-                            switch res.kind {
-                            case "done":
-                                sendPreview = (res.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n"), res.via)
-                            case "same":
-                                model.say("Already in \(TranslationCore.languageName(toLang)).")
-                            case "limit":
-                                model.say("Daily translation limit reached. More tomorrow.")
-                            default:
-                                model.say("Couldn’t preview translation just now.")
-                            }
-                        }
-                    },
-                    onDismissPreview: { sendPreview = nil },
-                    onTurnOff: {
-                        tr.updateSpaceConfig(targetVault) { $0.sendEnabled = false }
-                        sendPreview = nil
-                    }
-                )
-            }
+            composerTranslateSection(cfg: spaceTrCfg, sendTarget: sendTarget, allowCloud: allowCloudTranslate)
             let empty = TodoLines.isBlank(text) && attached.isEmpty && location == nil
             HStack(alignment: .bottom, spacing: 6) {
                 Menu {
@@ -1078,6 +1085,51 @@ struct BatchBar: View {
     @State private var panel: Panel?
     @State private var query = ""
 
+    private func previewSendTranslation(to toLang: String, allowCloud: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !previewingSend else { return }
+        previewingSend = true
+        Task {
+            defer { previewingSend = false }
+            let res = await Translations.shared.translateDraftText(pieces: ["", trimmed], to: toLang, allowCloud: allowCloud, model: model)
+            switch res.kind {
+            case "done":
+                let joined = res.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+                sendPreview = (joined, res.via)
+            case "same":
+                model.say("Already in \(TranslationCore.languageName(toLang)).")
+            case "limit":
+                model.say("Daily translation limit reached. More tomorrow.")
+            default:
+                model.say("Couldn’t preview translation just now.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func composerTranslateSection(cfg: SpaceTranslateConfig, sendTarget: InferredSendLanguage, allowCloud: Bool) -> some View {
+        if cfg.sendEnabled && !targetVault.isEmpty {
+            ComposerTranslateBar(
+                sendTo: cfg.sendTo,
+                effectiveTarget: sendTarget,
+                previewText: sendPreview?.text,
+                previewEngine: sendPreview?.engine,
+                previewing: previewingSend,
+                canPreview: !TodoLines.isBlank(text) && !sending,
+                onPickTarget: { next in
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendTo = next }
+                    sendPreview = nil
+                },
+                onPreview: { previewSendTranslation(to: sendTarget.code, allowCloud: allowCloud) },
+                onDismissPreview: { sendPreview = nil },
+                onTurnOff: {
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendEnabled = false }
+                    sendPreview = nil
+                }
+            )
+        }
+    }
+
     var body: some View {
         let cards = picked.compactMap { model.card($0) }.sorted { $0.createdAt < $1.createdAt }
         let editable = cards.filter { model.canEdit($0) }
@@ -1319,6 +1371,51 @@ struct AttachedThumb: View {
     let vaultId: String
     let remove: () -> Void
 
+    private func previewSendTranslation(to toLang: String, allowCloud: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !previewingSend else { return }
+        previewingSend = true
+        Task {
+            defer { previewingSend = false }
+            let res = await Translations.shared.translateDraftText(pieces: ["", trimmed], to: toLang, allowCloud: allowCloud, model: model)
+            switch res.kind {
+            case "done":
+                let joined = res.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+                sendPreview = (joined, res.via)
+            case "same":
+                model.say("Already in \(TranslationCore.languageName(toLang)).")
+            case "limit":
+                model.say("Daily translation limit reached. More tomorrow.")
+            default:
+                model.say("Couldn’t preview translation just now.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func composerTranslateSection(cfg: SpaceTranslateConfig, sendTarget: InferredSendLanguage, allowCloud: Bool) -> some View {
+        if cfg.sendEnabled && !targetVault.isEmpty {
+            ComposerTranslateBar(
+                sendTo: cfg.sendTo,
+                effectiveTarget: sendTarget,
+                previewText: sendPreview?.text,
+                previewEngine: sendPreview?.engine,
+                previewing: previewingSend,
+                canPreview: !TodoLines.isBlank(text) && !sending,
+                onPickTarget: { next in
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendTo = next }
+                    sendPreview = nil
+                },
+                onPreview: { previewSendTranslation(to: sendTarget.code, allowCloud: allowCloud) },
+                onDismissPreview: { sendPreview = nil },
+                onTurnOff: {
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendEnabled = false }
+                    sendPreview = nil
+                }
+            )
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
             if node["type"] == "photo", let id = node["attrs"]?["id"]?.stringValue {
@@ -1351,6 +1448,51 @@ struct TypeaheadMenu: View {
     let title: String
     let items: [Item]
     let pick: (Item) -> Void
+
+    private func previewSendTranslation(to toLang: String, allowCloud: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !previewingSend else { return }
+        previewingSend = true
+        Task {
+            defer { previewingSend = false }
+            let res = await Translations.shared.translateDraftText(pieces: ["", trimmed], to: toLang, allowCloud: allowCloud, model: model)
+            switch res.kind {
+            case "done":
+                let joined = res.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+                sendPreview = (joined, res.via)
+            case "same":
+                model.say("Already in \(TranslationCore.languageName(toLang)).")
+            case "limit":
+                model.say("Daily translation limit reached. More tomorrow.")
+            default:
+                model.say("Couldn’t preview translation just now.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func composerTranslateSection(cfg: SpaceTranslateConfig, sendTarget: InferredSendLanguage, allowCloud: Bool) -> some View {
+        if cfg.sendEnabled && !targetVault.isEmpty {
+            ComposerTranslateBar(
+                sendTo: cfg.sendTo,
+                effectiveTarget: sendTarget,
+                previewText: sendPreview?.text,
+                previewEngine: sendPreview?.engine,
+                previewing: previewingSend,
+                canPreview: !TodoLines.isBlank(text) && !sending,
+                onPickTarget: { next in
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendTo = next }
+                    sendPreview = nil
+                },
+                onPreview: { previewSendTranslation(to: sendTarget.code, allowCloud: allowCloud) },
+                onDismissPreview: { sendPreview = nil },
+                onTurnOff: {
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendEnabled = false }
+                    sendPreview = nil
+                }
+            )
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1402,6 +1544,51 @@ struct SlashMenu: View {
 
     let query: String
     let pick: (Item) -> Void
+
+    private func previewSendTranslation(to toLang: String, allowCloud: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !previewingSend else { return }
+        previewingSend = true
+        Task {
+            defer { previewingSend = false }
+            let res = await Translations.shared.translateDraftText(pieces: ["", trimmed], to: toLang, allowCloud: allowCloud, model: model)
+            switch res.kind {
+            case "done":
+                let joined = res.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+                sendPreview = (joined, res.via)
+            case "same":
+                model.say("Already in \(TranslationCore.languageName(toLang)).")
+            case "limit":
+                model.say("Daily translation limit reached. More tomorrow.")
+            default:
+                model.say("Couldn’t preview translation just now.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func composerTranslateSection(cfg: SpaceTranslateConfig, sendTarget: InferredSendLanguage, allowCloud: Bool) -> some View {
+        if cfg.sendEnabled && !targetVault.isEmpty {
+            ComposerTranslateBar(
+                sendTo: cfg.sendTo,
+                effectiveTarget: sendTarget,
+                previewText: sendPreview?.text,
+                previewEngine: sendPreview?.engine,
+                previewing: previewingSend,
+                canPreview: !TodoLines.isBlank(text) && !sending,
+                onPickTarget: { next in
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendTo = next }
+                    sendPreview = nil
+                },
+                onPreview: { previewSendTranslation(to: sendTarget.code, allowCloud: allowCloud) },
+                onDismissPreview: { sendPreview = nil },
+                onTurnOff: {
+                    Translations.shared.updateSpaceConfig(targetVault) { $0.sendEnabled = false }
+                    sendPreview = nil
+                }
+            )
+        }
+    }
 
     var body: some View {
         let q = query.lowercased()

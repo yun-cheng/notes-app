@@ -10,7 +10,7 @@ Setup:
   export NOTES_PUSH_URL="https://your-notes-app.example/api/feeds/push"
   export NOTES_FEED_TOKEN="<token from Space -> Settings -> Feed sources>"
   export IG_SESSION_FILE="$HOME/.config/notes-bridges/ig-session.json"
-  # First run only (creates IG_SESSION_FILE so subsequent runs reuse your session):
+  # First run only (creates IG_SESSION_FILE with 0600 permissions so subsequent runs reuse your session):
   export IG_USERNAME="your_username"
   export IG_PASSWORD="your_password"
   python3 bridges/instagram_home_bridge.py
@@ -23,26 +23,38 @@ from typing import Any
 
 import requests
 from instagrapi import Client
+from instagrapi.exceptions import LoginRequired
 
 
-def load_client(session_path: Path) -> Client:
+def save_session(cl: Client, session_path: Path) -> None:
+    session_path.parent.mkdir(parents=True, exist_ok=True)
+    cl.dump_settings(str(session_path))
+    os.chmod(session_path, 0o600)
+
+
+def fetch_timeline_once(session_path: Path) -> dict[str, Any]:
     cl = Client()
     cl.delay_range = [1, 3]
+
     if session_path.exists():
         cl.load_settings(str(session_path))
-        cl.get_timeline_feed(reason="cold_start_fetch")
-        return cl
+        try:
+            feed = cl.get_timeline_feed(reason="pull_to_refresh")
+            save_session(cl, session_path)
+            return feed
+        except LoginRequired:
+            pass  # Fall through to fresh login if credentials are provided.
 
     username = os.environ.get("IG_USERNAME", "").strip()
     password = os.environ.get("IG_PASSWORD", "").strip()
     if not username or not password:
         raise SystemExit(
-            f"No session found at {session_path}. Set IG_USERNAME and IG_PASSWORD for first login."
+            f"Session missing or expired at {session_path}. Set IG_USERNAME and IG_PASSWORD to sign in."
         )
     cl.login(username, password)
-    session_path.parent.mkdir(parents=True, exist_ok=True)
-    cl.dump_settings(str(session_path))
-    return cl
+    feed = cl.get_timeline_feed(reason="cold_start_fetch")
+    save_session(cl, session_path)
+    return feed
 
 
 def extract_images(media: dict[str, Any]) -> list[str]:
@@ -68,8 +80,7 @@ def main() -> int:
     session_path = Path(
         os.environ.get("IG_SESSION_FILE", str(Path.home() / ".config/notes-bridges/ig-session.json"))
     )
-    cl = load_client(session_path)
-    feed = cl.get_timeline_feed(reason="pull_to_refresh")
+    feed = fetch_timeline_once(session_path)
 
     items: list[dict[str, Any]] = []
     for entry in feed.get("feed_items", []):

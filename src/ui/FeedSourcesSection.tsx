@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { isVaultAdmin } from '../domain/chatSettings';
 import { detectFeedPlatform, FEED_PLATFORMS, feedPlatformLabel } from '../domain/feedParser';
 import type { FeedPlatform, Vault } from '../domain/types';
@@ -22,9 +22,9 @@ const INTERVAL_OPTIONS = [
   { minutes: 360, label: 'Every 6 hours' },
 ] as const;
 
-function formatRelativePoll(at: number | null): string {
+function formatRelativePoll(at: number | null, now: number): string {
   if (!at) return 'Not synced yet';
-  const diff = Math.max(0, Date.now() - at);
+  const diff = Math.max(0, now - at);
   const mins = Math.floor(diff / 60_000);
   if (mins < 1) return 'Just now';
   if (mins < 60) return `${mins}m ago`;
@@ -39,38 +39,48 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const admin = isVaultAdmin(vault.role);
   const [feeds, setFeeds] = useState<SpaceFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<'rss' | 'push'>('rss');
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
-  const [platform, setPlatform] = useState<FeedPlatform>('instagram');
+  const [platform, setPlatform] = useState<FeedPlatform>('rss');
   const [platformTouched, setPlatformTouched] = useState(false);
   const [intervalMinutes, setIntervalMinutes] = useState(30);
   const [submitting, setSubmitting] = useState(false);
-  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [busyById, setBusyById] = useState<Record<string, 'sync' | 'pause' | 'rotate' | 'remove'>>({});
+  const [confirming, setConfirming] = useState<{ feedId: string; kind: 'remove' | 'rotate' } | null>(null);
   const [revealedToken, setRevealedToken] = useState<{ feedId: string; title: string; token: string; pushUrl: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
-  useEffect(() => {
+  const loadFeeds = useCallback(async () => {
     if (!admin || vault.encryption) {
       setLoading(false);
+      setLoadError(null);
       return;
     }
-    let live = true;
     setLoading(true);
-    void listSpaceFeeds(vault.id)
-      .then((list) => {
-        if (live) setFeeds(list);
-      })
-      .catch(() => {
-        if (live) setFeeds([]);
-      })
-      .finally(() => {
-        if (live) setLoading(false);
-      });
-    return () => {
-      live = false;
-    };
+    setLoadError(null);
+    try {
+      const list = await listSpaceFeeds(vault.id);
+      setFeeds(list);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Could not load feeds.');
+    } finally {
+      setLoading(false);
+    }
   }, [admin, vault.id, vault.encryption]);
+
+  useEffect(() => {
+    void loadFeeds();
+  }, [loadFeeds]);
+
+  // Keep relative "Synced Nm ago" labels fresh while Space Settings stays open.
+  useEffect(() => {
+    if (!feeds.length) return;
+    const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [feeds.length]);
 
   if (!admin) return null;
 
@@ -85,25 +95,59 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     );
   }
 
+  const setBusy = (feedId: string, action: 'sync' | 'pause' | 'rotate' | 'remove' | null) => {
+    setBusyById((cur) => {
+      if (action === null) {
+        const { [feedId]: _drop, ...rest } = cur;
+        return rest;
+      }
+      return { ...cur, [feedId]: action };
+    });
+  };
+
+  const switchMode = (next: 'rss' | 'push') => {
+    setMode(next);
+    setError(null);
+    if (!platformTouched) {
+      setPlatform(next === 'push' ? 'instagram' : url.trim() ? detectFeedPlatform(url, title) : 'rss');
+    }
+  };
+
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (mode === 'rss' && !url.trim()) {
-      setError('Paste an RSS, Atom, JSON Feed, or RSSHub URL.');
-      return;
+    let cleanUrl = url.trim();
+    if (mode === 'rss') {
+      if (!cleanUrl) {
+        setError('Paste an RSS, Atom, JSON Feed, or RSSHub URL.');
+        return;
+      }
+      if (!/^https?:\/\//i.test(cleanUrl)) {
+        cleanUrl = `https://${cleanUrl}`;
+      }
+      try {
+        const parsed = new URL(cleanUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error();
+      } catch {
+        setError('Enter a valid public http(s) feed URL.');
+        return;
+      }
     }
     setSubmitting(true);
     try {
       const res = await createSpaceFeed(vault.id, {
         kind: mode,
-        ...(mode === 'rss' ? { url: url.trim(), intervalMinutes } : {}),
+        ...(mode === 'rss' ? { url: cleanUrl, intervalMinutes } : {}),
         ...(title.trim() ? { title: title.trim() } : {}),
         platform,
       });
       setFeeds((cur) => [res.feed, ...cur]);
+      setLoadError(null);
       setUrl('');
       setTitle('');
       setPlatformTouched(false);
+      setPlatform(mode === 'push' ? 'instagram' : 'rss');
+      setNowTick(Date.now());
       if (mode === 'push' && res.token && res.pushUrl) {
         setRevealedToken({ feedId: res.feed.id, title: res.feed.title, token: res.token, pushUrl: res.pushUrl });
         toast('Push bridge created — copy your token now');
@@ -124,10 +168,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   };
 
   const handleSync = async (feed: SpaceFeedItem) => {
-    setSyncingId(feed.id);
+    if (busyById[feed.id] || feed.paused) return;
+    setBusy(feed.id, 'sync');
     try {
       const res = await syncSpaceFeedNow(vault.id, feed.id);
       setFeeds((cur) => cur.map((f) => (f.id === feed.id ? res.feed : f)));
+      setNowTick(Date.now());
       if (res.imported > 0) void engine.sync();
       if (res.feed.lastError) {
         toast(`Sync error: ${res.feed.lastError}`);
@@ -137,21 +183,28 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not sync feed.');
     } finally {
-      setSyncingId(null);
+      setBusy(feed.id, null);
     }
   };
 
   const handleTogglePause = async (feed: SpaceFeedItem) => {
+    if (busyById[feed.id]) return;
+    setBusy(feed.id, 'pause');
     try {
       const res = await updateSpaceFeed(vault.id, feed.id, { paused: !feed.paused });
       setFeeds((cur) => cur.map((f) => (f.id === feed.id ? res.feed : f)));
       toast(res.feed.paused ? 'Feed paused' : 'Feed resumed');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not update feed.');
+    } finally {
+      setBusy(feed.id, null);
     }
   };
 
   const handleRotate = async (feed: SpaceFeedItem) => {
+    if (busyById[feed.id]) return;
+    setConfirming(null);
+    setBusy(feed.id, 'rotate');
     try {
       const res = await updateSpaceFeed(vault.id, feed.id, { rotateToken: true });
       setFeeds((cur) => cur.map((f) => (f.id === feed.id ? res.feed : f)));
@@ -161,10 +214,15 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not rotate token.');
+    } finally {
+      setBusy(feed.id, null);
     }
   };
 
   const handleRemove = async (feed: SpaceFeedItem) => {
+    if (busyById[feed.id]) return;
+    setConfirming(null);
+    setBusy(feed.id, 'remove');
     try {
       await deleteSpaceFeed(vault.id, feed.id);
       setFeeds((cur) => cur.filter((f) => f.id !== feed.id));
@@ -172,6 +230,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       toast('Feed removed');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not remove feed.');
+    } finally {
+      setBusy(feed.id, null);
     }
   };
 
@@ -200,10 +260,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           role="tab"
           aria-selected={mode === 'rss'}
           className={`feed-cfg__tab${mode === 'rss' ? ' is-active' : ''}`}
-          onClick={() => {
-            setMode('rss');
-            setError(null);
-          }}
+          onClick={() => switchMode('rss')}
         >
           RSS / RSSHub URL
         </button>
@@ -212,19 +269,17 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           role="tab"
           aria-selected={mode === 'push'}
           className={`feed-cfg__tab${mode === 'push' ? ' is-active' : ''}`}
-          onClick={() => {
-            setMode('push');
-            setError(null);
-          }}
+          onClick={() => switchMode('push')}
         >
           Push bridge token
         </button>
       </div>
 
-      <form className="feed-cfg__form" onSubmit={(e) => void handleAdd(e)}>
+      <form className="feed-cfg__form" noValidate onSubmit={(e) => void handleAdd(e)}>
         {mode === 'rss' && (
           <input
-            type="url"
+            type="text"
+            inputMode="url"
             className="text-input"
             aria-label="Feed URL"
             placeholder="https://your-rsshub.example/instagram/user/natgeo?format=json"
@@ -233,8 +288,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             onChange={(e) => {
               const next = e.target.value;
               setUrl(next);
-              if (!platformTouched && next.trim()) {
-                setPlatform(detectFeedPlatform(next, title));
+              if (!platformTouched) {
+                setPlatform(next.trim() ? detectFeedPlatform(next, title) : 'rss');
               }
             }}
           />
@@ -248,7 +303,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             value={title}
             maxLength={120}
             disabled={submitting}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setTitle(next);
+              if (!platformTouched && mode === 'rss' && (url.trim() || next.trim())) {
+                setPlatform(detectFeedPlatform(url, next));
+              }
+            }}
           />
           <select
             aria-label="Platform"
@@ -295,13 +356,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             </button>
           </div>
           <div className="feed-cfg__token-line">
-            <code>{revealedToken.token}</code>
+            <code data-testid="feed-bridge-token">{revealedToken.token}</code>
             <button type="button" className="btn" onClick={() => copyText(revealedToken.token, 'Token')}>
               Copy token
             </button>
           </div>
           <div className="feed-cfg__token-line">
-            <code>{revealedToken.pushUrl}</code>
+            <code data-testid="feed-bridge-url">{revealedToken.pushUrl}</code>
             <button type="button" className="btn" onClick={() => copyText(revealedToken.pushUrl, 'Push URL')}>
               Copy URL
             </button>
@@ -318,55 +379,114 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
 
       {loading ? (
         <p className="prose-note">Loading feeds…</p>
+      ) : loadError ? (
+        <div className="feed-cfg__load-error">
+          <span className="feed-cfg__error">{loadError}</span>
+          <button type="button" className="btn" onClick={() => void loadFeeds()}>
+            Retry
+          </button>
+        </div>
       ) : feeds.length === 0 ? (
         <p className="prose-note">No feeds connected to this space yet.</p>
       ) : (
         <ul className="feed-cfg__list">
-          {feeds.map((feed) => (
-            <li key={feed.id} className="feed-cfg__item">
-              <div className="feed-cfg__item-main">
-                <div className="feed-cfg__item-top">
-                  <span className={`bubble__feed-badge bubble__feed-badge--${feed.platform}`}>
-                    {feedPlatformLabel(feed.platform)}
-                  </span>
-                  <strong className="feed-cfg__item-title">{feed.title}</strong>
-                  {feed.paused && <span className="feed-cfg__pill">Paused</span>}
+          {feeds.map((feed) => {
+            const busy = busyById[feed.id];
+            const isConfirming = confirming?.feedId === feed.id ? confirming.kind : null;
+            return (
+              <li key={feed.id} className="feed-cfg__item">
+                <div className="feed-cfg__item-main">
+                  <div className="feed-cfg__item-top">
+                    <span className={`bubble__feed-badge bubble__feed-badge--${feed.platform}`}>
+                      {feedPlatformLabel(feed.platform)}
+                    </span>
+                    <strong className="feed-cfg__item-title">{feed.title}</strong>
+                    {feed.paused && <span className="feed-cfg__pill">Paused</span>}
+                  </div>
+                  {feed.url && <div className="feed-cfg__item-url">{feed.url}</div>}
+                  <div className="feed-cfg__item-meta">
+                    <span>{feed.kind === 'push' ? 'Push bridge' : `Every ${feed.intervalMinutes}m`}</span>
+                    <span>·</span>
+                    <span>{formatRelativePoll(feed.lastPolledAt, nowTick)}</span>
+                    <span>·</span>
+                    <span>{feed.lastItemCount} imported</span>
+                  </div>
+                  {feed.lastError && <div className="feed-cfg__error">{feed.lastError}</div>}
                 </div>
-                {feed.url && <div className="feed-cfg__item-url">{feed.url}</div>}
-                <div className="feed-cfg__item-meta">
-                  <span>{feed.kind === 'push' ? 'Push bridge' : `Every ${feed.intervalMinutes}m`}</span>
-                  <span>·</span>
-                  <span>{formatRelativePoll(feed.lastPolledAt)}</span>
-                  <span>·</span>
-                  <span>{feed.lastItemCount} imported</span>
+                <div className="feed-cfg__item-actions">
+                  {isConfirming === 'remove' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn--danger"
+                        disabled={!!busy}
+                        onClick={() => void handleRemove(feed)}
+                      >
+                        {busy === 'remove' ? 'Removing…' : 'Confirm remove'}
+                      </button>
+                      <button type="button" className="btn btn--quiet" disabled={!!busy} onClick={() => setConfirming(null)}>
+                        Cancel
+                      </button>
+                    </>
+                  ) : isConfirming === 'rotate' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn--primary"
+                        disabled={!!busy}
+                        onClick={() => void handleRotate(feed)}
+                      >
+                        {busy === 'rotate' ? 'Rotating…' : 'Replace old token'}
+                      </button>
+                      <button type="button" className="btn btn--quiet" disabled={!!busy} onClick={() => setConfirming(null)}>
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {feed.kind === 'rss' ? (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={!!busy || feed.paused}
+                          title={feed.paused ? 'Resume feed to sync' : 'Sync feed now'}
+                          onClick={() => void handleSync(feed)}
+                        >
+                          <Icon name="sync" size={14} />
+                          <span>{busy === 'sync' ? 'Syncing…' : 'Sync'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={!!busy}
+                          onClick={() => setConfirming({ feedId: feed.id, kind: 'rotate' })}
+                        >
+                          Rotate token
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn--quiet"
+                        disabled={!!busy}
+                        onClick={() => void handleTogglePause(feed)}
+                      >
+                        {feed.paused ? 'Resume' : 'Pause'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--quiet"
+                        disabled={!!busy}
+                        onClick={() => setConfirming({ feedId: feed.id, kind: 'remove' })}
+                      >
+                        Remove
+                      </button>
+                    </>
+                  )}
                 </div>
-                {feed.lastError && <div className="feed-cfg__error">{feed.lastError}</div>}
-              </div>
-              <div className="feed-cfg__item-actions">
-                {feed.kind === 'rss' ? (
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={syncingId === feed.id}
-                    onClick={() => void handleSync(feed)}
-                  >
-                    <Icon name="sync" size={14} />
-                    <span>{syncingId === feed.id ? 'Syncing…' : 'Sync'}</span>
-                  </button>
-                ) : (
-                  <button type="button" className="btn" onClick={() => void handleRotate(feed)}>
-                    Rotate token
-                  </button>
-                )}
-                <button type="button" className="btn btn--quiet" onClick={() => void handleTogglePause(feed)}>
-                  {feed.paused ? 'Resume' : 'Pause'}
-                </button>
-                <button type="button" className="btn btn--quiet" onClick={() => void handleRemove(feed)}>
-                  Remove
-                </button>
-              </div>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
     </Section>

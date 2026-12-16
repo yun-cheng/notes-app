@@ -10,13 +10,13 @@ import { fromMarkdown } from '../src/domain/markdownIn';
 import type { CardFeedSource, CardRecord, FeedPlatform, NoteCard } from '../src/domain/types';
 import {
   MAX_PAYLOAD_BYTES,
+  PUSH_LIMIT,
   type CreateSpaceFeedResponse,
   type SpaceFeedItem,
   type SpaceFeedKind,
   type SpaceFeedListResponse,
   type SyncSpaceFeedResponse,
 } from '../src/sync/protocol';
-import { CAN_WRITE_ACCESS } from './access';
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
 import { pushRecords } from './sync';
@@ -32,16 +32,21 @@ import { isPublicWebUrl, type WebFetch } from './unfurl';
 
 const MAX_FEEDS_PER_VAULT = 25;
 const MAX_FEED_BYTES = 512 * 1024;
+const MAX_PUSH_BODY_BYTES = 256 * 1024;
 const MAX_FEED_REDIRECTS = 3;
 const FEED_FETCH_TIMEOUT_MS = 8_000;
 const MAX_IMPORT_PER_POLL = 25;
-const MAX_PUSH_BATCH = 50;
+const MAX_PUSH_BATCH = PUSH_LIMIT;
 const MAX_CRON_FEEDS_PER_TICK = 5;
 const MIN_INTERVAL_MINUTES = 15;
 const MAX_INTERVAL_MINUTES = 24 * 60;
 const MAX_BACKOFF_MS = 24 * 60 * 60_000;
 const MAX_TITLE_CHARS = 120;
 const MAX_ERROR_CHARS = 240;
+const MAX_PUSH_HTML_CHARS = 64_000;
+const MIN_VALID_EPOCH_MS = Date.UTC(1995, 0, 1);
+
+const REJECTED_MIME_RE = /^(?:image\/|video\/|audio\/|font\/|application\/(?:octet-stream|pdf|zip|gzip|x-gzip|x-tar|wasm|vnd\.))/i;
 
 interface SpaceFeedRow {
   id: string;
@@ -87,6 +92,10 @@ function clampInterval(raw: unknown): number {
   return Math.max(MIN_INTERVAL_MINUTES, Math.min(MAX_INTERVAL_MINUTES, Math.round(raw)));
 }
 
+function backoffDelayMs(intervalMinutes: number, streak: number): number {
+  return Math.min(intervalMinutes * 60_000 * Math.pow(2, Math.min(Math.max(0, streak - 1), 4)), MAX_BACKOFF_MS);
+}
+
 function bearerSecret(header: string | undefined): string | null {
   const m = header?.match(/^Bearer\s+(.+)$/i);
   const tok = m?.[1]?.trim();
@@ -114,12 +123,13 @@ async function requireVaultFeedAdmin(
   return { ok: true, encrypted: !!row.encryption };
 }
 
-async function userCanWriteUnencryptedVault(db: Database, vaultId: string, userId: string): Promise<boolean> {
+/** Feeds can only ingest into unencrypted Spaces while their bound user is still an owner or admin (also exempt from slow mode). */
+async function userCanAdminUnencryptedVault(db: Database, vaultId: string, userId: string): Promise<boolean> {
   const row = await db
     .prepare(
       `SELECT v.encryption FROM vaults v
        JOIN vault_access m ON m.vault_id = v.id
-       WHERE v.id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`,
+       WHERE v.id = ? AND m.user_id = ? AND m.role IN ('owner', 'admin')`,
     )
     .bind(vaultId, userId)
     .first<{ encryption: string | null }>();
@@ -131,14 +141,17 @@ async function readUpToBytes(res: Response, limit: number): Promise<Uint8Array> 
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    size += value.byteLength;
-    if (size >= limit) break;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+      if (size >= limit) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
   }
-  await reader.cancel().catch(() => undefined);
   const capped = Math.min(size, limit);
   const bytes = new Uint8Array(capped);
   let at = 0;
@@ -162,23 +175,37 @@ async function fetchFeedDocument(
   cond: { etag: string | null; lastModified: string | null },
 ): Promise<FetchFeedResult> {
   let current = url;
+  let initialOrigin: string;
+  try {
+    initialOrigin = new URL(url).origin;
+  } catch {
+    return { status: 'error', message: 'Feed URL must be a public http(s) address' };
+  }
+  const deadline = Date.now() + FEED_FETCH_TIMEOUT_MS;
+
   for (let hop = 0; hop <= MAX_FEED_REDIRECTS; hop++) {
     if (!isPublicWebUrl(current)) {
       return { status: 'error', message: 'Feed URL must be a public http(s) address' };
     }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return { status: 'error', message: 'Feed request timed out' };
+    }
+
     const headers: Record<string, string> = {
       accept: 'application/feed+json, application/json;q=0.9, application/atom+xml, application/rss+xml, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5',
       'user-agent': 'Mozilla/5.0 (compatible; notes-app feed reader)',
     };
-    if (hop === 0 && cond.etag) headers['if-none-match'] = cond.etag;
-    if (hop === 0 && cond.lastModified) headers['if-modified-since'] = cond.lastModified;
+    const sameOrigin = new URL(current).origin === initialOrigin;
+    if (sameOrigin && cond.etag) headers['if-none-match'] = cond.etag;
+    if (sameOrigin && cond.lastModified) headers['if-modified-since'] = cond.lastModified;
 
     let res: Response;
     try {
       res = await fetcher(current, {
         redirect: 'manual',
         headers,
-        signal: AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(remaining),
       });
     } catch (err) {
       return { status: 'error', message: err instanceof Error ? err.message.slice(0, MAX_ERROR_CHARS) : 'Network error' };
@@ -209,14 +236,27 @@ async function fetchFeedDocument(
       return { status: 'error', message: `Feed returned HTTP ${res.status}` };
     }
 
-    const bytes = await readUpToBytes(res, MAX_FEED_BYTES);
-    return {
-      status: 'ok',
-      body: new TextDecoder().decode(bytes),
-      finalUrl: current,
-      etag: res.headers.get('etag'),
-      lastModified: res.headers.get('last-modified'),
-    };
+    const contentType = (res.headers.get('content-type') ?? '').split(';')[0].trim();
+    if (contentType && REJECTED_MIME_RE.test(contentType)) {
+      await res.body?.cancel().catch(() => undefined);
+      return { status: 'error', message: `Unsupported feed content type (${contentType})` };
+    }
+
+    try {
+      const bytes = await readUpToBytes(res, MAX_FEED_BYTES);
+      return {
+        status: 'ok',
+        body: new TextDecoder().decode(bytes),
+        finalUrl: current,
+        etag: res.headers.get('etag'),
+        lastModified: res.headers.get('last-modified'),
+      };
+    } catch (err) {
+      return {
+        status: 'error',
+        message: err instanceof Error ? err.message.slice(0, MAX_ERROR_CHARS) : 'Failed reading feed response',
+      };
+    }
   }
   return { status: 'error', message: 'Too many redirects' };
 }
@@ -227,17 +267,21 @@ function buildFeedCardPayload(
 ): string {
   const rawTitle = item.title.trim();
   const rawBody = item.markdown.trim();
-  // Social posts (IG/Threads/X) often put the first line of the caption in <title>; avoid showing it twice.
   const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const normTitle = norm(rawTitle).replace(/…$/, '').trim();
+  const normBody = norm(rawBody);
+  // Social posts (IG/Threads/X) often copy the caption start into <title>; avoid showing it twice unless very short.
   const titleDuplicatesBody =
-    !!rawTitle &&
-    !!rawBody &&
-    (norm(rawBody).startsWith(norm(rawTitle).replace(/…$/, '')) || norm(rawTitle) === norm(rawBody));
+    !!normTitle &&
+    !!normBody &&
+    (normTitle === normBody || (normTitle.length >= 6 && normBody.startsWith(normTitle)));
 
   const title = titleDuplicatesBody ? '' : rawTitle;
-  const bodyMd = rawBody || (!title && item.url ? item.url : '');
-  const content = fromMarkdown(bodyMd);
-  const createdAt = Math.min(item.publishedAt || opts.now, opts.now + 60_000);
+  // Escape `attachment:` syntax in untrusted feed Markdown so feed content cannot synthesize internal Drive attachment nodes.
+  const safeBodyMd = rawBody.replace(/\(attachment:/gi, '(attachment\\:');
+  const content = fromMarkdown(safeBodyMd);
+  const published = item.publishedAt >= MIN_VALID_EPOCH_MS ? item.publishedAt : opts.now;
+  const createdAt = Math.min(published, opts.now + 60_000);
   const feedMeta: CardFeedSource = {
     platform: opts.platform,
     ...(opts.sourceTitle ? { source: opts.sourceTitle } : {}),
@@ -258,44 +302,65 @@ function buildFeedCardPayload(
 }
 
 /**
- * Atomically deduplicates `items` against `space_feed_items` and publishes new entries into the feed's Space
- * via `pushRecords` (generating normal sync `seq` numbers and live SSE wakes).
+ * Atomically deduplicates `items` against `space_feed_items` in a single D1 batch and publishes new entries
+ * into the feed's Space via `pushRecords` (generating normal sync `seq` numbers and live SSE wakes).
  */
 async function ingestFeedItems(
   db: Database,
   feed: SpaceFeedRow,
   items: { item: ParsedFeedItem; platform?: FeedPlatform }[],
   now: number,
-): Promise<{ imported: number; skipped: number; cardIds: string[] }> {
-  if (!items.length) return { imported: 0, skipped: 0, cardIds: [] };
+): Promise<{ imported: number; skipped: number; rejected: number; cardIds: string[] }> {
+  if (!items.length) return { imported: 0, skipped: 0, rejected: 0, cardIds: [] };
 
-  // Sort oldest-first so chronological chat stream flows naturally from older to newer posts.
-  const ordered = [...items].sort((a, b) => a.item.publishedAt - b.item.publishedAt);
+  // Deduplicate within this incoming batch and sort oldest-first so chronological chat stream reads top-to-bottom.
+  const uniqueInBatch: { item: ParsedFeedItem; platform?: FeedPlatform }[] = [];
+  const seenExt = new Set<string>();
+  let dupInBatch = 0;
+  for (const entry of items) {
+    if (seenExt.has(entry.item.externalId)) {
+      dupInBatch++;
+      continue;
+    }
+    seenExt.add(entry.item.externalId);
+    uniqueInBatch.push(entry);
+  }
+  const ordered = uniqueInBatch.sort((a, b) => a.item.publishedAt - b.item.publishedAt);
+
+  // Batch-claim all externalIds in a single D1 batch (avoids N+1 subrequests on Workers Free Tier).
+  const candidateIds = ordered.map(() => crypto.randomUUID());
+  const claimOutcomes = await db.batch<{ card_id: string }>(
+    ordered.map(({ item }, i) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO space_feed_items (vault_id, feed_id, external_id, card_id, published_at, created_at, last_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           RETURNING card_id`,
+        )
+        .bind(feed.vault_id, feed.id, item.externalId, candidateIds[i], item.publishedAt, now, now),
+    ),
+  );
+
   const claimed: { externalId: string; record: CardRecord }[] = [];
-  let skipped = 0;
+  const existingExternalIds: string[] = [];
+  const oversizedToRelease: { externalId: string; cardId: string }[] = [];
+  let skipped = dupInBatch;
 
   for (let i = 0; i < ordered.length; i++) {
+    const claimedRow = claimOutcomes[i]?.results?.[0];
     const { item, platform: itemPlatform } = ordered[i];
-    const cardId = crypto.randomUUID();
-    const claimedRow = await db
-      .prepare(
-        `INSERT OR IGNORE INTO space_feed_items (vault_id, feed_id, external_id, card_id, published_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         RETURNING card_id`,
-      )
-      .bind(feed.vault_id, feed.id, item.externalId, cardId, item.publishedAt, now)
-      .first<{ card_id: string }>();
-
     if (!claimedRow) {
       skipped++;
+      existingExternalIds.push(item.externalId);
       continue;
     }
 
-    const effectivePlatform = itemPlatform && isFeedPlatform(itemPlatform)
-      ? itemPlatform
-      : isFeedPlatform(feed.platform)
-        ? feed.platform
-        : 'web';
+    const effectivePlatform =
+      itemPlatform && isFeedPlatform(itemPlatform)
+        ? itemPlatform
+        : isFeedPlatform(feed.platform)
+          ? feed.platform
+          : 'web';
 
     const payload = buildFeedCardPayload(item, {
       platform: effectivePlatform,
@@ -303,10 +368,7 @@ async function ingestFeedItems(
       now,
     });
     if (new TextEncoder().encode(payload).byteLength > MAX_PAYLOAD_BYTES) {
-      await db
-        .prepare(`DELETE FROM space_feed_items WHERE vault_id = ? AND external_id = ? AND card_id = ?`)
-        .bind(feed.vault_id, item.externalId, cardId)
-        .run();
+      oversizedToRelease.push({ externalId: item.externalId, cardId: candidateIds[i] });
       skipped++;
       continue;
     }
@@ -314,7 +376,7 @@ async function ingestFeedItems(
     claimed.push({
       externalId: item.externalId,
       record: {
-        id: cardId,
+        id: candidateIds[i],
         vault_id: feed.vault_id,
         updated_at: now + i,
         deleted: false,
@@ -324,7 +386,27 @@ async function ingestFeedItems(
     });
   }
 
-  if (!claimed.length) return { imported: 0, skipped, cardIds: [] };
+  // Touch `last_seen_at` on already-imported items so active posts are never re-imported after 180-day cleanup.
+  const housekeep: ReturnType<Database['prepare']>[] = [];
+  if (existingExternalIds.length) {
+    housekeep.push(
+      db
+        .prepare(
+          `UPDATE space_feed_items SET last_seen_at = ? WHERE vault_id = ? AND external_id IN (${existingExternalIds.map(() => '?').join(',')})`,
+        )
+        .bind(now, feed.vault_id, ...existingExternalIds),
+    );
+  }
+  for (const ov of oversizedToRelease) {
+    housekeep.push(
+      db
+        .prepare(`DELETE FROM space_feed_items WHERE vault_id = ? AND external_id = ? AND card_id = ?`)
+        .bind(feed.vault_id, ov.externalId, ov.cardId),
+    );
+  }
+  if (housekeep.length) await db.batch(housekeep);
+
+  if (!claimed.length) return { imported: 0, skipped, rejected: 0, cardIds: [] };
 
   try {
     const pushResults = await pushRecords(
@@ -348,9 +430,8 @@ async function ingestFeedItems(
       );
     }
     const accepted = claimed.filter((c) => !rejectedIds.has(c.record.id)).map((c) => c.record.id);
-    return { imported: accepted.length, skipped: skipped + rejectedIds.size, cardIds: accepted };
+    return { imported: accepted.length, skipped, rejected: rejectedIds.size, cardIds: accepted };
   } catch (err) {
-    // Release claimed dedup rows so a transient push error can retry on the next poll.
     await db
       .batch(
         claimed.map((c) =>
@@ -370,16 +451,16 @@ export async function syncSpaceFeed(
   feed: SpaceFeedRow,
   fetcher: WebFetch,
   now: number,
-  opts: { ignoreConditional?: boolean } = {},
+  opts: { ignoreConditional?: boolean; autoTitle?: boolean } = {},
 ): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number }> {
   if (feed.kind !== 'rss' || !feed.url) {
     return { feed, imported: 0, skipped: 0 };
   }
 
-  const writable = await userCanWriteUnencryptedVault(db, feed.vault_id, feed.user_id);
+  const writable = await userCanAdminUnencryptedVault(db, feed.vault_id, feed.user_id);
   if (!writable) {
     const nextPoll = now + Math.max(feed.interval_minutes, 60) * 60_000;
-    const msg = 'Paused: space is encrypted or feed owner can no longer post here';
+    const msg = 'Paused: space is encrypted or feed owner is no longer a space admin';
     await db
       .prepare(
         `UPDATE space_feeds SET paused = 1, last_polled_at = ?, next_poll_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
@@ -400,8 +481,7 @@ export async function syncSpaceFeed(
 
   if (fetched.status === 'error') {
     const streak = feed.error_streak + 1;
-    const backoff = Math.min(feed.interval_minutes * 60_000 * Math.pow(2, Math.min(streak - 1, 4)), MAX_BACKOFF_MS);
-    const nextPoll = now + backoff;
+    const nextPoll = now + backoffDelayMs(feed.interval_minutes, streak);
     const errText = fetched.message.slice(0, MAX_ERROR_CHARS);
     await db
       .prepare(
@@ -443,15 +523,16 @@ export async function syncSpaceFeed(
   const parsed = parseFeedDocument(fetched.body, fetched.finalUrl, now);
   if (!parsed) {
     const streak = feed.error_streak + 1;
+    const backoffNext = now + backoffDelayMs(feed.interval_minutes, streak);
     const errText = 'Unrecognized feed format (expected RSS, Atom, or JSON Feed)';
     await db
       .prepare(
         `UPDATE space_feeds SET last_polled_at = ?, next_poll_at = ?, last_error = ?, error_streak = ?, updated_at = ? WHERE id = ?`,
       )
-      .bind(now, nextPoll, errText, streak, now, feed.id)
+      .bind(now, backoffNext, errText, streak, now, feed.id)
       .run();
     return {
-      feed: { ...feed, last_polled_at: now, next_poll_at: nextPoll, last_error: errText, error_streak: streak, updated_at: now },
+      feed: { ...feed, last_polled_at: now, next_poll_at: backoffNext, last_error: errText, error_streak: streak, updated_at: now },
       imported: 0,
       skipped: 0,
     };
@@ -462,7 +543,11 @@ export async function syncSpaceFeed(
     .sort((a, b) => b.publishedAt - a.publishedAt)
     .slice(0, MAX_IMPORT_PER_POLL);
 
-  const resolvedTitle = feed.title || parsed.title?.slice(0, MAX_TITLE_CHARS) || new URL(feed.url).hostname;
+  const urlHost = new URL(feed.url).hostname;
+  const shouldUseParsedTitle = opts.autoTitle || (!feed.last_polled_at && (!feed.title || feed.title === urlHost));
+  const resolvedTitle =
+    (shouldUseParsedTitle && parsed.title ? parsed.title.slice(0, MAX_TITLE_CHARS) : feed.title) || urlHost;
+
   const result = await ingestFeedItems(
     db,
     { ...feed, title: resolvedTitle },
@@ -470,36 +555,42 @@ export async function syncSpaceFeed(
     now,
   );
 
-  const totalCount = feed.last_item_count + result.imported;
+  // If any claimed items were rejected by pushRecords, don't advance conditional headers so a later poll can retry.
+  const nextEtag = result.rejected > 0 ? feed.etag : fetched.etag;
+  const nextLastMod = result.rejected > 0 ? feed.last_modified : fetched.lastModified;
+  const lastErr = result.rejected > 0 ? `Could not save ${result.rejected} feed item(s); will retry` : null;
+
   await db
     .prepare(
       `UPDATE space_feeds
-       SET title = ?, etag = ?, last_modified = ?, last_polled_at = ?, next_poll_at = ?, last_error = NULL,
-           error_streak = 0, last_item_count = ?, updated_at = ?
+       SET title = ?, etag = ?, last_modified = ?, last_polled_at = ?, next_poll_at = ?, last_error = ?,
+           error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
        WHERE id = ?`,
     )
-    .bind(resolvedTitle, fetched.etag, fetched.lastModified, now, nextPoll, totalCount, now, feed.id)
+    .bind(resolvedTitle, nextEtag, nextLastMod, now, nextPoll, lastErr, result.imported, now, feed.id)
     .run();
 
+  const updated = (await db.prepare(`SELECT * FROM space_feeds WHERE id = ?`).bind(feed.id).first<SpaceFeedRow>()) ?? {
+    ...feed,
+    title: resolvedTitle,
+    etag: nextEtag,
+    last_modified: nextLastMod,
+    last_polled_at: now,
+    next_poll_at: nextPoll,
+    last_error: lastErr,
+    error_streak: 0,
+    last_item_count: feed.last_item_count + result.imported,
+    updated_at: now,
+  };
+
   return {
-    feed: {
-      ...feed,
-      title: resolvedTitle,
-      etag: fetched.etag,
-      last_modified: fetched.lastModified,
-      last_polled_at: now,
-      next_poll_at: nextPoll,
-      last_error: null,
-      error_streak: 0,
-      last_item_count: totalCount,
-      updated_at: now,
-    },
+    feed: updated,
     imported: result.imported,
     skipped: result.skipped,
   };
 }
 
-/** Cron entrypoint: polls up to 5 due RSS/Atom/JSON feeds per 5-minute tick to stay comfortably within Worker CPU limits. */
+/** Cron entrypoint: polls up to 5 due RSS/Atom/JSON feeds concurrently per 5-minute tick with poison-pill backoff protection. */
 export async function pollDueSpaceFeeds(
   env: Pick<Bindings, 'DB'>,
   now: number,
@@ -514,10 +605,29 @@ export async function pollDueSpaceFeeds(
     .bind(now, MAX_CRON_FEEDS_PER_TICK)
     .all<SpaceFeedRow>();
 
+  const settled = await Promise.allSettled(
+    results.map(async (row) => {
+      try {
+        return await syncSpaceFeed(env.DB, row, fetcher, now);
+      } catch (err) {
+        // Never leave a crashing feed stuck at the front of the cron queue.
+        const streak = row.error_streak + 1;
+        const nextPoll = now + backoffDelayMs(row.interval_minutes, streak);
+        const msg = (err instanceof Error ? err.message : 'Unexpected sync error').slice(0, MAX_ERROR_CHARS);
+        await env.DB.prepare(
+          `UPDATE space_feeds SET last_polled_at = ?, next_poll_at = ?, last_error = ?, error_streak = ?, updated_at = ? WHERE id = ?`,
+        )
+          .bind(now, nextPoll, msg, streak, now, row.id)
+          .run()
+          .catch(() => undefined);
+        return { feed: row, imported: 0, skipped: 0 };
+      }
+    }),
+  );
+
   let imported = 0;
-  for (const row of results) {
-    const res = await syncSpaceFeed(env.DB, row, fetcher, now).catch(() => null);
-    if (res) imported += res.imported;
+  for (const s of settled) {
+    if (s.status === 'fulfilled') imported += s.value.imported;
   }
   return { polled: results.length, imported };
 }
@@ -529,7 +639,7 @@ function normalizePushedItem(raw: unknown, now: number): { item: ParsedFeedItem;
   if (!externalId) return null;
 
   const title = typeof o.title === 'string' ? o.title.replace(/\s+/g, ' ').trim().slice(0, 240) : '';
-  const rawHtml = typeof o.html === 'string' ? o.html : '';
+  const rawHtml = typeof o.html === 'string' ? o.html.slice(0, MAX_PUSH_HTML_CHARS) : '';
   const rawMd = typeof o.markdown === 'string' ? o.markdown : typeof o.text === 'string' ? o.text : '';
   const url = typeof o.url === 'string' && isPublicWebUrl(o.url.trim()) ? o.url.trim() : undefined;
   const markdown = rawMd ? rawMd.trim().slice(0, 8_000) : rawHtml ? feedHtmlToMarkdown(rawHtml, url) : '';
@@ -537,10 +647,11 @@ function normalizePushedItem(raw: unknown, now: number): { item: ParsedFeedItem;
 
   let publishedAt = now;
   if (typeof o.publishedAt === 'number' && Number.isFinite(o.publishedAt) && o.publishedAt > 0) {
-    publishedAt = o.publishedAt < 1e12 ? Math.round(o.publishedAt * 1000) : Math.round(o.publishedAt);
+    const ms = o.publishedAt < 1e12 ? Math.round(o.publishedAt * 1000) : Math.round(o.publishedAt);
+    if (ms >= MIN_VALID_EPOCH_MS) publishedAt = ms;
   } else if (typeof o.publishedAt === 'string' && o.publishedAt.trim()) {
     const parsed = Date.parse(o.publishedAt.trim());
-    if (Number.isFinite(parsed)) publishedAt = parsed;
+    if (Number.isFinite(parsed) && parsed >= MIN_VALID_EPOCH_MS) publishedAt = parsed;
   }
 
   const images: string[] = [];
@@ -574,6 +685,11 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     const secret = bearerSecret(c.req.header('Authorization'));
     if (!secret) return c.json({ error: 'Missing bearer feed token' }, 401);
 
+    const contentLen = Number(c.req.header('content-length') ?? '0');
+    if (Number.isFinite(contentLen) && contentLen > MAX_PUSH_BODY_BYTES) {
+      return c.json({ error: 'Push payload exceeds 256 KB limit' }, 413);
+    }
+
     const tokenHash = await hashToken(secret);
     const feed = await c.env.DB.prepare(`SELECT * FROM space_feeds WHERE token_hash = ? AND kind = 'push'`)
       .bind(tokenHash)
@@ -581,12 +697,21 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!feed) return c.json({ error: 'Invalid feed token' }, 401);
     if (feed.paused) return c.json({ error: 'This feed bridge is paused' }, 403);
 
-    const writable = await userCanWriteUnencryptedVault(c.env.DB, feed.vault_id, feed.user_id);
+    const writable = await userCanAdminUnencryptedVault(c.env.DB, feed.vault_id, feed.user_id);
     if (!writable) {
-      return c.json({ error: 'Target space is encrypted or feed owner no longer has write access' }, 409);
+      return c.json({ error: 'Target space is encrypted or feed owner is no longer a space admin' }, 409);
     }
 
-    const body = await c.req.json<{ items?: unknown }>().catch(() => null);
+    const rawBody = await c.req.text();
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_PUSH_BODY_BYTES) {
+      return c.json({ error: 'Push payload exceeds 256 KB limit' }, 413);
+    }
+    let body: { items?: unknown } | null = null;
+    try {
+      body = JSON.parse(rawBody) as { items?: unknown };
+    } catch {
+      body = null;
+    }
     if (!body || !Array.isArray(body.items)) {
       return c.json({ error: 'Expected JSON body with an items array' }, 400);
     }
@@ -606,15 +731,21 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     const result = await ingestFeedItems(c.env.DB, feed, normalized, at);
     await c.env.DB.prepare(
       `UPDATE space_feeds
-       SET last_polled_at = ?, last_error = NULL, error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
+       SET last_polled_at = ?, last_error = ?, error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
        WHERE id = ?`,
     )
-      .bind(at, result.imported, at, feed.id)
+      .bind(
+        at,
+        result.rejected > 0 ? `Could not save ${result.rejected} item(s)` : null,
+        result.imported,
+        at,
+        feed.id,
+      )
       .run();
 
     return c.json({
       imported: result.imported,
-      skipped: result.skipped + (body.items.length - normalized.length),
+      skipped: result.skipped + result.rejected + (body.items.length - normalized.length),
       cardIds: result.cardIds,
     });
   });
@@ -698,6 +829,15 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     if (!isPublicWebUrl(url)) {
       return c.json({ error: 'Enter a valid public http(s) feed URL' }, 400);
     }
+    const existingDup = await c.env.DB.prepare(
+      `SELECT id FROM space_feeds WHERE vault_id = ? AND kind = 'rss' AND url = ?`,
+    )
+      .bind(vaultId, url)
+      .first<{ id: string }>();
+    if (existingDup) {
+      return c.json({ error: 'That feed URL is already connected to this space' }, 409);
+    }
+
     const platform: FeedPlatform = isFeedPlatform(body.platform) ? body.platform : detectFeedPlatform(url, rawTitle);
     const intervalMinutes = clampInterval(body.intervalMinutes);
     const fallbackTitle = rawTitle || new URL(url).hostname;
@@ -715,7 +855,10 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       return c.json<CreateSpaceFeedResponse>({ feed: toFeedItem(created), imported: 0, skipped: 0 }, 201);
     }
 
-    const synced = await syncSpaceFeed(c.env.DB, created, webFetch, at, { ignoreConditional: true });
+    const synced = await syncSpaceFeed(c.env.DB, created, webFetch, at, {
+      ignoreConditional: true,
+      autoTitle: !rawTitle,
+    });
     return c.json<CreateSpaceFeedResponse>(
       {
         feed: toFeedItem(synced.feed),
@@ -729,7 +872,8 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
   app.patch('/vaults/:vaultId/feeds/:feedId', async (c) => {
     const vaultId = c.req.param('vaultId');
     const feedId = c.req.param('feedId');
-    const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, c.get('user').id);
+    const userId = c.get('user').id;
+    const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, userId);
     if (!auth.ok) return c.json({ error: auth.error }, auth.status);
 
     const existing = await c.env.DB.prepare(`SELECT * FROM space_feeds WHERE id = ? AND vault_id = ?`)
@@ -748,6 +892,12 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       .catch(() => null);
     if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
 
+    const resuming = body.paused === false && existing.paused !== 0;
+    const rotating = body.rotateToken === true && existing.kind === 'push';
+    if (auth.encrypted && (resuming || rotating)) {
+      return c.json({ error: 'Feed sources cannot be active on an end-to-end encrypted space' }, 409);
+    }
+
     const title =
       typeof body.title === 'string' && body.title.trim()
         ? body.title.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_CHARS)
@@ -759,17 +909,24 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
 
     let newToken: string | undefined;
     let tokenHash = existing.token_hash;
-    if (body.rotateToken === true && existing.kind === 'push') {
+    if (rotating) {
       newToken = randomToken();
       tokenHash = await hashToken(newToken);
     }
 
+    // When another admin resumes or rotates a feed, adopt ownership so a departed/demoted original creator doesn't brick it.
+    const nextUserId = resuming || rotating ? userId : existing.user_id;
+    const nextError = resuming ? null : existing.last_error;
+    const nextStreak = resuming ? 0 : existing.error_streak;
+    const nextPollAt = resuming ? at : existing.next_poll_at;
+
     await c.env.DB.prepare(
       `UPDATE space_feeds
-       SET title = ?, platform = ?, paused = ?, interval_minutes = ?, token_hash = ?, updated_at = ?
+       SET user_id = ?, title = ?, platform = ?, paused = ?, interval_minutes = ?, token_hash = ?,
+           last_error = ?, error_streak = ?, next_poll_at = ?, updated_at = ?
        WHERE id = ? AND vault_id = ?`,
     )
-      .bind(title, platform, paused, intervalMinutes, tokenHash, at, feedId, vaultId)
+      .bind(nextUserId, title, platform, paused, intervalMinutes, tokenHash, nextError, nextStreak, nextPollAt, at, feedId, vaultId)
       .run();
 
     const updated = (await c.env.DB.prepare(`SELECT * FROM space_feeds WHERE id = ?`).bind(feedId).first<SpaceFeedRow>())!;
@@ -793,8 +950,12 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
   app.post('/vaults/:vaultId/feeds/:feedId/sync', async (c) => {
     const vaultId = c.req.param('vaultId');
     const feedId = c.req.param('feedId');
-    const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, c.get('user').id);
+    const userId = c.get('user').id;
+    const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, userId);
     if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+    if (auth.encrypted) {
+      return c.json({ error: 'Feed sources cannot sync into an end-to-end encrypted space' }, 409);
+    }
 
     const existing = await c.env.DB.prepare(`SELECT * FROM space_feeds WHERE id = ? AND vault_id = ?`)
       .bind(feedId, vaultId)
@@ -803,8 +964,18 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     if (existing.kind !== 'rss') {
       return c.json({ error: 'Push bridges receive items externally instead of polling' }, 400);
     }
+    if (existing.paused) {
+      return c.json({ error: 'Resume this feed before syncing' }, 409);
+    }
 
-    const synced = await syncSpaceFeed(c.env.DB, existing, webFetch, now(), {
+    // If the acting admin differs from a demoted/departed original creator, adopt ownership for this sync.
+    const activeFeed =
+      existing.user_id !== userId ? { ...existing, user_id: userId } : existing;
+    if (existing.user_id !== userId) {
+      await c.env.DB.prepare(`UPDATE space_feeds SET user_id = ? WHERE id = ?`).bind(userId, feedId).run();
+    }
+
+    const synced = await syncSpaceFeed(c.env.DB, activeFeed, webFetch, now(), {
       ignoreConditional: true,
     });
     return c.json<SyncSpaceFeedResponse>({

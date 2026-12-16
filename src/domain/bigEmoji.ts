@@ -35,7 +35,7 @@ export function emojiOnlyCount(text: string): number {
  * and no line about the chat.
  */
 export function bigEmojiOf(card: NoteCard | TodoCard): { text: string; count: number } | null {
-  if (card.type !== 'note' || card.service || card.forwardedFrom || card.title.trim() || card.pages?.length) return null;
+  if (card.type !== 'note' || card.service || card.forwardedFrom || card.feed || card.title.trim() || card.pages?.length) return null;
   const blocks = (card.content.content ?? []).filter((b) => !(b.type === 'paragraph' && !b.content?.length));
   if (blocks.length !== 1 || blocks[0].type !== 'paragraph') return null;
   let text = '';

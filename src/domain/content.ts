@@ -1,4 +1,5 @@
 import { callPresentation } from './calls';
+import { feedPlatformLabel } from './feedParser';
 import { normalizePhotoEdit, type PhotoEdit } from './photoEdit';
 import { mediaKindOf } from './mediaEntry';
 import { EMPTY_DOC, type Card, type JSONNode } from './types';
@@ -55,6 +56,12 @@ export function displayTitle(card: Card): string {
     const file = fileAttachments(card.content)[0];
     if (file?.name && file.name !== 'Untitled') return file.name;
     return media === 'video' ? 'Video' : 'File';
+  }
+  if (card.type !== 'tag' && card.feed) {
+    const who = card.feed.author || card.feed.source;
+    if (card.feed.images?.length) return who ? `${who} · Photo` : 'Photo';
+    if (who) return who;
+    return feedPlatformLabel(card.feed.platform);
   }
   return 'Untitled';
 }
@@ -758,7 +765,8 @@ export function locationMapUrl(loc: { lat: number; lng: number; label?: string }
 /** A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something. */
 export function isBlank(card: Card): boolean {
   if (card.type === 'tag') return false;
-  // A stack is something, even before it's named, and so is a line about the chat or a call record.
+  // A stack is something, even before it's named, and so is a line about the chat, a call record, or a feed post with media/link.
   if (card.type === 'note' && (Array.isArray(card.stack) || card.service || card.call)) return false;
+  if (card.feed && (card.feed.images?.length || card.feed.url)) return false;
   return !card.location && card.title.trim() === '' && card.tags.length === 0 && isEmptyDoc(card.content);
 }

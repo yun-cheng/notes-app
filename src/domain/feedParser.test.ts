@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { bigEmojiOf } from './bigEmoji';
+import { displayTitle, isBlank } from './content';
 import { detectFeedPlatform, feedHtmlToMarkdown, parseFeedDocument } from './feedParser';
+import { EMPTY_DOC, type NoteCard } from './types';
 
 describe('feedParser', () => {
   it('detects social platforms from RSSHub and native URLs', () => {
@@ -31,7 +34,7 @@ describe('feedParser', () => {
         </channel>
       </rss>`;
 
-    const feed = parseFeedDocument(xml, 'https://rsshub.local/instagram/user/natgeo', 1_700_000_000_000);
+    const feed = parseFeedDocument(xml, 'https://rsshub.example.com/instagram/user/natgeo', 1_700_000_000_000);
     expect(feed).not.toBeNull();
     expect(feed!.title).toBe('Instagram @natgeo');
     expect(feed!.items).toHaveLength(1);
@@ -46,7 +49,7 @@ describe('feedParser', () => {
     expect(item.markdown).toContain('[NatGeo](https://natgeo.com/story)');
   });
 
-  it('parses Atom 1.0 feeds with media:thumbnail and author/name', () => {
+  it('parses Atom 1.0 feeds with media:thumbnail, preserves type="text", and ignores video media:content', () => {
     const atom = `<?xml version="1.0" encoding="UTF-8"?>
       <feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
         <title>Veritasium</title>
@@ -57,8 +60,9 @@ describe('feedParser', () => {
           <link rel="alternate" href="https://www.youtube.com/watch?v=xyz987" />
           <author><name>Veritasium</name></author>
           <published>2026-12-15T10:30:00Z</published>
+          <media:content url="https://cdn.example.com/reel.mp4" medium="video" />
           <media:thumbnail url="https://i.ytimg.com/vi/xyz987/hqdefault.jpg" />
-          <summary>New explainer episode.</summary>
+          <content type="text">Compare std::vector&lt;int&gt; speed.</content>
         </entry>
       </feed>`;
 
@@ -71,11 +75,11 @@ describe('feedParser', () => {
       author: 'Veritasium',
       url: 'https://www.youtube.com/watch?v=xyz987',
       images: ['https://i.ytimg.com/vi/xyz987/hqdefault.jpg'],
-      markdown: 'New explainer episode.',
+      markdown: 'Compare std::vector<int> speed.',
     });
   });
 
-  it('parses JSON Feed 1.1 (such as RSSHub ?format=json)', () => {
+  it('parses JSON Feed 1.1 and ignores non-image enclosures/attachments and private-network images', () => {
     const json = JSON.stringify({
       version: 'https://jsonfeed.org/version/1.1',
       title: 'Threads @diygod',
@@ -84,15 +88,20 @@ describe('feedParser', () => {
         {
           id: 'th-1',
           url: 'https://www.threads.net/@diygod/post/1',
-          content_html: '<p>Shipping <b>feed support</b> today!</p><img src="https://cdn.example.com/th1.webp">',
+          content_html:
+            '<p>Shipping <b>feed support</b> today!</p><img src="https://cdn.example.com/th1.webp"><img src="https://127.0.0.1/secret.jpg">',
           date_published: '2026-12-16T08:00:00Z',
           authors: [{ name: '@diygod' }],
-          attachments: [{ url: 'https://cdn.example.com/th2.webp', mime_type: 'image/webp' }],
+          attachments: [
+            { url: 'https://cdn.example.com/th2.webp', mime_type: 'IMAGE/WEBP' },
+            { url: 'https://cdn.example.com/podcast.mp3' },
+            { url: 'https://cdn.example.com/clip.mp4', mime_type: 'video/mp4' },
+          ],
         },
       ],
     });
 
-    const feed = parseFeedDocument(json, 'https://rsshub.local/threads/diygod?format=json', 1_700_000_000_000);
+    const feed = parseFeedDocument(json, 'https://rsshub.example.com/threads/diygod?format=json', 1_700_000_000_000);
     expect(feed).not.toBeNull();
     expect(feed!.title).toBe('Threads @diygod');
     expect(feed!.items[0]).toMatchObject({
@@ -103,8 +112,51 @@ describe('feedParser', () => {
     });
   });
 
-  it('strips scripts and ignores non-https or 1x1 tracking images', () => {
-    const md = feedHtmlToMarkdown('<p>Hello<script>alert(1)</script> world</p><img src="http://insecure.example/a.jpg" /><img width="1" height="1" src="https://track.example/p.gif" />');
-    expect(md).toBe('Hello world');
+  it('generates deterministic externalIds for captionless photo-only RSS items (never random)', () => {
+    const xml = `<rss version="2.0"><channel><title>Photos</title>
+      <item>
+        <enclosure url="https://cdn.example.com/only-photo.jpg" type="image/jpeg" />
+        <enclosure url="https://cdn.example.com/audio.mp3" />
+      </item>
+    </channel></rss>`;
+    const a = parseFeedDocument(xml, 'https://photos.example.com/rss', 1_700_000_000_000)!;
+    const b = parseFeedDocument(xml, 'https://photos.example.com/rss', 1_700_000_000_000)!;
+    expect(a.items).toHaveLength(1);
+    expect(a.items[0].images).toEqual(['https://cdn.example.com/only-photo.jpg']);
+    expect(a.items[0].externalId).toBe(b.items[0].externalId);
+    expect(a.items[0].externalId.startsWith('h:')).toBe(true);
+  });
+
+  it('handles self-closing <svg/>, scripts, and single-pass entity decoding in feedHtmlToMarkdown', () => {
+    const md = feedHtmlToMarkdown(
+      '<svg class="icon" /><p>Keep this <a href="https://example.com/cpp">vector&lt;int&gt;</a></p><blockquote>2 &lt; 3 &amp; 5 &gt; 4</blockquote><svg><path/></svg><script>alert(1)</script>',
+    );
+    expect(md).toContain('Keep this [vector<int>](https://example.com/cpp)');
+    expect(md).toContain('> 2 < 3 & 5 > 4');
+    expect(md).not.toContain('alert(1)');
+  });
+
+  it('treats image-only feed cards as non-blank with readable displayTitle and disables bigEmoji on feed cards', () => {
+    const photoOnly: NoteCard = {
+      id: 'c1',
+      vaultId: 'v1',
+      type: 'note',
+      title: '',
+      content: EMPTY_DOC,
+      tags: [],
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+      deleted: false,
+      seq: 1,
+      feed: { platform: 'instagram', author: '@natgeo', images: ['https://cdn.example.com/a.jpg'] },
+    };
+    expect(isBlank(photoOnly)).toBe(false);
+    expect(displayTitle(photoOnly)).toBe('@natgeo · Photo');
+
+    const emojiCaption: NoteCard = {
+      ...photoOnly,
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '🔥' }] }] },
+    };
+    expect(bigEmojiOf(emojiCaption)).toBeNull();
   });
 });

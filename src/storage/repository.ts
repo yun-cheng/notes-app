@@ -1,5 +1,5 @@
 import type { ChatFolder } from '../domain/chatFolders';
-import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type MediaKind, type PreviewStyle, type Repeat, type SentTranslation, type TelegramSource, type Vault } from '../domain/types';
+import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardFeedSource, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type MediaKind, type PreviewStyle, type Repeat, type SentTranslation, type TelegramSource, type Vault } from '../domain/types';
 import { AI_DEFAULT_ACCESS_KEY, CHAT_FOLDERS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, spaceName, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
 import type { Reactions } from '../domain/reactions';
@@ -67,6 +67,7 @@ interface EntryExtras {
   pinnedAt?: number | null;
   reactions?: Reactions | null;
   telegram?: TelegramSource | null;
+  feed?: CardFeedSource | null;
   forwardedFrom?: string | null;
   editedAt?: number | null;
   sentTranslation?: SentTranslation | null;
@@ -76,7 +77,7 @@ interface EntryExtras {
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
-const extras = ({ color, preview, template, location, author, replyTo, pinnedAt, reactions, telegram, forwardedFrom, editedAt, sentTranslation, archived, service, call }: EntryExtras) => ({
+const extras = ({ color, preview, template, location, author, replyTo, pinnedAt, reactions, telegram, feed, forwardedFrom, editedAt, sentTranslation, archived, service, call }: EntryExtras) => ({
   ...(color ? { color } : {}),
   ...(preview ? { preview } : {}),
   ...(template ? { template: true } : {}),
@@ -86,6 +87,7 @@ const extras = ({ color, preview, template, location, author, replyTo, pinnedAt,
   ...(pinnedAt ? { pinnedAt } : {}),
   ...(reactions && Object.keys(reactions).length ? { reactions } : {}),
   ...(telegram ? { telegram } : {}),
+  ...(feed ? { feed } : {}),
   ...(forwardedFrom ? { forwardedFrom } : {}),
   ...(editedAt ? { editedAt } : {}),
   ...(sentTranslation ? { sentTranslation } : {}),

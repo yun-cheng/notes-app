@@ -1,21 +1,25 @@
 # Self-hosted RSSHub (https://github.com/DIYgod/RSSHub) for Feed-Linked Spaces.
 # Usage:
-#   1. Copy/set any optional platform cookies in your environment or a local .env file.
-#   2. Run: docker compose -f bridges/docker-compose.rsshub.yml up -d
-#   3. Expose port 1200 over HTTPS (Cloudflare Tunnel / Caddy / Reverse Proxy) and add routes in Space Settings.
+#   1. Set ACCESS_KEY (required if you expose RSSHub over HTTPS so strangers cannot use your social cookies!).
+#   2. Set any optional platform cookies in your environment or a local .env file (chmod 600).
+#   3. Run: docker compose -f bridges/docker-compose.rsshub.yml up -d
+#   4. Put behind HTTPS (Cloudflare Tunnel / Caddy) and append ?key=<ACCESS_KEY>&format=json to feed URLs.
 
 services:
   rsshub:
     image: diygod/rsshub:latest
     container_name: notes-rsshub
     restart: unless-stopped
+    # Bound to localhost by default so unauthenticated traffic on your LAN cannot reach it directly.
     ports:
-      - "1200:1200"
+      - "127.0.0.1:1200:1200"
     environment:
       NODE_ENV: production
       CACHE_TYPE: redis
       REDIS_URL: redis://redis:6379/
       CACHE_EXPIRE: "900"
+      # Strongly recommended when exposing RSSHub over a public HTTPS tunnel:
+      ACCESS_KEY: ${RSSHUB_ACCESS_KEY:-change-me-before-exposing}
       # Optional: paste your own browser session cookies for logged-in social routes.
       # INSTAGRAM_COOKIE: "sessionid=...; ds_user_id=...;"
       # TWITTER_AUTH_TOKEN: "..."

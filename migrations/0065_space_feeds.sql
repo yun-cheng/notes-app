@@ -26,6 +26,7 @@ CREATE TABLE space_feeds (
 
 CREATE INDEX idx_space_feeds_vault ON space_feeds (vault_id, created_at);
 CREATE INDEX idx_space_feeds_due ON space_feeds (next_poll_at) WHERE paused = 0 AND kind = 'rss';
+CREATE UNIQUE INDEX idx_space_feeds_vault_url ON space_feeds (vault_id, url) WHERE kind = 'rss' AND url IS NOT NULL;
 
 CREATE TABLE space_feed_items (
   vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
@@ -34,7 +35,8 @@ CREATE TABLE space_feed_items (
   card_id TEXT NOT NULL,
   published_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (vault_id, external_id)
 );
 
-CREATE INDEX idx_space_feed_items_created ON space_feed_items (created_at);
+CREATE INDEX idx_space_feed_items_seen ON space_feed_items (last_seen_at);

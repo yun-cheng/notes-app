@@ -14,8 +14,8 @@ Open **Space → Settings → Feed sources** to manage feeds for that Space.
    ```bash
    docker compose -f bridges/docker-compose.rsshub.yml up -d
    ```
-2. Expose RSSHub over HTTPS (e.g. Cloudflare Tunnel, Caddy, or Tailscale Funnel) so your Notes Worker can poll it.
-3. In **Space → Settings → Feed sources → RSS / RSSHub URL**, paste any RSSHub route (append `?format=json` for fastest parsing):
+2. Set `RSSHUB_ACCESS_KEY` and expose `127.0.0.1:1200` over HTTPS (e.g. Cloudflare Tunnel, Caddy, or Tailscale Funnel) so your Notes Worker can poll it privately.
+3. In **Space → Settings → Feed sources → RSS / RSSHub URL**, paste any RSSHub route (append `?key=<ACCESS_KEY>&format=json` for auth + fastest parsing):
    - Instagram user: `https://your-rsshub.example/instagram/user/<username>?format=json`
    - Threads user: `https://your-rsshub.example/threads/<username>?format=json`
    - X / Twitter user: `https://your-rsshub.example/twitter/user/<username>?format=json`
@@ -80,5 +80,5 @@ Content-Type: application/json
 }
 ```
 
-- Up to **50 items** per request.
+- Up to **40 items** per request (max 256 KB body).
 - Posts are automatically **deduplicated** by `externalId` per Space, so re-pushing the same timeline is always safe and idempotent.

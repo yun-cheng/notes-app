@@ -192,9 +192,11 @@ export function unreadBySpace(args: Unread): Map<string, number> {
   };
   if (sharedIds.size || telegramIds.size) {
     for (const card of index.live) {
-      if (card.type === 'tag' || card.archived || card.template || !card.author || card.author.id === accountId) continue;
-      count(card.vaultId, card.createdAt, card.author.id);
-      for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt, card.author.id);
+      if (card.type === 'tag' || card.archived || card.template) continue;
+      if (!card.feed && (!card.author || card.author.id === accountId)) continue;
+      const authorId = card.author?.id ?? '';
+      count(card.vaultId, card.createdAt, authorId);
+      for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt, authorId);
     }
   }
   // Keep unread counts working for locked spaces using only non-content timestamps/authors.

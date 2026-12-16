@@ -54,8 +54,47 @@ export function detectFeedPlatform(url: string, title = ''): FeedPlatform {
 }
 
 const MAX_IMAGES = 6;
+const MAX_PARSED_ITEMS = 100;
 const MAX_BODY_CHARS = 8_000;
+const MAX_HTML_INPUT_CHARS = 64_000;
 const MAX_TITLE_CHARS = 240;
+const MAX_URL_CHARS = 2_048;
+const MIN_VALID_EPOCH_MS = Date.UTC(1995, 0, 1);
+
+const PRIVATE_V4 = [
+  /^0\./,
+  /^10\./,
+  /^127\./,
+  /^169\.254\./,
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^192\.168\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+  /^22[4-9]\./,
+  /^2[3-5]\d\./,
+];
+
+function isPublicHost(url: URL): boolean {
+  if (url.username || url.password || url.href.length > MAX_URL_CHARS) return false;
+  if (url.port && url.port !== '80' && url.port !== '443') return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host.includes('.') && !host.includes(':')) return false;
+  if (host === 'localhost' || /\.(localhost|local|internal|lan|home|arpa)$/.test(host)) return false;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !PRIVATE_V4.some((r) => r.test(host));
+  if (host.includes(':')) return !/^(::|::1|fc|fd|fe[89ab]|ff|::ffff:|64:ff9b:|100:|2001:db8:|2001:0?0?0?0?:|2002:)/.test(host);
+  return true;
+}
+
+const IMAGE_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif|heic|heif)(?:$|[?#])/i;
+
+function isImageMedia(url: string | undefined, rawType?: string, rawMedium?: string): boolean {
+  if (!url) return false;
+  const medium = (rawMedium ?? '').trim().toLowerCase();
+  const type = (rawType ?? '').trim().toLowerCase();
+  if (medium && medium !== 'image') return false;
+  if (type) return type.startsWith('image/');
+  if (medium === 'image') return true;
+  return IMAGE_EXT_RE.test(url);
+}
 
 const ENTITIES: Record<string, string> = {
   amp: '&',
@@ -86,11 +125,11 @@ function unwrapCdata(raw: string): string {
 function cleanHttpUrl(raw: string | undefined | null, baseUrl?: string): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
   const trimmed = decodeEntities(raw).trim();
-  if (!trimmed) return undefined;
+  if (!trimmed || trimmed.length > MAX_URL_CHARS) return undefined;
   try {
     const resolved = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed);
     if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return undefined;
-    if (resolved.username || resolved.password) return undefined;
+    if (!isPublicHost(resolved)) return undefined;
     return resolved.href;
   } catch {
     return undefined;
@@ -99,18 +138,18 @@ function cleanHttpUrl(raw: string | undefined | null, baseUrl?: string): string 
 
 function cleanHttpsImage(raw: string | undefined | null, baseUrl?: string): string | undefined {
   const url = cleanHttpUrl(raw, baseUrl);
-  if (!url) return undefined;
-  // Reject tiny 1x1 tracking pixels and non-https images for mixed-content safety.
-  if (!url.startsWith('https://')) return undefined;
+  if (!url || !url.startsWith('https://')) return undefined;
+  // Reject 1x1 tracking pixels.
   if (/(?:doubleclick\.net|feedburner\.com\/~|pixel\.wp\.com|\/1x1\.)/i.test(url)) return undefined;
   return url;
 }
 
 /** Extracts unique HTTPS image URLs from an HTML fragment (e.g. RSSHub Instagram/Threads/X content). */
 export function extractImagesFromHtml(html: string, baseUrl?: string): string[] {
+  const bounded = html.length > MAX_HTML_INPUT_CHARS ? html.slice(0, MAX_HTML_INPUT_CHARS) : html;
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const m of html.matchAll(/<img\b[^>]*>/gi)) {
+  for (const m of bounded.matchAll(/<img\b[^>]{0,1000}>/gi)) {
     const tag = m[0];
     if (/\b(?:width|height)\s*=\s*["']?1["']?(?:\s|>|\/)/i.test(tag)) continue;
     const srcMatch = /\b(?:src|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
@@ -127,38 +166,41 @@ export function extractImagesFromHtml(html: string, baseUrl?: string): string[] 
 
 /** Converts an RSS/Atom/JSON-Feed HTML snippet into clean readable Markdown (stripping images/scripts). */
 export function feedHtmlToMarkdown(html: string, baseUrl?: string): string {
-  let src = html
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(script|style|iframe|noscript|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<(?:img|video|source|audio|hr)\b[^>]*\/?>/gi, '\n');
+  let src = html.length > MAX_HTML_INPUT_CHARS ? html.slice(0, MAX_HTML_INPUT_CHARS) : html;
+  // Strip self-closing non-content tags BEFORE paired tags so `<svg ... />` cannot consume following content.
+  src = src
+    .replace(/<!--[\s\S]{0,4000}?-->/g, '')
+    .replace(/<(?:script|style|iframe|noscript|svg)\b[^>]{0,500}\/>/gi, '')
+    .replace(/<(script|style|iframe|noscript|svg)\b[^>]{0,500}>[\s\S]{0,20000}?<\/\1\s*>/gi, '')
+    .replace(/<(?:img|video|source|audio|hr)\b[^>]{0,1000}\/?>/gi, '\n');
 
+  // Keep entity decoding to a single final pass so `&lt;...&gt;` inside links/blockquotes is never stripped as HTML.
   src = src
     .replace(
-      /<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]{0,600}?)<\/a\s*>/gi,
+      /<a\b[^>]{0,600}href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]{0,400}>([^<]{0,500}(?:<(?!\/a\b)[^>]{0,200}>[^<]{0,500}){0,8})<\/a\s*>/gi,
       (_, a: string | undefined, b: string | undefined, c: string | undefined, inner: string) => {
         const href = cleanHttpUrl(a ?? b ?? c, baseUrl);
-        const label = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim().replace(/[\[\]]/g, '');
+        const label = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().replace(/[\[\]]/g, '');
         if (!label) return '';
         if (!href) return label;
-        // Avoid noisy `[https://example.com](https://example.com)` when label equals href.
-        if (label === href) return href;
+        if (decodeEntities(label) === href) return href;
         const safeHref = href.replace(/\(/g, '%28').replace(/\)/g, '%29');
         return `[${label}](${safeHref})`;
       },
     )
-    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, (_, __, inner: string) => {
+    .replace(/<(strong|b)\b[^>]{0,200}>([^<]{0,500}(?:<(?!\/\1\b)[^>]{0,200}>[^<]{0,500}){0,4})<\/\1\s*>/gi, (_, __, inner: string) => {
       const t = inner.replace(/<[^>]+>/g, '').trim();
       return t ? `**${t}**` : '';
     })
-    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, (_, __, inner: string) => {
+    .replace(/<(em|i)\b[^>]{0,200}>([^<]{0,500}(?:<(?!\/\1\b)[^>]{0,200}>[^<]{0,500}){0,4})<\/\1\s*>/gi, (_, __, inner: string) => {
       const t = inner.replace(/<[^>]+>/g, '').trim();
       return t ? `*${t}*` : '';
     })
-    .replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote\s*>/gi, (_, inner: string) => {
-      const t = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    .replace(/<blockquote\b[^>]{0,200}>([\s\S]{0,4000}?)<\/blockquote\s*>/gi, (_, inner: string) => {
+      const t = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
       return t ? `\n\n> ${t}\n\n` : '\n';
     })
-    .replace(/<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi, (_, inner: string) => {
+    .replace(/<li\b[^>]{0,200}>([\s\S]{0,1500}?)<\/li\s*>/gi, (_, inner: string) => {
       const t = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
       return t ? `\n- ${t}` : '';
     })
@@ -179,15 +221,13 @@ export function feedHtmlToMarkdown(html: string, baseUrl?: string): string {
 }
 
 function parseTimestamp(raw: unknown, fallback: number): number {
+  let ms = NaN;
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    // Handle Unix seconds vs milliseconds.
-    return raw < 1e12 ? Math.round(raw * 1000) : Math.round(raw);
+    ms = raw < 1e12 ? Math.round(raw * 1000) : Math.round(raw);
+  } else if (typeof raw === 'string' && raw.trim()) {
+    ms = Date.parse(raw.trim());
   }
-  if (typeof raw === 'string' && raw.trim()) {
-    const parsed = Date.parse(raw.trim());
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return fallback;
+  return Number.isFinite(ms) && ms >= MIN_VALID_EPOCH_MS ? ms : fallback;
 }
 
 function cleanTitle(raw: string | undefined): string {
@@ -198,8 +238,8 @@ function cleanTitle(raw: string | undefined): string {
 
 function fallbackExternalId(parts: (string | undefined)[]): string {
   const joined = parts.filter(Boolean).join('|').trim();
-  if (!joined) return `anon-${Math.random().toString(36).slice(2, 10)}`;
-  // Lightweight deterministic FNV-1a 64-bit hex fingerprint for items missing guid/id/url.
+  if (!joined) return '';
+  // Deterministic FNV-1a 64-bit hex fingerprint for items missing guid/id/url.
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   for (let i = 0; i < joined.length; i++) {
@@ -224,6 +264,33 @@ function dedupeImages(candidates: (string | undefined)[], baseUrl?: string): str
   return out;
 }
 
+/** Linear-time XML element extractor (`<item>...</item>` or `<entry>...</entry>`) with hard count cap (zero ReDoS). */
+function extractTagBlocks(xml: string, tagName: 'item' | 'entry', limit: number): string[] {
+  const lower = xml.toLowerCase();
+  const openNeedle = `<${tagName}`;
+  const closeNeedle = `</${tagName}`;
+  const blocks: string[] = [];
+  let pos = 0;
+  while (blocks.length < limit) {
+    const start = lower.indexOf(openNeedle, pos);
+    if (start < 0) break;
+    const afterName = lower[start + openNeedle.length];
+    if (afterName !== '>' && afterName !== ' ' && afterName !== '\t' && afterName !== '\n' && afterName !== '\r') {
+      pos = start + openNeedle.length;
+      continue;
+    }
+    const openEnd = xml.indexOf('>', start + openNeedle.length);
+    if (openEnd < 0) break;
+    const closeStart = lower.indexOf(closeNeedle, openEnd + 1);
+    if (closeStart < 0) break;
+    const closeEnd = xml.indexOf('>', closeStart + closeNeedle.length);
+    if (closeEnd < 0) break;
+    blocks.push(xml.slice(openEnd + 1, closeStart));
+    pos = closeEnd + 1;
+  }
+  return blocks;
+}
+
 function parseJsonFeed(text: string, feedUrl: string, now: number): ParsedFeed | null {
   let obj: Record<string, unknown>;
   try {
@@ -240,6 +307,7 @@ function parseJsonFeed(text: string, feedUrl: string, now: number): ParsedFeed |
   const items: ParsedFeedItem[] = [];
 
   for (const rawItem of obj.items) {
+    if (items.length >= MAX_PARSED_ITEMS) break;
     if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
     const it = rawItem as Record<string, unknown>;
     const url = cleanHttpUrl(typeof it.url === 'string' ? it.url : typeof it.external_url === 'string' ? it.external_url : undefined, homeUrl ?? feedUrl);
@@ -265,31 +333,38 @@ function parseJsonFeed(text: string, feedUrl: string, now: number): ParsedFeed |
         if (!att || typeof att !== 'object') continue;
         const a = att as Record<string, unknown>;
         const mime = typeof a.mime_type === 'string' ? a.mime_type : '';
-        if (typeof a.url === 'string' && (!mime || mime.startsWith('image/'))) imageCandidates.push(a.url);
+        if (typeof a.url === 'string' && isImageMedia(a.url, mime)) imageCandidates.push(a.url);
       }
     }
     if (html) imageCandidates.push(...extractImagesFromHtml(html, url ?? homeUrl ?? feedUrl));
     const images = dedupeImages(imageCandidates, url ?? homeUrl ?? feedUrl);
 
     const rawId = typeof it.id === 'string' || typeof it.id === 'number' ? String(it.id).trim() : '';
-    const externalId = (rawId || url || fallbackExternalId([title, markdown, author])).slice(0, 240);
+    const rawDate = typeof it.date_published === 'string' ? it.date_published : typeof it.date_modified === 'string' ? it.date_modified : undefined;
+    const externalId = (rawId || url || fallbackExternalId([title, markdown, author, rawDate, ...images])).slice(0, 240);
     const publishedAt = parseTimestamp(it.date_published ?? it.date_modified, now);
 
-    if (!title && !markdown && !images.length && !url) continue;
+    if (!externalId || (!title && !markdown && !images.length && !url)) continue;
     items.push({ externalId, title, markdown, url, author, publishedAt, images });
   }
 
   return { title: feedTitle, homeUrl, items };
 }
 
-function readTag(xml: string, names: string[]): string | undefined {
+function readTagWithAttrs(xml: string, names: string[]): { value: string; attrs: Map<string, string> } | undefined {
   for (const name of names) {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)</${escaped}\\s*>`, 'i');
+    const re = new RegExp(`<${escaped}(\\s[^>]{0,400})?>([\\s\\S]*?)</${escaped}\\s*>`, 'i');
     const m = re.exec(xml);
-    if (m?.[1] !== undefined) return unwrapCdata(m[1]).trim();
+    if (m?.[2] !== undefined) {
+      return { value: unwrapCdata(m[2]).trim(), attrs: m[1] ? readAttrs(m[1]) : new Map() };
+    }
   }
   return undefined;
+}
+
+function readTag(xml: string, names: string[]): string | undefined {
+  return readTagWithAttrs(xml, names)?.value;
 }
 
 function readAttrs(tag: string): Map<string, string> {
@@ -305,7 +380,7 @@ function parseAtomFeed(xml: string, feedUrl: string, now: number): ParsedFeed {
   const head = firstEntryIdx >= 0 ? xml.slice(0, firstEntryIdx) : xml;
   const feedTitle = cleanTitle(readTag(head, ['title']));
   let homeUrl: string | undefined;
-  for (const m of head.matchAll(/<link\b[^>]*>/gi)) {
+  for (const m of head.matchAll(/<link\b[^>]{0,500}>/gi)) {
     const attrs = readAttrs(m[0]);
     const rel = (attrs.get('rel') ?? 'alternate').toLowerCase();
     if (rel === 'alternate' && attrs.get('href')) {
@@ -315,44 +390,53 @@ function parseAtomFeed(xml: string, feedUrl: string, now: number): ParsedFeed {
   }
 
   const items: ParsedFeedItem[] = [];
-  for (const entryMatch of xml.matchAll(/<entry(?:\s[^>]*)?>([\s\S]*?)<\/entry\s*>/gi)) {
-    const block = entryMatch[1];
+  for (const block of extractTagBlocks(xml, 'entry', MAX_PARSED_ITEMS)) {
     const title = cleanTitle(readTag(block, ['title']));
     let url: string | undefined;
     const imageCandidates: (string | undefined)[] = [];
-    for (const lm of block.matchAll(/<link\b[^>]*>/gi)) {
+    for (const lm of block.matchAll(/<link\b[^>]{0,600}>/gi)) {
       const attrs = readAttrs(lm[0]);
       const rel = (attrs.get('rel') ?? 'alternate').toLowerCase();
       const href = attrs.get('href');
       const type = (attrs.get('type') ?? '').toLowerCase();
-      if (rel === 'enclosure' && type.startsWith('image/')) {
+      if (rel === 'enclosure' && isImageMedia(href, type)) {
         imageCandidates.push(href);
       } else if (!url && (rel === 'alternate' || !attrs.has('rel')) && href) {
         url = cleanHttpUrl(href, homeUrl ?? feedUrl);
       }
     }
-    for (const mm of block.matchAll(/<media:(?:content|thumbnail)\b[^>]*>/gi)) {
+    for (const mm of block.matchAll(/<media:(?:content|thumbnail)\b[^>]{0,600}>/gi)) {
       const attrs = readAttrs(mm[0]);
-      const medium = (attrs.get('medium') ?? '').toLowerCase();
-      const type = (attrs.get('type') ?? '').toLowerCase();
-      if (!type || type.startsWith('image/') || medium === 'image' || mm[0].toLowerCase().startsWith('<media:thumbnail')) {
-        imageCandidates.push(attrs.get('url'));
+      const mediaUrl = attrs.get('url');
+      const isThumb = mm[0].toLowerCase().startsWith('<media:thumbnail');
+      const type = attrs.get('type');
+      const medium = attrs.get('medium');
+      if (isThumb ? !type || type.toLowerCase().startsWith('image/') : isImageMedia(mediaUrl, type, medium)) {
+        imageCandidates.push(mediaUrl);
       }
     }
 
-    const rawBody = readTag(block, ['content', 'summary', 'media:description']) ?? '';
-    const decodedBody = rawBody.includes('&lt;') && !rawBody.includes('<') ? decodeEntities(rawBody) : rawBody;
-    imageCandidates.push(...extractImagesFromHtml(decodedBody, url ?? homeUrl ?? feedUrl));
+    const bodyTag = readTagWithAttrs(block, ['content', 'summary', 'media:description']);
+    const bodyType = (bodyTag?.attrs.get('type') ?? '').toLowerCase();
+    const rawBody = bodyTag?.value ?? '';
+    let markdown: string;
+    if (bodyType === 'text') {
+      markdown = decodeEntities(rawBody).replace(/\r\n|\r/g, '\n').trim().slice(0, MAX_BODY_CHARS);
+    } else {
+      const decodedBody = rawBody.includes('&lt;') && !rawBody.includes('<') ? decodeEntities(rawBody) : rawBody;
+      imageCandidates.push(...extractImagesFromHtml(decodedBody, url ?? homeUrl ?? feedUrl));
+      markdown = feedHtmlToMarkdown(decodedBody, url ?? homeUrl ?? feedUrl);
+    }
     const images = dedupeImages(imageCandidates, url ?? homeUrl ?? feedUrl);
-    const markdown = feedHtmlToMarkdown(decodedBody, url ?? homeUrl ?? feedUrl);
 
     const authorBlock = readTag(block, ['author']) ?? '';
     const author = cleanTitle(readTag(authorBlock, ['name']) ?? readTag(block, ['dc:creator'])) || undefined;
     const id = cleanTitle(readTag(block, ['id']));
-    const publishedAt = parseTimestamp(readTag(block, ['published', 'updated', 'dc:date']), now);
-    const externalId = (id || url || fallbackExternalId([title, markdown, author])).slice(0, 240);
+    const rawDate = readTag(block, ['published', 'updated', 'dc:date']);
+    const publishedAt = parseTimestamp(rawDate, now);
+    const externalId = (id || url || fallbackExternalId([title, markdown, author, rawDate, ...images])).slice(0, 240);
 
-    if (!title && !markdown && !images.length && !url) continue;
+    if (!externalId || (!title && !markdown && !images.length && !url)) continue;
     items.push({ externalId, title, markdown, url, author, publishedAt, images });
   }
 
@@ -366,23 +450,24 @@ function parseRssFeed(xml: string, feedUrl: string, now: number): ParsedFeed {
   const homeUrl = cleanHttpUrl(readTag(head, ['link']), feedUrl);
 
   const items: ParsedFeedItem[] = [];
-  for (const itemMatch of xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item\s*>/gi)) {
-    const block = itemMatch[1];
+  for (const block of extractTagBlocks(xml, 'item', MAX_PARSED_ITEMS)) {
     const title = cleanTitle(readTag(block, ['title']));
     const url = cleanHttpUrl(readTag(block, ['link']), homeUrl ?? feedUrl);
     const imageCandidates: (string | undefined)[] = [];
 
-    for (const em of block.matchAll(/<enclosure\b[^>]*>/gi)) {
+    for (const em of block.matchAll(/<enclosure\b[^>]{0,600}>/gi)) {
       const attrs = readAttrs(em[0]);
-      const type = (attrs.get('type') ?? '').toLowerCase();
-      if (!type || type.startsWith('image/')) imageCandidates.push(attrs.get('url'));
+      const encUrl = attrs.get('url');
+      if (isImageMedia(encUrl, attrs.get('type'))) imageCandidates.push(encUrl);
     }
-    for (const mm of block.matchAll(/<media:(?:content|thumbnail)\b[^>]*>/gi)) {
+    for (const mm of block.matchAll(/<media:(?:content|thumbnail)\b[^>]{0,600}>/gi)) {
       const attrs = readAttrs(mm[0]);
-      const medium = (attrs.get('medium') ?? '').toLowerCase();
-      const type = (attrs.get('type') ?? '').toLowerCase();
-      if (!type || type.startsWith('image/') || medium === 'image' || mm[0].toLowerCase().startsWith('<media:thumbnail')) {
-        imageCandidates.push(attrs.get('url'));
+      const mediaUrl = attrs.get('url');
+      const isThumb = mm[0].toLowerCase().startsWith('<media:thumbnail');
+      const type = attrs.get('type');
+      const medium = attrs.get('medium');
+      if (isThumb ? !type || type.toLowerCase().startsWith('image/') : isImageMedia(mediaUrl, type, medium)) {
+        imageCandidates.push(mediaUrl);
       }
     }
 
@@ -394,10 +479,11 @@ function parseRssFeed(xml: string, feedUrl: string, now: number): ParsedFeed {
 
     const author = cleanTitle(readTag(block, ['dc:creator', 'author', 'itunes:author'])) || undefined;
     const guid = cleanTitle(readTag(block, ['guid']));
-    const publishedAt = parseTimestamp(readTag(block, ['pubDate', 'dc:date', 'published', 'updated']), now);
-    const externalId = (guid || url || fallbackExternalId([title, markdown, author])).slice(0, 240);
+    const rawDate = readTag(block, ['pubDate', 'dc:date', 'published', 'updated']);
+    const publishedAt = parseTimestamp(rawDate, now);
+    const externalId = (guid || url || fallbackExternalId([title, markdown, author, rawDate, ...images])).slice(0, 240);
 
-    if (!title && !markdown && !images.length && !url) continue;
+    if (!externalId || (!title && !markdown && !images.length && !url)) continue;
     items.push({ externalId, title, markdown, url, author, publishedAt, images });
   }
 

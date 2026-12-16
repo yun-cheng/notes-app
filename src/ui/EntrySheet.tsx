@@ -23,7 +23,7 @@ import { TypeSwitch, ViewOnlyButton } from './BubbleTools';
 import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
-import { AddToStack } from './bubbles';
+import { AddToStack, FeedMedia, FeedSourceHead } from './bubbles';
 import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
@@ -160,6 +160,12 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
     <>
       {can.note && <p className="access-note">{can.note}</p>}
       {card.template && <TemplateNote card={card} />}
+      {card.feed && (
+        <div className="note-sheet__feed">
+          <FeedSourceHead card={card} />
+          <FeedMedia card={card} />
+        </div>
+      )}
       {showTitle && (
         <div className={`title-row${isTodo ? ' title-row--todo' : ''}`}>
           {isTodo && (

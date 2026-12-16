@@ -37,6 +37,8 @@ export function forwardDestinations(vaults: readonly Vault[], locked: ReadonlySe
 /** Attribution label for a forwarded copy: preserves existing `forwardedFrom`, else the author or source space name. */
 export function forwardAttribution(card: Entry, sourceVaultName?: string): string | undefined {
   if (card.forwardedFrom?.trim()) return card.forwardedFrom.trim();
+  if (card.feed?.author?.trim()) return card.feed.author.trim();
+  if (card.feed?.source?.trim()) return card.feed.source.trim();
   if (card.author?.name?.trim()) return card.author.name.trim();
   if (sourceVaultName?.trim()) return sourceVaultName.trim();
   return undefined;
@@ -187,6 +189,7 @@ export function useForwardEntries() {
           vaultId: dest.id,
           ...(destAuthor ? { author: destAuthor } : {}),
           ...(forwardedFrom ? { forwardedFrom } : {}),
+          ...(card.feed ? { feed: card.feed } : {}),
           ...(card.color ? { color: card.color } : {}),
           ...(card.preview ? { preview: card.preview } : {}),
           ...(card.location ? { location: card.location } : {}),

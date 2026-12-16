@@ -1,6 +1,7 @@
 import MiniSearch from 'minisearch';
 import { cardText, pagesText, resolveTags, type CardIndex } from './cardIndex';
 import { mediaItems, storedPages, walk } from './content';
+import { feedPlatformLabel } from './feedParser';
 import { onEveryPage } from './library';
 import type { PhotoVision } from './photoVision';
 import type { Card } from './types';
@@ -47,10 +48,10 @@ function cardVisionText(card: Card, vision: ReadonlyMap<string, PhotoVision>): s
 }
 
 function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>): CardSearch {
-  const engine = new MiniSearch<{ id: string; title: string; text: string; tags: string; vision: string }>({
-    fields: ['title', 'text', 'tags', 'vision'],
+  const engine = new MiniSearch<{ id: string; title: string; text: string; tags: string; feed: string; vision: string }>({
+    fields: ['title', 'text', 'tags', 'feed', 'vision'],
     tokenize,
-    searchOptions: { boost: { title: 3, tags: 2, vision: 1.2 }, prefix: true, fuzzy: 0.15, combineWith: 'AND', tokenize },
+    searchOptions: { boost: { title: 3, tags: 2, feed: 1.5, vision: 1.2 }, prefix: true, fuzzy: 0.15, combineWith: 'AND', tokenize },
   });
   const texts = new Map<string, string>();
   const visions = new Map<string, string>();
@@ -59,16 +60,20 @@ function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>)
       // Words on the pages behind a card's front are found too, plus any recognized photo descriptions/labels/OCR.
       const text = [cardText(index, card), pagesText(index, card)].filter(Boolean).join(' ');
       const visionText = vision ? cardVisionText(card, vision) : '';
+      const feedText =
+        card.type !== 'tag' && card.feed
+          ? [card.feed.author, card.feed.source, feedPlatformLabel(card.feed.platform)].filter(Boolean).join(' ')
+          : '';
       texts.set(card.id, text);
       if (visionText) visions.set(card.id, visionText);
-      return { id: card.id, title: card.title, text, tags: resolveTags(index, card.tags).map((t) => t.title).join(' '), vision: visionText };
+      return { id: card.id, title: card.title, text, tags: resolveTags(index, card.tags).map((t) => t.title).join(' '), feed: feedText, vision: visionText };
     }),
   );
 
   return {
     search(query, { photos = true } = {}) {
       if (!query.trim()) return [];
-      return engine.search(query, photos ? {} : { fields: ['title', 'text', 'tags'] }).flatMap((r) => {
+      return engine.search(query, photos ? {} : { fields: ['title', 'text', 'tags', 'feed'] }).flatMap((r) => {
         const card = index.byId.get(String(r.id));
         if (!card) return [];
         const body = texts.get(card.id) ?? '';
@@ -104,6 +109,8 @@ export function recentSearchesKey(accountId: string): string {
 export function cardKindMask(card: Card): number {
   if (card.type === 'tag') return 0;
   let mask = 0;
+  if (card.feed?.images?.length) mask |= KIND_PHOTO;
+  if (card.feed?.url) mask |= KIND_LINK;
   for (const page of [card.content, ...storedPages(card)]) {
     if (!page) continue;
     walk(page, (n) => {

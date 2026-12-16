@@ -475,6 +475,7 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
         .bind(at, `%?vault=${escaped}`, `%?vault=${escaped}&%`, `%&vault=${escaped}`, `%&vault=${escaped}&%`),
       db.prepare(`UPDATE entry_reminders SET title = '' WHERE vault_id = ? AND title != ''`).bind(id),
       db.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND payload NOT LIKE 'e1:%'`).bind(id),
+      db.prepare(`UPDATE space_feeds SET paused = 1, last_error = 'Paused: space is now encrypted', updated_at = ? WHERE vault_id = ?`).bind(at, id),
     );
   }
   // Drop what AI read in its photos when encryption turns on or photo_ocr turns off.

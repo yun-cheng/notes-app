@@ -1,0 +1,59 @@
+# Feed-Linked Spaces & Personal News Feed Guide
+
+Turn any regular (non-encrypted) Space in `notes-app` into a clean, chronological, ad-free personal news or social feed — for example, an **Instagram** Space, **Threads** Space, **X** Space, **Facebook** Space, or **Tech News** Space.
+
+Because imported posts land as native entries, they automatically work with `notes-app`'s existing capabilities: **whole-space translation** (Gemma 4 / on-device), **entry reminders**, **convert to Todo**, **full-text search**, **pinning**, **forwarding**, and **shared Space comments**.
+
+---
+
+## 1. What Is Built Today (v1)
+
+- **Pull mode (RSS 2.0 / Atom 1.0 / JSON Feed 1.x):**
+  - Open **Space → Settings → Feed sources → RSS / RSSHub URL** to subscribe a Space to up to 25 feeds.
+  - Works natively with blogs, Substacks, YouTube channels, Reddit subreddits, Bluesky profiles, Mastodon, and self-hosted **[DIYgod/RSSHub](https://github.com/DIYgod/RSSHub)** / **[RSS-Bridge](https://github.com/RSS-Bridge/rss-bridge)** routes for Instagram, Threads, X, and Facebook.
+  - Supports conditional `ETag` / `304 Not Modified` polling, SSRF protection, duplicate-URL guards, exponential error backoff, and a CPU-budgeted 5-minute Worker cron.
+- **Push mode (`POST /api/feeds/push`):**
+  - Open **Space → Settings → Feed sources → Push bridge token** to generate a scoped SHA-256-hashed bearer token (rotatable anytime).
+  - External open-source bridges (see [`bridges/README.md`](../bridges/README.md)) can push up to 40 normalized posts per request with atomic server-side deduplication by `externalId`:
+    - [`bridges/docker-compose.rsshub.yml`](../bridges/docker-compose.rsshub.yml) — self-hosted RSSHub + Redis
+    - [`bridges/instagram_home_bridge.py`](../bridges/instagram_home_bridge.py) — local Instagram Home Feed via `subzeroid/instagrapi`
+    - [`bridges/x_home_bridge.py`](../bridges/x_home_bridge.py) — local X Following timeline via `d60/twikit`
+- **Native feed card presentation:**
+  - Platform badge (`Instagram`, `Threads`, `X`, `Facebook`, `YouTube`, `Reddit`, `Bluesky`, `Mastodon`, `RSS`), `@author` handle, clickable **Open ↗** link, and responsive lazy-loaded media grid with expired-image fallback.
+  - Automatically paused and blocked on end-to-end encrypted Spaces; feed management and ingestion are restricted to Space owners and admins.
+
+---
+
+## 2. Good Feedly Features to Keep & Build Next
+
+Feedly has spent over a decade perfecting high-volume personal reading. Below are the best Feedly capabilities worth keeping in mind as we evolve Feed-Linked Spaces, organized by priority and how each fits `notes-app`.
+
+### High Value (Next Milestones)
+
+| Feature | What Feedly does well | How it fits `notes-app` |
+| --- | --- | --- |
+| **OPML Import & Export** | One-click migration of dozens of subscriptions grouped into folders | Import an OPML file creating/matching one Space per folder; export all connected Space feeds as standard `.opml` |
+| **Feed Auto-Discovery** | Paste a normal site URL (e.g. `https://example.com`) and find its feed automatically | Parse `<link rel="alternate" type="application/rss+xml\|atom+xml\|feed+json">` on **Add feed** so users never hunt for XML URLs |
+| **Auto-Prune / Retention** | Old unread feed items naturally age out instead of bloating storage | Per-Space retention setting (e.g. auto-delete unpinned, uncommented, unreminded feed posts after 7 / 14 / 30 days) while keeping anything the user acted on forever |
+| **Mute Filters** | Hide noisy keywords, hashtags, reposts, or specific authors without unfollowing | Per-Space or account mute rules evaluated during ingest (`server/spaceFeeds.ts`) so unwanted posts never clutter the stream |
+| **Archive Expiring Media to Drive** | Keep saved posts intact even when upstream links/images die | 1-click **"Save photos to Drive"** (or automatic on Pin / Forward / Save to Space) using existing `POST /api/fetch-image` + Google Drive attachments — essential for short-lived Instagram/Facebook/Threads CDN URLs |
+| **Mark All / Mark Older as Read** | Fast "inbox zero" triage across busy feeds | Header action + keyboard shortcuts (`j`/`k` next/prev, `m` mark read, `v` open original, `s` star/pin) |
+
+### Medium Value (Reader Polish & Smart Triage)
+
+| Feature | What Feedly does well | How it fits `notes-app` |
+| --- | --- | --- |
+| **Unified "All Feeds" View** | Single chronological timeline across all followed sources | Dedicated filter or view merging all feed-linked Spaces, with quick platform (`Instagram`, `Threads`, `X`, `RSS`) and `Unread only` chips |
+| **Full-Article Reader View** | Expand truncated RSS summaries into full readable text without leaving the app | 1-click **"Load full article"** button inside `EntrySheet` / bubble menu backed by existing `POST /api/clip-url` (`server/unfurl.ts`) |
+| **View Density Modes** | Switch between **Title-Only** (fast scanning), **Magazine** (thumbnail + snippet), and **Cards** (visual grid) | Add compact feed density options alongside existing Space layouts (`List`, `Photos`, `Links`) |
+| **Cross-Source Deduplication** | Collapse the same news link or repost appearing across multiple feeds | Normalize canonical URLs on ingest and group or skip duplicate stories within a configurable window |
+| **Priority Authors & Topics** | Like Feedly Leo's "Prioritize": highlight must-read people or topics | Per-Space priority rules that badge or boost matching posts at the top of unread triage |
+
+### Nice to Have (AI & Power User)
+
+| Feature | What Feedly does well | How it fits `notes-app` |
+| --- | --- | --- |
+| **AI Daily Digest** | Morning briefing summarizing key unread posts instead of scrolling everything | Opt-in scheduled summary via Workers AI (strictly disabled on encrypted Spaces) with direct `[[card]]` links back to the underlying posts |
+| **Logged-In Browser Extension** | Capture posts from walled gardens (especially Facebook Home Feed) directly from an already-logged-in tab | Thin Manifest V3 extension that pushes normalized posts (and optionally image blobs) straight to `POST /api/feeds/push` |
+| **Newsletter Email-to-Feed** | Dedicated email address for Substack/email newsletters | Inbound Cloudflare Email Routing worker forwarding newsletters into a chosen Space via the same normalized feed pipeline |
+| **Highlights & Save to Space** | Highlight key quotes while reading and file them into permanent research boards | Highlight-to-quote (already supported for replies) extended to save quotes + archived photos directly into a target notebook Space |

@@ -99,6 +99,7 @@ Open **http://localhost:5191/demo** (or **http://localhost:5191/demo/sam** for t
 | [docs/setup-and-deploy.md](docs/setup-and-deploy.md) | Local dev (`tmux`), demo seed details, Google/Drive/Telegram/Notion/VAPID secrets, and Cloudflare deploys |
 | [docs/native-apps.md](docs/native-apps.md) | Building, testing, signing, and releasing the Apple (SwiftUI) and Android (Compose) apps + Mac CI runner |
 | [docs/telegram.md](docs/telegram.md) | Chat feature parity matrix against Telegram and live Telegram integration details |
+| [docs/feeds.md](docs/feeds.md) | Feed-Linked Spaces (RSS/RSSHub pull, Push bridges) and Feedly-inspired reader roadmap |
 | [docs/photo-ai.md](docs/photo-ai.md) | Cross-platform specification for Photo AI search (vision/OCR/embeddings) and on-device People clustering |
 | [PARITY.md](PARITY.md) | Behavior-by-behavior feature parity across Web, macOS, iOS, and Android |
 | [PLAN.md](PLAN.md) | Product decisions, milestones, and living engineering changelog |

@@ -246,14 +246,54 @@ object Stream {
         }
     }
 
+    /**
+     * Collapses accidental cross-device / write-back duplicates that share the exact same Telegram message
+     * `(vaultId, telegram.chat, telegram.id)` in a space, keeping the richer (non-coming / media / earlier) entry.
+     */
+    private fun dedupeTelegramItems(items: List<StreamItem>): List<StreamItem> {
+        var seen: HashMap<String, Int>? = null
+        var hasDup = false
+        val keep = BooleanArray(items.size) { true }
+
+        fun score(c: Card): Int =
+            (if (c.type == CardType.note && c.telegram?.coming != null) 0 else 4) +
+                (if (c.type == CardType.note && c.media != null) 2 else 0) +
+                (if (c.reactions.isNotEmpty()) 1 else 0)
+
+        for (i in items.indices) {
+            val c = items[i].card
+            val tg = c.telegram ?: continue
+            if (c.isService) continue
+            val key = "${c.vaultId}\u0000${tg.chat}\u0000${tg.id}"
+            val map = seen ?: HashMap<String, Int>().also { seen = it }
+            val prevIdx = map[key]
+            if (prevIdx == null) {
+                map[key] = i
+                continue
+            }
+            hasDup = true
+            val prev = items[prevIdx].card
+            val cScore = score(c)
+            val pScore = score(prev)
+            if (cScore > pScore || (cScore == pScore && c.createdAt < prev.createdAt)) {
+                keep[prevIdx] = false
+                map[key] = i
+            } else {
+                keep[i] = false
+            }
+        }
+        return if (hasDup) items.filterIndexed { idx, _ -> keep[idx] } else items
+    }
+
     fun items(index: CardIndex, f: StreamFilter = StreamFilter(), today: String = DateKey.today(), sharedInto: SharedInto = emptyMap()): List<StreamItem> {
         val keep = matcher(f, today, sharedInto)
-        val items = ArrayList<StreamItem>()
+        val rawItems = ArrayList<StreamItem>()
         for (c in index.live) {
             if (!c.isEntry || c.archived != f.archived || c.template != f.template) continue
             if (!keep(c, null)) continue
-            items.add(StreamItem(c, entryDay(c), c.createdAt))
+            rawItems.add(StreamItem(c, entryDay(c), c.createdAt))
         }
+        val items = dedupeTelegramItems(rawItems)
         val sort = f.sort
         if (sort is StreamFilter.Sort.Group) {
             val group = index.tagGroups.groups.firstOrNull { it.id == sort.id }

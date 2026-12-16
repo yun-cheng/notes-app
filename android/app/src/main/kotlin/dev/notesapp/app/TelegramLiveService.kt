@@ -259,7 +259,8 @@ object TelegramLiveService {
     private val wakeFilesCh = Channel<Unit>(Channel.CONFLATED)
     private val wakeWriteCh = Channel<Unit>(Channel.CONFLATED)
     private var updateCh = Channel<TlObject>(Channel.UNLIMITED)
-    private val justSent = mutableMapOf<String, String>() // vaultId:chatId:msgId -> cardId
+    private val justSent = java.util.concurrent.ConcurrentHashMap<String, String>() // vaultId:chatId:msgId -> cardId
+    @Volatile private var writeBackRunning: CompletableDeferred<Unit> = CompletableDeferred(Unit)
     private val retryAt = mutableMapOf<String, Long>()
     private var appContext: Context? = null
     private var boundModel: AppModel? = null
@@ -1506,6 +1507,7 @@ object TelegramLiveService {
             missingNote = "over 100 MB, in Telegram",
             later = later,
             sentCard = { msgId -> justSent["${vault.id}:${chat.id}:$msgId"] ?: existingByMsgId[msgId] },
+            claimLocal = { m -> claimUnsentCard(model, vault.id, chat.id, m) },
         )
         var saved = 0
         var done = 0
@@ -1543,6 +1545,57 @@ object TelegramLiveService {
         return saved
     }
 
+    private suspend fun awaitWriteBackSettled() {
+        writeBackRunning.await()
+    }
+
+    private fun normalizeEchoText(text: String): String =
+        text.trim().replace(Regex("\\s+"), " ")
+
+    /**
+     * Matches an outgoing Telegram echo against a recently written local entry whose `telegram.id` hasn't synced yet
+     * (e.g. written on another device or sent before the RPC reply returned), stamping `telegram` on that entry so a
+     * duplicate card isn't created.
+     */
+    private suspend fun claimUnsentCard(
+        model: AppModel,
+        vaultId: String,
+        chatId: String,
+        m: dev.notesapp.core.TelegramMessage,
+    ): String? {
+        if (m.author.id != model.accountId) return null
+        val trimmed = normalizeEchoText(Doc.plainText(Doc.of(m.content)))
+        if (trimmed.isEmpty()) return null
+        var best: Card? = null
+        var bestDiff = Long.MAX_VALUE
+        for (c in model.index.byId.values) {
+            if (c.vaultId != vaultId || c.deleted || !c.isEntry || c.isService || c.template || c.telegram != null) continue
+            if (c.author?.id != model.accountId && c.author != null) continue
+            val diff = kotlin.math.abs(c.createdAt - m.at)
+            if (diff > 5 * 60_000L || diff >= bestDiff) continue
+            val words = TelegramToText.fromCard(c)
+            if (normalizeEchoText(words.text) != trimmed) continue
+            best = c
+            bestDiff = diff
+        }
+        val match = best ?: return null
+        justSent["$vaultId:$chatId:${m.id}"] = match.id
+        model.repo.rewrite(match.id) { cur ->
+            if (cur.telegram == null) cur.withTelegram(TelegramSource(chatId, m.id)) else cur
+        }
+        val words = TelegramToText.fromCard(match)
+        val reacted = TelegramToText.myReactions(match.reactions, model.accountId)
+        val state = KnownSentState(TelegramToText.textKey(words), reacted.joinToString(" "))
+        writeStateLock.withLock {
+            updateMetaMap(model.repo, TG_KNOWN_KEY, knownSer) { it[match.id] = state }
+        }
+        withContext(Dispatchers.Main) {
+            model.refresh()
+            model.sync?.schedule(model.scope, 0)
+        }
+        return match.id
+    }
+
     private fun sentCardFor(model: AppModel, vaultId: String, chatId: String, msgId: Long): String? {
         val key = "$vaultId:$chatId:$msgId"
         justSent[key]?.let { return it }
@@ -1552,6 +1605,7 @@ object TelegramLiveService {
     }
 
     private suspend fun catchUpLinkedChats(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser) {
+        awaitWriteBackSettled()
         val links = TelegramLocalLinks.all(model.repo)
         for (link in links.values) {
             val vault = model.vault(link.vaultId)?.takeIf { isWritableVault(model, it) } ?: continue
@@ -1829,6 +1883,7 @@ object TelegramLiveService {
                 users = mapOf(user.id to user.displayName, pid to vault.name),
                 chats = mapOf(pid to vault.name),
             )
+            awaitWriteBackSettled()
             saveLiveBatch(
                 model, c, user,
                 TelegramChat(cid, vault.name, chatTypeOf(vault, link), emptyList()),
@@ -1863,6 +1918,7 @@ object TelegramLiveService {
                     val link = links[cid] ?: continue
                     val vault = model.vault(link.vaultId)?.takeIf { isWritableVault(model, it) } ?: continue
                     val pid = cid.toLongOrNull() ?: continue
+                    awaitWriteBackSettled()
                     saveLiveBatch(
                         model, c, user,
                         TelegramChat(cid, vault.name, chatTypeOf(vault, link), emptyList()),
@@ -2089,6 +2145,16 @@ object TelegramLiveService {
     }
 
     private suspend fun writeBackPass(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser): Long {
+        val passDone = CompletableDeferred<Unit>()
+        writeBackRunning = passDone
+        try {
+            return runWriteBackPass(model, c, user)
+        } finally {
+            passDone.complete(Unit)
+        }
+    }
+
+    private suspend fun runWriteBackPass(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser): Long {
         val rawLinks = TelegramLocalLinks.all(model.repo)
         if (rawLinks.isEmpty()) return TG_WRITE_IDLE_MS
         val allCards = model.index.byId
@@ -2115,6 +2181,29 @@ object TelegramLiveService {
             val deletingRemovals = mutableSetOf<String>()
             var soonest = TG_WRITE_IDLE_MS
             var needsRefresh = false
+
+            suspend fun recordSent(
+                card: Card,
+                link: TelegramLocalLink,
+                sentId: Long,
+                words: TelegramText,
+                extraIds: List<Long> = emptyList(),
+            ) {
+                justSent["${card.vaultId}:${link.chatId}:$sentId"] = card.id
+                for (extraId in extraIds) {
+                    justSent["${card.vaultId}:${link.chatId}:$extraId"] = card.id
+                }
+                model.repo.rewrite(card.id) { cur ->
+                    if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur
+                }
+                knownUpdates[card.id] = KnownSentState(TelegramToText.textKey(words), "")
+                // If another connected device raced an echo card (`TelegramImport.cardId`) for this message, remove it.
+                val dupId = TelegramImport.cardId(card.vaultId, link.chatId, sentId)
+                if (dupId != card.id && model.repo.isKept(dupId)) {
+                    model.repo.update(dupId, auto = true) { it.copy(deleted = true) }
+                }
+                needsRefresh = true
+            }
 
             // 1. Batch due deletions per chat into a single deleteMessages RPC.
             data class PendingDelete(val card: Card, val link: TelegramLocalLink, val msgId: Int)
@@ -2312,13 +2401,11 @@ object TelegramLiveService {
                             val rid = multiItems[idx].third
                             val sentId = sentMap[rid] ?: continue
                             if (firstSentId == null) firstSentId = sentId.toInt()
-                            justSent["${cItem.vaultId}:${link.chatId}:$sentId"] = cItem.id
-                            model.repo.rewrite(cItem.id) { cur -> if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur }
-                            knownUpdates[cItem.id] = KnownSentState(TelegramToText.textKey(TelegramToText.fromCard(cItem)), "")
-                            needsRefresh = true
+                            recordSent(cItem, link, sentId, TelegramToText.fromCard(cItem))
                         }
                         for ((cItem, fullCap) in overflowCaptions) {
-                            c.sendMessage(model.scope, peerType, peerId, accessHash, fullCap, firstSentId, TelegramToText.randomIdLong("${cItem.id}:cap"))
+                            val capId = c.sendMessage(model.scope, peerType, peerId, accessHash, fullCap, firstSentId, TelegramToText.randomIdLong("${cItem.id}:cap"))
+                            if (capId != null) justSent["${cItem.vaultId}:${link.chatId}:$capId"] = cItem.id
                         }
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
@@ -2364,6 +2451,7 @@ object TelegramLiveService {
                     val replyTarget = card.replyTo?.id?.let { allCards[it] }
                     val replyMsgId = replyTarget?.telegram?.takeIf { it.chat == link.chatId }?.id?.toInt()
                     try {
+                        val extraIds = mutableListOf<Long>()
                         val sentId: Long? = when {
                             mediaItems.isNotEmpty() -> {
                                 val firstMedia = buildInputMedia(mediaItems[0])
@@ -2379,10 +2467,10 @@ object TelegramLiveService {
                                 if (id != null) {
                                     for (extraIdx in 1 until mediaItems.size) {
                                         val extraInput = buildInputMedia(mediaItems[extraIdx]) ?: continue
-                                        c.sendMedia(model.scope, peerType, peerId, accessHash, extraInput, TelegramText("", emptyList()), null, TelegramToText.randomIdLong("${card.id}:$extraIdx"))
+                                        c.sendMedia(model.scope, peerType, peerId, accessHash, extraInput, TelegramText("", emptyList()), null, TelegramToText.randomIdLong("${card.id}:$extraIdx"))?.let { extraIds.add(it) }
                                     }
                                     if (overCaption && words.text.isNotEmpty()) {
-                                        c.sendMessage(model.scope, peerType, peerId, accessHash, words, id.toInt(), TelegramToText.randomIdLong("${card.id}:cap"))
+                                        c.sendMessage(model.scope, peerType, peerId, accessHash, words, id.toInt(), TelegramToText.randomIdLong("${card.id}:cap"))?.let { extraIds.add(it) }
                                     }
                                 }
                                 id
@@ -2395,10 +2483,7 @@ object TelegramLiveService {
                             }
                         }
                         if (sentId != null) {
-                            justSent["${card.vaultId}:${link.chatId}:$sentId"] = card.id
-                            model.repo.rewrite(card.id) { cur -> if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur }
-                            knownUpdates[card.id] = KnownSentState(TelegramToText.textKey(words), "")
-                            needsRefresh = true
+                            recordSent(card, link, sentId, words, extraIds)
                         }
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
@@ -2475,7 +2560,12 @@ object TelegramLiveService {
                     }
                 }
             }
-            if (needsRefresh) withContext(Dispatchers.Main) { model.refresh() }
+            if (needsRefresh) {
+                withContext(Dispatchers.Main) {
+                    model.refresh()
+                    model.sync?.schedule(model.scope, 0)
+                }
+            }
             soonest
         }
     }

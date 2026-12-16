@@ -92,4 +92,27 @@ class TelegramImportTest {
         assertEquals(36, id1.length)
         assertTrue(TelegramImport.chatMatches("Zoë Lee", "lee zoe"))
     }
+
+    @Test fun streamDeduplicatesSameTelegramMessageAcrossLocalAndEchoCards() {
+        fun note(id: String, vault: String, createdAt: Long, tg: TelegramSource?, media: String? = null): Card {
+            var p = jobj("type" to j("note"), "title" to j(""), "content" to Doc.fromText("hi"), "tags" to jstrings(emptyList()), "createdAt" to j(createdAt))
+            if (media != null) p = p.with("media", j(media))
+            val base = Card(id = id, vaultId = vault, updatedAt = createdAt, deleted = false, seq = 1L, payload = p)
+            return if (tg != null) base.withTelegram(tg) else base
+        }
+
+        val local = note("local-uuid", "v1", 10_000L, TelegramSource("200", 42L))
+        val echo = note("tg-det-id", "v1", 10_500L, TelegramSource("200", 42L))
+        val comingDup = note("tg-coming", "v1", 20_000L, TelegramSource("200", 43L, coming = TelegramComing("photo")))
+        val richDup = note("local-photo", "v1", 20_100L, TelegramSource("200", 43L), media = "photo")
+        val otherVault = note("other-vault", "v2", 10_600L, TelegramSource("200", 42L))
+
+        val index = CardIndex(listOf(local, echo, comingDup, richDup, otherVault))
+        val v1Items = Stream.items(index, StreamFilter(vaultId = "v1"))
+        assertEquals(listOf("local-uuid", "local-photo"), v1Items.map { it.card.id })
+
+        // Same Telegram message in a different vault is NOT collapsed with v1.
+        val allItems = Stream.items(index, StreamFilter())
+        assertEquals(listOf("local-uuid", "other-vault", "local-photo"), allItems.map { it.card.id })
+    }
 }

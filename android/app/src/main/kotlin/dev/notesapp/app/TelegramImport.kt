@@ -219,6 +219,7 @@ object TelegramStorage {
         val missingNote: String = "not in the export",
         val later: Boolean = false,
         val sentCard: ((Long) -> String?)? = null,
+        val claimLocal: (suspend (TelegramMessage) -> String?)? = null,
     )
 
     private fun norm(path: String): String = path.replace('\\', '/').trimStart('/')
@@ -392,6 +393,7 @@ object TelegramStorage {
         batchOf: (TelegramMessage) -> String?,
     ): SaveOutcome {
         if (s.sentCard?.invoke(m.id) != null) return SaveOutcome.Had
+        if (s.claimLocal?.invoke(m) != null) return SaveOutcome.Had
         val id = TelegramImport.cardId(s.vaultId, s.chatId, m.id)
         if (s.model.repo.isKept(id)) return SaveOutcome.Had
 

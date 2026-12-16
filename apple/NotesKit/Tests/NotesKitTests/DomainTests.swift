@@ -284,6 +284,26 @@ import Testing
         #expect(made["content"]?["content"]?.arrayValue?.first?["content"]?.arrayValue?.first?["attrs"]?["checked"] == false)
         #expect(made["color"] == "blue" && made["template"] == nil)
     }
+
+    @Test func deduplicatesSameTelegramMessageAcrossLocalAndEchoCards() {
+        var local = Self.card("local-uuid", ["content": Doc.fromText("hi")], vault: "v1", created: 10_000)
+        local.telegram = TelegramSource(chat: "200", id: 42)
+        var echo = Self.card("tg-det-id", ["content": Doc.fromText("hi")], vault: "v1", created: 10_500)
+        echo.telegram = TelegramSource(chat: "200", id: 42)
+        var comingDup = Self.card("tg-coming", ["content": Doc.fromText("photo")], vault: "v1", created: 20_000)
+        comingDup.telegram = TelegramSource(chat: "200", id: 43, coming: TelegramComing(kind: "photo"))
+        var richDup = Self.card("local-photo", ["content": Doc.fromText("photo"), "media": "photo"], vault: "v1", created: 20_100)
+        richDup.telegram = TelegramSource(chat: "200", id: 43)
+        var otherVault = Self.card("other-vault", ["content": Doc.fromText("hi")], vault: "v2", created: 10_600)
+        otherVault.telegram = TelegramSource(chat: "200", id: 42)
+
+        let index = CardIndex([local, echo, comingDup, richDup, otherVault])
+        let v1Items = Stream.items(index, StreamFilter(vaultId: "v1"))
+        #expect(v1Items.map(\.card.id) == ["local-uuid", "local-photo"])
+
+        let allItems = Stream.items(index, StreamFilter())
+        #expect(allItems.map(\.card.id) == ["local-uuid", "other-vault", "local-photo"])
+    }
 }
 
 @Suite struct BoardTests {

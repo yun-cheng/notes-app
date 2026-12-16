@@ -294,14 +294,51 @@ public enum Stream {
         }
     }
 
+    /// Collapses accidental cross-device / write-back duplicates that share the exact same Telegram message
+    /// `(vaultId, telegram.chat, telegram.id)` in a space, keeping the richer (non-coming / media / earlier) entry.
+    private static func dedupeTelegramItems(_ items: [StreamItem]) -> [StreamItem] {
+        var seen: [String: Int]? = nil
+        var hasDup = false
+        var keep = Array(repeating: true, count: items.count)
+
+        func score(_ c: Card) -> Int {
+            (c.type == .note && c.telegram?.coming != nil ? 0 : 4)
+                + (c.type == .note && c.media != nil ? 2 : 0)
+                + (!c.reactions.isEmpty ? 1 : 0)
+        }
+
+        for i in items.indices {
+            let c = items[i].card
+            guard let tg = c.telegram, !c.isService else { continue }
+            let key = "\(c.vaultId)\0\(tg.chat)\0\(tg.id)"
+            if seen == nil { seen = [:] }
+            if let prevIdx = seen?[key] {
+                hasDup = true
+                let prev = items[prevIdx].card
+                let cScore = score(c)
+                let pScore = score(prev)
+                if cScore > pScore || (cScore == pScore && c.createdAt < prev.createdAt) {
+                    keep[prevIdx] = false
+                    seen?[key] = i
+                } else {
+                    keep[i] = false
+                }
+            } else {
+                seen?[key] = i
+            }
+        }
+        return hasDup ? items.enumerated().compactMap { keep[$0.offset] ? $0.element : nil } : items
+    }
+
     /// Notes and todos in the order they were written, oldest first, like messages in a chat.
     public static func items(_ index: CardIndex, _ filter: StreamFilter = StreamFilter(), today: String = DateKey.today(), sharedInto: SharedInto = [:]) -> [StreamItem] {
         let keep = matcher(filter, today: today, sharedInto: sharedInto)
-        var items: [StreamItem] = []
+        var rawItems: [StreamItem] = []
         for card in index.live where card.isEntry && card.archived == filter.archived && card.template == filter.template {
             let day = entryDay(card)
-            if keep(card, day) { items.append(StreamItem(card: card, day: day, at: card.createdAt)) }
+            if keep(card, day) { rawItems.append(StreamItem(card: card, day: day, at: card.createdAt)) }
         }
+        let items = dedupeTelegramItems(rawItems)
         if case .group(let id) = filter.sort, let group = index.tagGroups.groups.first(where: { $0.id == id }) {
             return items.map { item -> (StreamItem, Int) in
                 let rank = group.rank(item.card.tags)

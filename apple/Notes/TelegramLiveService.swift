@@ -140,6 +140,8 @@ final class TelegramLiveService {
     @ObservationIgnored private var busyFiles: [String: Set<Int64>] = [:]
     @ObservationIgnored private var screenWant: TelegramFileOrder.Want?
     @ObservationIgnored private var writeBackInFlight: Set<String> = []
+    @ObservationIgnored private var writeBackWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var justSentCards: [String: String] = [:]
     @ObservationIgnored private var pendingEditTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastSentEditHash: [String: String] = [:]
     @ObservationIgnored private var pendingDeletes: [String: PendingTelegramDelete] = [:]
@@ -1261,7 +1263,66 @@ final class TelegramLiveService {
         return map
     }
 
+    private func finishWriteBackKeys(_ keys: [String]) {
+        for k in keys { writeBackInFlight.remove(k) }
+        if writeBackInFlight.isEmpty && !writeBackWaiters.isEmpty {
+            let waiters = writeBackWaiters
+            writeBackWaiters.removeAll()
+            for cont in waiters { cont.resume() }
+        }
+    }
+
+    private func awaitWriteBackSettled() async {
+        while !writeBackInFlight.isEmpty {
+            await withCheckedContinuation { cont in
+                writeBackWaiters.append(cont)
+            }
+        }
+    }
+
+    private static func normalizeEchoText(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+    }
+
+    /// Matches an outgoing Telegram echo against a recently written local entry whose `telegram.id` hasn't synced yet
+    /// (e.g. written on another device or echoed before the RPC reply returned), stamping `telegram` on that entry so
+    /// a duplicate card isn't created.
+    private func claimUnsentCard(
+        vaultId: String,
+        chatId: String,
+        msg: TelegramImport.Message,
+        model: AppModel
+    ) async -> String? {
+        guard msg.author.id == model.accountId else { return nil }
+        let trimmed = Self.normalizeEchoText(Doc.plainText(["type": "doc", "content": .array(msg.content)]))
+        guard !trimmed.isEmpty else { return nil }
+        var best: Card?
+        var bestDiff = Int64.max
+        for c in model.index.live {
+            guard c.vaultId == vaultId, !c.deleted, c.isEntry, !c.isService, !c.template, c.telegram == nil else { continue }
+            guard c.author?.id == model.accountId || c.author == nil else { continue }
+            let diff = abs(c.createdAt - msg.at)
+            guard diff <= 5 * 60_000, diff < bestDiff else { continue }
+            let words = TelegramToText.fromCard(c)
+            guard Self.normalizeEchoText(words.text) == trimmed else { continue }
+            best = c
+            bestDiff = diff
+        }
+        guard let match = best else { return nil }
+        justSentCards["\(vaultId):\(chatId):\(msg.id)"] = match.id
+        lastSentEditHash[match.id] = TelegramToText.textKey(TelegramToText.fromCard(match))
+        _ = try? await model.repo.update(match.id, auto: true) { c in
+            if c.telegram == nil {
+                c.telegram = TelegramSource(chat: chatId, id: msg.id)
+            }
+        }
+        await model.caughtUp()
+        model.sync?.schedule(after: 0)
+        return match.id
+    }
+
     private func findExistingCardId(vaultId: String, chatId: String, msgId: Int64, model: AppModel) -> String? {
+        if let sent = justSentCards["\(vaultId):\(chatId):\(msgId)"] { return sent }
         let deterministic = TelegramImport.cardId(vaultId: vaultId, chatId: chatId, messageId: msgId)
         if model.index.byId[deterministic] != nil { return deterministic }
         return model.index.live.first { c in
@@ -1276,6 +1337,7 @@ final class TelegramLiveService {
         item: TelegramLinkedChat,
         model: AppModel
     ) async {
+        await awaitWriteBackSettled()
         guard let selfUid = connectedUserId else { return }
         let accountAuthor = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
             ?? CardAuthor(id: model.accountId, name: "You")
@@ -1301,6 +1363,7 @@ final class TelegramLiveService {
         var newComingIds: [Int64] = []
         var knownCache: [Int64: String]? = nil
         func resolveExisting(_ msgId: Int64) -> String? {
+            if let sent = justSentCards["\(item.vaultId):\(item.chatId):\(msgId)"] { return sent }
             let deterministic = TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: msgId)
             if model.index.byId[deterministic] != nil { return deterministic }
             if knownCache == nil {
@@ -1315,6 +1378,10 @@ final class TelegramLiveService {
             if (try? await model.repo.isKept(cardId)) == true { continue }
             // Also skip if already present under a local UUID (e.g. written locally via syncLocalSend).
             if resolveExisting(msg.id) != nil { continue }
+            if let claimed = await claimUnsentCard(vaultId: item.vaultId, chatId: item.chatId, msg: msg, model: model) {
+                knownCache?[msg.id] = claimed
+                continue
+            }
 
             var blocks: [JSONValue] = []
             var coming: TelegramComing? = nil
@@ -2049,6 +2116,7 @@ final class TelegramLiveService {
         retryAfterByCard = [:]
         unsentReasons = [:]
         justSentSecondaryIds = [:]
+        justSentCards = [:]
     }
 
     private func clearLivePresence() {
@@ -2303,7 +2371,7 @@ final class TelegramLiveService {
         let keys = entries.map { "send:\($0.card.id)" }
         for k in keys where writeBackInFlight.contains(k) { return }
         for k in keys { writeBackInFlight.insert(k) }
-        defer { for k in keys { writeBackInFlight.remove(k) } }
+        defer { finishWriteBackKeys(keys) }
 
         do {
             let c = try await ensureClient()
@@ -2362,7 +2430,7 @@ final class TelegramLiveService {
                         }
                     }
                     guard accountId == targetAccount else { return }
-                    await recordSentCard(entry.card.id, chatId: item.chatId, msgId: sentId, text: entry.text, model: model)
+                    await recordSentCard(entry.card.id, vaultId: item.vaultId, chatId: item.chatId, msgId: sentId, text: entry.text, model: model)
                 }
                 offset = end
             }
@@ -2393,7 +2461,7 @@ final class TelegramLiveService {
         let randId = TelegramToText.randomId(card.id)
         let key = "send:\(card.id)"
         guard writeBackInFlight.insert(key).inserted else { return }
-        defer { writeBackInFlight.remove(key) }
+        defer { finishWriteBackKeys([key]) }
 
         do {
             let c = try await ensureClient()
@@ -2403,7 +2471,7 @@ final class TelegramLiveService {
                     peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
                     lat: loc.lat, lng: loc.lng, replyToMsgId: replyMsgId, randomId: randId
                 ), accountId == targetAccount {
-                    await recordSentCard(card.id, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
+                    await recordSentCard(card.id, vaultId: item.vaultId, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
                 }
                 return
             }
@@ -2413,7 +2481,7 @@ final class TelegramLiveService {
                     peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
                     text: tgText.text, entities: tgText.entities, replyToMsgId: replyMsgId, randomId: randId
                 ), accountId == targetAccount {
-                    await recordSentCard(card.id, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
+                    await recordSentCard(card.id, vaultId: item.vaultId, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
                 }
                 return
             }
@@ -2443,7 +2511,7 @@ final class TelegramLiveService {
                         }
                     }
                     guard accountId == targetAccount else { return }
-                    await recordSentCard(card.id, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
+                    await recordSentCard(card.id, vaultId: item.vaultId, chatId: item.chatId, msgId: sentId, text: tgText, model: model)
                 }
                 return
             }
@@ -2523,7 +2591,7 @@ final class TelegramLiveService {
                 }
             }
             if let primaryId = sentIds.first, accountId == targetAccount {
-                await recordSentCard(card.id, chatId: item.chatId, msgId: primaryId, text: tgText, model: model)
+                await recordSentCard(card.id, vaultId: item.vaultId, chatId: item.chatId, msgId: primaryId, text: tgText, model: model)
             }
         } catch {
             guard accountId == targetAccount else { return }
@@ -2536,7 +2604,8 @@ final class TelegramLiveService {
         }
     }
 
-    private func recordSentCard(_ cardId: String, chatId: String, msgId: Int64, text: TelegramText, model: AppModel) async {
+    private func recordSentCard(_ cardId: String, vaultId: String, chatId: String, msgId: Int64, text: TelegramText, model: AppModel) async {
+        justSentCards["\(vaultId):\(chatId):\(msgId)"] = cardId
         retryAfterByCard.removeValue(forKey: cardId)
         lastSentEditHash[cardId] = TelegramToText.textKey(text)
         _ = try? await model.repo.update(cardId, auto: true) { c in
@@ -2544,7 +2613,15 @@ final class TelegramLiveService {
                 c.telegram = TelegramSource(chat: chatId, id: msgId)
             }
         }
+        // If another connected device raced an echo card (`TelegramImport.cardId`) for this message, remove the duplicate.
+        let dupId = TelegramImport.cardId(vaultId: vaultId, chatId: chatId, messageId: msgId)
+        if dupId != cardId, (try? await model.repo.isKept(dupId)) == true {
+            _ = try? await model.repo.update(dupId, auto: true) { c in
+                c.deleted = true
+            }
+        }
         await model.caughtUp()
+        model.sync?.schedule(after: 0)
     }
 
     func syncLocalEdit(before: Card?, after: Card, model: AppModel) {

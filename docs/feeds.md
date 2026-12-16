@@ -57,3 +57,22 @@ Feedly has spent over a decade perfecting high-volume personal reading. Below ar
 | **Logged-In Browser Extension** | Capture posts from walled gardens (especially Facebook Home Feed) directly from an already-logged-in tab | Thin Manifest V3 extension that pushes normalized posts (and optionally image blobs) straight to `POST /api/feeds/push` |
 | **Newsletter Email-to-Feed** | Dedicated email address for Substack/email newsletters | Inbound Cloudflare Email Routing worker forwarding newsletters into a chosen Space via the same normalized feed pipeline |
 | **Highlights & Save to Space** | Highlight key quotes while reading and file them into permanent research boards | Highlight-to-quote (already supported for replies) extended to save quotes + archived photos directly into a target notebook Space |
+
+---
+
+## 3. Ideas from Other Best-in-Class Readers
+
+Complementary ideas from modern social, RSS, and read-it-later apps to consider alongside the Feedly features above:
+
+| Source App | Standout Feature | How it fits `notes-app` |
+| --- | --- | --- |
+| **Folo** *(Follow / RSSHub)* | **Content-aware view modes** (*Social*, *Pictures*, *Videos*, *Articles*) & **Curated Lists / Bundles** | Pair visual Instagram/photo feeds with our existing **Photos** Space layout; allow importing/sharing a bundle of feeds in one click |
+| **Iconfactory Tapestry** | **Mufflers (soft-mute)** | Collapse posts matching a muted keyword or noisy author into a 1-line expandable stub (*"Muted: spoilers — tap to peek"*) instead of hard-deleting them |
+| **Iconfactory Tapestry** | **Synced reading position** | Sync the exact post where you stopped scrolling across web, iOS, and Android instead of forcing manual mark-as-read clicks |
+| **Iconfactory Tapestry** | **Cross-platform custom views** | Mix specific accounts from Instagram + Threads + X + RSS into a single "Close Friends" or topic view without duplicating subscriptions |
+| **Readwise Reader** | **Inbox / Later / Archive triage** | Keep noisy feeds in an ephemeral inbox and 1-tap promote keeper posts into a permanent Space or **Read Later** queue |
+| **Readwise Reader** | **YouTube transcripts with clickable timestamps** & **1-tap AI Takeaways** | Reuse our existing clickable voice-transcript UI for YouTube feed items, plus optional inline 3-bullet summaries / Q&A |
+| **Inoreader** | **Simple `If → Then` rules** | e.g. *"If a post mentions `release` or comes from `@author` → auto-tag `#important`, pin, create a reminder, or send a push notification"* |
+| **Inoreader** | **Webpage change monitoring** | Watch a page that has no RSS feed (e.g. a changelog or release page) and post an entry whenever it changes |
+| **Reeder (New)** | **Calm Mode (optional no unread badge)** | Hide intimidating `99+` unread counts on high-volume feed Spaces and rely solely on a synced "where you left off" marker |
+| **Matter / Pocket** | **Listen queue (TTS) & reading-time badges** | Queue long articles/threads for audio playback alongside our continuous voice player, and show `2 min` / `12 min` badges to help decide read-now vs. **Remind…** |

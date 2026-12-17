@@ -144,12 +144,137 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await peeked.getByRole('button', { name: 'Hide' }).click();
     await expect(muffled).toBeVisible();
 
-    // 4. Unified All Feeds view (`/journal?feeds=1`) displays imported posts with no composer and no spurious "Clear all".
+    // 4. Unified AI Personal Newsroom (`/journal?feeds=1`): For You ranking, Story Clusters, Tapestry mufflers, Taste tuning, Briefing & Trends, Ask My Feed, and Chronological mode.
+    // Keep real D1 state on GET /api/feeds/digest while ensuring `aiAvailable: true` even in local Wrangler without remote Workers AI.
+    await page.route(/\/api\/feeds\/digest(?:\?.*)?$/, async (route) => {
+      const response = await route.fetch();
+      const json = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({
+        status: response.status(),
+        contentType: 'application/json',
+        body: JSON.stringify({ ...json, aiAvailable: true }),
+      });
+    });
+
+    await page.route('**/api/feeds/digest/enrich', async (route) => {
+      const reqBody = (route.request().postDataJSON() ?? {}) as { cardIds?: string[]; lang?: string };
+      const stateRes = await page.request.get('/api/feeds/digest');
+      const state = (await stateRes.json()) as { usage: { used: number; limit: number; remaining: number; resetsAt: string } };
+      const cardIds = Array.isArray(reqBody.cardIds) ? reqBody.cardIds : [];
+      const lang = typeof reqBody.lang === 'string' && reqBody.lang ? reqBody.lang : 'en';
+      const enriched = cardIds.map((cardId, idx) => {
+        const isStory = idx < 2;
+        return {
+          cardId,
+          vaultId,
+          lang,
+          labels: isStory ? ['Travel', 'Photography'] : ['Fun'],
+          summary: isStory ? 'Iceland travel & photography highlight' : 'Short emoji update',
+          clusterKey: isStory ? 'iceland-trip' : '',
+          clusterTitle: isStory ? 'Iceland Photography Roundup' : '',
+          kind: isStory ? 'visual' : 'personal',
+          quality: isStory ? 5 : 3,
+          entities: isStory ? ['Reykjavik'] : [],
+          updatedAt: Date.now(),
+        };
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ enriched, remainingUnenriched: 0, usage: { ...state.usage, used: 1 } }),
+      });
+    });
+
+    await page.route('**/api/feeds/briefing', async (route) => {
+      const reqBody = (route.request().postDataJSON() ?? {}) as { windowKey?: string; label?: string; lang?: string };
+      const windowKey = reqBody.windowKey || '7d';
+      const label = reqBody.label || '';
+      const lang = reqBody.lang || 'en';
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          briefing: {
+            scopeKey: JSON.stringify([windowKey, 'all', label || 'all', lang]),
+            windowKey,
+            label,
+            lang,
+            headline: 'Iceland Photography leads your feeds',
+            summary: 'Travel photography stood out across your Instagram Space this week.',
+            highlights: [
+              {
+                title: 'Reykjavik sunset views',
+                summary: 'Multiple posts highlighted golden-hour views in Iceland.',
+                cardIds: [],
+                labels: ['Travel', 'Photography'],
+              },
+            ],
+            contrarian: 'Some followers prefer quiet indoor studio work over travel shoots.',
+            cardCount: 2,
+            generatedAt: Date.now(),
+            cached: false,
+          },
+          usage: { used: 2, limit: 100, remaining: 98, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+        }),
+      });
+    });
+
+    await page.route('**/api/feeds/ask', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          answer: 'Your Instagram Space featured sunset photography from Reykjavik.',
+          citations: [],
+          cardCount: 2,
+          usage: { used: 3, limit: 100, remaining: 97, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+        }),
+      });
+    });
+
     await page.goto('/journal?feeds=1');
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Feeds', { timeout: 15_000 });
-    await expect(page.locator('.bubble', { hasText: postCaption })).toBeVisible();
     await expect(page.locator('.composer')).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Clear all' })).toHaveCount(0);
+
+    // Tapestry soft-mute muffler is respected inside Newsroom too (spoiler post stays collapsed!).
+    await expect(page.locator('.newsroom-card', { hasText: spoilerCaption })).toHaveCount(0);
+    await expect(page.locator('.bubble--muffled', { hasText: 'Muted (spoilers)' })).toBeVisible();
+
+    // Run AI Digest -> verifies labels, 1-line TL;DR, Story Cluster grouping & expand, and Why-ranked breakdown!
+    await page.getByRole('button', { name: /AI Digest/ }).click();
+    await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.newsroom-cluster-tag', { hasText: 'Story cluster' })).toBeVisible();
+    await expect(page.locator('.newsroom-label-pill', { hasText: '#Travel' }).first()).toBeVisible();
+    await page.getByRole('button', { name: /Show 1 more take/ }).click();
+    await expect(page.locator('.newsroom-related__item')).toHaveCount(1);
+    await page.locator('.newsroom-score-pill').first().click();
+    await expect(page.getByRole('region', { name: 'Ranking explanation' })).toBeVisible();
+
+    // Open "Tune Algo", save a real Interest Prompt to D1, and click 👍 More (real D1 feedback!).
+    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    await page.getByLabel('Interest prompt').fill('More travel photography; less promos');
+    await page.getByRole('button', { name: 'Save algorithm preferences' }).click();
+    await expect(page.getByText(/Algorithm preferences saved/)).toBeVisible();
+    const likeBtn = page.getByRole('button', { name: '👍 More' }).first();
+    await likeBtn.click();
+    await expect(likeBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Switch to High Signal tab -> shows high-quality (5/5) Iceland story.
+    await page.getByRole('tab', { name: 'High Signal' }).click();
+    await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible();
+
+    // Switch to Briefing & Trends -> verifies Trend Radar, AI Briefing, Contrarian take, and Ask My Feed!
+    await page.getByRole('tab', { name: 'Briefing & Trends' }).click();
+    await expect(page.getByRole('heading', { name: 'Iceland Photography leads your feeds' })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Different angle / contrarian take:')).toBeVisible();
+    await page.getByLabel('Ask your feed').fill('What happened in Reykjavik?');
+    await page.getByRole('button', { name: 'Ask', exact: true }).click();
+    await expect(page.getByText('Your Instagram Space featured sunset photography from Reykjavik.')).toBeVisible();
+
+    // Switch to Chronological mode -> classic `.bubble` stream renders cleanly.
+    await page.getByRole('tab', { name: 'Chronological' }).click();
+    await expect(page.locator('.bubble', { hasText: postCaption })).toBeVisible({ timeout: 10_000 });
 
     // 5. Verify Rotate token shows inline confirmation before rotating.
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);

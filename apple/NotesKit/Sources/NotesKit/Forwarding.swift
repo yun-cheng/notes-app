@@ -15,7 +15,7 @@ public enum Forwarding {
     /// Entries eligible for forwarding: live, non-service, non-call notes and todos, oldest first.
     public static func forwardableCards(_ cards: [Card]) -> [Card] {
         cards
-            .filter { $0.isEntry && !$0.deleted && !$0.isService && $0.call == nil }
+            .filter { $0.isEntry && !$0.deleted && !$0.isService && $0.call == nil && !$0.viewOnce }
             .sorted { $0.createdAt < $1.createdAt }
     }
 

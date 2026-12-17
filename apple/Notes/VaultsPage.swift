@@ -632,6 +632,9 @@ struct FolderPage: View {
                     }
                 }
             }
+            if let folder {
+                ShareFolderSectionView(folder: folder)
+            }
             Section {
                 Button(folder == nil ? "Add folder" : "Save") { save(folder) }
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || picked.isEmpty)
@@ -1067,11 +1070,24 @@ struct VaultDetail: View {
                     Text(opt.label).tag(opt.seconds)
                 }
             }
+            Picker("Auto-delete messages", selection: Binding(
+                get: { chat.autoDeleteSeconds ?? 0 },
+                set: { sec in
+                    var next = chat
+                    next.autoDeleteSeconds = sec > 0 ? sec : nil
+                    change(vault, VaultChanges(chat: .some(next.normalized)), done: sec > 0 ? "Auto-delete set to \(Vault.ChatSettings.formatDuration(sec))" : "Auto-delete off")
+                }
+            )) {
+                ForEach(Vault.ChatSettings.autoDeleteOptions, id: \.seconds) { opt in
+                    Text(opt.label).tag(opt.seconds)
+                }
+            }
         } else {
             let rules: [String] = [
                 chat.onlyAdminsPost == true ? "Only admins can post" : nil,
                 chat.onlyAdminsPin == true ? "Only admins can pin" : nil,
                 (chat.slowModeSeconds ?? 0) > 0 ? "Slow mode: \(chat.slowModeSeconds!)s" : nil,
+                (chat.autoDeleteSeconds ?? 0) > 0 ? "Auto-delete: \(Vault.ChatSettings.formatDuration(chat.autoDeleteSeconds!))" : nil,
             ].compactMap { $0 }
             if let desc = chat.description { Text(desc).foregroundStyle(Theme.muted) }
             if !rules.isEmpty { Text(rules.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.muted) }

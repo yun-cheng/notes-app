@@ -223,7 +223,8 @@ final class Attachments {
         let h = (props[kCGImagePropertyPixelHeight] as? Double) ?? 0
         let type = CGImageSourceGetType(source) as String?
         let keep: [String: String] = [UTType.png.identifier: "image/png", UTType.gif.identifier: "image/gif", UTType.webP.identifier: "image/webp"]
-        if let type, let mime = keep[type], data.count < 2_000_000, max(w, h) <= 2048 { return (data, mime, w, h) }
+        let maxKeepBytes = type == UTType.gif.identifier ? 12_000_000 : 2_000_000
+        if let type, let mime = keep[type], data.count < maxKeepBytes, max(w, h) <= 2048 { return (data, mime, w, h) }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2048,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -2116,6 +2117,13 @@ struct StagedMediaDraft: Identifiable {
     }
 }
 
+/// Ephemeral / delivery options chosen in `MediaSendSheet`.
+struct MediaSendOptions: Equatable {
+    var viewOnce = false
+    var silent = false
+    var disappearSeconds = 0
+}
+
 /// Telegram/WhatsApp-style Send Media sheet: previews picked/pasted/dropped photos and videos, supports individual
 /// per-photo captions (with item 0 seeded from the box's short caption), filmstrip navigation, add/remove controls,
 /// and sends as pure media entries sharing a batch ID when multiple.
@@ -2123,12 +2131,15 @@ struct MediaSendSheet: View {
     @Binding var items: [StagedMediaDraft]
     let sending: Bool
     let progress: (done: Int, total: Int)?
-    let onSend: ([StagedMediaDraft]) -> Void
+    var initialOptions: MediaSendOptions = MediaSendOptions()
+    let onSend: ([StagedMediaDraft], MediaSendOptions) -> Void
     let onCancel: () -> Void
 
     @State private var active = 0
     @State private var addingMore = false
     @State private var extraPicking: [PhotosPickerItem] = []
+    @State private var options = MediaSendOptions()
+    @State private var didInitOptions = false
     @FocusState private var captionFocused: Bool
 
     private var currentIndex: Int { min(active, max(0, items.count - 1)) }
@@ -2275,6 +2286,68 @@ struct MediaSendSheet: View {
 
                 Divider()
 
+                // Ephemeral & delivery toggles (View once, Silent, Disappearing timer)
+                HStack(spacing: 8) {
+                    Button {
+                        options.viewOnce.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "1.circle.fill")
+                            Text("View once")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(options.viewOnce ? Theme.accent : Theme.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(options.viewOnce ? Theme.accentSoft : Theme.sunken))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(sending)
+
+                    Button {
+                        options.silent.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: options.silent ? "bell.slash.fill" : "bell")
+                            Text("Silent")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(options.silent ? Theme.accent : Theme.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(options.silent ? Theme.accentSoft : Theme.sunken))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(sending)
+
+                    Menu {
+                        ForEach(Vault.ChatSettings.disappearOptions, id: \.seconds) { opt in
+                            Button {
+                                options.disappearSeconds = opt.seconds
+                            } label: {
+                                Label(opt.label, systemImage: options.disappearSeconds == opt.seconds ? "checkmark" : "hourglass")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "hourglass")
+                            Text(options.disappearSeconds > 0 ? Vault.ChatSettings.formatDuration(options.disappearSeconds) : "Timer")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(options.disappearSeconds > 0 ? Theme.accent : Theme.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(options.disappearSeconds > 0 ? Theme.accentSoft : Theme.sunken))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(sending)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+
                 // Caption + Send bar
                 HStack(alignment: .bottom, spacing: 8) {
                     let placeholder = items.count == 1 ? "Add a caption…" : "Caption for \(current.isVideo ? "video" : "photo") \(idx + 1) of \(items.count)…"
@@ -2294,13 +2367,13 @@ struct MediaSendSheet: View {
                                 if items.indices.contains(idx) { items[idx].caption += "\n" }
                                 return .handled
                             }
-                            if !sending && !items.isEmpty { onSend(items) }
+                            if !sending && !items.isEmpty { onSend(items, options) }
                             return .handled
                         }
                         #endif
 
                     Button {
-                        if !sending && !items.isEmpty { onSend(items) }
+                        if !sending && !items.isEmpty { onSend(items, options) }
                     } label: {
                         if let p = progress {
                             Text("\(p.done)/\(p.total)").font(.subheadline.weight(.semibold).monospacedDigit())
@@ -2337,6 +2410,10 @@ struct MediaSendSheet: View {
             }
         }
         .onAppear {
+            if !didInitOptions {
+                options = initialOptions
+                didInitOptions = true
+            }
             #if os(macOS)
             captionFocused = true
             #endif

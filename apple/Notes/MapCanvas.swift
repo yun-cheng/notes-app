@@ -433,7 +433,16 @@ private struct PinFace: View {
     var body: some View {
         let size = min(64, 34 + log2(Double(cluster.count)) * 4)
         Group {
-            if cluster.count == 1, cluster.points[0].kind == .entry {
+            if cluster.count == 1, cluster.points[0].kind == .entry, cluster.points[0].isLive {
+                let liveGreen = Color(red: 0.133, green: 0.773, blue: 0.369)
+                ZStack {
+                    Circle().fill(liveGreen.opacity(0.28)).frame(width: 40, height: 40).offset(y: -4)
+                    PinShape().fill(.white)
+                    PinShape().fill(liveGreen).padding(3)
+                    Circle().fill(.white).frame(width: 9, height: 9).offset(y: -4)
+                }
+                .frame(width: 30, height: 38)
+            } else if cluster.count == 1, cluster.points[0].kind == .entry {
                 ZStack {
                     PinShape().fill(.white)
                     PinShape().fill(Theme.accent).padding(3)

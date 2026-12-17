@@ -95,6 +95,7 @@ public enum BigEmoji {
 
     public static func of(_ card: Card) -> Match? {
         guard card.type == .note,
+              !card.viewOnce,
               !card.isService,
               !card.isStack,
               card.forwardedFrom == nil,

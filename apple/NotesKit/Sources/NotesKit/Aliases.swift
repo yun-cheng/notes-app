@@ -157,6 +157,7 @@ public enum Aliases {
     /// Parsed in-app deep link target from an opened URL or pasted invite link.
     public enum DeepLink: Sendable, Equatable {
         case join(token: String)
+        case joinFolder(token: String)
         case entry(id: String)
         case callInvite(token: String)
         case capture(title: String?, text: String?, url: String?, vault: String?, todo: Bool)
@@ -176,6 +177,9 @@ public enum Aliases {
             let isTodo = todoRaw == "1" || todoRaw == "true" || q("type")?.lowercased() == "todo"
             return .capture(title: q("title"), text: q("text"), url: q("url"), vault: q("vault"), todo: isTodo)
         }
+        if host == "join-folder", let tok = comps.first, !tok.isEmpty {
+            return .joinFolder(token: tok)
+        }
         if host == "join", let tok = comps.first, !tok.isEmpty {
             return .join(token: tok)
         }
@@ -184,6 +188,9 @@ public enum Aliases {
         }
         if host == "call", let tok = comps.first, !tok.isEmpty {
             return .callInvite(token: tok)
+        }
+        if let idx = comps.firstIndex(of: "join-folder"), idx + 1 < comps.count {
+            return .joinFolder(token: comps[idx + 1])
         }
         if let idx = comps.firstIndex(of: "join"), idx + 1 < comps.count {
             return .join(token: comps[idx + 1])
@@ -210,9 +217,11 @@ public enum Aliases {
         return nil
     }
 
-    /// Redacts `/join/<token>` invite tokens before recording paths in feedback trails.
+    /// Redacts `/join/<token>` and `/join-folder/<token>` invite tokens before recording paths in feedback trails.
     public static func redactInviteTokens(in text: String) -> String {
-        text.replacing(/\/join\/[A-Za-z0-9_-]+/, with: "/join/[redacted]")
+        text
+            .replacing(/\/join-folder\/[A-Za-z0-9_-]+/, with: "/join-folder/[redacted]")
+            .replacing(/\/join\/[A-Za-z0-9_-]+/, with: "/join/[redacted]")
     }
 
     /// A member of a shared space formatted for `@mention` autocomplete and bubble highlighting.

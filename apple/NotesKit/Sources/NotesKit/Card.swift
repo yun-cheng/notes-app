@@ -58,6 +58,48 @@ public struct CardLocation: Sendable, Hashable {
     }
 }
 
+/// Live location sharing state attached alongside `location`: updates periodically until `expiresAt` or stopped.
+public struct LiveLocation: Sendable, Hashable {
+    public var expiresAt: Int64
+    public var active: Bool
+    public var updatedAt: Int64
+    public var heading: Int?
+    public var speed: Double?
+
+    public init(expiresAt: Int64, active: Bool, updatedAt: Int64, heading: Int? = nil, speed: Double? = nil) {
+        self.expiresAt = expiresAt
+        self.active = active
+        self.updatedAt = updatedAt
+        self.heading = heading
+        self.speed = speed
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = [
+            "expiresAt": .int(expiresAt),
+            "active": .bool(active),
+            "updatedAt": .int(updatedAt),
+        ]
+        if let heading { obj["heading"] = .int(Int64(heading)) }
+        if let speed { obj["speed"] = .double(speed) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue,
+              let exp = obj["expiresAt"]?.intValue,
+              let act = obj["active"]?.boolValue else { return nil }
+        let upd = obj["updatedAt"]?.intValue ?? exp
+        let hdg = obj["heading"]?.intValue.map(Int.init)
+        let spd: Double? = switch obj["speed"] {
+        case .double(let d): d
+        case .int(let i): Double(i)
+        default: nil
+        }
+        self.init(expiresAt: exp, active: act, updatedAt: upd, heading: hdg, speed: spd)
+    }
+}
+
 /// Who wrote an entry, stored in the payload so shared vaults work like chat rooms, even offline or encrypted.
 public struct CardAuthor: Sendable, Hashable {
     public var id: String
@@ -109,6 +151,9 @@ public struct CardReply: Sendable, Hashable {
 
     /// Builds the reply snapshot stored on a newly written reply entry.
     public static func of(_ card: Card, quote: String? = nil) -> CardReply {
+        if card.viewOnce {
+            return CardReply(id: card.id, authorName: card.author?.name, preview: "View-once message", quote: nil)
+        }
         let cleanQuote = normalizeQuote(quote)
         let preview = String((cleanQuote ?? card.displayTitle).prefix(120))
         return CardReply(id: card.id, authorName: card.author?.name, preview: preview, quote: cleanQuote)
@@ -359,6 +404,57 @@ public struct Card: Identifiable, Sendable, Hashable {
         set { payload["location"] = newValue?.json ?? .null }
     }
 
+    /// Live location sharing state when this entry shares live coordinates.
+    public var liveLocation: LiveLocation? {
+        get { LiveLocation(payload["liveLocation"]) }
+        set {
+            if let newValue { payload["liveLocation"] = newValue.json } else { payload.removeValue(forKey: "liveLocation") }
+        }
+    }
+
+    /// True when sent without triggering notification sounds/alerts.
+    public var silent: Bool {
+        get { flag("silent") }
+        set { setFlag("silent", newValue) }
+    }
+
+    /// Epoch ms when this entry should auto-delete, or nil for permanent entries.
+    public var expiresAt: Int64? {
+        get { payload["expiresAt"]?.intValue }
+        set {
+            if let newValue { payload["expiresAt"] = .int(newValue) } else { payload.removeValue(forKey: "expiresAt") }
+        }
+    }
+
+    /// True when this entry's content/media can only be revealed once per recipient.
+    public var viewOnce: Bool {
+        get { flag("viewOnce") }
+        set { setFlag("viewOnce", newValue) }
+    }
+
+    /// Effective expiration deadline combining per-entry `expiresAt` and vault-level `autoDeleteSeconds` (earliest wins).
+    public func effectiveExpiresAt(chat: Vault.ChatSettings? = nil) -> Int64? {
+        let vaultExp: Int64? = (!isService && isEntry && !template) ? chat?.autoDeleteSeconds.flatMap { sec in
+            sec > 0 ? createdAt + Int64(sec) * 1000 : nil
+        } : nil
+        switch (expiresAt, vaultExp) {
+        case let (a?, b?): return min(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
+    public func isExpired(chat: Vault.ChatSettings? = nil, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
+        guard let exp = effectiveExpiresAt(chat: chat) else { return false }
+        return exp <= now
+    }
+
+    public func isActiveLiveLocation(now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
+        guard let live = liveLocation, live.active else { return false }
+        return live.expiresAt > now
+    }
+
     /// Who wrote the entry, for shared vaults acting as chat rooms.
     public var author: CardAuthor? {
         get { CardAuthor(payload["author"]) }
@@ -536,6 +632,7 @@ public struct Card: Identifiable, Sendable, Hashable {
 
     /// The title, or for a card without one, its first line of text; a pure media entry names itself, a stack is Stack.
     public var displayTitle: String {
+        if viewOnce { return "View-once message" }
         if type == .note && serviceKind == .pinned {
             return SpaceEvents.pinLine(who: author?.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "Someone", quote: replyTo?.preview)
         }

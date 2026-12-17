@@ -24,6 +24,9 @@ struct JournalView: View {
     @State private var focusedEntry: String?
     @State private var showNotify = false
     @State private var showRoomInfo = false
+    @State private var showRoomSettings = false
+    @State private var pendingRoomInfoAction: RoomInfoAction?
+    private enum RoomInfoAction { case notify, settings }
     @State private var pinnedIndex = 0
     @State private var showAllPinned = false
     @FocusState private var streamFocused: Bool
@@ -174,6 +177,8 @@ struct JournalView: View {
         } else {
             items = Stream.items(model.index, window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto)
         }
+        let nowMs = Repository.milliseconds()
+        items = items.filter { !$0.card.isExpired(chat: model.vault($0.card.vaultId)?.chat, now: nowMs) }
         let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
         if activeSearch {
             let hits = Set(model.searchHits(query).map(\.card.id))
@@ -444,6 +449,7 @@ struct JournalView: View {
             }
             if let vault = openReadableVault, !filter.archived, !filter.template, !filter.reminder {
                 SpaceTranslateBar(vault: vault, cards: all.map(\.card))
+                LiveLocationBannerView(vaultId: vault.id, cards: all.map(\.card))
             }
             VoiceBar()
             if let locked {
@@ -779,12 +785,42 @@ struct JournalView: View {
         .sheet(isPresented: $showNotify) {
             if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
         }
-        .sheet(isPresented: $showRoomInfo) {
+        #if os(iOS)
+        .sheet(isPresented: $showRoomInfo, onDismiss: {
+            if let action = pendingRoomInfoAction {
+                pendingRoomInfoAction = nil
+                switch action {
+                case .notify: showNotify = true
+                case .settings: showRoomSettings = true
+                }
+            }
+        }) {
+            if let vault = liveSharedVault {
+                NavigationStack {
+                    RoomInfoPopoverView(
+                        vault: vault,
+                        presence: model.presence.presence(for: vault.id),
+                        members: model.spaceMembersByVault[vault.id] ?? [],
+                        onDismiss: { showRoomInfo = false },
+                        onOpenNotify: { pendingRoomInfoAction = .notify },
+                        onOpenSettings: { pendingRoomInfoAction = .settings }
+                    )
+                    .navigationTitle(vault.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showRoomInfo = false } }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
+        #endif
+        .sheet(isPresented: $showRoomSettings) {
             if let vault = liveSharedVault {
                 NavigationStack {
                     VaultDetail(id: vault.id)
                         .toolbar {
-                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showRoomInfo = false } }
+                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showRoomSettings = false } }
                         }
                 }
                 #if os(macOS)
@@ -1172,7 +1208,7 @@ struct JournalView: View {
         case .space:
             if let f = focusedEntry { togglePick(f) } else { move(0) }
         case .return:
-            if let f = focusedEntry, model.card(f)?.isService != true { window.openEntry = f } else { return .ignored }
+            if let f = focusedEntry, model.card(f)?.isService != true, model.card(f)?.viewOnce != true { window.openEntry = f } else { return .ignored }
         case .delete, .deleteForward:
             let ids = picked.isEmpty ? focusedEntry.map { [$0] } ?? [] : Array(picked)
             guard !ids.isEmpty else { return .ignored }
@@ -1328,6 +1364,26 @@ struct JournalView: View {
             ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
         }
         #endif
+        #if os(iOS)
+        if let vault = liveSharedVault, !searching {
+            ToolbarItem(placement: .principal) {
+                Button { showRoomInfo = true } label: {
+                    VStack(spacing: 1) {
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        let sub = Presence.sharedHeaderSubtitle(vault: vault, presence: model.presence.presence(for: vault.id))?.label ?? "\(vault.members ?? 1) members"
+                        Text(sub)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        #endif
         ToolbarItemGroup(placement: .primaryAction) {
             PageStatus()
             if let vault = openReadableVault {
@@ -1391,10 +1447,31 @@ struct JournalView: View {
                     Label("Notifications", systemImage: silenced ? "bell.slash" : "bell")
                 }
                 .help("Notifications: \(vault.notify?.describe() ?? "All messages")")
-                Button { showRoomInfo = true } label: {
+                Button { showRoomInfo.toggle() } label: {
+                    #if os(macOS)
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.2")
+                        Text("\(vault.members ?? 1)")
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                    }
+                    #else
                     Label("About this space", systemImage: "info.circle")
+                    #endif
                 }
-                .help("About this space: people, notifications and admin settings")
+                .help("Room info: members, quick actions and settings")
+                #if os(macOS)
+                .popover(isPresented: $showRoomInfo, arrowEdge: .bottom) {
+                    RoomInfoPopoverView(
+                        vault: vault,
+                        presence: model.presence.presence(for: vault.id),
+                        members: model.spaceMembersByVault[vault.id] ?? [],
+                        onDismiss: { showRoomInfo = false },
+                        onOpenNotify: { showNotify = true },
+                        onOpenSettings: { showRoomSettings = true }
+                    )
+                }
+                #endif
             }
             if lockedVault == nil && !searching {
                 Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }

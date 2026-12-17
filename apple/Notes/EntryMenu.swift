@@ -20,10 +20,19 @@ struct EntryMenu: View {
     var body: some View {
         if card.deleted {
             trashed
+        } else if card.viewOnce {
+            viewOnceMenu
         } else if card.isService {
             serviceMenu
         } else {
             menu
+        }
+    }
+
+    @ViewBuilder
+    private var viewOnceMenu: some View {
+        if model.canManage(card), !card.deleted {
+            Button(role: .destructive) { model.scrubAndDeleteCard(card.id) } label: { Label("Delete", systemImage: "trash") }
         }
     }
 
@@ -430,9 +439,36 @@ extension AppModel {
         let eligibleForTelegram: [Card] = (!keepInTelegram && telegram.isConnected)
             ? cards.filter(canDeleteInTelegram)
             : []
+        let viewOnceIds = Set(cards.filter { $0.viewOnce || $0.effectiveExpiresAt(chat: vault($0.vaultId)?.chat) != nil }.map(\.id))
+        let allEphemeral = !ids.isEmpty && viewOnceIds.count == ids.count
+        for id in ids { LiveLocationTracker.shared.stop(cardId: id, model: self) }
         let group = repo.action()
         perform { [weak self] repo in
-            for id in ids { try await repo.setDeleted(id, true, group: group) }
+            for id in ids {
+                if viewOnceIds.contains(id) {
+                    _ = try? await repo.update(id, auto: true, undoable: false) { c in
+                        c.title = ""
+                        c.content = Doc.empty
+                        c.morePages = []
+                        c.location = nil
+                        c.liveLocation = nil
+                        c.payload.removeValue(forKey: "preview")
+                        c.payload.removeValue(forKey: "media")
+                        c.payload.removeValue(forKey: "replyTo")
+                        c.payload.removeValue(forKey: "sentTranslation")
+                        c.deleted = true
+                    }
+                } else {
+                    try await repo.setDeleted(id, true, group: group)
+                }
+            }
+            if !viewOnceIds.isEmpty {
+                try? await repo.purgeChanges(for: viewOnceIds)
+            }
+            if allEphemeral {
+                await MainActor.run { self?.say("Deleted") }
+                return
+            }
             guard !eligibleForTelegram.isEmpty else { return }
             await MainActor.run {
                 guard let self else { return }
@@ -455,7 +491,7 @@ extension AppModel {
                 )
             }
         }
-        if eligibleForTelegram.isEmpty {
+        if !allEphemeral && eligibleForTelegram.isEmpty {
             say(base, undoable: true)
         }
     }
@@ -740,7 +776,8 @@ enum Clipboard {
     /// Several entries at once, oldest first, as the device's copy style says. Plain-text entries copy as plain words
     /// with a simple toast; formatted entries offer a 10s "Copy as" style switcher (and highlight `CopyCorner` on Mac).
     @MainActor
-    static func copyEntries(_ cards: [Card], model: AppModel, style: CopyStyle? = nil, announce: Bool = true) {
+    static func copyEntries(_ rawCards: [Card], model: AppModel, style: CopyStyle? = nil, announce: Bool = true) {
+        let cards = rawCards.filter { !$0.viewOnce }
         guard !cards.isEmpty else { return }
         let words = { cards.map { Markdown.words($0, index: model.index) }.joined(separator: "\n\n") }
         if style == nil && isPlainText(cards) {

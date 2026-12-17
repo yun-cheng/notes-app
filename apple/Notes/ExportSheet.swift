@@ -170,8 +170,10 @@ struct ExportSheet: View {
     }
 
     private var scopedCards: [Card] {
-        if scope == "all" { return model.index.live }
-        return model.index.live.filter { $0.vaultId == scope }
+        let now = Repository.milliseconds()
+        let allowed = model.index.live.filter { !$0.viewOnce && !$0.isExpired(chat: model.vault($0.vaultId)?.chat, now: now) }
+        if scope == "all" { return allowed }
+        return allowed.filter { $0.vaultId == scope }
     }
 
     private var scopeLabel: String {

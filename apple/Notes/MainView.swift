@@ -51,6 +51,9 @@ struct MainView: View {
         .sheet(isPresented: $window.showJoinSheet, onDismiss: { window.joinInviteToken = nil }) {
             JoinSpaceSheet(initialToken: window.joinInviteToken)
         }
+        .sheet(id: $window.joinFolderToken) { token in
+            JoinFolderSheet(token: token) { window.joinFolderToken = nil }
+        }
         #if os(iOS)
         .quickLookPreview($window.preview)
         // Reserve top safe area for the minimized call pill on iOS so it never covers the nav bar or bottom composer.
@@ -521,6 +524,7 @@ struct Sidebar: View {
     }
 
     @AppStorage("sidebarTab") private var savedTab = ""
+    @State private var archivedExpanded = false
 
     /// The tab picked last, as the web's `shownTab`: Account is the phone's list of spaces' only, as a computer has the
     /// account at the sidebar's foot, so there it shows Spaces. No Tags tab: tags are filtered in the filter row.
@@ -683,20 +687,26 @@ struct Sidebar: View {
     /// The spaces in a folder, newest activity first with the pinned ones on top, and Manage spaces.
     @ViewBuilder
     private func spacesSection(_ folderId: String) -> some View {
+        let previews = model.vaultPreviews()
+        let activeVaults = model.shownVaults.filter { !$0.isArchived }
+        let archivedVaults = model.shownVaults.filter { $0.isArchived }.sorted { a, b in
+            let ta = previews[a.id]?.lastAt ?? a.archived_at ?? 0
+            let tb = previews[b.id]?.lastAt ?? b.archived_at ?? 0
+            return ta > tb
+        }
+        let sortedVaults = activeVaults.sorted { a, b in
+            let pa = a.pinned_at ?? 0
+            let pb = b.pinned_at ?? 0
+            if (pa > 0) != (pb > 0) { return pa > 0 }
+            if pa > 0 && pb > 0 && pa != pb { return pa > pb }
+            let ta = previews[a.id]?.lastAt ?? 0
+            let tb = previews[b.id]?.lastAt ?? 0
+            if ta != tb { return ta > tb }
+            return false
+        }
+        // The folder picked also keeps the views across spaces to its spaces (`WindowState.scoped`).
+        let filteredVaults = FolderTab.spaces(in: folderId, sortedVaults, model.chatFolders)
         Section {
-            let previews = model.vaultPreviews()
-            let sortedVaults = model.shownVaults.sorted { a, b in
-                let pa = a.pinned_at ?? 0
-                let pb = b.pinned_at ?? 0
-                if (pa > 0) != (pb > 0) { return pa > 0 }
-                if pa > 0 && pb > 0 && pa != pb { return pa > pb }
-                let ta = previews[a.id]?.lastAt ?? 0
-                let tb = previews[b.id]?.lastAt ?? 0
-                if ta != tb { return ta > tb }
-                return false
-            }
-            // The folder picked also keeps the views across spaces to its spaces (`WindowState.scoped`).
-            let filteredVaults = FolderTab.spaces(in: folderId, sortedVaults, model.chatFolders)
             ForEach(filteredVaults) { vault in
                 let selected = window.page.place == "space:\(vault.id)"
                 // Opens the space on its default layout (or List when locked).
@@ -706,6 +716,36 @@ struct Sidebar: View {
             }
             if filteredVaults.isEmpty {
                 Text("No spaces in this folder.").font(.caption).foregroundStyle(Theme.muted)
+            }
+        }
+        if folderId == FolderTab.all && !archivedVaults.isEmpty {
+            Section {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { archivedExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
+                        Text("Archived (\(archivedVaults.count))")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                        Spacer()
+                        Image(systemName: archivedExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if archivedExpanded {
+                    ForEach(archivedVaults) { vault in
+                        let selected = window.page.place == "space:\(vault.id)"
+                        chatVaultRow(vault, preview: previews[vault.id], selected: selected) {
+                            go(Page.forSpace(vault, locked: model.lockedVaults.contains(vault.id)))
+                        }
+                    }
+                }
             }
         }
     }
@@ -895,6 +935,20 @@ struct Sidebar: View {
                 _ = try? await VaultEncryption(model: model).save(vault, VaultChanges(pinned_at: .some(next)))
             }
         }
+        let toggleArchive = {
+            let next: Int64? = vault.isArchived ? nil : Int64(Date().timeIntervalSince1970 * 1000)
+            let changes = next != nil && pinned
+                ? VaultChanges(pinned_at: .some(nil), archived_at: .some(next))
+                : VaultChanges(archived_at: .some(next))
+            Task {
+                do {
+                    try await VaultEncryption(model: model).save(vault, changes)
+                    model.say(next != nil ? "Archived “\(display.name)”" : "Unarchived “\(display.name)”")
+                } catch {
+                    model.say(error.localizedDescription)
+                }
+            }
+        }
         return Button(action: action) {
             HStack(alignment: .top, spacing: 8) {
                 SpaceAvatar(vault: vault, fallbackIcon: icon, telegramAvatarData: tgAvatar, size: 24, locked: isLocked, online: isOnline)
@@ -961,8 +1015,13 @@ struct Sidebar: View {
             }
             Divider()
             #endif
-            Button(action: togglePin) {
-                Label(pinned ? "Unpin space" : "Pin space", systemImage: pinned ? "pin.slash" : "pin")
+            if !vault.isArchived {
+                Button(action: togglePin) {
+                    Label(pinned ? "Unpin space" : "Pin space", systemImage: pinned ? "pin.slash" : "pin")
+                }
+            }
+            Button(action: toggleArchive) {
+                Label(vault.isArchived ? "Unarchive space" : "Archive space", systemImage: "archivebox")
             }
             if badge > 0 {
                 Button {
@@ -970,7 +1029,7 @@ struct Sidebar: View {
                 } label: {
                     Label("Mark as read", systemImage: "checkmark.circle")
                 }
-            } else if !vault.isWithheld {
+            } else if !vault.isWithheld && !vault.isArchived {
                 Button {
                     model.markVaultUnread(vault.id)
                 } label: {

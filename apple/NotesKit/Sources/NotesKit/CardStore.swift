@@ -9,8 +9,10 @@ final class CardStore {
         db = try Database(path: path)
         try db.execute("""
             CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, vault_id TEXT NOT NULL, updated_at INTEGER NOT NULL,
-              deleted INTEGER NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL)
+              deleted INTEGER NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL, expires_at INTEGER, silent INTEGER)
             """)
+        try? db.execute("ALTER TABLE cards ADD COLUMN expires_at INTEGER")
+        try? db.execute("ALTER TABLE cards ADD COLUMN silent INTEGER")
         try db.execute("CREATE TABLE IF NOT EXISTS dirty (id TEXT PRIMARY KEY)")
         try db.execute("CREATE TABLE IF NOT EXISTS vaults (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
         try db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -54,15 +56,21 @@ final class CardStore {
     private static func record(_ row: [Any?]) -> CardRecord {
         CardRecord(
             id: row[0] as! String, vault_id: row[1] as! String, updated_at: row[2] as! Int64,
-            deleted: (row[3] as! Int64) != 0, seq: row[4] as! Int64, payload: row[5] as! String)
+            deleted: (row[3] as! Int64) != 0, seq: row[4] as! Int64, payload: row[5] as! String,
+            expires_at: row.count > 6 ? (row[6] as? Int64) : nil,
+            silent: row.count > 7 ? ((row[7] as? Int64).map { $0 != 0 }) : nil)
     }
 
-    private static let columns = "id, vault_id, updated_at, deleted, seq, payload"
+    private static let columns = "id, vault_id, updated_at, deleted, seq, payload, expires_at, silent"
 
     private func put(_ r: CardRecord) throws {
         try db.execute(
-            "INSERT OR REPLACE INTO cards (\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?)",
-            [.text(r.id), .text(r.vault_id), .int(r.updated_at), .int(r.deleted ? 1 : 0), .int(r.seq), .text(r.payload)])
+            "INSERT OR REPLACE INTO cards (\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                .text(r.id), .text(r.vault_id), .int(r.updated_at), .int(r.deleted ? 1 : 0), .int(r.seq), .text(r.payload),
+                r.expires_at.map(Database.Value.int) ?? .null,
+                r.silent.map { Database.Value.int($0 ? 1 : 0) } ?? .null,
+            ])
     }
 
     func listCards() throws -> [CardRecord] {
@@ -84,7 +92,7 @@ final class CardStore {
     }
 
     func listDirty() throws -> [CardRecord] {
-        try db.query("SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload FROM cards c JOIN dirty d ON d.id = c.id")
+        try db.query("SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, c.silent FROM cards c JOIN dirty d ON d.id = c.id")
             .map(Self.record)
     }
 

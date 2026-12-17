@@ -586,6 +586,9 @@ final class VoiceRecording {
     static let levelCount = 28
     static let maxSeconds = 15.0 * 60
     private(set) var started: Date?
+    private(set) var isPaused = false
+    private(set) var accumulatedDuration: TimeInterval = 0
+    private(set) var segmentStart: Date?
     /// How loud it was over the last few seconds, oldest first, each from 0 to 100.
     private(set) var levels = [Double](repeating: 0, count: levelCount)
     var isRecording: Bool { started != nil }
@@ -593,6 +596,13 @@ final class VoiceRecording {
     @ObservationIgnored private var tick: Timer?
     @ObservationIgnored private var asking = false
     @ObservationIgnored private var done: ((URL) -> Void)?
+
+    func elapsedSeconds(at now: Date = Date()) -> TimeInterval {
+        guard started != nil else { return 0 }
+        if isPaused { return accumulatedDuration }
+        guard let segmentStart else { return accumulatedDuration }
+        return accumulatedDuration + max(0, now.timeIntervalSince(segmentStart))
+    }
 
     /// Asks for the microphone and starts, unless it's recording already; `done` gets the file once it's stopped and kept.
     func start(model: AppModel, done: @escaping (URL) -> Void) {
@@ -622,7 +632,11 @@ final class VoiceRecording {
             recorder = r
             self.done = done
             levels = [Double](repeating: 0, count: Self.levelCount)
-            started = Date()
+            let now = Date()
+            accumulatedDuration = 0
+            isPaused = false
+            segmentStart = now
+            started = now
             let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.sample() } }
             // Kept ticking while a menu is open or the page scrolls.
             RunLoop.main.add(t, forMode: .common)
@@ -630,13 +644,31 @@ final class VoiceRecording {
         }
     }
 
+    func togglePause() {
+        guard let recorder else { return }
+        let now = Date()
+        if !isPaused {
+            if let seg = segmentStart {
+                accumulatedDuration += max(0, now.timeIntervalSince(seg))
+            }
+            segmentStart = nil
+            recorder.pause()
+            isPaused = true
+        } else {
+            if recorder.record() {
+                segmentStart = now
+                isPaused = false
+            }
+        }
+    }
+
     private func sample() {
-        guard let recorder, let started else { return }
+        guard let recorder, started != nil, !isPaused else { return }
         recorder.updateMeters()
         // From decibels to how far the sound swings, scaled as the web's.
         let power = Double(recorder.averagePower(forChannel: 0))
         levels = Array(levels.dropFirst()) + [min(100, (pow(10, power / 20) * 400).rounded())]
-        if Date().timeIntervalSince(started) >= Self.maxSeconds { finish(keep: true) }
+        if elapsedSeconds() >= Self.maxSeconds { finish(keep: true) }
     }
 
     /// Stops, keeping what was recorded or throwing it away.
@@ -647,49 +679,62 @@ final class VoiceRecording {
         recorder.stop()
         self.recorder = nil
         started = nil
+        isPaused = false
+        accumulatedDuration = 0
+        segmentStart = nil
         let done = self.done
         self.done = nil
         if keep { done?(recorder.url) } else { try? FileManager.default.removeItem(at: recorder.url) }
     }
 }
 
-/// The bar over the box while a voice message records, as the web's: a dot, the time, how loud it is now, Discard and Done.
+/// The bar over the box while a voice message records, as the web's: a dot, the time, how loud it is now, Pause/Resume, Discard and Done.
 struct VoiceRecordingBar: View {
     let recording: VoiceRecording
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var dim = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Circle().fill(Theme.alert).frame(width: 10, height: 10)
-                .opacity(dim ? 0.3 : 1)
+        let paused = recording.isPaused
+        HStack(spacing: 8) {
+            Circle().fill(paused ? Theme.muted : Theme.alert).frame(width: 10, height: 10)
+                .opacity(paused ? 0.5 : (dim ? 0.3 : 1))
                 .onAppear {
                     guard !still else { return }
                     withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { dim = true }
                 }
             if let started = recording.started {
                 TimelineView(.periodic(from: started, by: 1)) { context in
-                    Text(Doc.clipLength(context.date.timeIntervalSince(started).rounded(.down)))
+                    Text(Doc.clipLength(recording.elapsedSeconds(at: context.date).rounded(.down)))
                         .font(.callout.weight(.semibold).monospacedDigit())
                         .frame(minWidth: 38, alignment: .leading)
                 }
             }
             HStack(spacing: 2) {
                 ForEach(recording.levels.indices, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 2).fill(Theme.accent)
+                    RoundedRectangle(cornerRadius: 2).fill(paused ? Theme.accent.opacity(0.45) : Theme.accent)
                         .frame(height: 26 * max(8, recording.levels[i]) / 100)
                 }
             }
-            .frame(width: 112, height: 26)
+            .frame(width: 92, height: 26)
             .accessibilityHidden(true)
-            Button { recording.finish(keep: false) } label: { Image(systemName: "trash").foregroundStyle(Theme.muted).frame(width: 32, height: 32) }
+            Button { recording.togglePause() } label: {
+                Image(systemName: paused ? "play.fill" : "pause.fill")
+                    .foregroundStyle(paused ? Theme.accent : Theme.text)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(paused ? Theme.accentSoft : .clear))
+            }
+            .buttonStyle(.plain)
+            .help(paused ? "Resume recording" : "Pause recording")
+            .accessibilityLabel(paused ? "Resume recording" : "Pause recording")
+            Button { recording.finish(keep: false) } label: { Image(systemName: "trash").foregroundStyle(Theme.muted).frame(width: 30, height: 30) }
                 .buttonStyle(.plain)
                 .help("Discard")
                 .accessibilityLabel("Discard the recording")
             Button { recording.finish(keep: true) } label: {
                 Label("Done", systemImage: "stop.fill")
                     .font(.callout.weight(.semibold))
-                    .padding(.vertical, 7).padding(.leading, 12).padding(.trailing, 14)
+                    .padding(.vertical, 7).padding(.leading, 11).padding(.trailing, 13)
                     .background(Capsule().fill(Theme.accent))
                     .foregroundStyle(Theme.onAccent)
             }
@@ -702,7 +747,7 @@ struct VoiceRecordingBar: View {
         .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Recording a voice message")
+        .accessibilityLabel(paused ? "Voice recording paused" : "Recording a voice message")
     }
 }
 

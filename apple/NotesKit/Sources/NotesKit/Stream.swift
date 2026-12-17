@@ -274,6 +274,7 @@ public enum Stream {
 
     /// Whether an entry holds what a Contains filter asks for.
     public static func contains(_ card: Card, _ has: StreamFilter.Contains) -> Bool {
+        if card.viewOnce { return false }
         let content = card.content
         switch has {
         case .link: return !Doc.linkUrls(content).isEmpty

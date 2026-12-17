@@ -71,6 +71,8 @@ public enum VaultOps {
             withheld: nil,
             ai_access_override: override,
             chat: changes.chat ?? nil,
+            pinned_at: changes.pinned_at ?? nil,
+            archived_at: changes.archived_at ?? nil,
             locked_display: lockedDisplay,
             cloud_translate: encryption == nil && changes.cloud_translate != false,
             photo_ocr: encryption == nil && changes.photo_ocr != false
@@ -114,6 +116,7 @@ public enum VaultOps {
         }
         if let notify = changes.notify { out.notify = notify }
         if let pinned = changes.pinned_at { out.pinned_at = pinned }
+        if let archived = changes.archived_at { out.archived_at = archived }
         if isAdmin {
             if let name = changes.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { out.name = name }
             if let chat = changes.chat { out.chat = chat }

@@ -21,6 +21,7 @@ struct EmojiStickersTray: View {
     enum Mode: String, CaseIterable {
         case emoji = "Emoji"
         case stickers = "Stickers"
+        case gifs = "GIFs"
     }
 
     enum StickerTab: Hashable {
@@ -40,6 +41,7 @@ struct EmojiStickersTray: View {
     let onPickEmoji: (String) -> Void
     let onPickSavedSticker: (Stickers.FavoriteSticker) -> Void
     let onPickTelegramSticker: (TelegramMtProtoClient.TelegramStickerDoc) -> Void
+    var onPickGif: (GifItem) -> Void = { _ in }
     let onOrganize: (Stickers.FavoriteSticker) -> Void
     let onClose: () -> Void
     var embeddedInPopover: Bool = false
@@ -156,10 +158,13 @@ struct EmojiStickersTray: View {
 
     var body: some View {
         let content = VStack(spacing: 0) {
-            if mode == .emoji {
+            switch mode {
+            case .emoji:
                 emojiSection
-            } else {
+            case .stickers:
                 stickersSection
+            case .gifs:
+                GifPickerView(onPickGif: onPickGif)
             }
             Divider().overlay(Theme.line)
             bottomModeSwitcher
@@ -184,7 +189,11 @@ struct EmojiStickersTray: View {
         .onAppear {
             if !initializedMode {
                 initializedMode = true
-                mode = (model.stickers.lastPickerMode == "stickers") ? .stickers : .emoji
+                switch model.stickers.lastPickerMode {
+                case "stickers": mode = .stickers
+                case "gifs": mode = .gifs
+                default: mode = .emoji
+                }
             }
             if mode == .stickers {
                 recomputeRecentStickers()
@@ -192,7 +201,12 @@ struct EmojiStickersTray: View {
             }
         }
         .onChange(of: mode) { _, next in
-            model.stickers.setLastPickerMode(next == .stickers ? "stickers" : "emoji")
+            let key: String = switch next {
+            case .stickers: "stickers"
+            case .gifs: "gifs"
+            case .emoji: "emoji"
+            }
+            model.stickers.setLastPickerMode(key)
             query = ""
             searchOpen = false
             searchFocused = false
@@ -405,6 +419,7 @@ struct EmojiStickersTray: View {
             HStack(spacing: 2) {
                 modePill(.emoji, title: "Emoji", icon: "face.smiling")
                 modePill(.stickers, title: "Stickers", icon: "sparkles")
+                modePill(.gifs, title: "GIFs", icon: "photo.on.rectangle.angled")
             }
             .padding(2)
             .background(Capsule().fill(Theme.surface))

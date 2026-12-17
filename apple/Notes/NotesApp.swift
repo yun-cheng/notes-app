@@ -163,6 +163,8 @@ private struct WindowHost: View {
                 case .join(let token):
                     window.joinInviteToken = token
                     window.showJoinSheet = true
+                case .joinFolder(let token):
+                    window.joinFolderToken = token
                 case .callInvite(let token):
                     window.callInviteToken = token
                 case .entry(let id):

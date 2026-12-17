@@ -8,14 +8,18 @@ public struct CardRecord: Codable, Sendable, Hashable {
     public var deleted: Bool
     public var seq: Int64
     public var payload: String
+    public var expires_at: Int64?
+    public var silent: Bool?
 
-    public init(id: String, vault_id: String, updated_at: Int64, deleted: Bool, seq: Int64, payload: String) {
+    public init(id: String, vault_id: String, updated_at: Int64, deleted: Bool, seq: Int64, payload: String, expires_at: Int64? = nil, silent: Bool? = nil) {
         self.id = id
         self.vault_id = vault_id
         self.updated_at = updated_at
         self.deleted = deleted
         self.seq = seq
         self.payload = payload
+        self.expires_at = expires_at
+        self.silent = silent
     }
 }
 
@@ -72,6 +76,8 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var onlyAdminsPost: Bool?
         public var onlyAdminsPin: Bool?
         public var slowModeSeconds: Int?
+        /// Seconds before new entries in this space automatically expire and delete (nil = off).
+        public var autoDeleteSeconds: Int?
         /// Days a done todo is left unchanged before it moves to the Archive.
         public var archiveDoneDays: Int?
         /// Whether everyone in a shared space sees where photos were taken.
@@ -83,7 +89,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
 
         public init(
             description: String? = nil, icon: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
-            slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil, whatsapp: WhatsAppMeta? = nil
+            slowModeSeconds: Int? = nil, autoDeleteSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil, whatsapp: WhatsAppMeta? = nil
         ) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
@@ -97,6 +103,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             self.onlyAdminsPost = onlyAdminsPost == true ? true : nil
             self.onlyAdminsPin = onlyAdminsPin == true ? true : nil
             self.slowModeSeconds = (slowModeSeconds ?? 0) > 0 ? slowModeSeconds : nil
+            self.autoDeleteSeconds = (autoDeleteSeconds ?? 0) > 0 ? autoDeleteSeconds : nil
             self.archiveDoneDays = (archiveDoneDays ?? 0) > 0 ? archiveDoneDays : nil
             self.sharePlaces = sharePlaces == true ? true : nil
             self.telegram = telegram
@@ -106,14 +113,14 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var normalized: ChatSettings? {
             let c = ChatSettings(
                 description: description, icon: icon, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
-                slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram, whatsapp: whatsapp
+                slowModeSeconds: slowModeSeconds, autoDeleteSeconds: autoDeleteSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram, whatsapp: whatsapp
             )
             return c == ChatSettings() ? nil : c
         }
 
         /// Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set.
         public var hasRoomSettings: Bool {
-            description != nil || onlyAdminsPost == true || onlyAdminsPin == true || (slowModeSeconds ?? 0) > 0
+            description != nil || onlyAdminsPost == true || onlyAdminsPin == true || (slowModeSeconds ?? 0) > 0 || (autoDeleteSeconds ?? 0) > 0
         }
 
         public static let defaultLayoutOptions: [(id: String, label: String)] = [
@@ -136,6 +143,48 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             (900, "15 minutes"),
             (3600, "1 hour"),
         ]
+
+        public static let autoDeleteOptions: [(seconds: Int, label: String)] = [
+            (0, "Off"),
+            (300, "5 minutes"),
+            (3600, "1 hour"),
+            (86_400, "24 hours"),
+            (604_800, "7 days"),
+            (2_592_000, "30 days"),
+        ]
+
+        public static let disappearOptions: [(seconds: Int, label: String)] = [
+            (0, "Off"),
+            (30, "30 seconds"),
+            (300, "5 minutes"),
+            (3600, "1 hour"),
+            (86_400, "24 hours"),
+            (604_800, "7 days"),
+        ]
+
+        public static let liveLocationOptions: [(minutes: Int, label: String)] = [
+            (15, "15 minutes"),
+            (60, "1 hour"),
+            (480, "8 hours"),
+        ]
+
+        public static func formatDuration(_ seconds: Int) -> String {
+            if seconds < 60 { return "\(seconds)s" }
+            if seconds < 3600 { return "\(seconds / 60)m" }
+            if seconds < 86_400 { return "\(seconds / 3600)h" }
+            return "\(seconds / 86_400)d"
+        }
+
+        public static func formatCountdown(_ remainingMs: Int64) -> String {
+            let totalSec = max(0, Int((remainingMs + 999) / 1000))
+            if totalSec <= 0 { return "0s" }
+            if totalSec < 60 { return "\(totalSec)s" }
+            let mins = totalSec / 60
+            if mins < 60 { return "\(mins)m" }
+            let hrs = mins / 60
+            if hrs < 24 { return "\(hrs)h" }
+            return "\(hrs / 24)d"
+        }
 
         public static let archiveDoneOptions: [(days: Int, label: String)] = [
             (0, "Never"),
@@ -274,6 +323,8 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
 
     /// Epoch ms when this account pinned this vault to the top of its vault list, or nil if unpinned.
     public var pinned_at: Int64? = nil
+    /// Epoch ms when this account archived this space (hides into Archived section and silences unread/push).
+    public var archived_at: Int64? = nil
     /// Friendly alias if this account joined this space anonymously.
     public var my_alias: String? = nil
     /// Space-scoped pseudonymous author ID (`anon:<uuid>`) paired with `my_alias`.
@@ -326,6 +377,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
 
     public var isPrivate: Bool { lock == .pin }
+    public var isArchived: Bool { (archived_at ?? 0) > 0 }
     public var isEncrypted: Bool { encryption.map { !$0.isNull } ?? false }
     public var privacyTier: PrivacyTier {
         if isEncrypted { return .encrypted }

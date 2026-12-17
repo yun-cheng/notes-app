@@ -20,8 +20,16 @@ public struct SaveOptions: Sendable {
     public var author: CardAuthor?
     /// Entry the first created entry replies to.
     public var replyTo: CardReply?
+    /// Send without notification sounds/alerts.
+    public var silent = false
+    /// Optional per-entry expiration epoch ms.
+    public var expiresAt: Int64?
+    /// Reveal content once per recipient.
+    public var viewOnce = false
+    /// Live location metadata when sharing live coordinates.
+    public var liveLocation: LiveLocation?
 
-    public init(due: String? = nil, waiting: Bool = false, tagId: String? = nil, tags: [String] = [], vaultId: String? = nil, date: String? = nil, template: Bool = false, location: CardLocation? = nil, stackId: String? = nil, author: CardAuthor? = nil, replyTo: CardReply? = nil) {
+    public init(due: String? = nil, waiting: Bool = false, tagId: String? = nil, tags: [String] = [], vaultId: String? = nil, date: String? = nil, template: Bool = false, location: CardLocation? = nil, stackId: String? = nil, author: CardAuthor? = nil, replyTo: CardReply? = nil, silent: Bool = false, expiresAt: Int64? = nil, viewOnce: Bool = false, liveLocation: LiveLocation? = nil) {
         self.due = due
         self.waiting = waiting
         self.tagId = tagId
@@ -33,13 +41,21 @@ public struct SaveOptions: Sendable {
         self.stackId = stackId
         self.author = author
         self.replyTo = replyTo
+        self.silent = silent
+        self.expiresAt = expiresAt
+        self.viewOnce = viewOnce
+        self.liveLocation = liveLocation
     }
 
     /// What the journal is narrowed to, as defaults for what is written into it.
-    public init(journal filter: StreamFilter, today: String, location: CardLocation? = nil, replyTo: CardReply? = nil) {
+    public init(
+        journal filter: StreamFilter, today: String, location: CardLocation? = nil, replyTo: CardReply? = nil,
+        silent: Bool = false, expiresAt: Int64? = nil, viewOnce: Bool = false, liveLocation: LiveLocation? = nil
+    ) {
         self.init(
             due: filter.status == .today ? today : nil, waiting: filter.status == .waiting, tagId: filter.tagId, vaultId: filter.vaultId,
-            date: filter.when.flatMap { DateKey.isKey($0) && $0 != today ? $0 : nil }, template: filter.template, location: location, replyTo: replyTo)
+            date: filter.when.flatMap { DateKey.isKey($0) && $0 != today ? $0 : nil }, template: filter.template, location: location, replyTo: replyTo,
+            silent: silent, expiresAt: expiresAt, viewOnce: viewOnce, liveLocation: liveLocation)
     }
 }
 
@@ -120,10 +136,24 @@ extension Repository {
             if let author = opts.author { extra["author"] = author.json }
             if i == 0, let replyTo = opts.replyTo { extra["replyTo"] = replyTo.json }
             if let sentTr = entry.sentTranslation { extra["sentTranslation"] = sentTr.json }
+            if opts.silent { extra["silent"] = true }
+            if opts.viewOnce { extra["viewOnce"] = true }
+            if let live = opts.liveLocation { extra["liveLocation"] = live.json }
+            let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+            let vaultAutoDel: Int64? = (!(opts.template || entry.template) ? context.vaults.first(where: { $0.id == vault })?.chat?.autoDeleteSeconds : nil).flatMap { sec in
+                sec > 0 ? nowMs + Int64(sec) * 1000 : nil
+            }
+            let finalExp: Int64? = switch (opts.expiresAt, vaultAutoDel) {
+            case let (a?, b?): min(a, b)
+            case let (a?, nil): a
+            case let (nil, b?): b
+            case (nil, nil): nil
+            }
+            if let finalExp { extra["expiresAt"] = .int(finalExp) }
             let card = try createEntry(
                 todo: entry.kind == .todo, id: entry.id, title: entry.title, content: entry.content, pages: entry.pages, tags: tags, vaultId: vault,
                 due: entry.due ?? opts.due, dueTime: entry.dueTime, start: entry.start, repeat: entry.repeat, done: entry.done, waiting: opts.waiting,
-                createdAt: createdAt, extra: extra, group: group)
+                createdAt: createdAt, extra: extra, group: group, undoable: !opts.viewOnce)
             ids.append(card.id)
         }
         if let stackId = opts.stackId, !ids.isEmpty {

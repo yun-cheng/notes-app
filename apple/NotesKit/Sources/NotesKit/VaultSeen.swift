@@ -99,7 +99,7 @@ public enum VaultSeen {
         var lockedSharedIds = Set<String>()
         var ownAliasByVault: [String: String] = [:]
         for v in vaults {
-            if v.isWithheld { continue }
+            if v.isWithheld || v.isArchived { continue }
             // Hidden spaces that are locked must never inflate unread counts or badges.
             if v.hidden && locked.contains(v.id) { continue }
             readableIds.insert(v.id)

@@ -60,6 +60,22 @@ struct BubbleView: View {
     private var foldLineLimit: Int { compact ? Self.compactFoldLines : Self.defaultFoldLines }
 
     var body: some View {
+        if card.viewOnce {
+            ViewOnceBubbleView(
+                card: card,
+                mine: mine,
+                picked: picked,
+                picking: picking,
+                highlighted: highlighted,
+                onPick: onPick
+            )
+            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        } else {
+            standardBubbleBody
+        }
+    }
+
+    private var standardBubbleBody: some View {
         let pages = BubbleMemo.value(model, card, "pages") { [card.content] + card.turnPages }
         let shown = min(page, pages.count - 1)
         let doc = pages[shown]
@@ -129,6 +145,10 @@ struct BubbleView: View {
                         textBody(doc: doc, shown: shown, resolvedTr: resolvedTr)
                         inlineMedia(media: media, facts: facts, style: photoStyle)
                         attachments(voices: voices, files: files)
+                        if shown == 0, let live = card.liveLocation, let loc = card.location {
+                            LiveLocationBubbleView(card: card, location: loc, live: live)
+                                .padding(.top, 4)
+                        }
                     }
                     if page == 0 && card.feed?.isPttArticle == true {
                         PttBubbleCommentsToggle(card: card)
@@ -1982,9 +2002,18 @@ struct BubbleMeta: View {
             if card.type != .todo || (card.due == nil && card.start == nil), card.waiting && !card.isDone { WaitingMark() }
             VaultLabel(card: card)
             if model.unsynced.contains(card.id) { SyncMark() }
-            if let loc = card.location { BubblePlace(cardId: card.id, location: loc) }
+            if let loc = card.location, card.liveLocation == nil { BubblePlace(cardId: card.id, location: loc) }
             if let translateMark { translateMark }
             BubbleReminderBadge(card: card)
+            if let exp = card.effectiveExpiresAt(chat: model.vault(card.vaultId)?.chat) {
+                DisappearingMarkView(expiresAt: exp)
+            }
+            if card.silent {
+                Image(systemName: "bell.slash")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.muted)
+                    .help("Sent silently")
+            }
             if card.editedAt != nil { Text("edited").italic() }
             Text(Date(ms: card.createdAt), format: .dateTime.hour().minute()).padding(.leading, 4)
             ReadReceiptMark(card: card)
@@ -2567,22 +2596,26 @@ struct SeveralMenu: View {
         let cards = ids.compactMap { model.card($0) }.sorted { $0.createdAt < $1.createdAt }
         let forwardable = Forwarding.forwardableCards(cards)
         let canForward = !model.viewOnly && !forwardable.isEmpty && model.hasForwardDestinations
+        let copyable = cards.filter { !$0.viewOnce }
         let manageable = cards.filter(model.canManage)
-        let pinnable = cards.filter { !$0.archived && !$0.template && model.canPin($0) }
+        let archivable = manageable.filter { !$0.viewOnce }
+        let pinnable = cards.filter { !$0.archived && !$0.template && !$0.viewOnce && model.canPin($0) }
         let pinning = pinnable.contains { $0.pinnedAt == nil }
-        let archiving = manageable.contains { !$0.archived }
+        let archiving = archivable.contains { !$0.archived }
         Section("\(cards.count) selected") {
-            Button { Clipboard.copyEntries(cards, model: model) } label: { Label("Copy", systemImage: "doc.on.doc") }
+            if !copyable.isEmpty {
+                Button { Clipboard.copyEntries(copyable, model: model) } label: { Label("Copy", systemImage: "doc.on.doc") }
+            }
             if canForward {
                 Button {
                     window.panel = .forward(forwardable.map(\.id))
                 } label: { Label("Forward to…", systemImage: "arrowshape.turn.up.right") }
             }
-            if !manageable.isEmpty {
+            if !archivable.isEmpty {
                 Button {
-                    Clipboard.copyEntries(cards, model: model, announce: false)
+                    Clipboard.copyEntries(archivable, model: model, announce: false)
                     stop()
-                    model.trash(manageable.map(\.id))
+                    model.trash(archivable.map(\.id))
                 } label: { Label("Cut", systemImage: "scissors") }
             }
             Button(action: stop) { Label("Stop selecting", systemImage: "checkmark") }
@@ -2595,8 +2628,10 @@ struct SeveralMenu: View {
                         model.pin(pinnable, pinning)
                     } label: { Label(pinning ? "Pin" : "Unpin", systemImage: pinning ? "pin" : "pin.slash") }
                 }
+                if !archivable.isEmpty {
+                    Button { stop(); model.archive(archivable.map(\.id), archiving) } label: { Label(archiving ? "Archive" : "Unarchive", systemImage: "archivebox") }
+                }
                 if !manageable.isEmpty {
-                    Button { stop(); model.archive(manageable.map(\.id), archiving) } label: { Label(archiving ? "Archive" : "Unarchive", systemImage: "archivebox") }
                     Button(role: .destructive) { stop(); model.trash(manageable.map(\.id)) } label: { Label("Move to Trash", systemImage: "trash") }
                     if model.telegram.isConnected,
                        manageable.contains(where: model.canDeleteInTelegram) {

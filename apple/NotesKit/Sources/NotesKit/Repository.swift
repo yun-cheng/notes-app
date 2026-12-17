@@ -127,7 +127,9 @@ public actor Repository {
         precondition(!card.sealed, "A locked card can't be saved")
         return CardRecord(
             id: card.id, vault_id: card.vaultId, updated_at: card.updatedAt, deleted: card.deleted, seq: card.seq,
-            payload: try keyring.encode(card.payload, id: card.id, vaultId: card.vaultId))
+            payload: try keyring.encode(card.payload, id: card.id, vaultId: card.vaultId),
+            expires_at: card.expiresAt,
+            silent: card.silent ? true : nil)
     }
 
     /// The change log keeps 500 changes, trimmed every 50. Typing saves join one change while they come within five
@@ -250,14 +252,14 @@ public actor Repository {
     public func createEntry(
         todo: Bool, id: String? = nil, title: String, content: JSONValue = Doc.empty, pages: [JSONValue] = [], tags: [String] = [],
         vaultId: String? = nil, due: String? = nil, dueTime: String? = nil, start: String? = nil, repeat rule: Repeat? = nil, done: Bool = false,
-        waiting: Bool = false, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil
+        waiting: Bool = false, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil, undoable: Bool = true
     ) throws -> Card {
         guard todo else {
-            return try createNote(id: id, title: title, content: content, pages: pages, tags: tags, vaultId: vaultId, createdAt: createdAt, extra: extra, group: group)
+            return try createNote(id: id, title: title, content: content, pages: pages, tags: tags, vaultId: vaultId, createdAt: createdAt, extra: extra, group: group, undoable: undoable)
         }
         return try createTodo(
             id: id, title: title, due: due, dueTime: dueTime, start: start, repeat: rule, content: content, pages: pages, tags: tags, vaultId: vaultId,
-            done: done, waiting: waiting, createdAt: createdAt, extra: extra, group: group)
+            done: done, waiting: waiting, createdAt: createdAt, extra: extra, group: group, undoable: undoable)
     }
 
     /// A tag, or with `members`, a tag group. With `vaultId`, a tag kept to that vault; without, one for every vault,
@@ -304,8 +306,15 @@ public actor Repository {
         try update(id, group: group) { $0.retype(type) }
     }
 
-    public func setDeleted(_ id: String, _ deleted: Bool, group: String? = nil) throws {
-        try update(id, group: group) { $0.deleted = deleted }
+    public func setDeleted(_ id: String, _ deleted: Bool, group: String? = nil, undoable: Bool = true) throws {
+        try update(id, group: group, undoable: undoable) { $0.deleted = deleted }
+    }
+
+    /// Removes all local Undo/History change rows referencing `cardIds` (used when scrubbing view-once or expired entries).
+    public func purgeChanges(for cardIds: Set<String>) throws {
+        guard !cardIds.isEmpty else { return }
+        let doomed = try store.listChanges().compactMap { cardIds.contains($0.cardId) ? $0.n : nil }
+        try store.deleteChanges(doomed)
     }
 
     public func move(_ id: String, toVault vaultId: String, group: String? = nil) throws {

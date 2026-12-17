@@ -16,6 +16,20 @@ public struct MapPoint: Sendable, Hashable, Identifiable {
     public let thumb: String?
     public let vaultId: String
     public let isVideo: Bool
+    public let isLive: Bool
+
+    public init(id: String, kind: Kind, cardId: String, place: PhotoPlace, at: Int64, day: String, thumb: String?, vaultId: String, isVideo: Bool, isLive: Bool = false) {
+        self.id = id
+        self.kind = kind
+        self.cardId = cardId
+        self.place = place
+        self.at = at
+        self.day = day
+        self.thumb = thumb
+        self.vaultId = vaultId
+        self.isVideo = isVideo
+        self.isLive = isLive
+    }
 }
 
 /// Which points the Map shows: both, or entries alone, or photos alone (its Show chip).
@@ -58,15 +72,17 @@ public enum MapPoints {
     /// The points in `cards` (already narrowed to those to show), newest first. A photo in two entries (a template's
     /// copy) is one point, with the newer entry. With `range`, an entry goes by its day written and a photo by its day
     /// taken.
-    public static func of(_ cards: [Card], show: MapShown = .all, places: [String: KnownPhotoPlace] = [:], range: (String, String)? = nil) -> [MapPoint] {
+    public static func of(_ cards: [Card], show: MapShown = .all, places: [String: KnownPhotoPlace] = [:], range: (String, String)? = nil, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> [MapPoint] {
         var points: [MapPoint] = []
         var seen = Set<String>()
         func inRange(_ day: String) -> Bool { range.map { day >= $0.0 && day <= $0.1 } ?? true }
         for card in cards.sorted(by: { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }) where card.type != .tag {
+            if card.viewOnce { continue }
+            if let exp = card.expiresAt, exp <= now { continue }
             if show != .photos, let loc = card.location {
                 let place = PhotoPlace(lat: loc.lat, lng: loc.lng), day = Stream.entryDay(card)
                 if real(place), inRange(day) {
-                    points.append(MapPoint(id: card.id, kind: .entry, cardId: card.id, place: place, at: card.createdAt, day: day, thumb: nil, vaultId: card.vaultId, isVideo: false))
+                    points.append(MapPoint(id: card.id, kind: .entry, cardId: card.id, place: place, at: card.createdAt, day: day, thumb: nil, vaultId: card.vaultId, isVideo: false, isLive: card.isActiveLiveLocation(now: now)))
                 }
             }
             guard show != .entries else { continue }

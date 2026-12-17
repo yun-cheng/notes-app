@@ -551,6 +551,7 @@ final class Translations {
 
     /// Enqueues a visible/incoming entry for whole-space auto-translation.
     func requestAutoTranslate(card: Card, pieces: [String], model: AppModel, upgradeDevice: Bool = false) {
+        guard !card.viewOnce else { return }
         let vaultId = card.vaultId
         let cfg = configFor(vaultId)
         guard cfg.enabled, !haltedVaults.contains(vaultId) else { return }
@@ -577,7 +578,7 @@ final class Translations {
         haltedVaults.remove(vaultId)
         failedByVault.removeValue(forKey: vaultId)
         var added = 0
-        for card in cards {
+        for card in cards where !card.viewOnce {
             guard let pieces = TranslationCore.extractCardTranslationPieces(card, titleOf: model.index.titleOf) else { continue }
             requestAutoTranslate(card: card, pieces: pieces, model: model)
             added += 1
@@ -841,6 +842,7 @@ final class Translations {
 
     /// Returns a translated 1-line snippet for `card` (used by sidebar previews, reply quotes, and pinned banner).
     func translatedSnippetForCard(_ card: Card, model: AppModel, maxLen: Int = 140) -> String? {
+        guard !card.viewOnce else { return nil }
         let cfg = configFor(card.vaultId)
         guard cfg.enabled else { return nil }
         guard let pieces = TranslationCore.extractCardTranslationPieces(card, titleOf: model.index.titleOf) else { return nil }
@@ -859,6 +861,7 @@ final class Translations {
 
     /// Returns a translated snippet for a reply quote header or composer reply bar when space translation is enabled.
     func translatedSnippetForReply(_ reply: CardReply, live: Card?, model: AppModel) -> String {
+        if live?.viewOnce == true { return "View-once message" }
         let raw = reply.displaySnippet(live: live)
         if reply.quote != nil { return raw }
         if let live, let translated = translatedSnippetForCard(live, model: model) {

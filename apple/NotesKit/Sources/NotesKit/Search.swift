@@ -53,7 +53,8 @@ public struct CardSearch: Sendable {
     static func terms(_ text: String) -> Set<String> { Set(tokenize(text).map { $0.lowercased() }) }
 
     public init(_ index: CardIndex) {
-        docs = index.live.map { card in
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        docs = index.live.filter { !$0.viewOnce && !$0.isExpired(chat: nil, now: now) }.map { card in
             // Words on the pages behind a card's front are found too.
             let text = [index.text(card), index.pagesText(card)].filter { !$0.isEmpty }.joined(separator: " ")
             let tags = index.resolveTags(card.tags).map(\.title).joined(separator: " ")

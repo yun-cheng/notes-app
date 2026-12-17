@@ -136,6 +136,7 @@ final class WindowState: Identifiable {
     var showShortcuts = false
     var openYourData = false
     var joinInviteToken: String?
+    var joinFolderToken: String?
     var showJoinSheet = false
     var callInviteToken: String?
     var pendingCapture: QuickCapturePayload?
@@ -222,6 +223,7 @@ final class WindowState: Identifiable {
         showPalette = false
         showShortcuts = false
         joinInviteToken = nil
+        joinFolderToken = nil
         showJoinSheet = false
         callInviteToken = nil
         replyingTo = nil

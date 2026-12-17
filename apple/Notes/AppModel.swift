@@ -300,14 +300,19 @@ final class AppModel {
                 trackEvent("search_used")
             }
         }
-        let base = textSearchHits(query)
+        let nowMs = Repository.milliseconds()
+        let isAllowed: (Card) -> Bool = { c in
+            !c.viewOnce && !c.isExpired(chat: self.vault(c.vaultId)?.chat, now: nowMs)
+        }
+        let base = textSearchHits(query).filter { isAllowed($0.card) }
         let photos = photoTextMatches(query)
-        let peopleHits = peopleSearchHits(query)
+        let peopleHits = peopleSearchHits(query).filter { isAllowed($0.card) }
         guard !photos.isEmpty || !peopleHits.isEmpty else { return base }
         var out = base
         var seen = Set(base.map(\.card.id))
         if !photos.isEmpty, let ready = readyPhotoText {
             out += ready.holders.compactMap { holder in
+                guard isAllowed(holder.card) else { return nil }
                 guard !seen.contains(holder.card.id), let row = holder.photos.first(where: photos.contains).flatMap({ photoVision[$0] }) else { return nil }
                 seen.insert(holder.card.id)
                 return CardSearch.Hit(card: holder.card, snippet: PhotoVision.snippet(row))
@@ -575,9 +580,13 @@ final class AppModel {
         // The newest entry in each vault, its own or shared into it, plus distinct non-self authors per vault.
         var latestByVault: [String: Card] = [:]
         var othersByVault: [String: Set<String>] = [:]
+        let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
+        let nowCheck = Int64(Date().timeIntervalSince1970 * 1000)
         for card in index.live where card.isEntry && !card.archived && !card.template {
+            if card.isExpired(chat: vaultById[card.vaultId]?.chat, now: nowCheck) { continue }
             let vids = [card.vaultId] + (sharedInto[card.id] ?? [])
             for vid in vids {
+                if card.isExpired(chat: vaultById[vid]?.chat, now: nowCheck) { continue }
                 if let aid = card.author?.id, !aid.isEmpty, aid != accountId {
                     othersByVault[vid, default: []].insert(aid)
                 }
@@ -602,7 +611,9 @@ final class AppModel {
                 )
             } else if let last = latestByVault[v.id] {
                 let text: String
-                if last.type == .note && last.serviceKind == .pinned && last.author?.id == accountId {
+                if last.viewOnce {
+                    text = "View-once message"
+                } else if last.type == .note && last.serviceKind == .pinned && last.author?.id == accountId {
                     text = SpaceEvents.pinLine(who: "You", quote: last.replyTo?.preview)
                 } else {
                     text = Translations.shared.translatedSnippetForCard(last, model: self) ?? last.displayTitle
@@ -1021,11 +1032,14 @@ final class AppModel {
         await loadPhotoVisionCache()
         await engine.sync()
         entryReminders.refresh(model: self)
+        ViewOnceStore.shared.switchAccount(accountId)
         ensureQuickNotes()
         autoArchiveIfDue()
+        pruneExpiredDisappearingIfDue()
         let syncAccountId = account.id
         let fetchVersion = featuresVersion
         Task {
+            await ViewOnceStore.shared.refresh(api: sessionApi)
             if let remoteFeatures = try? await sessionApi.features(),
                self.account?.id == syncAccountId,
                self.featuresVersion == fetchVersion {
@@ -1203,6 +1217,8 @@ final class AppModel {
 
     private func leave(keepingUnsent: Bool) {
         guard let leaving = account else { return }
+        LiveLocationTracker.shared.stopAll()
+        ViewOnceStore.shared.clear()
         notionAutoSync.stop()
         calendarAutoSync.stop()
         driveAutoBackup.stop()
@@ -1416,6 +1432,7 @@ final class AppModel {
         }
         entryReminders.pruneDeletedCards(index.byId, model: self)
         autoArchiveIfDue()
+        pruneExpiredDisappearingIfDue()
     }
 
     private func notifyNewMessages(_ arrived: [Card], vaults: [Vault], index: CardIndex, unsynced: Set<String>) {
@@ -1451,15 +1468,17 @@ final class AppModel {
         var byVault: [String: [(sender: String?, body: String, isReplyToMe: Bool)]] = [:]
         for card in arrived {
             guard !card.deleted, !unsynced.contains(card.id) else { continue }
-            guard let vault = vaultById[card.vaultId], (vault.members ?? 1) > 1 else { continue }
+            guard let vault = vaultById[card.vaultId], !vault.isArchived, (vault.members ?? 1) > 1 else { continue }
             guard !activeVaultIds.contains(vault.id) else { continue }
             if card.sealed {
-                guard nowMs - card.updatedAt <= 10 * 60_000 else { continue }
+                guard !card.silent, nowMs - card.updatedAt <= 10 * 60_000 else { continue }
                 // Treat sealed E2EE arrivals as eligible even under "replies" mode since reply metadata is encrypted.
                 byVault[vault.id, default: []].append((nil, privateMessageBody(for: vault, count: 1), true))
                 continue
             }
+            guard !card.silent else { continue }
             guard card.isEntry, !card.archived, !card.template else { continue }
+            guard !card.isExpired(chat: vault.chat, now: nowMs) else { continue }
             guard nowMs - card.createdAt <= 10 * 60_000 else { continue }
             guard let author = card.author, !Presence.isOwnAuthor(author.id, accountId: accountId, vault: vault) else { continue }
             let isReplyToMe = card.replyTo.flatMap { r in
@@ -1470,9 +1489,14 @@ final class AppModel {
                 byVault[vault.id, default: []].append((nil, privateMessageBody(for: vault, count: 1), isReplyToMe))
                 continue
             }
-            let trimmedTitle = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let plain = Doc.plainText(card.content).trimmingCharacters(in: .whitespacesAndNewlines)
-            let snippet = !trimmedTitle.isEmpty ? trimmedTitle : !plain.isEmpty ? plain : (card.type == .todo ? "New todo" : "New message")
+            let snippet: String
+            if card.viewOnce {
+                snippet = "View-once message"
+            } else {
+                let trimmedTitle = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let plain = Doc.plainText(card.content).trimmingCharacters(in: .whitespacesAndNewlines)
+                snippet = !trimmedTitle.isEmpty ? trimmedTitle : !plain.isEmpty ? plain : (card.type == .todo ? "New todo" : "New message")
+            }
             let body = snippet.count > 120 ? String(snippet.prefix(120)) + "…" : snippet
             byVault[vault.id, default: []].append((author.name, body, isReplyToMe))
         }
@@ -1524,6 +1548,7 @@ final class AppModel {
 
     private func clearPrivateUiState(lockedIds: Set<String>, singleVaultId: String? = nil) {
         guard !lockedIds.isEmpty else { return }
+        LiveLocationTracker.shared.stopForVaults(lockedIds)
         for vid in lockedIds {
             spaceMembersByVault.removeValue(forKey: vid)
             spaceEventsByVault.removeValue(forKey: vid)
@@ -1704,6 +1729,76 @@ final class AppModel {
 
     /// Archives done todos left unchanged as long as their space's `archiveDoneDays` setting says, as one undoable
     /// action marked "Archived automatically" in History. Runs only after the first sync so remote edits arrive first.
+    @ObservationIgnored private var pruningExpired = false
+    @ObservationIgnored private var inFlightExpired: Set<String> = []
+
+    /// Scrubs plaintext/attachments/location on a disappearing or view-once card before deleting so it cannot be restored from Trash.
+    func scrubAndDeleteCard(_ cardId: String) {
+        LiveLocationTracker.shared.stop(cardId: cardId, model: self)
+        let repoRef = repo
+        Task {
+            _ = try? await repoRef.update(cardId, auto: true, undoable: false) { c in
+                c.title = ""
+                c.content = Doc.empty
+                c.morePages = []
+                c.location = nil
+                c.liveLocation = nil
+                c.payload.removeValue(forKey: "preview")
+                c.payload.removeValue(forKey: "media")
+                c.payload.removeValue(forKey: "replyTo")
+                c.payload.removeValue(forKey: "sentTranslation")
+                c.deleted = true
+            }
+            try? await repoRef.purgeChanges(for: [cardId])
+            await self.refresh()
+            self.sync?.schedule(after: 0.2)
+        }
+    }
+
+    /// Scrubs and soft-deletes expired disappearing entries (both per-entry `expiresAt` and vault `autoDeleteSeconds`).
+    func pruneExpiredDisappearingIfDue() {
+        guard !pruningExpired, loaded else { return }
+        let now = Repository.milliseconds()
+        let locked = lockedVaults
+        let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
+        let due = index.live.filter { c in
+            !inFlightExpired.contains(c.id) &&
+                !locked.contains(c.vaultId) &&
+                c.isEntry &&
+                !c.deleted &&
+                c.isExpired(chat: vaultById[c.vaultId]?.chat, now: now) &&
+                canManage(c)
+        }
+        guard !due.isEmpty else { return }
+        pruningExpired = true
+        let ids = due.map(\.id)
+        for id in ids { inFlightExpired.insert(id) }
+        let repoRef = repo
+        Task {
+            defer {
+                for id in ids { self.inFlightExpired.remove(id) }
+                self.pruningExpired = false
+            }
+            for id in ids {
+                _ = try? await repoRef.update(id, auto: true, undoable: false) { c in
+                    c.title = ""
+                    c.content = Doc.empty
+                    c.morePages = []
+                    c.location = nil
+                    c.liveLocation = nil
+                    c.payload.removeValue(forKey: "preview")
+                    c.payload.removeValue(forKey: "media")
+                    c.payload.removeValue(forKey: "replyTo")
+                    c.payload.removeValue(forKey: "sentTranslation")
+                    c.deleted = true
+                }
+            }
+            try? await repoRef.purgeChanges(for: Set(ids))
+            await self.refresh()
+            self.sync?.schedule(after: 0.4)
+        }
+    }
+
     func autoArchiveIfDue() {
         guard !autoArchiving, loaded, let sync, sync.lastSyncedAt != nil else { return }
         let due = AutoArchive.doneTodosToArchive(todos: index.todos, vaults: vaults, locked: lockedVaults, now: Repository.milliseconds())
@@ -2010,7 +2105,10 @@ final class AppModel {
         tags: [String] = [],
         replyTo: CardReply? = nil,
         location: CardLocation? = nil,
-        toastPrefix: String = "Added"
+        toastPrefix: String = "Added",
+        silent: Bool = false,
+        expiresAt: Int64? = nil,
+        viewOnce: Bool = false
     ) async -> [String] {
         guard !viewOnly else {
             say("View only is on. Turn it off to change anything.")
@@ -2018,8 +2116,17 @@ final class AppModel {
         }
         guard !items.isEmpty else { return [] }
         let targetVaultId = vaultId ?? quickNotesVault?.id
+        let vaultObj = targetVaultId.flatMap { vault($0) }
+        let nowMs = Repository.milliseconds()
+        let autoDel = vaultObj?.chat?.autoDeleteSeconds.flatMap { $0 > 0 ? nowMs + Int64($0) * 1000 : nil }
+        let finalExp: Int64? = switch (expiresAt, autoDel) {
+        case let (a?, b?): min(a, b)
+        case let (a?, nil): a
+        case let (nil, b?): b
+        case (nil, nil): nil
+        }
         let visualCount = items.filter { $0.kind == "photo" || $0.kind == "video" }.count
-        let batchId = visualCount > 1 ? UUID().uuidString.lowercased() : nil
+        let batchId = (visualCount > 1 && !viewOnce) ? UUID().uuidString.lowercased() : nil
         let group = repo.action()
         var ids: [String] = []
         var photos = 0
@@ -2043,13 +2150,17 @@ final class AppModel {
                 if let location {
                     extra["location"] = location.json
                 }
+                if silent { extra["silent"] = true }
+                if let finalExp { extra["expiresAt"] = .int(finalExp) }
+                if viewOnce { extra["viewOnce"] = true }
                 let card = try await repo.createNote(
                     title: "",
                     content: ["type": "doc", "content": .array(blocks)],
                     tags: tags,
                     vaultId: targetVaultId,
                     extra: extra,
-                    group: group
+                    group: group,
+                    undoable: !viewOnce
                 )
                 ids.append(card.id)
                 if item.kind == "photo" { photos += 1 }
@@ -2061,11 +2172,12 @@ final class AppModel {
         if !ids.isEmpty {
             trackEvent("entry_created")
             let label: String
-            if photos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 photo" : "\(ids.count) photos")" }
+            if viewOnce { label = "\(toastPrefix) view-once media" }
+            else if photos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 photo" : "\(ids.count) photos")" }
             else if videos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 video" : "\(ids.count) videos")" }
             else if photos + videos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 item" : "\(ids.count) items")" }
             else { label = "\(toastPrefix) \(ids.count == 1 ? "1 file" : "\(ids.count) files")" }
-            say(label, undoable: true)
+            say(label, undoable: !viewOnce)
             await caughtUp()
             activeWindow?.lastSaved = ids.last
             if telegram.isConnected, let targetVaultId, activeTelegramLink(forVault: targetVaultId) != nil {
@@ -2077,6 +2189,82 @@ final class AppModel {
             }
         }
         return ids
+    }
+
+    /// Downloads a GIF via the server proxy, attaches it with `look = "gif"`, and saves it as a media entry.
+    @discardableResult
+    func sendGif(
+        _ gif: GifItem,
+        toVault vaultId: String?,
+        tags: [String] = [],
+        replyTo: CardReply? = nil,
+        silent: Bool = false,
+        expiresAt: Int64? = nil,
+        viewOnce: Bool = false
+    ) async -> Bool {
+        guard !viewOnly else {
+            say("View only is on.")
+            return false
+        }
+        guard let targetVaultId = vaultId ?? quickNotesVault?.id, account != nil else { return false }
+        if lockedVaults.contains(targetVaultId) {
+            say("Unlock the space first.")
+            return false
+        }
+        do {
+            let fetched = try await api.fetchGifBytes(url: gif.url)
+            let isVideo = fetched.mime.hasPrefix("video/")
+            let ext: String
+            if fetched.mime == "video/mp4" { ext = "mp4" }
+            else if fetched.mime == "video/webm" { ext = "webm" }
+            else if fetched.mime == "image/webp" { ext = "webp" }
+            else { ext = "gif" }
+            let baseName = gif.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "gif" : gif.title
+            let rawNode: JSONValue
+            if isVideo {
+                rawNode = try await Attachments.shared.addFile(
+                    fetched.data,
+                    name: "\(baseName).\(ext)",
+                    mime: fetched.mime,
+                    vaultId: targetVaultId,
+                    model: self,
+                    extra: ["look": .string("gif")]
+                )
+            } else {
+                rawNode = try await Attachments.shared.addPhoto(
+                    fetched.data,
+                    vaultId: targetVaultId,
+                    model: self,
+                    fileName: "\(baseName).\(ext)",
+                    skipVision: viewOnce
+                )
+            }
+            var node = rawNode
+            if var obj = rawNode.objectValue {
+                var attrs = obj["attrs"]?.objectValue ?? [:]
+                attrs["look"] = .string("gif")
+                obj["attrs"] = .object(attrs)
+                node = .object(obj)
+            }
+            let ids = await savePureMedia(
+                items: [(isVideo ? "video" : "photo", node, "")],
+                vaultId: targetVaultId,
+                tags: tags,
+                replyTo: replyTo,
+                toastPrefix: "Sent",
+                silent: silent,
+                expiresAt: expiresAt,
+                viewOnce: viewOnce
+            )
+            if !ids.isEmpty {
+                await Attachments.shared.tellKept([node], vaultId: targetVaultId, model: self, sent: true)
+                return true
+            }
+            return false
+        } catch {
+            say(error.localizedDescription)
+            return false
+        }
     }
 
     /// A photo node with its `.tgs` animation attached as the live-photo-style `motion` clip.
@@ -2911,6 +3099,8 @@ extension AppModel {
             try? await Task.sleep(for: .seconds(60))
             await sync?.sync()
             autoArchiveIfDue()
+            pruneExpiredDisappearingIfDue()
+            if account != nil { await ViewOnceStore.shared.refresh(api: api) }
         }
     }
 }

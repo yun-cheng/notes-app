@@ -323,6 +323,9 @@ public enum EntryReminders {
         "stack",
         "call",
         "batch",
+        "expiresAt",
+        "viewOnce",
+        "liveLocation",
     ]
 
     private static func formatClock(_ at: Int64, calendar: Calendar, locale: Locale) -> String {
@@ -503,7 +506,7 @@ public enum EntryReminders {
         canManage: Bool,
         viewOnly: Bool
     ) -> Bool {
-        guard !viewOnly, canManage, card.isEntry, !card.deleted, !card.archived, !card.template else { return false }
+        guard !viewOnly, canManage, card.isEntry, !card.deleted, !card.archived, !card.template, !card.viewOnce else { return false }
         if card.isService || card.call != nil || card.telegram?.coming != nil { return false }
         if card.isStack { return false }
         guard let vault, !lockedVaults.contains(vault.id), !vault.isWithheld else { return false }

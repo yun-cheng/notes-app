@@ -40,6 +40,9 @@ struct JournalBox: View {
     @State private var sending = false
     @State private var sendDialogMode: String? = nil // "schedule" | "send-remind"
     @State private var pendingReminderAfterUnlock: ReminderPickResult? = nil
+    @State private var disappearSeconds = 0
+    @State private var viewOnce = false
+    @State private var pendingSilentAfterUnlock = false
     @Environment(\.fontResolutionContext) private var fontContext
     // iOS drives a UIKit text view through a Binding, which FocusState can't reach.
     #if os(macOS)
@@ -212,6 +215,25 @@ struct JournalBox: View {
                     onPickTelegramSticker: { doc in
                         sendFromTray { await model.sendTelegramSticker(doc, toVault: filter.vaultId, replyTo: $0) }
                     },
+                    onPickGif: { gif in
+                        let exp: Int64? = disappearSeconds > 0 ? Repository.milliseconds() + Int64(disappearSeconds) * 1000 : nil
+                        let vo = viewOnce
+                        sendFromTray { reply in
+                            let ok = await model.sendGif(
+                                gif,
+                                toVault: filter.vaultId,
+                                tags: filter.tagId.map { [$0] } ?? [],
+                                replyTo: reply,
+                                expiresAt: exp,
+                                viewOnce: vo
+                            )
+                            if ok {
+                                disappearSeconds = 0
+                                viewOnce = false
+                            }
+                            return ok
+                        }
+                    },
                     onOrganize: { sticker in
                         organizingSticker = sticker
                     },
@@ -287,6 +309,39 @@ struct JournalBox: View {
                     Spacer()
                 }
             }
+            if viewOnce || disappearSeconds > 0 {
+                HStack(spacing: 6) {
+                    if viewOnce {
+                        HStack(spacing: 4) {
+                            Image(systemName: "1.circle.fill").font(.system(size: 11))
+                            Text("View once").font(.system(size: 11.5, weight: .medium))
+                            Button { viewOnce = false } label: {
+                                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.accentSoft))
+                    }
+                    if disappearSeconds > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "hourglass").font(.system(size: 11))
+                            Text("Disappears in \(Vault.ChatSettings.formatDuration(disappearSeconds))").font(.system(size: 11.5, weight: .medium))
+                            Button { disappearSeconds = 0 } label: {
+                                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.accentSoft))
+                    }
+                    Spacer()
+                }
+            }
             composerTranslateSection(cfg: spaceTrCfg, sendTarget: sendTarget, allowCloud: allowCloudTranslate)
             let empty = TodoLines.isBlank(text) && attached.isEmpty && location == nil
             HStack(alignment: .bottom, spacing: 6) {
@@ -296,6 +351,27 @@ struct JournalBox: View {
                     Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip") }
                     Button { attachLocation() } label: { Label(location == nil ? "Current location" : "Update location", systemImage: "mappin.and.ellipse") }
                     Button { placing = true } label: { Label("Choose on map", systemImage: "map") }
+                    Menu {
+                        ForEach(Vault.ChatSettings.liveLocationOptions, id: \.minutes) { opt in
+                            Button(opt.label) { shareLiveLocation(minutes: opt.minutes) }
+                        }
+                    } label: { Label("Share live location", systemImage: "location.fill") }
+                    Divider()
+                    Toggle(isOn: $viewOnce) { Label("View once", systemImage: "1.circle") }
+                    Menu {
+                        ForEach(Vault.ChatSettings.disappearOptions, id: \.seconds) { opt in
+                            Button {
+                                disappearSeconds = opt.seconds
+                            } label: {
+                                Label(opt.label, systemImage: disappearSeconds == opt.seconds ? "checkmark" : "hourglass")
+                            }
+                        }
+                    } label: {
+                        Label(
+                            disappearSeconds > 0 ? "Disappearing (\(Vault.ChatSettings.formatDuration(disappearSeconds)))" : "Disappearing timer",
+                            systemImage: "hourglass"
+                        )
+                    }
                     if !targetVault.isEmpty {
                         Divider()
                         Toggle(isOn: Binding(
@@ -383,6 +459,25 @@ struct JournalBox: View {
                         onPickTelegramSticker: { doc in
                             sendFromTray { await model.sendTelegramSticker(doc, toVault: filter.vaultId, replyTo: $0) }
                         },
+                        onPickGif: { gif in
+                            let exp: Int64? = disappearSeconds > 0 ? Repository.milliseconds() + Int64(disappearSeconds) * 1000 : nil
+                            let vo = viewOnce
+                            sendFromTray { reply in
+                                let ok = await model.sendGif(
+                                    gif,
+                                    toVault: filter.vaultId,
+                                    tags: filter.tagId.map { [$0] } ?? [],
+                                    replyTo: reply,
+                                    expiresAt: exp,
+                                    viewOnce: vo
+                                )
+                                if ok {
+                                    disappearSeconds = 0
+                                    viewOnce = false
+                                }
+                                return ok
+                            }
+                        },
                         onOrganize: { sticker in
                             showEmojiTray = false
                             organizingSticker = sticker
@@ -406,11 +501,29 @@ struct JournalBox: View {
                     .accessibilityLabel("Save")
                     .contextMenu {
                         Button {
-                            sendDialogMode = "schedule"
-                        } label: { Label("Schedule message…", systemImage: "clock") }
+                            send(silent: true)
+                        } label: { Label("Send without sound", systemImage: "bell.slash") }
+                        Menu {
+                            ForEach(Vault.ChatSettings.disappearOptions, id: \.seconds) { opt in
+                                Button {
+                                    disappearSeconds = opt.seconds
+                                } label: {
+                                    Label(opt.label, systemImage: disappearSeconds == opt.seconds ? "checkmark" : "hourglass")
+                                }
+                            }
+                        } label: { Label("Disappearing timer", systemImage: "hourglass") }
                         Button {
-                            sendDialogMode = "send-remind"
-                        } label: { Label("Send & set reminder…", systemImage: "bell") }
+                            viewOnce.toggle()
+                        } label: { Label(viewOnce ? "Turn off view once" : "View once", systemImage: "1.circle") }
+                        if !viewOnce {
+                            Divider()
+                            Button {
+                                sendDialogMode = "schedule"
+                            } label: { Label("Schedule message…", systemImage: "clock") }
+                            Button {
+                                sendDialogMode = "send-remind"
+                            } label: { Label("Send & set reminder…", systemImage: "bell") }
+                        }
                     }
                 }
             }
@@ -643,7 +756,8 @@ struct JournalBox: View {
                 items: $stagedMedia,
                 sending: sendingStaged,
                 progress: sendProgress,
-                onSend: { drafts in Task { await sendStagedMedia(drafts) } },
+                initialOptions: MediaSendOptions(viewOnce: viewOnce, silent: false, disappearSeconds: disappearSeconds),
+                onSend: { drafts, opts in Task { await sendStagedMedia(drafts, options: opts) } },
                 onCancel: { if !sendingStaged { stagedMedia = [] } }
             )
             .interactiveDismissDisabled(sendingStaged)
@@ -655,8 +769,10 @@ struct JournalBox: View {
             if let v = unlock, !locked.contains(v.id) {
                 unlock = nil
                 let rem = pendingReminderAfterUnlock
+                let sil = pendingSilentAfterUnlock
                 pendingReminderAfterUnlock = nil
-                send(afterSavedReminder: rem)
+                pendingSilentAfterUnlock = false
+                send(afterSavedReminder: rem, silent: sil)
             }
         }
     }
@@ -868,7 +984,7 @@ struct JournalBox: View {
         await Attachments.shared.tellKept(added, vaultId: vault, model: model)
     }
 
-    private func sendStagedMedia(_ drafts: [StagedMediaDraft]) async {
+    private func sendStagedMedia(_ drafts: [StagedMediaDraft], options: MediaSendOptions) async {
         guard !drafts.isEmpty, !sendingStaged else { return }
         sendingStaged = true
         sendProgress = (0, drafts.count)
@@ -884,7 +1000,7 @@ struct JournalBox: View {
                 if d.isVideo {
                     node = try await Attachments.shared.addVideo(d.data, name: d.name, mime: d.mime, vaultId: vault, model: model)
                 } else {
-                    node = try await Attachments.shared.addPhoto(d.data, vaultId: vault, model: model, fileName: d.name, motionVideo: d.motionVideo)
+                    node = try await Attachments.shared.addPhoto(d.data, vaultId: vault, model: model, fileName: d.name, skipVision: options.viewOnce, motionVideo: d.motionVideo)
                 }
                 ready.append((d.isVideo ? "video" : "photo", node, d.caption))
             } catch {
@@ -896,17 +1012,23 @@ struct JournalBox: View {
         let target = window.replyingTo
         let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
         let loc = location
+        let exp: Int64? = options.disappearSeconds > 0 ? Repository.milliseconds() + Int64(options.disappearSeconds) * 1000 : nil
         let ids = await model.savePureMedia(
             items: ready,
             vaultId: filter.vaultId,
             tags: filter.tagId.map { [$0] } ?? [],
             replyTo: reply,
             location: loc,
-            toastPrefix: "Sent"
+            toastPrefix: options.silent ? "Sent silently" : "Sent",
+            silent: options.silent,
+            expiresAt: exp,
+            viewOnce: options.viewOnce
         )
         if !ids.isEmpty {
             text = start
             pastedBox = nil
+            disappearSeconds = 0
+            viewOnce = false
             Drafts.shared.set("journal", draftKey, nil)
             if location == loc { location = nil }
             didSend(replyingTo: target)
@@ -1076,6 +1198,52 @@ struct JournalBox: View {
         }
     }
 
+    private func shareLiveLocation(minutes: Int) {
+        let vid = targetVault
+        guard !vid.isEmpty else { return }
+        if model.lockedVaults.contains(vid) {
+            unlock = model.vault(vid)
+            return
+        }
+        guard !locating else { return }
+        locating = true
+        Task {
+            defer { locating = false }
+            do {
+                let loc = try await LocationFetcher.shared.fetch(named: true)
+                let now = Repository.milliseconds()
+                let expiresAt = now + Int64(minutes) * 60 * 1000
+                let live = LiveLocation(expiresAt: expiresAt, active: true, updatedAt: now)
+                let target = window.replyingTo
+                let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
+                let entry = Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)
+                let opts = SaveOptions(
+                    journal: filter,
+                    today: model.today,
+                    location: loc,
+                    replyTo: reply,
+                    liveLocation: live
+                )
+                switch await model.save([entry], opts) {
+                case .saved(let ids, _):
+                    if let cid = ids.first {
+                        LiveLocationTracker.shared.start(cardId: cid, vaultId: vid, expiresAt: expiresAt, model: model)
+                        didSend(replyingTo: target)
+                        await model.caughtUp()
+                        window.lastSaved = cid
+                        model.say("Sharing live location for \(Vault.ChatSettings.formatDuration(minutes * 60))")
+                    }
+                case .unlock(let lockedId):
+                    unlock = model.vault(lockedId)
+                case .nothing:
+                    break
+                }
+            } catch {
+                model.say(error.localizedDescription)
+            }
+        }
+    }
+
     private func parseComposerEntries(typed: String, pasteChoice: BoxPaste?, added: [JSONValue], loc: CardLocation?, boxAlone: Bool) -> [Entry] {
         var entries = if let pasteChoice {
             EntryParser.entries(from: {
@@ -1126,7 +1294,7 @@ struct JournalBox: View {
         }
     }
 
-    private func send(skipTranslate: Bool = false, afterSavedReminder: ReminderPickResult? = nil) {
+    private func send(skipTranslate: Bool = false, afterSavedReminder: ReminderPickResult? = nil, silent: Bool = false) {
         guard !sending else { return }
         let typed = text
         let pasteChoice = pastedBox?.textSnapshot == typed ? pastedBox : nil
@@ -1135,6 +1303,9 @@ struct JournalBox: View {
         guard !TodoLines.isBlank(typed) || !added.isEmpty || loc != nil else { return }
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         let spaceTrCfg = Translations.shared.configFor(targetVault)
+        let nowMs = Repository.milliseconds()
+        let exp: Int64? = disappearSeconds > 0 ? nowMs + Int64(disappearSeconds) * 1000 : nil
+        let isViewOnce = viewOnce
         // An empty checkbox: what's added with it is a todo.
         let boxAlone = TodoLines.isBlank(typed) && Self.startsTodo(words)
         // Pure media fast path: a single attached file/voice/photo/video with empty or short caption creates a pure media entry.
@@ -1154,11 +1325,16 @@ struct JournalBox: View {
                     tags: filter.tagId.map { [$0] } ?? [],
                     replyTo: reply,
                     location: loc,
-                    toastPrefix: "Sent"
+                    toastPrefix: silent ? "Sent silently" : "Sent",
+                    silent: silent,
+                    expiresAt: exp,
+                    viewOnce: isViewOnce
                 )
                 if !ids.isEmpty {
                     if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
                     if location == loc { location = nil }
+                    disappearSeconds = 0
+                    viewOnce = false
                     didSend(replyingTo: target)
                     let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                     attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
@@ -1175,8 +1351,16 @@ struct JournalBox: View {
         let entries = parseComposerEntries(typed: typed, pasteChoice: pasteChoice, added: added, loc: loc, boxAlone: boxAlone)
         let target = window.replyingTo
         let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
-        let opts = SaveOptions(journal: filter, today: model.today, location: loc, replyTo: reply)
-        let shouldTranslateSend = spaceTrCfg.sendEnabled && !skipTranslate && !targetVault.isEmpty
+        let opts = SaveOptions(
+            journal: filter,
+            today: model.today,
+            location: loc,
+            replyTo: reply,
+            silent: silent,
+            expiresAt: exp,
+            viewOnce: isViewOnce
+        )
+        let shouldTranslateSend = spaceTrCfg.sendEnabled && !skipTranslate && !targetVault.isEmpty && !isViewOnce
         let sendToLang = effectiveSendTarget(for: spaceTrCfg).code
         let allowCloud = model.vault(targetVault)?.allowsCloudTranslate != false
         sending = true
@@ -1212,7 +1396,7 @@ struct JournalBox: View {
                         model.toast = Toast(
                             message: msg,
                             undo: false,
-                            action: Toast.Action(name: "Send as written") { send(skipTranslate: true, afterSavedReminder: afterSavedReminder) }
+                            action: Toast.Action(name: "Send as written") { send(skipTranslate: true, afterSavedReminder: afterSavedReminder, silent: silent) }
                         )
                         return
                     }
@@ -1224,6 +1408,8 @@ struct JournalBox: View {
                 sendPreview = nil
                 if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
                 if location == loc { location = nil }
+                disappearSeconds = 0
+                viewOnce = false
                 didSend(replyingTo: target)
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                 attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
@@ -1235,6 +1421,7 @@ struct JournalBox: View {
                 }
             case .unlock(let vaultId):
                 pendingReminderAfterUnlock = afterSavedReminder
+                pendingSilentAfterUnlock = silent
                 unlock = model.vault(vaultId)
             case .nothing:
                 break
@@ -1258,14 +1445,16 @@ struct BatchBar: View {
 
     var body: some View {
         let cards = picked.compactMap { model.card($0) }.sorted { $0.createdAt < $1.createdAt }
-        let editable = cards.filter { model.canEdit($0) }
+        let editable = cards.filter { !$0.viewOnce && model.canEdit($0) }
         let manageable = cards.filter { model.canManage($0) }
-        let pinnable = cards.filter { !$0.archived && !$0.template && model.canPin($0) }
+        let movable = manageable.filter { !$0.viewOnce }
+        let copyable = cards.filter { !$0.viewOnce }
+        let pinnable = cards.filter { !$0.archived && !$0.template && !$0.viewOnce && model.canPin($0) }
         let allPinned = !pinnable.isEmpty && pinnable.allSatisfy { $0.pinnedAt != nil }
         let todos = editable.filter { $0.type == .todo }
         let open = todos.filter { !$0.isDone }
         let waiting = !open.isEmpty && open.allSatisfy(\.waiting)
-        let archiving = manageable.contains { !$0.archived }
+        let archiving = movable.contains { !$0.archived }
         let targets = model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld && $0.role != .viewer }
         let none = cards.isEmpty
         VStack(spacing: 0) {
@@ -1295,12 +1484,12 @@ struct BatchBar: View {
                         if !todos.isEmpty {
                             tool("doc.text", "Make them notes", "Make the todos notes") { retype(todos, to: .note) }
                         }
-                        if targets.count > 1, !manageable.isEmpty {
+                        if targets.count > 1, !movable.isEmpty {
                             Menu("Move to…") {
                                 ForEach(targets) { v in
                                     Button(v.name) {
-                                        let ids = manageable.map(\.id)
-                                        let needsReseal = manageable.contains { (model.vault($0.vaultId)?.isEncrypted == true) != v.isEncrypted }
+                                        let ids = movable.map(\.id)
+                                        let needsReseal = movable.contains { (model.vault($0.vaultId)?.isEncrypted == true) != v.isEncrypted }
                                         model.perform { repo in
                                             let group = "batch-\(UUID().uuidString)"
                                             for id in ids { try await repo.move(id, toVault: v.id, group: group) }
@@ -1316,7 +1505,7 @@ struct BatchBar: View {
                             .fixedSize()
                         }
                         if editable.count > 1 {
-                            tool("square.stack", "Stack", cards.contains(where: \.isStack) ? "Put them in the stack picked with them" : "Stack them: one entry holding them, in an order of their own") { stack(cards) }
+                            tool("square.stack", "Stack", editable.contains(where: \.isStack) ? "Put them in the stack picked with them" : "Stack them: one entry holding them, in an order of their own") { stack(editable) }
                         }
                         if !pinnable.isEmpty {
                             tool(allPinned ? "pin.slash" : "pin", allPinned ? "Unpin" : "Pin", allPinned ? "Unpin from the top of the space" : "Pin to the top of the space", active: allPinned) {
@@ -1331,17 +1520,17 @@ struct BatchBar: View {
                             }
                         }
                         tool("doc.on.doc", "Copy", "Copy") {
-                            Clipboard.copyEntries(cards, model: model)
+                            Clipboard.copyEntries(copyable, model: model)
                         }
-                        .disabled(none)
+                        .disabled(copyable.isEmpty)
                     }
                 }
                 .frame(maxWidth: .infinity)
                 tool("archivebox", archiving ? "Archive" : "Unarchive", archiving ? "Archive: out of the journal, still in search" : "Unarchive: back to the journal") {
-                    model.archive(manageable.map(\.id), archiving)
+                    model.archive(movable.map(\.id), archiving)
                     picked = []
                 }
-                .disabled(manageable.isEmpty)
+                .disabled(movable.isEmpty)
                 tool("trash", "Move to Trash", "Move to Trash (Delete)") {
                     model.trash(manageable.map(\.id))
                     picked = []

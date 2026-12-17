@@ -101,7 +101,15 @@ struct EntrySheet: View {
     @ViewBuilder
     private var frame: some View {
         if let card = model.card(id) {
-            content(card)
+            if card.viewOnce {
+                ContentUnavailableView("View once", systemImage: "eye.slash", description: Text("View-once entries can only be opened once from the chat stream."))
+                    #if os(macOS)
+                    .frame(height: 240)
+                    #endif
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { close() } } }
+            } else {
+                content(card)
+            }
         } else if let vid = model.index.lockedCards[id], let lockedVault = model.vault(vid), !lockedVault.hidden {
             UnlockView(vault: lockedVault)
                 #if os(macOS)

@@ -236,9 +236,10 @@ public struct VaultChanges: Codable, Sendable, Equatable {
     public var notify: VaultNotify??
     public var chat: Vault.ChatSettings??
     public var pinned_at: Int64??
+    public var archived_at: Int64??
     public var locked_display: Vault.LockedDisplay??
 
-    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, cloud_translate: Bool? = nil, photo_ocr: Bool? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil, notify: VaultNotify?? = nil, chat: Vault.ChatSettings?? = nil, pinned_at: Int64?? = nil, locked_display: Vault.LockedDisplay?? = nil) {
+    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, cloud_translate: Bool? = nil, photo_ocr: Bool? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil, notify: VaultNotify?? = nil, chat: Vault.ChatSettings?? = nil, pinned_at: Int64?? = nil, archived_at: Int64?? = nil, locked_display: Vault.LockedDisplay?? = nil) {
         self.id = id
         self.name = name
         self.pin = pin
@@ -251,10 +252,11 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         self.notify = notify
         self.chat = chat
         self.pinned_at = pinned_at
+        self.archived_at = archived_at
         self.locked_display = locked_display
     }
 
-    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, cloud_translate, photo_ocr, encryption, members_need_pin, notify, chat, pinned_at, locked_display }
+    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, cloud_translate, photo_ocr, encryption, members_need_pin, notify, chat, pinned_at, archived_at, locked_display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -282,6 +284,9 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         if c.contains(.pinned_at) {
             pinned_at = .some(try c.decodeIfPresent(Int64.self, forKey: .pinned_at))
         } else { pinned_at = nil }
+        if c.contains(.archived_at) {
+            archived_at = .some(try c.decodeIfPresent(Int64.self, forKey: .archived_at))
+        } else { archived_at = nil }
         if c.contains(.locked_display) {
             locked_display = .some(try c.decodeIfPresent(Vault.LockedDisplay.self, forKey: .locked_display))
         } else { locked_display = nil }
@@ -308,6 +313,9 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         if let pinned_at {
             if let value = pinned_at { try c.encode(value, forKey: .pinned_at) } else { try c.encodeNil(forKey: .pinned_at) }
         }
+        if let archived_at {
+            if let value = archived_at { try c.encode(value, forKey: .archived_at) } else { try c.encodeNil(forKey: .archived_at) }
+        }
         if let locked_display {
             if let value = locked_display { try c.encode(value, forKey: .locked_display) } else { try c.encodeNil(forKey: .locked_display) }
         }
@@ -328,6 +336,7 @@ public struct VaultChanges: Codable, Sendable, Equatable {
             notify: other.notify != nil ? other.notify : notify,
             chat: other.chat != nil ? other.chat : chat,
             pinned_at: other.pinned_at != nil ? other.pinned_at : pinned_at,
+            archived_at: other.archived_at != nil ? other.archived_at : archived_at,
             locked_display: other.locked_display != nil ? other.locked_display : locked_display
         )
     }

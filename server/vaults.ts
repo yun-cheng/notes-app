@@ -455,10 +455,14 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
     );
   // Nobody a card was shared with can read it once it's encrypted, and its shares could no longer be managed: end them.
   const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
-  // Drop server-stored translations once encryption or cloud_translate turns off, and tombstone server drafts on E2EE.
+  // Drop server-stored translations & feed AI enrichments/briefings once encryption or cloud_translate turns off.
   const dropTranslations = (encryption && !current.encryption) || (!cloudTranslate && current.cloud_translate !== false);
   if (dropTranslations) {
-    ending.push(db.prepare(`DELETE FROM card_translations WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id));
+    ending.push(
+      db.prepare(`DELETE FROM card_translations WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
+      db.prepare(`DELETE FROM feed_card_ai WHERE vault_id = ? OR card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id, id),
+      db.prepare(`DELETE FROM feed_briefings WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)`).bind(id, id),
+    );
   }
   if (encryption && !current.encryption) {
     const escaped = id.replace(/[\\_%]/g, '\\$&');
@@ -709,6 +713,7 @@ export async function deleteVault(
       `DELETE FROM attachments WHERE vault_id = ?1`,
       `DELETE FROM photo_places WHERE vault_id = ?1`,
       `DELETE FROM card_shares WHERE target_type = 'vault' AND target_id = ?1`,
+      `DELETE FROM feed_briefings WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ?1 UNION SELECT owner_id FROM vaults WHERE id = ?1)`,
       // With each card go its versions, shares, invites, public links, comments and moves.
       `DELETE FROM cards WHERE vault_id = ?1`,
       // With the vault go its members, invites and the rest kept for it.

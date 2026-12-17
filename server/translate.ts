@@ -126,7 +126,7 @@ export const sameLanguage = (a: string, b: string) => {
   return base(al) === base(bl);
 };
 
-function languageName(code: string): string {
+export function languageName(code: string): string {
   try {
     return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code;
   } catch {
@@ -135,7 +135,7 @@ function languageName(code: string): string {
 }
 
 /** What the model answers, read from either shape Workers AI gives: a chat completion, or a bare `response`. */
-function answerOf(out: unknown): unknown {
+export function answerOf(out: unknown): unknown {
   const o = out as { choices?: { message?: { content?: unknown } }[]; response?: unknown };
   const content = o?.choices?.[0]?.message?.content ?? o?.response;
   if (typeof content !== 'string') return content;

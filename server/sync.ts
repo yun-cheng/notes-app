@@ -243,6 +243,16 @@ export async function pushRecords(
               .bind(r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, r.id, expected),
       );
     });
+    // Soft-deleted cards purge any server-stored AI feed enrichments immediately.
+    writes.forEach(({ record: r }, i) => {
+      if (!r.deleted) return;
+      const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${writes.length - 1 - i}`;
+      statements.push(
+        db
+          .prepare(`DELETE FROM feed_card_ai WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
+          .bind(r.id, r.id),
+      );
+    });
     const photosMoved = new Set<string>();
     // A card that leaves a vault is noted, so the vault's other members hear that it went. Only if its write landed.
     writes.forEach(({ record: r }, i) => {
@@ -266,7 +276,17 @@ export async function pushRecords(
         );
       }
       if (noTranslate.has(r.vault_id)) {
-        statements.push(db.prepare(`DELETE FROM card_translations WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id));
+        statements.push(
+          db.prepare(`DELETE FROM card_translations WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id),
+          db.prepare(`DELETE FROM feed_card_ai WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id),
+        );
+      } else if (!encrypted.has(r.vault_id)) {
+        // Keep `feed_card_ai.vault_id` synced with the destination vault so future encryption/deletion cascades accurately.
+        statements.push(
+          db
+            .prepare(`UPDATE feed_card_ai SET vault_id = ? WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
+            .bind(r.vault_id, r.id, r.id),
+        );
       }
       // What AI read in its photos goes with it, so the vault it left no longer sees it; into one with photo OCR off, it's deleted.
       // Also re-home unshared attachments and photo_places so old members don't retain access or delete moved media.

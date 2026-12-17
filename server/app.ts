@@ -38,6 +38,7 @@ import { liveRoutes } from './live';
 import { reminderRoutes } from './reminders';
 import { entryReminderRoutes } from './entryReminders';
 import { spaceFeedPublicRoutes, spaceFeedSessionRoutes } from './spaceFeeds';
+import { feedDigestRoutes } from './feedDigest';
 import { listVaults, vaultRoutes } from './vaults';
 import { versionRoutes } from './versions';
 import { transcribeRoutes } from './transcribe';
@@ -300,6 +301,7 @@ export function createApp({
   reminderRoutes(app, now);
   entryReminderRoutes(app, now, sendPush);
   spaceFeedSessionRoutes(app, webFetch, now);
+  feedDigestRoutes(app, now);
   draftRoutes(app, now);
   reportRoutes(app, now, sendPush);
   callRoutes(app, now, sendPush, webFetch);

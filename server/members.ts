@@ -259,6 +259,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
       c.env.DB.prepare(`DELETE FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(vaultId, target),
       c.env.DB.prepare(`DELETE FROM entry_reminders WHERE vault_id = ? AND user_id = ? AND sent_at IS NULL`).bind(vaultId, target),
       c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND user_id = ? AND sent_at IS NULL`).bind(vaultId, target),
+      c.env.DB.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(target),
     ]);
     await logSettings(c.env.DB, { id: me }, now(), [
       peopleChange(vaultId, me, resolved.alias ?? resolved.email, resolved.role, null),

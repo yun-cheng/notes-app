@@ -809,6 +809,16 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
     }
   }
 
+  if (prunedCardIds.length > 0) {
+    const idsJson = JSON.stringify(prunedCardIds);
+    await db
+      .batch([
+        db.prepare(`DELETE FROM feed_card_ai WHERE card_id IN (SELECT value FROM json_each(?))`).bind(idsJson),
+        db.prepare(`DELETE FROM feed_feedback WHERE card_id IN (SELECT value FROM json_each(?))`).bind(idsJson),
+      ])
+      .catch(() => undefined);
+  }
+
   if (touchedVaults.length > 0) {
     await notifyVaultMembers(db, touchedVaults, prunedCardIds).catch(() => undefined);
   }

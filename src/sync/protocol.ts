@@ -4,6 +4,7 @@ import type { ServerFeatureFlags, UserFeaturesState } from '../domain/features';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
+import type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile } from '../domain/feedDigest';
 import type { AiAccess, CardRecord, FeedPlatform, Vault } from '../domain/types';
 
 export const PUSH_LIMIT = 40;
@@ -671,3 +672,53 @@ export interface SyncSpaceFeedResponse {
   imported: number;
   skipped: number;
 }
+
+export interface FeedAiUsage {
+  used: number;
+  limit: number;
+  remaining: number;
+  resetsAt: string;
+}
+
+export interface FeedDigestStateResponse {
+  enrichments: FeedCardAi[];
+  profile: FeedTasteProfile;
+  votes: Record<string, -1 | 0 | 1>;
+  unenrichedCount: number;
+  usage: FeedAiUsage;
+  aiAvailable: boolean;
+}
+
+export interface EnrichFeedDigestResponse {
+  enriched: FeedCardAi[];
+  remainingUnenriched: number;
+  usage: FeedAiUsage;
+}
+
+export interface FeedTasteResponse {
+  profile: FeedTasteProfile;
+}
+
+export interface FeedFeedbackResponse {
+  profile: FeedTasteProfile;
+  vote: -1 | 0 | 1;
+}
+
+export interface FeedBriefingResponse {
+  briefing: FeedBriefing;
+  usage: FeedAiUsage;
+}
+
+export interface FeedAskCitation {
+  cardId: string;
+  note: string;
+}
+
+export interface FeedAskResponse {
+  answer: string;
+  citations: FeedAskCitation[];
+  cardCount: number;
+  usage: FeedAiUsage;
+}
+
+export type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile };

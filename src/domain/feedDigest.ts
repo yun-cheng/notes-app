@@ -1,0 +1,714 @@
+import { plainText } from './content';
+import { isFeedPlatform } from './feedParser';
+import type { FeedPlatform, NoteCard, TodoCard } from './types';
+
+export const FEED_CONTENT_KINDS = [
+  'news',
+  'deep-dive',
+  'opinion',
+  'launch',
+  'visual',
+  'personal',
+  'promo',
+] as const;
+
+export type FeedContentKind = (typeof FEED_CONTENT_KINDS)[number];
+
+export const FEED_KIND_LABELS: Record<FeedContentKind, string> = {
+  news: 'News',
+  'deep-dive': 'Deep dive',
+  opinion: 'Opinion',
+  launch: 'Launch',
+  visual: 'Visual',
+  personal: 'Personal',
+  promo: 'Promo',
+};
+
+export function isFeedContentKind(v: unknown): v is FeedContentKind {
+  return typeof v === 'string' && (FEED_CONTENT_KINDS as readonly string[]).includes(v);
+}
+
+export interface FeedCardAi {
+  cardId: string;
+  vaultId: string;
+  lang: string;
+  labels: string[];
+  summary: string;
+  clusterKey: string;
+  clusterTitle: string;
+  kind: FeedContentKind;
+  quality: number;
+  entities: string[];
+  updatedAt: number;
+}
+
+export interface FeedTasteProfile {
+  /** Preferred language for AI labels & summaries (BCP-47 like `en`, `zh-Hant`, or `''` to follow browser). */
+  lang: string;
+  /** Plain-English interest steering prompt (e.g. "More deep engineering & photography; less crypto hype"). */
+  interestPrompt: string;
+  /** Explicit user overrides in [-3, +3] keyed by canonical lowercase label / normalized author / content kind. */
+  labelWeights: Record<string, number>;
+  authorWeights: Record<string, number>;
+  kindWeights: Record<string, number>;
+  /** Implicit learned weights in [-2, +2] updated from pins, saves, opens, and 👍/👎 feedback. */
+  learnedLabels: Record<string, number>;
+  learnedAuthors: Record<string, number>;
+  learnedKinds: Record<string, number>;
+  /** Share of exploratory / under-read clusters mixed into For You (`0`..`0.5`, default `0.15`). */
+  serendipity: number;
+  updatedAt: number;
+}
+
+export type FeedFeedbackSignal =
+  | 'vote_up'
+  | 'vote_down'
+  | 'vote_clear'
+  | 'open'
+  | 'pin'
+  | 'save_photo'
+  | 'todo'
+  | 'remind'
+  | 'dismiss';
+
+export type FeedBriefingWindow = '24h' | '7d' | '30d';
+
+export interface FeedBriefingHighlight {
+  title: string;
+  summary: string;
+  cardIds: string[];
+  labels: string[];
+}
+
+export interface FeedBriefing {
+  scopeKey: string;
+  windowKey: FeedBriefingWindow;
+  label: string;
+  lang: string;
+  headline: string;
+  summary: string;
+  highlights: FeedBriefingHighlight[];
+  contrarian: string;
+  cardCount: number;
+  generatedAt: number;
+  cached?: boolean;
+}
+
+export interface FeedRankReason {
+  text: string;
+  delta: number;
+}
+
+export interface RankedFeedItem {
+  card: NoteCard | TodoCard;
+  ai?: FeedCardAi;
+  score: number;
+  reasons: FeedRankReason[];
+  vote: -1 | 0 | 1;
+}
+
+export interface FeedStoryCluster {
+  id: string;
+  clusterKey: string;
+  headline: string;
+  primary: RankedFeedItem;
+  related: RankedFeedItem[];
+  labels: string[];
+  platforms: FeedPlatform[];
+  score: number;
+  latestAt: number;
+  exploratory?: boolean;
+}
+
+export interface FeedLabelTrend {
+  label: string;
+  key: string;
+  recentCount: number;
+  priorCount: number;
+  totalCount: number;
+  deltaPct: number | null;
+  status: 'new' | 'spiking' | 'rising' | 'steady' | 'cooling';
+  topCardIds: string[];
+}
+
+export const DEFAULT_FEED_TASTE_PROFILE: FeedTasteProfile = {
+  lang: '',
+  interestPrompt: '',
+  labelWeights: {},
+  authorWeights: {},
+  kindWeights: {},
+  learnedLabels: {},
+  learnedAuthors: {},
+  learnedKinds: {},
+  serendipity: 0.15,
+  updatedAt: 0,
+};
+
+const MAX_WEIGHT_ENTRIES = 80;
+const HALF_LIFE_MS = 36 * 3_600_000; // 36-hour freshness half-life
+const CLUSTER_WINDOW_MS = 7 * 86_400_000;
+
+/** Canonicalizes a topic label key for case-insensitive lookup (`"  AI / ML "` -> `"ai / ml"`). */
+export function feedLabelKey(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/\s+/g, ' ')
+    .slice(0, 32)
+    .toLowerCase();
+}
+
+/** Normalizes display text for a topic label while preserving acronyms and non-Latin scripts. */
+export function normalizeFeedLabel(raw: string): string {
+  const cleaned = raw.trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 32);
+  if (!cleaned) return '';
+  if (/[^\x00-\x7f]/.test(cleaned) || /[A-Z]/.test(cleaned)) return cleaned;
+  return cleaned.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+}
+
+/** Normalizes an author or source handle for taste weight lookup (`"@NatGeo "` -> `"natgeo"`). */
+export function feedAuthorKey(raw: string | undefined | null): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^@+/, '').replace(/\s+/g, ' ').slice(0, 80).toLowerCase();
+}
+
+/** Normalizes a cluster slug (`"Apple M5 Launch!"` -> `"apple-m5-launch"`). */
+export function normalizeClusterKey(raw: string | undefined | null): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+/** Clamps and caps a weight map so user profiles remain compact and well-bounded. */
+export function sanitizeWeightMap(
+  raw: unknown,
+  min: number,
+  max: number,
+  keyFn: (k: string) => string = feedLabelKey,
+): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries: [string, number][] = [];
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = keyFn(k);
+    if (!key || typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const clamped = Math.round(Math.max(min, Math.min(max, v)) * 100) / 100;
+    if (Math.abs(clamped) < 0.05) continue;
+    entries.push([key, clamped]);
+  }
+  entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]) || a[0].localeCompare(b[0]));
+  return Object.fromEntries(entries.slice(0, MAX_WEIGHT_ENTRIES));
+}
+
+export function clampSerendipity(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DEFAULT_FEED_TASTE_PROFILE.serendipity;
+  return Math.round(Math.max(0, Math.min(0.5, v)) * 100) / 100;
+}
+
+const PROMPT_STOPWORDS = new Set([
+  'more', 'less', 'no', 'not', 'without', 'mute', 'downrank', 'avoid', 'hide', 'skip', "don't", 'dont',
+  'about', 'with', 'from', 'that', 'this', 'like', 'want', 'read', 'posts', 'post', 'articles', 'news',
+  'updates', 'show', 'only', 'prefer', 'focus', 'and', 'the', 'for', 'into', 'over', 'than', 'very',
+  'good', 'high', 'signal', '少看', '不要', '避免', '隱藏', '過濾', '多看', '喜歡',
+]);
+
+const NEG_CLAUSE_RE = /\b(?:less|no|avoid|hide|skip|mute|downrank|without|don'?t|not)\b|(?:少看|不要|避免|隱藏|過濾)/i;
+const CLAUSE_SPLIT_RE = /[;\n]+|,\s*(?=(?:less|no|avoid|hide|skip|mute|downrank|without|not|don'?t)\b|(?:少看|不要|避免|隱藏|過濾))|\b(?:but|except)\b/i;
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export interface CompiledPromptTerms {
+  positive: { term: string; re: RegExp | null }[];
+  negative: { term: string; re: RegExp | null }[];
+}
+
+function compileTerm(term: string): { term: string; re: RegExp | null } {
+  // Use word boundaries for ASCII/Latin tokens so "ai" never matches "main"/"said" and "no" never matches "now".
+  const isAscii = /^[\x00-\x7f]+$/.test(term);
+  return { term, re: isAscii ? new RegExp(`\\b${escapeRegex(term)}\\b`, 'i') : null };
+}
+
+function matchesTerm(hay: string, entry: { term: string; re: RegExp | null }): boolean {
+  return entry.re ? entry.re.test(hay) : hay.includes(entry.term);
+}
+
+/**
+ * Splits a plain-English (or CJK) interest prompt into positive and negative topic terms so
+ * editing the prompt immediately shifts local ranking even before the next Gemma 4 run.
+ */
+export function parseInterestPromptTerms(prompt: string): { positive: string[]; negative: string[] } {
+  const cleaned = prompt.trim().toLowerCase();
+  if (!cleaned) return { positive: [], negative: [] };
+  const positive: string[] = [];
+  const negative: string[] = [];
+  const clauses = cleaned.split(CLAUSE_SPLIT_RE);
+  for (const clause of clauses) {
+    const isNeg = NEG_CLAUSE_RE.test(clause);
+    const tokens = clause
+      .split(/[,，、/|]+|\s+/)
+      .map((t) => t.replace(/^[^\p{L}\p{N}@#]+|[^\p{L}\p{N}]+$/gu, ''))
+      .filter((t) => t.length >= 2 && !PROMPT_STOPWORDS.has(t));
+    for (const tok of tokens) {
+      const target = isNeg ? negative : positive;
+      if (!target.includes(tok) && target.length < 24) target.push(tok);
+    }
+  }
+  return { positive, negative };
+}
+
+export function compileInterestPromptTerms(prompt: string): CompiledPromptTerms {
+  const { positive, negative } = parseInterestPromptTerms(prompt);
+  return {
+    positive: positive.map(compileTerm),
+    negative: negative.map(compileTerm),
+  };
+}
+
+/**
+ * Transparently scores a single feed card against the user's explicit + learned taste profile.
+ * Returns the numeric score and the top contributing reasons ("Why am I seeing this?").
+ */
+export function scoreFeedCard(
+  card: NoteCard | TodoCard,
+  ai: FeedCardAi | undefined,
+  profile: FeedTasteProfile,
+  vote: -1 | 0 | 1,
+  now: number,
+  compiledTerms?: CompiledPromptTerms,
+): RankedFeedItem {
+  const reasons: FeedRankReason[] = [];
+  const quality = Math.max(1, Math.min(5, ai?.quality ?? 3));
+  let score = quality * 14; // 14..70 base
+  if (ai) {
+    if (quality >= 4) reasons.push({ text: `High signal (${quality}/5)`, delta: (quality - 3) * 14 });
+    else if (quality <= 2) reasons.push({ text: `Low signal (${quality}/5)`, delta: (quality - 3) * 14 });
+  }
+
+  // Freshness boost (exponential decay, up to +28).
+  const createdAt = Number.isFinite(card.createdAt) ? card.createdAt : now;
+  const ageMs = Math.max(0, now - createdAt);
+  const freshness = 28 * Math.pow(0.5, ageMs / HALF_LIFE_MS);
+  score += freshness;
+  if (ageMs <= 6 * 3_600_000) reasons.push({ text: 'Fresh', delta: Math.round(freshness) });
+
+  // Content kind adjustment (explicit override + learned + gentle defaults only when unconfigured).
+  const kind = ai?.kind;
+  if (kind) {
+    const expKind = profile.kindWeights[kind] ?? 0;
+    const lrnKind = profile.learnedKinds[kind] ?? 0;
+    const defaultKind = expKind === 0 ? (kind === 'promo' ? -12 : kind === 'deep-dive' ? 4 : 0) : 0;
+    const kindDelta = expKind * 11 + lrnKind * 6 + defaultKind;
+    if (Math.abs(kindDelta) >= 2) {
+      score += kindDelta;
+      reasons.push({ text: FEED_KIND_LABELS[kind], delta: Math.round(kindDelta) });
+    }
+  }
+
+  // Label taste weights (explicit + learned), deduplicated by canonical label key.
+  if (ai?.labels.length) {
+    let bestLabelDelta = 0;
+    let bestLabelName = '';
+    let labelSum = 0;
+    const seenKeys = new Set<string>();
+    for (const lbl of ai.labels) {
+      const k = feedLabelKey(lbl);
+      if (!k || seenKeys.has(k)) continue;
+      seenKeys.add(k);
+      const exp = profile.labelWeights[k] ?? 0;
+      const lrn = profile.learnedLabels[k] ?? 0;
+      const d = exp * 13 + lrn * 8;
+      labelSum += d;
+      if (Math.abs(d) > Math.abs(bestLabelDelta)) {
+        bestLabelDelta = d;
+        bestLabelName = lbl;
+      }
+    }
+    const cappedLabelSum = Math.max(-45, Math.min(45, labelSum));
+    score += cappedLabelSum;
+    if (
+      bestLabelName &&
+      Math.abs(cappedLabelSum) >= 2 &&
+      Math.sign(bestLabelDelta) === Math.sign(cappedLabelSum)
+    ) {
+      reasons.push({ text: `#${bestLabelName}`, delta: Math.round(bestLabelDelta) });
+    }
+  }
+
+  // Author / source taste weights.
+  const authorKey = feedAuthorKey(card.feed?.author || card.feed?.source);
+  if (authorKey) {
+    const expA = profile.authorWeights[authorKey] ?? 0;
+    const lrnA = profile.learnedAuthors[authorKey] ?? 0;
+    const authorDelta = expA * 12 + lrnA * 7;
+    if (Math.abs(authorDelta) >= 2) {
+      score += authorDelta;
+      const display = card.feed?.author || card.feed?.source || authorKey;
+      reasons.push({ text: display, delta: Math.round(authorDelta) });
+    }
+  }
+
+  // Plain-English interest prompt matching (word-boundary safe for Latin terms).
+  const terms = compiledTerms ?? compileInterestPromptTerms(profile.interestPrompt);
+  if (terms.positive.length || terms.negative.length) {
+    const hay = [
+      card.title,
+      ai?.summary ?? '',
+      ...(ai?.labels ?? []),
+      ...(ai?.entities ?? []),
+      card.feed?.author ?? '',
+      plainText(card.content).slice(0, 400),
+    ]
+      .join(' ')
+      .toLowerCase();
+    let posHit = '';
+    let negHit = '';
+    for (const entry of terms.positive) {
+      if (matchesTerm(hay, entry)) {
+        posHit = entry.term;
+        break;
+      }
+    }
+    for (const entry of terms.negative) {
+      if (matchesTerm(hay, entry)) {
+        negHit = entry.term;
+        break;
+      }
+    }
+    if (posHit) {
+      score += 14;
+      reasons.push({ text: `Matches "${posHit}"`, delta: 14 });
+    }
+    if (negHit) {
+      score -= 18;
+      reasons.push({ text: `Avoids "${negHit}"`, delta: -18 });
+    }
+  }
+
+  // Direct card vote / pinned boost.
+  if (vote === 1) {
+    score += 18;
+    reasons.push({ text: 'Liked', delta: 18 });
+  } else if (vote === -1) {
+    score -= 38;
+    reasons.push({ text: 'Downvoted', delta: -38 });
+  }
+  if (card.pinnedAt && card.pinnedAt > 0) {
+    score += 10;
+    reasons.push({ text: 'Pinned', delta: 10 });
+  }
+
+  reasons.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || a.text.localeCompare(b.text));
+  return {
+    card,
+    ai,
+    score: Math.round(score),
+    reasons: reasons.slice(0, 4),
+    vote,
+  };
+}
+
+/**
+ * Groups feed cards into Story Clusters (merging posts with matching `clusterKey` within 7 days),
+ * ranks them by personalized score + multi-source consensus bonus, and mixes in exploratory
+ * serendipity picks according to `profile.serendipity`.
+ */
+export function groupAndRankFeedCards(
+  cards: readonly (NoteCard | TodoCard)[],
+  aiByCard: ReadonlyMap<string, FeedCardAi>,
+  profile: FeedTasteProfile,
+  votes: ReadonlyMap<string, -1 | 0 | 1>,
+  now: number,
+  opts: { filterLabel?: string; highSignalOnly?: boolean } = {},
+): FeedStoryCluster[] {
+  const compiledTerms = compileInterestPromptTerms(profile.interestPrompt);
+  const labelFilterKey = opts.filterLabel ? feedLabelKey(opts.filterLabel) : '';
+
+  const scored: RankedFeedItem[] = [];
+  for (const card of cards) {
+    if (!card.feed || card.deleted || card.archived || card.template) continue;
+    const ai = aiByCard.get(card.id);
+    if (labelFilterKey) {
+      const hasLabel = ai?.labels.some((l) => feedLabelKey(l) === labelFilterKey);
+      if (!hasLabel) continue;
+    }
+    if (opts.highSignalOnly && (ai ? ai.quality < 4 : true)) continue;
+    const vote = votes.get(card.id) ?? 0;
+    scored.push(scoreFeedCard(card, ai, profile, vote, now, compiledTerms));
+  }
+
+  // Group posts sharing a non-empty `clusterKey` within CLUSTER_WINDOW_MS (deterministic newest-first + ID tie-breaker).
+  const clusterBuckets = new Map<string, RankedFeedItem[][]>();
+  const standalones: RankedFeedItem[] = [];
+  scored.sort((a, b) => b.card.createdAt - a.card.createdAt || a.card.id.localeCompare(b.card.id));
+
+  for (const item of scored) {
+    const key = normalizeClusterKey(item.ai?.clusterKey);
+    if (!key) {
+      standalones.push(item);
+      continue;
+    }
+    let groups = clusterBuckets.get(key);
+    if (!groups) {
+      groups = [];
+      clusterBuckets.set(key, groups);
+    }
+    const fit = groups.find((g) => Math.abs(g[0].card.createdAt - item.card.createdAt) <= CLUSTER_WINDOW_MS);
+    if (fit) fit.push(item);
+    else groups.push([item]);
+  }
+
+  const clusters: FeedStoryCluster[] = [];
+  const buildCluster = (items: RankedFeedItem[], clusterKey: string): FeedStoryCluster => {
+    const ordered = [...items].sort(
+      (a, b) => b.score - a.score || b.card.createdAt - a.card.createdAt || a.card.id.localeCompare(b.card.id),
+    );
+    const primary = ordered[0];
+    const related = ordered.slice(1);
+    const labelMap = new Map<string, string>();
+    const platformSet = new Set<FeedPlatform>();
+    const sourceSet = new Set<string>();
+    let latestAt = primary.card.createdAt;
+    for (const it of ordered) {
+      if (it.card.createdAt > latestAt) latestAt = it.card.createdAt;
+      const plat = it.card.feed && isFeedPlatform(it.card.feed.platform) ? it.card.feed.platform : 'web';
+      platformSet.add(plat);
+      const src = feedAuthorKey(it.card.feed?.author || it.card.feed?.source || plat);
+      if (src) sourceSet.add(`${plat}:${src}`);
+      for (const lbl of it.ai?.labels ?? []) {
+        const k = feedLabelKey(lbl);
+        if (k && !labelMap.has(k)) labelMap.set(k, lbl);
+      }
+    }
+    const multiSourceBonus = Math.min(12, Math.max(0, sourceSet.size - 1) * 4);
+    const headline =
+      ordered.find((it) => it.ai?.clusterTitle)?.ai?.clusterTitle ||
+      primary.card.title ||
+      primary.ai?.summary ||
+      '';
+    return {
+      id: clusterKey ? `cluster:${clusterKey}:${primary.card.id}` : `card:${primary.card.id}`,
+      clusterKey,
+      headline,
+      primary,
+      related,
+      labels: [...labelMap.values()].slice(0, 5),
+      platforms: [...platformSet],
+      score: primary.score + multiSourceBonus,
+      latestAt,
+    };
+  };
+
+  for (const [key, groups] of clusterBuckets) {
+    for (const g of groups) clusters.push(buildCluster(g, g.length > 1 ? key : ''));
+  }
+  for (const s of standalones) {
+    clusters.push(buildCluster([s], ''));
+  }
+
+  clusters.sort((a, b) => b.score - a.score || b.latestAt - a.latestAt || a.id.localeCompare(b.id));
+
+  // Mix exploratory serendipity items (high-quality, neutral-label, non-promo stories from outside top boosted topics).
+  const serendipity = clampSerendipity(profile.serendipity);
+  if (serendipity > 0 && clusters.length >= 6 && !labelFilterKey) {
+    const targetExplore = Math.max(1, Math.min(4, Math.floor(clusters.length * serendipity)));
+    const mainCount = Math.min(clusters.length, Math.max(4, Math.floor(clusters.length * (1 - serendipity))));
+    const tail = clusters.slice(mainCount);
+    const exploreCandidates = tail.filter((c) => {
+      if (c.primary.vote === -1) return false;
+      const ai = c.primary.ai;
+      if (ai && (ai.quality < 3 || ai.kind === 'promo')) return false;
+      const authorKey = feedAuthorKey(c.primary.card.feed?.author || c.primary.card.feed?.source);
+      if (authorKey && (profile.authorWeights[authorKey] ?? 0) < 0) return false;
+      if (ai?.kind && (profile.kindWeights[ai.kind] ?? 0) < 0) return false;
+      // Only pick stories outside already-boosted or explicitly downweighted labels.
+      const hasExplicitLabelWeight = c.labels.some((l) => (profile.labelWeights[feedLabelKey(l)] ?? 0) !== 0);
+      if (hasExplicitLabelWeight) return false;
+      const hasNegLearned = c.labels.some((l) => (profile.learnedLabels[feedLabelKey(l)] ?? 0) < -0.2);
+      return !hasNegLearned;
+    });
+    const picked = exploreCandidates.slice(0, targetExplore);
+    if (picked.length > 0) {
+      const pickedIds = new Set(picked.map((p) => p.id));
+      const base = clusters.filter((c) => !pickedIds.has(c.id));
+      const desiredStep = Math.max(2, Math.floor(1 / Math.max(0.1, serendipity)));
+      const step = Math.min(desiredStep, Math.max(2, Math.floor(base.length / (picked.length + 1))));
+      const merged: FeedStoryCluster[] = [];
+      let pIdx = 0;
+      for (let i = 0; i < base.length; i++) {
+        merged.push(base[i]);
+        if ((i + 1) % step === 0 && pIdx < picked.length) {
+          merged.push({ ...picked[pIdx++], exploratory: true });
+        }
+      }
+      while (pIdx < picked.length) merged.push({ ...picked[pIdx++], exploratory: true });
+      return merged;
+    }
+  }
+
+  return clusters;
+}
+
+/**
+ * Computes label trends by comparing post counts in the recent window `[now - windowMs, now]`
+ * against the immediately preceding window `[now - 2*windowMs, now - windowMs]`.
+ */
+export function computeLabelTrends(
+  cards: readonly (NoteCard | TodoCard)[],
+  aiByCard: ReadonlyMap<string, FeedCardAi>,
+  now: number,
+  windowMs: number,
+): FeedLabelTrend[] {
+  if (!Number.isFinite(windowMs) || windowMs <= 0) return [];
+  const recentStart = now - windowMs;
+  const priorStart = now - windowMs * 2;
+  const stats = new Map<
+    string,
+    {
+      label: string;
+      recent: number;
+      prior: number;
+      total: number;
+      recentCards: { id: string; at: number }[];
+      priorCards: { id: string; at: number }[];
+    }
+  >();
+
+  for (const card of cards) {
+    if (!card.feed || card.deleted || card.archived || card.template) continue;
+    if (!Number.isFinite(card.createdAt) || card.createdAt > now) continue;
+    const ai = aiByCard.get(card.id);
+    if (!ai?.labels.length) continue;
+    const inRecent = card.createdAt >= recentStart;
+    const inPrior = !inRecent && card.createdAt >= priorStart;
+    const seenCardKeys = new Set<string>();
+    for (const rawLabel of ai.labels) {
+      const key = feedLabelKey(rawLabel);
+      if (!key || seenCardKeys.has(key)) continue;
+      seenCardKeys.add(key);
+      let entry = stats.get(key);
+      if (!entry) {
+        entry = { label: rawLabel, recent: 0, prior: 0, total: 0, recentCards: [], priorCards: [] };
+        stats.set(key, entry);
+      }
+      entry.total++;
+      if (inRecent) {
+        entry.recent++;
+        entry.recentCards.push({ id: card.id, at: card.createdAt });
+      } else if (inPrior) {
+        entry.prior++;
+        entry.priorCards.push({ id: card.id, at: card.createdAt });
+      }
+    }
+  }
+
+  const out: FeedLabelTrend[] = [];
+  for (const [key, s] of stats) {
+    if (s.recent === 0 && s.prior === 0) continue;
+    let status: FeedLabelTrend['status'] = 'steady';
+    let deltaPct: number | null = null;
+    if (s.prior === 0 && s.recent >= 1) {
+      status = s.recent >= 2 ? 'new' : 'steady';
+      deltaPct = null;
+    } else if (s.prior > 0) {
+      deltaPct = Math.round(((s.recent - s.prior) / s.prior) * 100);
+      if (deltaPct >= 60 && s.recent >= 2) status = 'spiking';
+      else if (deltaPct >= 20) status = 'rising';
+      else if (deltaPct <= -25) status = 'cooling';
+    }
+    const sample = s.recentCards.length ? s.recentCards : s.priorCards;
+    sample.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
+    out.push({
+      label: s.label,
+      key,
+      recentCount: s.recent,
+      priorCount: s.prior,
+      totalCount: s.total,
+      deltaPct,
+      status,
+      topCardIds: sample.slice(0, 5).map((x) => x.id),
+    });
+  }
+
+  out.sort((a, b) => b.recentCount - a.recentCount || b.totalCount - a.totalCount || a.label.localeCompare(b.label));
+  return out;
+}
+
+export const VOTE_WEIGHT = {
+  1: 0.45,
+  0: 0,
+  '-1': -0.55,
+} as const;
+
+const SIGNAL_DELTA: Record<FeedFeedbackSignal, number> = {
+  vote_up: VOTE_WEIGHT[1],
+  vote_down: VOTE_WEIGHT['-1'],
+  vote_clear: 0,
+  pin: 0.35,
+  save_photo: 0.3,
+  todo: 0.35,
+  remind: 0.25,
+  open: 0.15,
+  dismiss: -0.35,
+};
+
+/**
+ * Applies a numeric taste delta directly to learned label, author, and kind weights.
+ * Supports net vote transitions (`voteWeight(next) - voteWeight(prev)`) with optional decay skip for undo.
+ */
+export function applyTasteDelta(
+  profile: FeedTasteProfile,
+  ai: Pick<FeedCardAi, 'labels' | 'kind'> | null | undefined,
+  authorOrSource: string | undefined | null,
+  delta: number,
+  now: number,
+  opts: { skipDecay?: boolean } = {},
+): FeedTasteProfile {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.001) return profile;
+
+  const nudge = (map: Record<string, number>, keys: string[], mult = 1): Record<string, number> => {
+    if (!keys.length) return map;
+    const next: Record<string, number> = {};
+    const factor = opts.skipDecay ? 1 : 0.98;
+    for (const [k, v] of Object.entries(map)) {
+      const decayed = Math.round(v * factor * 100) / 100;
+      if (Math.abs(decayed) >= 0.05) next[k] = decayed;
+    }
+    for (const key of keys) {
+      if (!key) continue;
+      const cur = next[key] ?? 0;
+      const updated = Math.round(Math.max(-2, Math.min(2, cur + delta * mult)) * 100) / 100;
+      if (Math.abs(updated) >= 0.05) next[key] = updated;
+      else delete next[key];
+    }
+    return sanitizeWeightMap(next, -2, 2, (k) => k);
+  };
+
+  const labelKeys = [...new Set((ai?.labels ?? []).map(feedLabelKey).filter(Boolean))];
+  const authorKey = feedAuthorKey(authorOrSource);
+  const kindKeys = ai?.kind ? [ai.kind] : [];
+
+  return {
+    ...profile,
+    learnedLabels: nudge(profile.learnedLabels, labelKeys, 1),
+    learnedAuthors: nudge(profile.learnedAuthors, authorKey ? [authorKey] : [], 0.9),
+    learnedKinds: nudge(profile.learnedKinds, kindKeys, 0.5),
+    updatedAt: now,
+  };
+}
+
+/** Pure taste update for a single signal (for vote reversals, prefer `applyTasteDelta` with net vote delta). */
+export function applyTasteSignal(
+  profile: FeedTasteProfile,
+  ai: Pick<FeedCardAi, 'labels' | 'kind'> | null | undefined,
+  authorOrSource: string | undefined | null,
+  signal: FeedFeedbackSignal,
+  now: number,
+): FeedTasteProfile {
+  const delta = SIGNAL_DELTA[signal] ?? 0;
+  return applyTasteDelta(profile, ai, authorOrSource, delta, now);
+}

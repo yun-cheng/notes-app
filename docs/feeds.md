@@ -88,29 +88,31 @@ Complementary ideas from modern social, RSS, and read-it-later apps to consider 
 
 ---
 
-## 4. AI Personal Newsroom (Next Major Evolution)
+## 4. AI Personal Newsroom (Built — Phases 1, 2 & 3)
 
-Rather than browsing feeds chronologically, turn **More → Feeds** into an AI-digested, labeled, clustered, steerable personal newsroom powered by Gemma 4 on Cloudflare Workers AI (strictly disabled on E2EE Spaces, with daily quota metering):
+Rather than browsing feeds chronologically, **More → Feeds** (`/journal?feeds=1`) is an AI-digested, labeled, clustered, steerable personal newsroom powered by Gemma 4 on Cloudflare Workers AI (strictly disabled on E2EE Spaces, with daily quota metering):
 
 ### Inspiration from Existing AI News & Feed Apps
 
-| App / Site | Standout Ideas to Keep | What `notes-app` Adds on Top |
+| App / Site | Standout Ideas Kept | What `notes-app` Adds on Top |
 | --- | --- | --- |
-| **Particle News** | Cross-source event clustering, multi-perspective *"Opposite Sides"* / contrarian takes, entity pages, and interactive Q&A on stories | Works on your *own* Instagram/Threads/X/Facebook + RSS feeds instead of only mainstream news publishers |
+| **Particle News** | Cross-source event clustering, multi-perspective *"Opposite Sides"* / contrarian takes, entity extraction, and interactive Q&A on stories | Works on your *own* Instagram/Threads/X/Facebook + RSS feeds instead of only mainstream news publishers |
 | **Feedly + Leo** | User-trained AI prioritization with plain-English interest prompts, noise filtering, deduplication, and topic trend tracking | Transparent user-owned weights + personal social feeds + native Notes/Todos/Reminders |
-| **Folo (formerly Follow)** | Unified RSS + social (RSSHub) + newsletters with AI timeline summaries, auto-tagging, and translation | Personalized `For You` ranking, story clustering, implicit feedback learning, and trend velocity |
-| **Kagi News** | Calm, anti-doomscroll 5-minute structured daily briefing instead of an endless chronological firehose | Personalized to *your* feeds & taste profile rather than a single global edition |
+| **Folo (formerly Follow)** | Unified RSS + social (RSSHub) + newsletters with AI timeline summaries, auto-tagging, visual wall, and translation | Personalized `For You` ranking, story clustering, implicit feedback learning, and trend velocity |
+| **Kagi News** | Calm, anti-doomscroll 5-minute structured daily briefing instead of an endless chronological firehose | Personalized to *your* feeds & taste profile with scheduled Morning Briefing + optional Web Push |
 | **Summate / Meco** | Hands-off daily digest briefings condensing scattered subscriptions into skimmable summaries | Interactive per-label trend lenses (`24h` / `7d` / `30d`) + live drill-down into source posts |
 | **Artifact** *(RIP)* | Implicit + explicit taste learning, clickbait/low-signal downranking, and fast per-topic controls | Runs privately over your own subscriptions with full "Why am I seeing this?" transparency |
 | **Readwise Reader** | Deep AI Q&A (*Ghostreader*) and synthesis over saved items synced to permanent notes | Combines high-volume daily feed triage + AI Q&A + permanent Spaces/Todos/Drive in one app |
 
-### Planned Phases
+### Built Capabilities (Phases 1–3)
 1. **Phase 1 — AI Auto-Labeling, Story Clustering & Steerable `For You` Ranking:**
-   - Batched Gemma 4 enrichment on incoming feed posts (`feed_post_ai`): 2–4 normalized topic labels, 1-line TL;DR, story cluster key, content kind (`news`, `deep-dive`, `opinion`, `launch`, `visual`, `personal`, `promo`), and 1–5 signal quality score.
-   - Steerable Taste Profile (`feed_taste_profile`): plain-English interest prompt + per-label/author/kind weights (`Boost ++` / `Normal` / `Less -` / `Hide`) + serendipity slider + implicit learning from pins, Drive photo saves, todo conversions, reminders, opens, and **👍 More / 👎 Less** feedback.
-   - Upgraded **More → Feeds** **`For You`** view with clickable topic label pills, collapsible multi-source Story Clusters, and a transparent *"Why this rank"* breakdown.
-2. **Phase 2 — AI Briefings, Trend Radar & "Ask My Feed":**
-   - Cached AI summaries across multiple lenses: **Recent (24h / 7d)**, **Overall Trends (30d)**, and **Per-Label Deep Dives** (*"What happened in `#AI` this week"*), plus label velocity badges (`↑ spiking`, `NEW`).
-   - **"Ask My Feed"** Q&A grounded strictly in your imported feed posts with clickable jump links to original cards.
-3. **Phase 3 — Reading Moods & Automated Taste Check-Ins:**
-   - 1-click Mood switcher (`For You`, `Briefing`, `High Signal`, `Visual Wall`, `Explore`), weekly taste check-in suggestions, and optional scheduled morning digest card.
+   - Batched Gemma 4 enrichment (`feed_card_ai` keyed per `(card_id, lang)`): 2–4 normalized topic labels, 1-line TL;DR, story cluster key, content kind (`news`, `deep-dive`, `opinion`, `launch`, `visual`, `personal`, `promo`), 1–5 signal quality score, and entities.
+   - Steerable Taste Profile (`feed_taste_profiles`): plain-English interest prompt + per-label/author/kind overrides + serendipity slider + implicit learning from pins, opens, and **👍 More / 👎 Less** feedback.
+   - **`For You`** view with clickable topic label pills, collapsible multi-source Story Clusters, and a transparent `★` *"Why this rank"* breakdown.
+2. **Phase 2 — Multi-Lens Briefings, Trend Radar & "Ask My Feed":**
+   - Cached AI summaries across **Last 24h**, **Last 7 days**, **Overall (30d)**, and **Per-Label Deep Dives** plus a Particle-style **different angle / contrarian take**, alongside **Trend Radar** velocity badges (`↑ spiking`, `NEW`, `cooling`).
+   - **"Ask My Feed"** grounded Q&A (supporting English & CJK retrieval) with verified clickable jump links to original cards.
+3. **Phase 3 — Hands-Free Auto-Digest, Scheduled Morning Briefing, Reading Moods & Taste Check-Ins:**
+   - **Background Auto-Digest:** opt-in toggle to automatically enrich incoming feed posts on `POST /api/feeds/push` and during the 5-minute Worker cron (stopping at 80/100 daily calls so 20 stay reserved for interactive actions).
+   - **Scheduled Morning Briefing + Web Push:** pick a local hour (`0–23`) to automatically generate and cache your 24h Morning Briefing once per local day, with optional Web Push deep-linking straight to `/journal?feeds=1&mode=briefing` and an in-feed *"Morning Briefing ready"* callout.
+   - **Reading Moods & Taste Check-Ins:** **Visual Wall** (responsive photo gallery supporting both external previews and Drive-archived photos), **Explore** (fresh perspectives outside already-boosted topics while still respecting muted topics), and **Taste Check-In** cards suggesting permanent overrides from strong learned signals (with a cross-device 7-day snooze).

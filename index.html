@@ -1,0 +1,694 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Notes App — Cross-Platform Screenshot Gallery</title>
+  <style>
+    :root {
+      --bg: #f5f2ea; --surface: #fffefb; --sunken: #e8e3d8; --line: #d6cfc1;
+      --text: #22262a; --muted: #5f6563; --accent: #1f5c57; --accent-soft: #c6e1d7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111312; --surface: #1a1e1d; --sunken: #242a28; --line: #2d3431;
+        --text: #f0eee9; --muted: #a1aba7; --accent: #5db5a6; --accent-soft: #1c3833;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    header { position: sticky; top: 0; z-index: 30; background: var(--surface); border-bottom: 1px solid var(--line); padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    header h1 { margin: 0; font-size: 17px; font-weight: 700; margin-right: 4px; }
+    .summary-badge { font-size: 12px; color: var(--muted); background: var(--sunken); padding: 3px 9px; border-radius: 999px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1; }
+    select, input[type="search"], button { font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+    button { cursor: pointer; }
+    button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .seg { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--bg); }
+    .seg button { border: 0; border-right: 1px solid var(--line); border-radius: 0; padding: 5px 10px; background: transparent; }
+    .seg button:last-child { border-right: 0; }
+    .seg button.active { background: var(--accent); color: #fff; }
+    .toolbar-row { padding: 8px 20px; border-bottom: 1px solid var(--line); background: var(--surface); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; }
+    .filter-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .filter-label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; user-select: none; font-size: 12px; }
+    .pill input { margin: 0; }
+    .pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .pill-muted { color: var(--muted); }
+    main { padding: 20px; display: flex; flex-direction: column; gap: 24px; }
+    .screen-section { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; scroll-margin-top: 112px; content-visibility: auto; contain-intrinsic-size: auto 600px; }
+    .screen-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; background: var(--sunken); }
+    .screen-head-title { display: flex; flex-direction: column; gap: 3px; }
+    .screen-head h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+    .screen-desc { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.4; }
+    .parity-spec { padding: 10px 16px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--accent-soft) 24%, var(--surface)); font-size: 12.5px; line-height: 1.45; display: flex; flex-direction: column; gap: 6px; }
+    .parity-spec__row { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+    .parity-spec__label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); flex: none; }
+    .parity-spec__text { color: var(--text); }
+    .parity-spec__list { margin: 2px 0 0 18px; padding: 0; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+    .parity-spec__equal { font-size: 11.5px; color: var(--muted); font-style: italic; }
+    body.hide-parity .parity-spec { display: none; }
+    .anchor-link { color: var(--muted); text-decoration: none; font-size: 13px; opacity: 0.6; }
+    .anchor-link:hover { opacity: 1; color: var(--accent); }
+    .screen-head span { font-size: 12px; color: var(--muted); }
+    body.demo-mode .qa-only { display: none !important; }
+    .demo-hero { padding: 18px 20px; border-bottom: 1px solid var(--line); background: linear-gradient(135deg, var(--surface), var(--sunken)); display: none; }
+    body.demo-mode .demo-hero { display: block; }
+    .demo-hero h2 { margin: 0 0 4px; font-size: 20px; }
+    .demo-hero p { margin: 0; font-size: 14px; color: var(--muted); }
+    .tag-fullpage { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+    .tag-video { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent); color: #fff; }
+    .video-wrap { background: #000; display: flex; align-items: center; justify-content: center; }
+    .video-wrap video { display: block; width: 100%; max-height: 540px; object-fit: contain; }
+    .sync-btn { font-size: 12px; padding: 4px 10px; border-radius: 999px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; padding: 16px; align-items: start; }
+    .cards.wide { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); }
+    .card { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); display: flex; flex-direction: column; }
+    .card-meta { padding: 8px 10px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); background: var(--surface); }
+    .card-meta strong { font-weight: 600; }
+    .card-meta small { color: var(--muted); }
+    .shot-wrap { position: relative; background: repeating-conic-gradient(var(--sunken) 0% 25%, transparent 0% 50%) 50% / 16px 16px; cursor: zoom-in; }
+    .shot-wrap img { display: block; width: 100%; height: auto; max-height: 540px; object-fit: contain; }
+    .shot-wrap.scrollable { max-height: 600px; overflow-y: auto; overflow-x: hidden; }
+    .shot-wrap.scrollable img { max-height: none; object-fit: initial; }
+    .scroll-hint { position: sticky; bottom: 8px; float: right; margin-right: 8px; margin-top: -28px; pointer-events: none; font-size: 11px; font-weight: 600; background: rgba(0,0,0,0.68); color: #fff; padding: 2px 8px; border-radius: 999px; }
+    .missing { padding: 36px 12px; text-align: center; color: var(--muted); font-size: 12px; }
+    .compare-box { position: relative; user-select: none; overflow: hidden; }
+    .compare-box img.base { display: block; width: 100%; height: auto; }
+    .compare-box .overlay { position: absolute; inset: 0; overflow: hidden; }
+    .compare-box .overlay img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .compare-box input[type="range"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; margin: 0; }
+    .compare-divider { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); pointer-events: none; }
+    .compare-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); padding: 4px 8px; border-top: 1px solid var(--line); background: var(--surface); }
+    .lightbox { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.88); display: none; flex-direction: column; align-items: center; justify-content: center; padding: 16px; }
+    .lightbox.open { display: flex; }
+    .lightbox-stage { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; overflow: auto; }
+    .lightbox-stage.scroll-mode { align-items: flex-start; }
+    .lightbox img { max-width: 94vw; max-height: 84vh; border-radius: 8px; box-shadow: 0 12px 48px rgba(0,0,0,0.5); }
+    .lightbox-stage.scroll-mode img { max-height: none; max-width: min(920px, 94vw); width: auto; height: auto; }
+    .lightbox-bar { color: #fff; margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; font-size: 13px; }
+    .lightbox-bar button { background: rgba(255,255,255,0.14); color: #fff; border-color: rgba(255,255,255,0.28); }
+    .lightbox-bar button.active { background: var(--accent); border-color: var(--accent); }
+    .empty { padding: 60px 20px; text-align: center; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Notes Showcase</h1>
+    <div class="seg" id="modeBtns" title="Switch between QA multi-device grid and clean Feature Demo presentation">
+      <button data-mode="qa" class="active">QA Grid</button>
+      <button data-mode="demo">Feature Demo</button>
+    </div>
+    <span class="summary-badge" id="summaryBadge"></span>
+    <div class="controls">
+      <label class="qa-only">Snapshot <select id="snapA"></select></label>
+      <label class="qa-only">Compare vs <select id="snapB"></select></label>
+      <div class="seg" id="themeBtns">
+        <button data-theme="both" class="active">Light + Dark</button>
+        <button data-theme="light">Light</button>
+        <button data-theme="dark">Dark</button>
+      </div>
+      <button id="parityToggleBtn" title="Show or hide cross-platform expectations and intentional differences on every comparison">Parity notes</button>
+      <input id="searchInput" type="search" placeholder="Filter features, screens & parity notes…" />
+    </div>
+  </header>
+  <div class="demo-hero">
+    <h2>Notes App — Cross-Platform Feature Showcase</h2>
+    <p>Live auto-captured screenshots and interaction flow videos across Web, Android, iOS, iPadOS, and macOS. Click any feature's <strong>#</strong> link to share directly.</p>
+  </div>
+  <div class="toolbar-row" id="quickFilterBar">
+    <div class="filter-group">
+      <span class="filter-label">Size</span>
+      <div class="seg" id="sizeBtns">
+        <button data-size="all" class="active">All</button>
+        <button data-size="mobile">Mobile</button>
+        <button data-size="tablet">Tablet</button>
+        <button data-size="desktop">Desktop</button>
+      </div>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Platform</span>
+      <div class="seg" id="platformBtns">
+        <button data-platform="all" class="active">All</button>
+        <button data-platform="web">Web</button>
+        <button data-platform="android-emu">Android Emu</button>
+        <button data-platform="android-jvm">Android JVM</button>
+        <button data-platform="apple">Apple</button>
+      </div>
+    </div>
+    <div class="filter-group" id="groupBar"></div>
+    <button class="pill pill-muted" id="resetFiltersBtn" style="display:none">Reset filters</button>
+  </div>
+  <div class="toolbar-row qa-only" id="variantBar"></div>
+  <main id="gallery"></main>
+  <div class="lightbox" id="lightbox">
+    <div class="lightbox-stage" id="lbStage">
+      <img id="lbImg" alt="" />
+    </div>
+    <div class="lightbox-bar">
+      <span id="lbCaption"></span>
+      <button id="lbToggleMode">Full width (scroll)</button>
+      <button id="lbClose">Close (Esc)</button>
+    </div>
+  </div>
+  <script>
+    window.__MANIFEST__ = {"generatedAt":"2026-12-17T21:20:08.475Z","screens":[{"id":"journal","title":"Journal","group":"Core","description":"Chronological stream of notes, todos, photos, voice notes, and files inside a space.","expected":"Space title, quiet header (Search, solo Voice/Video call buttons, Space ··· menu; View-only eye hidden at rest; Voice room hidden in solo spaces), filter/sort/layout chips, chronological entry bubbles grouped by day with sticky date pills, and bottom composer with + menu and mic/send.","differences":["Web Desktop / macOS / Tablet: Persistent left sidebar (with pill-shaped Search box on Web Desktop) and right date rail.","Mobile (Web Mobile, Android Phone, iPhone): Navigation lives in the Spaces drawer/tabs; call actions move into Space ··· menu unless a call is live."]},{"id":"board","title":"Board","group":"Core","description":"Kanban board organizing a space's todos by status (Open, Waiting, Done) or tag group.","expected":"Horizontal columns (Open, Waiting, Done) with colored status dots, item counts, compact 2-line card previews, Done column capped at 20 cards with 'Show N more', drag/reorder grips, and '+ Add a card' footer on Open/Waiting.","differences":["Web: Columns can fold into vertical strips; drag-and-drop uses pointer grips plus keyboard arrow shortcuts.","Android: Cards reorder via drag handle or handle-tap Move-to menu; columns scroll horizontally.","Apple (macOS, iOS, iPadOS): Uses native SwiftUI drag-and-drop directly on cards; columns scroll horizontally."]},{"id":"today","title":"Today","group":"Core","description":"Focused view of overdue and due-today todos across all unlocked spaces.","expected":"Cross-space header (no Space ··· menu), filter bar, overdue and today-dated todo bubbles with space badges, and bottom composer that defaults to creating a todo due today.","differences":["Desktop / Tablet: Shows left sidebar alongside Today; Mobile uses drawer/back navigation."]},{"id":"upcoming","title":"Upcoming","group":"Core","description":"Day-by-day lookahead of upcoming scheduled todos and repeating tasks.","expected":"Cross-space header, filter bar, upcoming dated todos grouped by relative/calendar day with repeat badges and due times, and quick-add composer.","differences":["Desktop / Tablet: Shows left sidebar; Mobile uses drawer/back navigation."]},{"id":"calendar","title":"Calendar","group":"Planning","description":"Monthly calendar grid surfacing entries and due dates with quick day jump.","expected":"Month label with Today + previous/next month controls, filter & layout switcher, 7-column month grid with accented Today circle and multi-day todo span bars, plus selected-day agenda list and quick-add todo box below.","differences":["Mobile (narrow screens): Day cells show compact todo counts instead of inline span titles; full titles appear in the agenda list below."]},{"id":"timeline","title":"Timeline","group":"Planning","description":"Visual Gantt-style timeline of dated todos with weekend shading and Today indicator.","expected":"Date-range navigation with Today and two-week steppers, Show/Hide done toggle when completed todos exist, sticky left todo-name column with status icons, weekend column shading, pine-green Today pill badge + vertical Today line, and draggable date-span bars.","differences":["Web Desktop / Tablet: Includes a Compact / Standard / Wide day-width zoom switcher (24 / 34 / 48 px) and hover tooltips; hidden on narrow mobile web.","Android / Apple: Uses fixed 34dp/pt day columns with horizontal scroll and direct drag/resize."]},{"id":"photos","title":"Photos","group":"Library","description":"Justified photo & video gallery with People, Favorites, and smart photo stacks.","expected":"Filter/scope bar, Favorites / Media / People sub-views, justified or grid photo layout grouped by date with stack badges and video duration pills.","differences":["Web: On-device People face scanning runs via browser face-api model; Android/Apple use native MLKit/Vision."]},{"id":"links","title":"Links","group":"Library","description":"Automatic collection of every saved web link across your notes.","expected":"Filter bar, searchable list of saved URLs with site titles, domains, previews, source space labels, and tap-to-open entry or link.","differences":[]},{"id":"files","title":"Files","group":"Library","description":"Centralized index of attached PDFs, archives, and documents.","expected":"Filter bar and list of attached non-media files showing file name, extension/icon, size, date, and source space.","differences":[]},{"id":"map","title":"Map","group":"Library","description":"Interactive world map plotting geotagged notes and photos.","expected":"Full-bleed interactive map with clustered/pinned entry markers, map style switcher, and tap-to-preview entry drawer/popover.","differences":["Android JVM (Fast): Skips native MapLibre `.so` rendering; verified on Android Emulator instead."]},{"id":"entry-sheet","title":"Entry Sheet","group":"Editor","description":"Full note & todo editor with formatting, tags, pages, attachments, and metadata.","expected":"Editable title and rich body, metadata pills (due date, tags, space, location), top/bottom action controls (formatting Aa, attachments, history, more), and save/close flow.","differences":["Desktop (Web Desktop, macOS): Opens as a centered modal/sheet over the journal.","Mobile (Web Mobile, Android Phone, iPhone): Opens as a full-screen sheet/route for thumb reach."]},{"id":"spaces","title":"Spaces & Folders","group":"Organize","fullPage":true,"description":"Manage personal, shared, encrypted, and Telegram-linked spaces plus folder tabs.","expected":"Segmented Spaces | Folders switcher landing directly on Spaces (with Search spaces, New space, space rows showing card counts/encryption/discreet locked display names, and Open a hidden space); switching to Folders shows New folder and reorderable folder rows.","differences":["Android / Apple: Includes a 'Join via invite link' row directly inside the Spaces tab; Web joins via `/join/...` URL navigation."]},{"id":"space-settings","title":"Space Settings (Personal)","group":"Organize","fullPage":true,"description":"Per-space icon, default layout, 3-tier privacy picker, cloud toggles, members, and AI access.","expected":"Space name/icon/description, default layout (Journal/Board), auto-archive done todos, 3-tier Privacy level picker (Standard, Screen-Locked (PIN), End-to-End Encrypted) with discreet lock display and hidden space options, per-space cloud feature toggles (Cloud translation, Photo search & OCR), sharing/people, per-space location override, AI access policy + temporary timed AI session controls, and delete space.","differences":["Web: Uses inline form sections with desktop max-width column; Android/Apple use native grouped FormSection/Form rows."]},{"id":"tags","title":"Tags","group":"Organize","fullPage":true,"description":"Color-coded tags, mutually-exclusive tag groups, and pinned tags.","expected":"Tag list with colors, usage counts, pin toggles, create/edit/delete tag actions, and mutually-exclusive Tag Groups section.","differences":[]},{"id":"search","title":"Search","group":"Organize","description":"Instant cross-space full-text search with category chips and filters.","expected":"Focused search input, category count chips (All, Notes, Todos, Photos, Links, Files), Archived toggle, and matching entry snippets with highlighted terms.","differences":["Web Desktop: Accessible via the sidebar Search (Ctrl K) pill or Cmd/Ctrl+K command palette.","iOS / Android: Opens as a dedicated Search screen or top search bar."]},{"id":"archive","title":"Archive","group":"Organize","description":"Out-of-the-way archive for finished notes and completed todos, still searchable.","expected":"Archive title, filter bar, archived entry bubbles with restore/unarchive actions, and no new-entry composer.","differences":[]},{"id":"templates","title":"Templates","group":"Organize","description":"Reusable note and checklist templates to start new entries in one tap.","expected":"List of saved templates with 'Use it' one-tap creation button and edit/create template actions.","differences":[]},{"id":"trash","title":"Trash","group":"Organize","description":"Recoverable trash bin with restore and undo support.","expected":"Trashed entries list with retention notice, Restore action per item, and Empty trash / permanent delete option.","differences":[]},{"id":"history","title":"History","group":"Organize","description":"Audit trail of entry edits across spaces with version diffs.","expected":"Chronological edit log showing entry title, timestamp, space/author, and tap-to-inspect version diff or undo.","differences":[]},{"id":"settings","title":"Settings (Overview)","group":"Settings","fullPage":true,"description":"Multi-account switcher and grouped device & account preferences.","expected":"Account switcher (active account + Switch/Add another account), 10 grouped rows (Account & sync, Features, Spaces & folders, Tags, Notifications, Appearance, Writing, Stickers, Privacy & security, Your data), Help & feedback, and App version at the bottom. Delete account lives inside Account & sync (not on root Settings).","differences":["Web / Android / macOS: App version includes a manual 'Check for updates' button (PWA SW check on Web, GitHub APK updater on Android, Sparkle on macOS); iOS/iPadOS shows the App version string only because updates ship via App Store / TestFlight.","Web: Owner accounts also see a Monitoring & health row.","Mobile (Web Mobile, Android Phone, iPhone): Root Settings is shown as the Account tab with no back arrow."]},{"id":"settings-account","title":"Settings · Account & Sync","group":"Settings","fullPage":true,"description":"Account identity, sync controls, profile avatar, Drive storage meter, and Danger zone.","expected":"Signed-in account & sync status with Sync now and Sign out buttons, Profile avatar upload + emoji presets, Google Drive storage meter, and Danger zone → Delete account at the bottom.","differences":["Web: Delete account links to `/settings/delete`; Android & Apple open a modal DeleteAccountSheet with Markdown export."]},{"id":"settings-notifications","title":"Settings · Notifications","group":"Settings","fullPage":true,"description":"Device reminders, quiet hours, and per-space shared chat notification rules.","expected":"Device due-date reminder toggle, reminder time/lead time controls, default shared-space notification mode, and per-space shared notification overrides.","differences":["Web: Uses Web Push subscription in the browser (requires installed PWA on iOS Safari); Android/Apple use native local notifications + push."]},{"id":"settings-appearance","title":"Settings · Appearance","group":"Settings","fullPage":true,"description":"Light/Dark/System theme, reading text size, View-only mode, preview density, and calendar prefs.","expected":"Look section (Theme, Text size, View only toggle), Journal display (Link previews, Photos, Rail years), Photos (Stack similar photos, optional AI photo search + People scan), Map style, and Calendar week start.","differences":[]},{"id":"settings-writing","title":"Settings · Writing","group":"Settings","fullPage":true,"description":"Copy/paste styles (Markdown vs plain text) and automatic entry location.","expected":"Copy as / Paste as format selectors (Rich, Markdown, Plain text) and 'Add location to new entries' device toggle with per-space exceptions list.","differences":[]},{"id":"settings-stickers","title":"Settings · Stickers","group":"Settings","fullPage":true,"description":"Favorite stickers, custom collections, photo cutout maker, and Telegram packs.","expected":"Create sticker from photo action, Favorites grid, custom Collections management, and imported Telegram sticker packs.","differences":[]},{"id":"settings-privacy","title":"Settings · Privacy & Security","group":"Settings","fullPage":true,"description":"Read receipts, Screen-Locked space auto-lock, hidden spaces, and AI MCP connector & timed sessions.","expected":"Share online status & Share read status toggles, Screen-Locked spaces auto-lock timeout (including Leaving the space), Open a hidden space entry point, Anonymous usage & crash reports toggle, Settings history link, and AI apps / MCP connector management (including Active temporary AI sessions with Revoke when active).","differences":["Web: Hosts the OAuth AI connector approval page (`/oauth/authorize`)."]},{"id":"settings-data","title":"Settings · Your Data","group":"Settings","fullPage":true,"description":"Full local backup, restore, Markdown/JSON export, connected integrations, and imports.","expected":"Backup & export (Rich export, Download backup, Restore from backup, Quick Markdown), Connect & sync (Google Drive, Telegram, Notion, Calendar), and Import from other apps (WhatsApp, Telegram, Keep, Day One, Photo library).","differences":["Web: Includes browser persistent-storage status and drag-to-bookmarks-bar Web Clipper bookmarklet (not applicable to native mobile/desktop apps)."]},{"id":"settings-feedback","title":"Settings · Help & Feedback","group":"Settings","fullPage":true,"description":"In-app bug reports, feature suggestions, and status updates.","expected":"Report a problem / Suggest something buttons, list of submitted reports with status badges and owner replies.","differences":[]},{"id":"feature-context-menu","title":"Entry Context Menu","group":"Features","description":"Streamlined right-click / long-press menu with everyday actions, tags, color swatches, and More….","expected":"Compact everyday actions (Reply, Copy, Edit/Open, Pin, Tags, Color swatches, Archive, Delete, and More… drill-down) without overwhelming option sprawl.","differences":["Web Desktop / macOS: Anchored popover menu on right-click; Mobile uses bottom sheet / native context menu."]},{"id":"feature-context-menu-more","title":"Entry Context Menu · More","group":"Features","description":"Secondary entry tools: convert note/todo, Spaces, stacks, location, translate, share, link, and view-only.","expected":"Grouped secondary actions (Organize: convert note/todo, Spaces, Location; Share & tools: Translate, Share, Copy link, Save as template, View only) with Back to primary menu.","differences":[]},{"id":"feature-space-menu","title":"Space Menu (⋯)","group":"Features","description":"Space-scoped menu for View only, Archive, Trash, History, Lock now, timed AI access, and Space settings.","expected":"View only checkbox row, Archive, Trash, History, Lock now (in unlocked Screen-Locked spaces), Allow AI for 5 min / Revoke temporary AI (when AI MCP is enabled and the space is eligible), and Space settings.","differences":["Mobile (Web Mobile, Android Phone, iPhone): Also lists Voice call and Video call (and Voice room only in shared spaces with Meetings enabled or an active room) because call icons are omitted from narrow phone headers."]},{"id":"feature-shared-space","title":"Shared Space & Chat","group":"Features","description":"Collaborative space with multi-author bubbles, reactions, pinned messages, and read receipts.","expected":"Shared header with Voice room, Voice call, Video call, Notifications bell, and Space info; pinned banner when pinned entries exist; distinct sender avatars/colors, emoji reactions, and double-check read receipts.","differences":["Mobile: Header call buttons collapse into Space ··· menu unless a call is active."]},{"id":"feature-editor-formatting","title":"Rich Editor & Formatting","group":"Features","description":"Inline formatting toolbar (Aa) for headings, lists, code blocks, spoilers, and multi-page notes.","expected":"Expanded formatting toolbar with bold/italic/strike, heading, bullet/numbered/checklist, quote, code block, spoiler/hidden text, and page controls.","differences":["Web: TipTap rich toolbar; Android/Apple: Native keyboard accessory / Compose formatting bar."]},{"id":"feature-multi-select","title":"Multi-Select Bar","group":"Features","description":"Select multiple entries for one-tap batch tagging, completion, moving, stacking, archiving, or trashing.","expected":"Selected entry highlight outlines, top Select all / Done controls, and bottom batch action bar (Tag, Move/Forward, Stack, Archive, Delete).","differences":["Web Desktop / macOS: Triggered via Cmd/Ctrl+click, Shift+click, or drag-box selection; Mobile via long-press."]},{"id":"feature-reply-composer","title":"Reply Composer Strip","group":"Features","description":"Reply directly to any entry or quoted excerpt with a live preview strip above the composer.","expected":"Dismissible quoted-reply preview strip directly above the composer showing target author/title/excerpt and close (×) button.","differences":[]},{"id":"feature-reactions","title":"Emoji Reactions Picker","group":"Features","description":"Quick emoji reactions on any note or shared chat message.","expected":"Quick-reaction emoji strip + expandable full emoji picker anchored to the entry bubble.","differences":[]},{"id":"feature-tag-picker","title":"Tag Picker","group":"Features","description":"Search, toggle, or create color-coded tags and grouped tags directly on an entry.","expected":"Search/create tag input, checked/unchecked color-coded tags, and mutually-exclusive tag group sections.","differences":[]},{"id":"feature-date-picker","title":"Date Filter Picker","group":"Features","description":"Filter any stream by presets (Today, Past 7 days), exact day, date range, or rolling span.","expected":"Quick presets (Today, Yesterday, Past 7 days, This month), custom date/range inputs, and clear filter button.","differences":[]},{"id":"feature-due-date-picker","title":"Todo Due Date Picker","group":"Features","description":"Schedule due dates, reminder times, start dates, waiting status, and repeating recurrences.","expected":"Due date quick picks + calendar, optional due time, start date for multi-day spans, Waiting toggle, and Repeat recurrence picker.","differences":[]},{"id":"feature-forward-picker","title":"Forward-to-Space Picker","group":"Features","description":"Forward one or more notes across personal, shared, or Telegram-linked spaces.","expected":"Searchable list of unlocked writable spaces showing icons/types with one-tap forward confirmation.","differences":[]},{"id":"feature-share-dialog","title":"Share & Public Link","group":"Features","description":"Share a single entry with specific people or generate a revocable read-only link.","expected":"Share by link toggle with copyable URL, revoke option, and clear notice if an entry is in an encrypted space (cannot be individually shared).","differences":[]},{"id":"feature-place-picker","title":"Place Picker (Map Pin)","group":"Features","description":"Search or drop a pin on the map to attach a geographic location to any entry.","expected":"Place search input, interactive map with draggable/tappable pin, resolved place name, and Confirm/Remove actions.","differences":["Android JVM (Fast): Skips native MapLibre `.so` rendering; verified on Android Emulator instead."]},{"id":"feature-entry-history","title":"Entry Version History","group":"Features","description":"Inspect past versions of an individual note with inline diffs and one-click restore.","expected":"List of saved snapshots with timestamps/authors, inline word diff view, and Restore this version action.","differences":[]},{"id":"feature-media-viewer","title":"Media Viewer","group":"Features","description":"Fullscreen zoomable photo & video viewer with favorites, Live Photos, and keyboard/swipe paging.","expected":"Dark fullscreen media stage, caption/counter overlay, Favorite, Info (EXIF), Edit, Share/Download, and Close controls.","differences":["Desktop (Web Desktop, macOS): Left/right arrow buttons + keyboard navigation; Mobile uses swipe gestures."]},{"id":"feature-photo-info","title":"Photo Info & EXIF Drawer","group":"Features","description":"View & edit photo captions, capture date, camera EXIF metadata, location, and original downloads.","expected":"Editable caption, capture date/time, camera/lens/dimensions EXIF details, mini-map/location when geotagged, and original download action.","differences":["Desktop: Side drawer next to the photo; Mobile: Bottom sheet over the photo."]},{"id":"feature-photo-editor","title":"Non-Destructive Photo Editor","group":"Features","description":"Crop, rotate, flip, and adjust brightness, contrast, saturation, and warmth without losing the original.","expected":"Live preview canvas, crop/rotate/flip controls, adjustment sliders, Reset to original, and Save/Cancel.","differences":[]},{"id":"feature-sticker-picker","title":"Emoji & Stickers Picker","group":"Features","description":"Send emojis, favorite custom stickers, collections, or synced Telegram sticker packs.","expected":"Emoji & Stickers tabs, search bar, Favorites, custom Collections, Telegram packs, and quick '+' Create sticker trigger.","differences":[]},{"id":"feature-sticker-maker","title":"Sticker Maker (Cutout)","group":"Features","description":"Turn any photo into a transparent die-cut sticker with outline, caption, and search label.","expected":"Transparent cutout preview on checkerboard, outline/caption/emoji/label controls, save-to-favorites toggle, and Save/Send button.","differences":[]},{"id":"feature-composer-add","title":"Composer Add Menu (+)","group":"Features","description":"Quickly attach todos, photos, videos, files, current location, or a map pin from the composer.","expected":"Action list with Todo, Photo or video, File, Current location, and Pick a place (plus Templates when available).","differences":[]},{"id":"feature-search-results","title":"Search Results & Filters","group":"Features","description":"Live search results with category count pills (Notes, Todos, Photos, Links, Files) and Archived toggle.","expected":"Query filled in search bar, single-line horizontal category pills with result counts, Archived toggle, and matching entry cards.","differences":[]},{"id":"feature-settings-history","title":"Settings & AI Activity History","group":"Features","description":"Reversible log of settings changes made by you, space members, or connected AI apps.","expected":"Newest-first audit list showing what changed (old → new), actor/AI app badge, timestamp, and 'Change back' revert button for reversible entries.","differences":[]},{"id":"locked-space","title":"Locked Space","group":"Security","description":"PIN-protected and end-to-end encrypted private spaces that auto-lock on background or unfocus.","expected":"Locked space header (no view-only eye or call icons), calm locked message bubble, bottom masked PIN composer with '+' unlock menu (Biometric / Forgot PIN recovery key) and no mic button.","differences":["Discreet lock mode: Header title/icon reflect the space's discreet display preference while locked."]},{"id":"sign-in","title":"Sign In","group":"Account","description":"Clean sign-in and demo entry point supporting multiple simultaneous accounts.","expected":"App branding, brief value proposition, Sign in with Google primary CTA, and local dev demo-account entry when running against a local server.","differences":["Native apps (Android / Apple): Sign-in opens system OAuth browser / ASWebAuthenticationSession and returns via custom URL scheme."]}],"videos":[{"id":"flow-context-menu","title":"Context Menu → More…","group":"Flows","description":"Opens a note context menu, drills into More…, and navigates back.","expected":"Primary context menu opens cleanly over the target entry, tapping More… reveals secondary actions, and Back returns to the primary menu.","differences":["Desktop uses anchored right-click popovers; Mobile uses native sheets/menus."]},{"id":"flow-compose-send","title":"Compose & Send Note","group":"Flows","description":"Types a new note in the composer and sends it into the journal.","expected":"Composer accepts typed text, submitting clears the input immediately, and the new note bubble appears at the bottom of the stream.","differences":[]},{"id":"flow-search-filter","title":"Search & Filter Chips","group":"Flows","description":"Searches for \"plan\" and toggles across Notes, Todos, and Archived category chips.","expected":"Typing 'plan' filters results live, category chips remain on a clean horizontal row without clipping, and tapping Notes/Todos/Archived filters the list.","differences":[]},{"id":"flow-multi-select","title":"Multi-Select & Undo","group":"Flows","description":"Selects multiple entries to reveal the batch action bar, archives them, and clicks Undo.","expected":"Multiple bubbles show selected state, batch bar appears at the bottom, Archive removes them with an Undo toast, and Undo restores them.","differences":[]},{"id":"flow-board-drag","title":"Kanban Board Workflow","group":"Flows","description":"Switches to the space's Kanban Board and moves a todo across status columns.","expected":"Board opens with compact 2-line cards in Open/Waiting/Done columns, and moving a todo from Open to Waiting updates column counts and card placement.","differences":["Web drags via pointer grip; Android supports drag handle and Move-to menu; Apple uses native SwiftUI drag-and-drop."]},{"id":"flow-editor-rich","title":"Rich Note Editing","group":"Flows","description":"Opens an entry, toggles the Aa formatting bar, updates content, and saves.","expected":"Entry opens in the editor, Aa toggles formatting tools cleanly, edits persist when closing back to the journal.","differences":[]},{"id":"flow-wiki-links","title":"[[ Wiki-Links & Autocomplete","group":"Flows","description":"Opens a note and types [[ to trigger wiki-link autocomplete and link to an existing note.","expected":"Typing `[[` surfaces matching note suggestions, selecting one inserts a clickable note link chip.","differences":[]},{"id":"flow-photo-viewer","title":"Photos → Viewer → EXIF Info","group":"Flows","description":"Opens a photo from the Photos gallery, views fullscreen, and expands the Details/EXIF panel.","expected":"Tapping a photo enters fullscreen viewer smoothly, Info opens the EXIF/caption panel without obscuring close controls.","differences":["Desktop opens Info as a side panel; Mobile opens it as a bottom sheet."]},{"id":"flow-space-switcher","title":"Spaces & Privacy","group":"Flows","description":"Switches from Personal to a shared space (Family) and a PIN-locked private space (Diary).","expected":"Switching to Family shows multi-author bubbles & call controls; switching to Diary shows the quiet PIN lock screen without leaking entries.","differences":[]},{"id":"flow-reactions-translate","title":"Emoji Reactions","group":"Flows","description":"Opens the emoji reaction picker on a note and reacts directly in the stream.","expected":"Reaction picker opens anchored to the entry and tapping an emoji immediately adds the reaction pill under the bubble.","differences":[]},{"id":"flow-reply-forward","title":"Reply & Forward Across Spaces","group":"Flows","description":"Starts a reply with quoted context, then opens Forward to… to pick a destination space.","expected":"Reply attaches the quoted preview strip above the composer; Forward to… lists destination spaces clearly.","differences":[]}],"variants":[{"id":"web-desktop-light","platform":"web","formFactor":"desktop","label":"Web Desktop","size":"1440×900","theme":"light"},{"id":"web-desktop-dark","platform":"web","formFactor":"desktop","label":"Web Desktop","size":"1440×900","theme":"dark"},{"id":"web-tablet-light","platform":"web","formFactor":"tablet","label":"Web Tablet","size":"840×1180","theme":"light"},{"id":"web-tablet-dark","platform":"web","formFactor":"tablet","label":"Web Tablet","size":"840×1180","theme":"dark"},{"id":"web-mobile-light","platform":"web","formFactor":"mobile","label":"Web Mobile","size":"390×844","theme":"light"},{"id":"web-mobile-dark","platform":"web","formFactor":"mobile","label":"Web Mobile","size":"390×844","theme":"dark"},{"id":"android-jvm-phone-light","platform":"android-jvm","formFactor":"mobile","label":"Android Phone (Fast JVM)","size":"412×915dp","theme":"light"},{"id":"android-jvm-phone-dark","platform":"android-jvm","formFactor":"mobile","label":"Android Phone (Fast JVM)","size":"412×915dp","theme":"dark"},{"id":"android-jvm-tablet-light","platform":"android-jvm","formFactor":"tablet","label":"Android Tablet (Fast JVM)","size":"900×1200dp","theme":"light"},{"id":"android-jvm-tablet-dark","platform":"android-jvm","formFactor":"tablet","label":"Android Tablet (Fast JVM)","size":"900×1200dp","theme":"dark"},{"id":"android-emu-phone-light","platform":"android-emu","formFactor":"mobile","label":"Android Phone (Emulator)","size":"Pixel 6","theme":"light"},{"id":"android-emu-phone-dark","platform":"android-emu","formFactor":"mobile","label":"Android Phone (Emulator)","size":"Pixel 6","theme":"dark"},{"id":"android-emu-tablet-light","platform":"android-emu","formFactor":"tablet","label":"Android Tablet (Emulator)","size":"Pixel Tablet","theme":"light"},{"id":"android-emu-tablet-dark","platform":"android-emu","formFactor":"tablet","label":"Android Tablet (Emulator)","size":"Pixel Tablet","theme":"dark"},{"id":"ios-iphone-light","platform":"apple","formFactor":"mobile","label":"iPhone","size":"iOS","theme":"light"},{"id":"ios-iphone-dark","platform":"apple","formFactor":"mobile","label":"iPhone","size":"iOS","theme":"dark"},{"id":"ipados-ipad-light","platform":"apple","formFactor":"tablet","label":"iPad","size":"iPadOS","theme":"light"},{"id":"ipados-ipad-dark","platform":"apple","formFactor":"tablet","label":"iPad","size":"iPadOS","theme":"dark"},{"id":"macos-desktop-light","platform":"apple","formFactor":"desktop","label":"macOS","size":"Desktop","theme":"light"},{"id":"macos-desktop-dark","platform":"apple","formFactor":"desktop","label":"macOS","size":"Desktop","theme":"dark"}],"snapshots":[{"id":"2026-12-17_212007_98aa658","timestamp":"2026-12-17T21:20:08.323Z","sha":"98aa658781528cfb1dc49d79bb060bb9396670f2","ref":"main","label":"","files":{"android-emu-phone-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-emu-phone-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-emu-tablet-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-emu-tablet-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-jvm-phone-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-jvm-phone-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-jvm-tablet-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-jvm-tablet-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"ios-iphone-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"ios-iphone-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"ipados-ipad-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"ipados-ipad-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"macos-desktop-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"macos-desktop-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-desktop-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-desktop-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-mobile-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-mobile-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-tablet-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-tablet-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"]},"videoFiles":{}},{"id":"2026-12-16_072513_f544711","timestamp":"2026-12-16T07:49:05.135Z","sha":"f544711a3b1da43e09ec7eeddec201b78ca56b60","ref":"main","label":"videos:all","files":{"android-emu-phone-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-emu-phone-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-emu-tablet-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-emu-tablet-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-jvm-phone-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-jvm-phone-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-jvm-tablet-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"android-jvm-tablet-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"ios-iphone-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"ios-iphone-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"ipados-ipad-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"ipados-ipad-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"macos-desktop-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"macos-desktop-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-desktop-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-desktop-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-mobile-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-mobile-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-tablet-dark":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"],"web-tablet-light":["archive","board","calendar","entry-sheet","feature-composer-add","feature-context-menu","feature-context-menu-more","feature-date-picker","feature-due-date-picker","feature-editor-formatting","feature-entry-history","feature-forward-picker","feature-media-viewer","feature-multi-select","feature-photo-editor","feature-photo-info","feature-place-picker","feature-reactions","feature-reply-composer","feature-search-results","feature-settings-history","feature-share-dialog","feature-shared-space","feature-space-menu","feature-sticker-maker","feature-sticker-picker","feature-tag-picker","files","history","journal","links","locked-space","map","photos","search","settings","settings-account","settings-appearance","settings-data","settings-feedback","settings-notifications","settings-privacy","settings-stickers","settings-writing","sign-in","space-settings","spaces","tags","templates","timeline","today","trash","upcoming"]},"videoFiles":{}}]};
+    const initialMode = new URLSearchParams(location.search).get('mode') === 'demo' ? 'demo' : 'qa';
+    const state = {
+      mode: initialMode,
+      snapA: '',
+      snapB: '',
+      theme: initialMode === 'demo' ? 'light' : 'both',
+      showParity: initialMode !== 'demo',
+      formFactor: 'all',
+      platform: 'all',
+      group: 'all',
+      query: '',
+      disabledDevices: new Set(),
+      lbScrollMode: false,
+    };
+    // Representative devices shown in Feature Demo mode (android-jvm-phone is used only as a fallback when no emulator phone exists).
+    const DEMO_PREFERRED_BASES = new Set(['web-desktop', 'macos-desktop', 'ios-iphone', 'android-emu-phone', 'android-jvm-phone']);
+    const DEMO_TABLET_BASES = new Set(['web-tablet', 'ipados-ipad', 'android-emu-tablet', 'android-jvm-tablet']);
+    const manifest = window.__MANIFEST__;
+
+    /** Applies the lightbox's fit/scroll mode to its stage and toggle button. */
+    function syncLbMode() {
+      const lbStage = document.getElementById('lbStage');
+      const lbToggle = document.getElementById('lbToggleMode');
+      lbStage.classList.toggle('scroll-mode', state.lbScrollMode);
+      lbToggle.classList.toggle('active', state.lbScrollMode);
+      lbToggle.textContent = state.lbScrollMode ? 'Fit to screen' : 'Full width (scroll)';
+    }
+
+    function esc(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function snapLabel(s) {
+      const parts = [s.id];
+      if (s.label) parts.push('(' + s.label + ')');
+      if (s.sha) parts.push(s.sha.slice(0, 7));
+      return parts.join(' ');
+    }
+
+    function deviceBase(v) {
+      return v.id.replace(/-(light|dark)$/, '');
+    }
+
+    function activeVariantsForSnap(snap) {
+      const present = new Set([...Object.keys(snap?.files || {}), ...Object.keys(snap?.videoFiles || {})]);
+      return manifest.variants.filter((v) => present.has(v.id));
+    }
+
+    function matchesQuickFilters(v) {
+      if (state.formFactor !== 'all' && v.formFactor !== state.formFactor) return false;
+      if (state.platform !== 'all' && v.platform !== state.platform) return false;
+      return true;
+    }
+
+    function matchesQuery(item, group) {
+      if (!state.query) return true;
+      return (
+        item.title.toLowerCase().includes(state.query) ||
+        item.id.toLowerCase().includes(state.query) ||
+        group.toLowerCase().includes(state.query) ||
+        (item.description || '').toLowerCase().includes(state.query) ||
+        // Parity text only counts while it's visible, so every hit shows where it matched.
+        (state.showParity && (item.expected || '').toLowerCase().includes(state.query)) ||
+        (state.showParity && Array.isArray(item.differences) && item.differences.some((d) => d.toLowerCase().includes(state.query)))
+      );
+    }
+
+    function renderParitySpec(item) {
+      const diffs = Array.isArray(item.differences) ? item.differences : [];
+      if (!item.expected && diffs.length === 0) return null;
+      const box = document.createElement('div');
+      box.className = 'parity-spec';
+      let markup = '';
+      if (item.expected) {
+        markup += '<div class="parity-spec__row"><span class="parity-spec__label">Expected on all platforms</span><span class="parity-spec__text">' + esc(item.expected) + '</span></div>';
+      }
+      if (diffs.length > 0) {
+        markup += '<div><span class="parity-spec__label">Intentional platform differences</span><ul class="parity-spec__list">' +
+          diffs.map((d) => '<li>' + esc(d) + '</li>').join('') +
+          '</ul></div>';
+      } else {
+        markup += '<div class="parity-spec__equal">Full 1:1 cross-platform parity expected (no intentional platform-specific differences).</div>';
+      }
+      box.innerHTML = markup;
+      return box;
+    }
+
+    function syncModeUI() {
+      document.body.classList.toggle('demo-mode', state.mode === 'demo');
+      document.body.classList.toggle('hide-parity', !state.showParity);
+      document.querySelectorAll('#modeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
+      document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.theme === state.theme));
+      const parityBtn = document.getElementById('parityToggleBtn');
+      parityBtn.classList.toggle('active', state.showParity);
+      parityBtn.setAttribute('aria-pressed', String(state.showParity));
+    }
+
+    function syncResetButton() {
+      const hasFilters =
+        state.disabledDevices.size > 0 ||
+        state.formFactor !== 'all' ||
+        state.platform !== 'all' ||
+        state.group !== 'all' ||
+        Boolean(state.query);
+      const btn = document.getElementById('resetFiltersBtn');
+      if (btn) btn.style.display = hasFilters ? '' : 'none';
+    }
+
+    function init() {
+      const selA = document.getElementById('snapA');
+      const selB = document.getElementById('snapB');
+      selA.innerHTML = '';
+      selB.innerHTML = '<option value="">None (cross-platform grid)</option>';
+      for (const s of manifest.snapshots) {
+        const o1 = document.createElement('option');
+        o1.value = s.id; o1.textContent = snapLabel(s); selA.appendChild(o1);
+        const o2 = document.createElement('option');
+        o2.value = s.id; o2.textContent = snapLabel(s); selB.appendChild(o2);
+      }
+      state.snapA = manifest.snapshots[0]?.id || '';
+      selA.value = state.snapA;
+
+      selA.onchange = () => { state.snapA = selA.value; renderGroupBar(); renderVariantBar(); render(); };
+      selB.onchange = () => { state.snapB = selB.value; render(); };
+      let searchTimer = null;
+      document.getElementById('searchInput').oninput = (e) => {
+        const next = e.target.value.trim().toLowerCase();
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          state.query = next;
+          syncResetButton();
+          render();
+        }, 150);
+      };
+
+      document.querySelectorAll('#themeBtns button').forEach((btn) => {
+        btn.onclick = () => {
+          if (state.theme === btn.dataset.theme) return;
+          state.theme = btn.dataset.theme;
+          document.querySelectorAll('#themeBtns button').forEach((b) => b.classList.toggle('active', b === btn));
+          renderGroupBar();
+          render();
+        };
+      });
+
+      document.querySelectorAll('#sizeBtns button').forEach((btn) => {
+        btn.onclick = () => {
+          if (state.formFactor === btn.dataset.size) return;
+          state.formFactor = btn.dataset.size;
+          document.querySelectorAll('#sizeBtns button').forEach((b) => b.classList.toggle('active', b === btn));
+          renderVariantBar();
+          render();
+        };
+      });
+
+      document.querySelectorAll('#platformBtns button').forEach((btn) => {
+        btn.onclick = () => {
+          if (state.platform === btn.dataset.platform) return;
+          state.platform = btn.dataset.platform;
+          document.querySelectorAll('#platformBtns button').forEach((b) => b.classList.toggle('active', b === btn));
+          renderVariantBar();
+          render();
+        };
+      });
+
+      document.getElementById('resetFiltersBtn').onclick = () => {
+        clearTimeout(searchTimer);
+        state.formFactor = 'all';
+        state.platform = 'all';
+        state.group = 'all';
+        state.query = '';
+        state.disabledDevices.clear();
+        document.getElementById('searchInput').value = '';
+        document.querySelectorAll('#sizeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.size === 'all'));
+        document.querySelectorAll('#platformBtns button').forEach((b) => b.classList.toggle('active', b.dataset.platform === 'all'));
+        renderGroupBar();
+        renderVariantBar();
+        render();
+      };
+
+      const lb = document.getElementById('lightbox');
+      const lbStage = document.getElementById('lbStage');
+      document.getElementById('lbToggleMode').onclick = () => { state.lbScrollMode = !state.lbScrollMode; syncLbMode(); };
+      document.getElementById('lbClose').onclick = () => lb.classList.remove('open');
+      lb.onclick = (e) => { if (e.target === lb || e.target === lbStage) lb.classList.remove('open'); };
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
+
+      const applyMode = (mode) => {
+        if (state.mode === mode) return;
+        state.mode = mode;
+        state.showParity = mode !== 'demo';
+        if (mode === 'demo' && state.theme === 'both') {
+          state.theme = 'light';
+        }
+        syncModeUI();
+        renderGroupBar();
+        renderVariantBar();
+        render();
+      };
+      document.querySelectorAll('#modeBtns button').forEach((btn) => {
+        btn.onclick = () => applyMode(btn.dataset.mode);
+      });
+      document.getElementById('parityToggleBtn').onclick = () => {
+        state.showParity = !state.showParity;
+        syncModeUI();
+        // Search results depend on whether parity text is visible.
+        if (state.query) render();
+      };
+      syncModeUI();
+
+      renderGroupBar();
+      renderVariantBar();
+      render();
+      if (location.hash) {
+        try {
+          const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch {}
+      }
+    }
+
+    function renderGroupBar() {
+      const bar = document.getElementById('groupBar');
+      const snap = manifest.snapshots.find((s) => s.id === state.snapA);
+      const hasVideos = Boolean(
+        snap &&
+          snap.videoFiles &&
+          manifest.variants.some(
+            (v) => (state.theme === 'both' || v.theme === state.theme) && (snap.videoFiles[v.id] || []).length > 0,
+          ),
+      );
+      const screenGroups = Array.from(new Set(manifest.screens.map((s) => s.group)));
+      const videoGroups = hasVideos ? Array.from(new Set((manifest.videos || []).map((v) => v.group || 'Flows'))) : [];
+      const groups = ['all', ...screenGroups, ...videoGroups.filter((g) => !screenGroups.includes(g))];
+      if (!groups.includes(state.group)) state.group = 'all';
+      bar.innerHTML = '<span class="filter-label">Section</span>';
+      for (const g of groups) {
+        const btn = document.createElement('button');
+        btn.className = 'pill' + (state.group === g ? ' active' : '');
+        btn.textContent = g === 'all' ? 'All' : g;
+        btn.onclick = () => {
+          if (state.group === g) return;
+          state.group = g;
+          renderGroupBar();
+          render();
+        };
+        bar.appendChild(btn);
+      }
+    }
+
+    function renderVariantBar() {
+      const bar = document.getElementById('variantBar');
+      const snap = manifest.snapshots.find((s) => s.id === state.snapA);
+      const present = activeVariantsForSnap(snap).filter(matchesQuickFilters);
+      const grouped = new Map();
+      for (const v of present) {
+        const base = deviceBase(v);
+        if (!grouped.has(base)) grouped.set(base, { label: v.label, size: v.size, formFactor: v.formFactor });
+      }
+      bar.innerHTML = '<span class="filter-label">Devices</span>';
+      for (const [base, info] of grouped) {
+        const lbl = document.createElement('label');
+        lbl.className = 'pill';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = !state.disabledDevices.has(base);
+        cb.onchange = () => {
+          if (cb.checked) state.disabledDevices.delete(base);
+          else state.disabledDevices.add(base);
+          syncResetButton();
+          render();
+        };
+        lbl.appendChild(cb);
+        lbl.appendChild(document.createTextNode(info.size ? info.label + ' (' + info.size + ')' : info.label));
+        bar.appendChild(lbl);
+      }
+      syncResetButton();
+    }
+
+    function openLightbox(src, caption, preferScroll) {
+      document.getElementById('lbImg').src = src;
+      document.getElementById('lbCaption').textContent = caption;
+      state.lbScrollMode = Boolean(preferScroll);
+      syncLbMode();
+      document.getElementById('lbStage').scrollTop = 0;
+      document.getElementById('lightbox').classList.add('open');
+    }
+
+    function render() {
+      const root = document.getElementById('gallery');
+      root.innerHTML = '';
+      syncResetButton();
+      const snapA = manifest.snapshots.find((s) => s.id === state.snapA);
+      if (!snapA) {
+        root.innerHTML = '<div class="empty">No screenshots captured yet. Run the Screenshots GitHub Actions workflow.</div>';
+        document.getElementById('summaryBadge').textContent = '0 snapshots';
+        return;
+      }
+      const snapB = state.mode === 'demo' ? null : (state.snapB ? manifest.snapshots.find((s) => s.id === state.snapB) : null);
+      const hasMediaFor = (v) =>
+        Boolean(
+          (snapA.files[v.id] && snapA.files[v.id].length) ||
+            (snapA.videoFiles && snapA.videoFiles[v.id] && snapA.videoFiles[v.id].length) ||
+            (snapB && snapB.files[v.id] && snapB.files[v.id].length),
+        );
+      const hasMatchingEmu = (prefix) =>
+        manifest.variants.some(
+          (v) =>
+            v.id.startsWith(prefix) &&
+            matchesQuickFilters(v) &&
+            (state.theme === 'both' || v.theme === state.theme) &&
+            hasMediaFor(v),
+        );
+      const hasEmuPhone = state.platform !== 'android-jvm' && hasMatchingEmu('android-emu-phone-');
+      const hasEmuTablet = state.platform !== 'android-jvm' && hasMatchingEmu('android-emu-tablet-');
+      const demoBases = state.formFactor === 'tablet' ? DEMO_TABLET_BASES : DEMO_PREFERRED_BASES;
+
+      const variants = manifest.variants.filter((v) => {
+        if (!matchesQuickFilters(v)) return false;
+        if (state.theme !== 'both' && v.theme !== state.theme) return false;
+        if (!hasMediaFor(v)) return false;
+        if (state.mode === 'demo') {
+          const base = deviceBase(v);
+          if (base === 'android-jvm-phone' && hasEmuPhone) return false;
+          if (base === 'android-jvm-tablet' && hasEmuTablet) return false;
+          return demoBases.has(base);
+        }
+        return !state.disabledDevices.has(deviceBase(v));
+      });
+
+      const filesASets = new Map(variants.map((v) => [v.id, new Set(snapA.files[v.id] || [])]));
+      const filesBSets = snapB ? new Map(variants.map((v) => [v.id, new Set(snapB.files[v.id] || [])])) : null;
+      const videoMaps = new Map(
+        variants.map((v) => [v.id, new Map(((snapA.videoFiles && snapA.videoFiles[v.id]) || []).map((f) => [f.id, f]))]),
+      );
+
+      const visibleScreens = manifest.screens.filter((scr) => {
+        if (state.group !== 'all' && scr.group !== state.group) return false;
+        return matchesQuery(scr, scr.group);
+      });
+
+      const visibleVideos = (manifest.videos || []).filter((flow) => {
+        const g = flow.group || 'Flows';
+        if (state.group !== 'all' && g !== state.group) return false;
+        if (!matchesQuery(flow, g)) return false;
+        return variants.some((v) => videoMaps.get(v.id)?.has(flow.id));
+      });
+
+      document.getElementById('summaryBadge').textContent =
+        visibleScreens.length + ' screens' +
+        (visibleVideos.length ? ' · ' + visibleVideos.length + ' videos' : '') +
+        ' · ' + variants.length + ' variant' + (variants.length === 1 ? '' : 's');
+
+      if (variants.length === 0) {
+        root.innerHTML = '<div class="empty">No variants match the active Size / Platform / Device filters.</div>';
+        return;
+      }
+      if (visibleScreens.length === 0 && visibleVideos.length === 0) {
+        root.innerHTML = '<div class="empty">No screens or videos match the active Section / Search filter.</div>';
+        return;
+      }
+
+      const wideCards = state.formFactor === 'desktop';
+      const frag = document.createDocumentFragment();
+
+      for (const flow of visibleVideos) {
+        const flowVariants = variants.filter((v) => videoMaps.get(v.id)?.has(flow.id));
+        if (flowVariants.length === 0) continue;
+        const sec = document.createElement('section');
+        sec.className = 'screen-section';
+        sec.id = flow.id;
+        const head = document.createElement('div');
+        head.className = 'screen-head';
+        const descHtml = flow.description ? '<p class="screen-desc">' + esc(flow.description) + '</p>' : '';
+        head.innerHTML =
+          '<div class="screen-head-title"><h2>' +
+          esc(flow.title) +
+          '<span class="tag-video">Video</span><a class="anchor-link" href="#' +
+          esc(encodeURIComponent(flow.id)) +
+          '" title="Link to this flow">#</a></h2>' +
+          descHtml +
+          '</div>';
+        const right = document.createElement('div');
+        right.style.cssText = 'display:flex;align-items:center;gap:10px;';
+        const syncBtn = document.createElement('button');
+        syncBtn.className = 'sync-btn';
+        syncBtn.textContent = '▶ Play all in sync';
+        const metaSpan = document.createElement('span');
+        metaSpan.textContent = (flow.group || 'Flows') + ' · ' + flow.id;
+        right.appendChild(syncBtn);
+        right.appendChild(metaSpan);
+        head.appendChild(right);
+        sec.appendChild(head);
+        const flowSpec = renderParitySpec(flow);
+        if (flowSpec) sec.appendChild(flowSpec);
+
+        const grid = document.createElement('div');
+        grid.className = 'cards' + (wideCards ? ' wide' : '');
+        const videoEls = [];
+        for (const v of flowVariants) {
+          const entry = videoMaps.get(v.id)?.get(flow.id);
+          if (!entry) continue;
+          const card = document.createElement('div');
+          card.className = 'card';
+          card.innerHTML = '<div class="card-meta"><strong>' + esc(v.label) + '</strong><small>' + esc(v.size) + '</small></div>';
+          const wrap = document.createElement('div');
+          wrap.className = 'video-wrap';
+          const vid = document.createElement('video');
+          vid.controls = true;
+          vid.loop = true;
+          vid.muted = true;
+          vid.playsInline = true;
+          // Avoid 50+ eager Range requests on initial load; browsers load frames on play or seek.
+          vid.preload = 'none';
+          vid.src = 'snapshots/' + encodeURIComponent(snapA.id) + '/' + encodeURIComponent(v.id) + '/' + encodeURIComponent(entry.id + '.' + entry.ext);
+          videoEls.push(vid);
+          wrap.appendChild(vid);
+          card.appendChild(wrap);
+          grid.appendChild(card);
+        }
+        let playingAll = false;
+        syncBtn.onclick = () => {
+          playingAll = !playingAll;
+          syncBtn.textContent = playingAll ? '⏸ Pause all' : '▶ Play all in sync';
+          for (const el of videoEls) {
+            if (playingAll) {
+              el.currentTime = 0;
+              el.play().catch(() => {});
+            } else {
+              el.pause();
+            }
+          }
+        };
+        sec.appendChild(grid);
+        frag.appendChild(sec);
+      }
+
+      for (const scr of visibleScreens) {
+        const sec = document.createElement('section');
+        sec.className = 'screen-section';
+        sec.id = scr.id;
+        const badge = scr.fullPage ? '<span class="tag-fullpage">Full page</span>' : '';
+        const descHtml = scr.description ? '<p class="screen-desc">' + esc(scr.description) + '</p>' : '';
+        sec.innerHTML =
+          '<div class="screen-head"><div class="screen-head-title"><h2>' +
+          esc(scr.title) +
+          badge +
+          '<a class="anchor-link" href="#' +
+          esc(encodeURIComponent(scr.id)) +
+          '" title="Link to this feature">#</a></h2>' +
+          descHtml +
+          '</div><span>' +
+          esc(scr.group) +
+          ' · ' +
+          esc(scr.id) +
+          '</span></div>';
+        const scrSpec = renderParitySpec(scr);
+        if (scrSpec) sec.appendChild(scrSpec);
+        const grid = document.createElement('div');
+        grid.className = 'cards' + (wideCards ? ' wide' : '');
+
+        for (const v of variants) {
+          const card = document.createElement('div');
+          card.className = 'card';
+          card.innerHTML = '<div class="card-meta"><strong>' + esc(v.label) + ' · ' + esc(v.theme) + '</strong><small>' + esc(v.size) + '</small></div>';
+          const hasA = Boolean(filesASets.get(v.id)?.has(scr.id));
+          const hasB = Boolean(filesBSets?.get(v.id)?.has(scr.id));
+          const srcA = 'snapshots/' + encodeURIComponent(snapA.id) + '/' + encodeURIComponent(v.id) + '/' + encodeURIComponent(scr.id + '.png');
+          const srcB = snapB ? 'snapshots/' + encodeURIComponent(snapB.id) + '/' + encodeURIComponent(v.id) + '/' + encodeURIComponent(scr.id + '.png') : '';
+
+          if (snapB && hasA && hasB) {
+            const box = document.createElement('div');
+            box.className = 'compare-box';
+            box.innerHTML =
+              '<img class="base" loading="lazy" src="' + esc(srcA) + '" alt="' + esc(scr.title) + '" />' +
+              '<div class="overlay" style="clip-path: inset(0 50% 0 0)"><img loading="lazy" src="' + esc(srcB) + '" alt="" /></div>' +
+              '<div class="compare-divider" style="left:50%"></div>' +
+              '<input type="range" min="0" max="100" value="50" aria-label="Compare slider" />';
+            const slider = box.querySelector('input');
+            const ov = box.querySelector('.overlay');
+            const div = box.querySelector('.compare-divider');
+            slider.oninput = () => {
+              const pct = Number(slider.value);
+              ov.style.clipPath = 'inset(0 ' + (100 - pct) + '% 0 0)';
+              div.style.left = pct + '%';
+            };
+            card.appendChild(box);
+            const lbl = document.createElement('div');
+            lbl.className = 'compare-labels';
+            lbl.innerHTML = '<span>← ' + esc(snapB.id) + '</span><span>' + esc(snapA.id) + ' →</span>';
+            card.appendChild(lbl);
+          } else if (hasA) {
+            const wrap = document.createElement('div');
+            wrap.className = 'shot-wrap' + (scr.fullPage ? ' scrollable' : '');
+            const img = document.createElement('img');
+            img.loading = 'lazy';
+            img.src = srcA;
+            img.alt = scr.title + ' — ' + v.label + ' ' + v.theme;
+            img.onload = () => {
+              const isTall = img.naturalHeight > img.naturalWidth * 2.25;
+              if (isTall || (scr.fullPage && img.naturalHeight > img.naturalWidth * 1.35)) {
+                wrap.classList.add('scrollable');
+                if (!wrap.querySelector('.scroll-hint')) {
+                  const hint = document.createElement('span');
+                  hint.className = 'scroll-hint';
+                  hint.textContent = '↕ Scroll · Click to zoom';
+                  wrap.appendChild(hint);
+                }
+              }
+            };
+            wrap.onclick = () => {
+              const preferScroll = wrap.classList.contains('scrollable') && img.naturalHeight > img.naturalWidth * 1.5;
+              openLightbox(srcA, scr.title + ' · ' + v.label + ' (' + v.theme + ') · ' + snapA.id, preferScroll);
+            };
+            wrap.appendChild(img);
+            card.appendChild(wrap);
+          } else {
+            const miss = document.createElement('div');
+            miss.className = 'missing';
+            miss.textContent = 'Not captured for this variant';
+            card.appendChild(miss);
+          }
+          grid.appendChild(card);
+        }
+        sec.appendChild(grid);
+        frag.appendChild(sec);
+      }
+      root.appendChild(frag);
+    }
+
+    init();
+  </script>
+</body>
+</html>

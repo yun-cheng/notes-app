@@ -8,6 +8,12 @@ import {
 } from '../domain/chatSettings';
 import { detectFeedPlatform, FEED_PLATFORMS, feedPlatformLabel } from '../domain/feedParser';
 import { buildOpml, parseOpml, type OpmlFeedEntry } from '../domain/opml';
+import {
+  normalizePttBoardName,
+  parsePttBoardUrl,
+  PTT_BOARD_PRESETS,
+  PTT_MIN_PUSH_OPTIONS,
+} from '../domain/pttParser';
 import type { FeedPlatform, Vault } from '../domain/types';
 import { useServices } from '../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
@@ -56,8 +62,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [feeds, setFeeds] = useState<SpaceFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [mode, setMode] = useState<'rss' | 'push'>('rss');
+  const [mode, setMode] = useState<'rss' | 'ptt' | 'push'>('rss');
   const [url, setUrl] = useState('');
+  const [pttBoard, setPttBoard] = useState('');
+  const [pttMinPush, setPttMinPush] = useState(0);
+  const [pttSkipAnn, setPttSkipAnn] = useState(true);
   const [title, setTitle] = useState('');
   const [platform, setPlatform] = useState<FeedPlatform>('rss');
   const [platformTouched, setPlatformTouched] = useState(false);
@@ -72,6 +81,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   // OPML import state
   const opmlInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
+  const vaultIdRef = useRef(vault.id);
+  const loadSeqRef = useRef(0);
+  vaultIdRef.current = vault.id;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -122,8 +134,10 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   }, [vault.id, savedAuthors]);
 
   const loadFeeds = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    const targetVaultId = vault.id;
     if (!admin || vault.encryption) {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
         setLoadError(null);
       }
@@ -132,12 +146,18 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     setLoading(true);
     setLoadError(null);
     try {
-      const list = await listSpaceFeeds(vault.id);
-      if (mountedRef.current) setFeeds(list);
+      const list = await listSpaceFeeds(targetVaultId);
+      if (mountedRef.current && seq === loadSeqRef.current && vaultIdRef.current === targetVaultId) {
+        setFeeds(list);
+      }
     } catch (err) {
-      if (mountedRef.current) setLoadError(err instanceof Error ? err.message : 'Could not load feeds.');
+      if (mountedRef.current && seq === loadSeqRef.current && vaultIdRef.current === targetVaultId) {
+        setLoadError(err instanceof Error ? err.message : 'Could not load feeds.');
+      }
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current && vaultIdRef.current === targetVaultId) {
+        setLoading(false);
+      }
     }
   }, [admin, vault.id, vault.encryption]);
 
@@ -191,19 +211,31 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     });
   };
 
-  const switchMode = (next: 'rss' | 'push') => {
+  const switchMode = (next: 'rss' | 'ptt' | 'push') => {
     setMode(next);
     setError(null);
     if (!platformTouched) {
-      setPlatform(next === 'push' ? 'instagram' : url.trim() ? detectFeedPlatform(url, title) : 'rss');
+      setPlatform(
+        next === 'push' ? 'instagram' : next === 'ptt' ? 'ptt' : url.trim() ? detectFeedPlatform(url, title) : 'rss',
+      );
     }
   };
 
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
+    const targetVaultId = vault.id;
     let cleanUrl = url.trim();
-    if (mode === 'rss') {
+    let resolvedPttBoard: string | null = null;
+    if (mode === 'ptt') {
+      const raw = pttBoard.trim();
+      resolvedPttBoard = normalizePttBoardName(raw) ?? parsePttBoardUrl(raw)?.board ?? null;
+      if (!resolvedPttBoard) {
+        setError('Enter a PTT board name (e.g. Gossiping, Stock, Soft_Job) or pick one above.');
+        return;
+      }
+    } else if (mode === 'rss') {
       if (!cleanUrl) {
         setError('Paste a website, RSS, Atom, JSON Feed, or RSSHub URL.');
         return;
@@ -221,18 +253,30 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     }
     setSubmitting(true);
     try {
-      const res = await createSpaceFeed(vault.id, {
-        kind: mode,
-        ...(mode === 'rss' ? { url: cleanUrl, intervalMinutes } : {}),
+      const res = await createSpaceFeed(targetVaultId, {
+        kind: mode === 'push' ? 'push' : 'rss',
+        ...(mode === 'ptt' && resolvedPttBoard
+          ? {
+              pttBoard: resolvedPttBoard,
+              minPush: pttMinPush,
+              skipAnnouncements: pttSkipAnn,
+              intervalMinutes,
+              platform: 'ptt' as const,
+            }
+          : mode === 'rss'
+            ? { url: cleanUrl, intervalMinutes }
+            : {}),
         ...(title.trim() ? { title: title.trim() } : {}),
-        ...(platformTouched || mode === 'push' ? { platform } : {}),
+        ...(mode !== 'ptt' && (platformTouched || mode === 'push') ? { platform } : {}),
       });
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setFeeds((cur) => [res.feed, ...cur]);
       setLoadError(null);
       setUrl('');
+      setPttBoard('');
       setTitle('');
       setPlatformTouched(false);
-      setPlatform(mode === 'push' ? 'instagram' : 'rss');
+      setPlatform(mode === 'push' ? 'instagram' : mode === 'ptt' ? 'ptt' : 'rss');
       setNowTick(Date.now());
       if (mode === 'push' && res.token && res.pushUrl) {
         setRevealedToken({ feedId: res.feed.id, title: res.feed.title, token: res.token, pushUrl: res.pushUrl });
@@ -247,9 +291,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not add feed.');
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        setError(err instanceof Error ? err.message : 'Could not add feed.');
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -457,8 +505,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     <Section title="Feed sources">
       <p className="prose-note">
         Paste any website, RSS / Atom / JSON feed, or self-hosted <strong>RSSHub</strong> URL (feeds are auto-discovered
-        from normal site links), or create a <strong>Push bridge</strong> token for our browser extension,{' '}
-        <code>instagrapi</code>, or <code>twikit</code>.
+        from normal site links), pick a <strong>Taiwan PTT (批踢踢)</strong> board with live 推文, or create a{' '}
+        <strong>Push bridge</strong> token for our browser extension, <code>instagrapi</code>, or <code>twikit</code>.
       </p>
 
       <div className="feed-cfg__bar">
@@ -471,6 +519,15 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             onClick={() => switchMode('rss')}
           >
             RSS / Site URL
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'ptt'}
+            className={`feed-cfg__tab${mode === 'ptt' ? ' is-active' : ''}`}
+            onClick={() => switchMode('ptt')}
+          >
+            PTT Board (批踢踢)
           </button>
           <button
             type="button"
@@ -587,12 +644,76 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             }}
           />
         )}
+        {mode === 'ptt' && (
+          <div className="feed-cfg__ptt">
+            <div className="feed-cfg__ptt-presets" role="group" aria-label="Popular PTT boards">
+              {PTT_BOARD_PRESETS.map((preset) => {
+                const selected = pttBoard.trim().toLowerCase() === preset.board.toLowerCase();
+                return (
+                  <button
+                    key={preset.board}
+                    type="button"
+                    aria-pressed={selected}
+                    className={`feed-cfg__ptt-chip${selected ? ' is-active' : ''}`}
+                    disabled={submitting}
+                    onClick={() => {
+                      setPttBoard(preset.board);
+                      setError(null);
+                    }}
+                  >
+                    <strong>{preset.board}</strong>
+                    <span>{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="feed-cfg__row">
+              <input
+                type="text"
+                className="text-input"
+                aria-label="PTT board name"
+                placeholder="Board name or URL (e.g. Gossiping, Stock, Soft_Job)"
+                value={pttBoard}
+                maxLength={120}
+                disabled={submitting}
+                onChange={(e) => setPttBoard(e.target.value)}
+              />
+              <select
+                aria-label="Minimum push count"
+                value={pttMinPush}
+                disabled={submitting}
+                onChange={(e) => setPttMinPush(Number(e.target.value))}
+              >
+                {PTT_MIN_PUSH_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label className="feed-cfg__ptt-check">
+              <input
+                type="checkbox"
+                checked={pttSkipAnn}
+                disabled={submitting}
+                onChange={(e) => setPttSkipAnn(e.target.checked)}
+              />
+              <span>Skip pinned [公告] announcements (no PTT login required; live 推文 included)</span>
+            </label>
+          </div>
+        )}
         <div className="feed-cfg__row">
           <input
             type="text"
             className="text-input"
             aria-label="Feed label"
-            placeholder={mode === 'rss' ? 'Label (optional, e.g. @natgeo)' : 'Bridge name (e.g. My IG Home Feed)'}
+            placeholder={
+              mode === 'ptt'
+                ? 'Label (optional, e.g. PTT 股板)'
+                : mode === 'rss'
+                  ? 'Label (optional, e.g. @natgeo)'
+                  : 'Bridge name (e.g. My IG Home Feed)'
+            }
             value={title}
             maxLength={120}
             disabled={submitting}
@@ -604,22 +725,24 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               }
             }}
           />
-          <select
-            aria-label="Platform"
-            value={platform}
-            disabled={submitting}
-            onChange={(e) => {
-              setPlatform(e.target.value as FeedPlatform);
-              setPlatformTouched(true);
-            }}
-          >
-            {FEED_PLATFORMS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-          {mode === 'rss' && (
+          {mode !== 'ptt' && (
+            <select
+              aria-label="Platform"
+              value={platform}
+              disabled={submitting}
+              onChange={(e) => {
+                setPlatform(e.target.value as FeedPlatform);
+                setPlatformTouched(true);
+              }}
+            >
+              {FEED_PLATFORMS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {mode !== 'push' && (
             <select
               aria-label="Poll interval"
               value={intervalMinutes}
@@ -634,7 +757,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             </select>
           )}
           <button type="submit" className="btn btn--primary" disabled={submitting}>
-            {submitting ? 'Adding…' : mode === 'rss' ? 'Add & sync' : 'Create bridge'}
+            {submitting ? 'Adding…' : mode === 'push' ? 'Create bridge' : 'Add & sync'}
           </button>
         </div>
         {error && <p className="feed-cfg__error">{error}</p>}

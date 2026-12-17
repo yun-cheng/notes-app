@@ -26,6 +26,7 @@ import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../dom
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
+import { isPttArticleCard, PttComments, PttPushBadge } from './PttComments';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchWebPicture } from '../sync/http';
 import { useKeptHere } from './useKeptHere';
@@ -200,6 +201,8 @@ export function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
       <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>
         {feedPlatformLabel(platform)}
       </span>
+      {platform === 'ptt' && feed.pttBoard && <span className="ptt-board-pill">{feed.pttBoard}</span>}
+      {platform === 'ptt' && <PttPushBadge label={feed.pttPushLabel} score={feed.pttPushScore} />}
       {who && <span className="bubble__feed-author">{who}</span>}
       {secondary && <span className="bubble__feed-source">· {secondary}</span>}
       {onRemute && (
@@ -1822,10 +1825,42 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
       {text.view}
       {bilingualView}
       <AttachedFiles card={note} />
+      {!sched && isPttArticleCard(note) && <PttBubbleComments card={note} />}
       <BubbleMeta card={note} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} />
       <PageEdges pager={pager} />
       <BubbleCopy card={note} />
       {!sched && menu.view}
+    </div>
+  );
+}
+
+/** Expandable inline PTT推文 drawer inside a stream bubble (note or todo). */
+function PttBubbleComments({ card }: { card: NoteCard | TodoCard }) {
+  const inTrash = useInTrash();
+  const [open, setOpen] = useState(false);
+  if (inTrash || card.deleted || card.seq <= 0) return null;
+  const count = card.feed?.pttCommentCount;
+  return (
+    <div className="bubble__ptt-wrap">
+      <button
+        type="button"
+        className={`bubble__ptt-toggle${open ? ' is-open' : ''}`}
+        aria-expanded={open}
+        onMouseDown={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+      >
+        {open
+          ? '收起推文'
+          : typeof count === 'number' && count > 0
+            ? `💬 推文 (${count})`
+            : '💬 查看推文'}
+      </button>
+      {open && <PttComments card={card} compact />}
     </div>
   );
 }
@@ -2750,6 +2785,7 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
         <AttachedPhotos card={todo} />
         <FeedMedia card={todo} />
         <AttachedFiles card={todo} />
+        {!sched && isPttArticleCard(todo) && <PttBubbleComments card={todo} />}
         <BubbleMeta card={todo} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} />
       </div>
       <PageEdges pager={pager} />

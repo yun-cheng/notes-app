@@ -38,6 +38,7 @@ import {
 import type { FeedAiUsage, FeedAskCitation } from '../sync/protocol';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
+import { isPttArticleCard, PttComments, PttPushBadge } from './PttComments';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 import { useToast } from './Toast';
@@ -213,6 +214,7 @@ export default function FeedNewsroom({
   // Card expansion & muffled peek state
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const [expandedWhy, setExpandedWhy] = useState<Set<string>>(() => new Set());
+  const [expandedPttComments, setExpandedPttComments] = useState<Set<string>>(() => new Set());
   const [peekedMuted, setPeekedMuted] = useState<Set<string>>(() => new Set());
 
   // Briefing & Trends state (honors `?window=24h` deep-links from Morning Briefing Web Push notifications).
@@ -798,6 +800,20 @@ export default function FeedNewsroom({
             {pinned ? 'Pinned' : 'Pin'}
           </button>
         )}
+        {isPttArticleCard(card) && (
+          <button
+            type="button"
+            className={`newsroom-act${expandedPttComments.has(card.id) ? ' is-on' : ''}`}
+            aria-expanded={expandedPttComments.has(card.id)}
+            onClick={() => toggleSet(setExpandedPttComments, card.id)}
+          >
+            {expandedPttComments.has(card.id)
+              ? '收起推文'
+              : typeof card.feed?.pttCommentCount === 'number' && card.feed.pttCommentCount > 0
+                ? `💬 推文 (${card.feed.pttCommentCount})`
+                : '💬 推文'}
+          </button>
+        )}
         <button type="button" className="newsroom-act" onClick={() => handleOpenCard(card)}>
           Open note
         </button>
@@ -827,6 +843,8 @@ export default function FeedNewsroom({
       <div className={isRelated ? 'newsroom-related__item' : 'newsroom-card__inner'}>
         <div className="newsroom-card__meta">
           <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>{feedPlatformLabel(platform)}</span>
+          {platform === 'ptt' && card.feed?.pttBoard && <span className="ptt-board-pill">{card.feed.pttBoard}</span>}
+          {platform === 'ptt' && <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />}
           {author && <span className="newsroom-card__author">{author}</span>}
           <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
           {ai && <span className="newsroom-kind-pill">{FEED_KIND_LABELS[ai.kind]}</span>}
@@ -932,6 +950,9 @@ export default function FeedNewsroom({
         )}
 
         {renderCardActions(item)}
+        {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
+          <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
+        )}
       </div>
     );
   };
@@ -1459,6 +1480,8 @@ export default function FeedNewsroom({
                         <div className="newsroom-visual-card__body">
                           <div className="newsroom-card__meta">
                             <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>{feedPlatformLabel(platform)}</span>
+                            {platform === 'ptt' && card.feed?.pttBoard && <span className="ptt-board-pill">{card.feed.pttBoard}</span>}
+                            {platform === 'ptt' && <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />}
                             {author && <span className="newsroom-card__author">{author}</span>}
                             <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
                           </div>
@@ -1484,6 +1507,9 @@ export default function FeedNewsroom({
                             </div>
                           )}
                           {renderCardActions(item)}
+                          {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
+                            <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
+                          )}
                         </div>
                       </article>
                     );

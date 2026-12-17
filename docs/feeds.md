@@ -8,8 +8,9 @@ Because imported posts land as native entries, they automatically work with `not
 
 ## 1. What Is Built Today (v1 + v2)
 
-- **Pull mode (RSS 2.0 / Atom 1.0 / JSON Feed 1.x + Auto-Discovery + OPML):**
-  - Open **Space → Settings → Feed sources → RSS / RSSHub URL** to subscribe a Space to up to 25 feeds.
+- **Pull mode (RSS 2.0 / Atom 1.0 / JSON Feed 1.x + Auto-Discovery + OPML + Native Taiwan PTT Boards):**
+  - Open **Space → Settings → Feed sources → RSS / Site URL** to subscribe a Space to up to 25 feeds.
+  - **Native Taiwan PTT (批踢踢) Boards (Zero-Login):** Open **Space → Settings → Feed sources → PTT Board (批踢踢)** to pick from popular boards (`Gossiping`, `Stock`, `Soft_Job`, `Tech_Job`, `C_Chat`, `Lifeismoney`, `MobileComm`, `NBA`, `Baseball`, `Beauty`, `Japan_Travel`, `home-sale`) or enter any board name/URL, with optional push-score threshold (`All`, `≥ 10 推`, `≥ 30 推`, `≥ 50 推`, `爆`), `[公告]` filtering, automatic `Cookie: over18=1` handling, full article body & image extraction, **live PTT 推/噓/→ comment viewer** (`All` / `推` / `噓` / `原PO` filters + Refresh) inside stream bubbles, Newsroom cards, and EntrySheet, plus 1-click **AI 整理推文** summaries via Gemma 4. Also forward-compatible with a future real-time `PyPtt` BBS WebSocket bridge via `POST /api/feeds/push`.
   - **Feed URL Auto-Discovery:** paste a regular blog or site URL (e.g. `https://example.com`) and the server probes `<link rel="alternate">` candidates automatically.
   - **OPML Import & Export:** import subscriptions from Feedly / Inoreader / NetNewsWire `.opml` files with per-feed selection and folder labels, or export a Space's RSS feeds as standard OPML 2.0.
   - Works natively with blogs, Substacks, YouTube channels, Reddit subreddits, Bluesky profiles, Mastodon, and self-hosted **[DIYgod/RSSHub](https://github.com/DIYgod/RSSHub)** / **[RSS-Bridge](https://github.com/RSS-Bridge/rss-bridge)** routes for Instagram, Threads, X, and Facebook.
@@ -22,13 +23,13 @@ Because imported posts land as native entries, they automatically work with `not
     - [`bridges/instagram_home_bridge.py`](../bridges/instagram_home_bridge.py) — local Instagram Home Feed via `subzeroid/instagrapi`
     - [`bridges/x_home_bridge.py`](../bridges/x_home_bridge.py) — local X Following timeline via `d60/twikit`
 - **Feedly / Tapestry / Reeder Reader Upgrades:**
-  - **Unified "All Feeds" View (`/journal?feeds=1`):** accessible under **More → Feeds**, with quick platform filter chips (`All`, `Instagram`, `Threads`, `X`, `Facebook`, `RSS`, etc.).
+  - **Unified "All Feeds" View (`/journal?feeds=1`):** accessible under **More → Feeds**, with quick platform filter chips (`All`, `Instagram`, `Threads`, `X`, `Facebook`, `PTT`, `RSS`, etc.).
   - **Per-Space Auto-Prune Retention:** auto-delete untouched feed posts after 7 / 14 / 30 / 90 days while keeping anything pinned, converted to a todo, tagged, reacted, archived, commented, reminded, shared, edited, or with photos saved to Drive forever.
   - **Tapestry Soft-Mute Mufflers:** per-Space muted keywords and authors collapse matching posts into a 1-line stub with **Peek** / **Hide** (preserving keyboard navigation, selection, and context menus without triggering auto-translation).
   - **Reeder Calm Mode:** optional per-Space toggle suppressing automatic unread counts and unread dividers on high-volume feed Spaces while still honoring explicit manual "Mark as unread".
   - **1-Click "Save photo(s) to Drive":** archives expiring external CDN preview photos into permanent Drive attachments on the entry.
 - **Native feed card presentation:**
-  - Platform badge (`Instagram`, `Threads`, `X`, `Facebook`, `YouTube`, `Reddit`, `Bluesky`, `Mastodon`, `RSS`), `@author` handle, clickable **Open ↗** link, and responsive lazy-loaded media grid with expired-image fallback.
+  - Platform badge (`Instagram`, `Threads`, `X`, `Facebook`, `YouTube`, `Reddit`, `Bluesky`, `Mastodon`, `PTT`, `RSS`), `@author` handle, clickable **Open ↗** link, and responsive lazy-loaded media grid with expired-image fallback.
   - Automatically paused and blocked on end-to-end encrypted Spaces; feed management and ingestion are restricted to Space owners and admins.
 
 ---

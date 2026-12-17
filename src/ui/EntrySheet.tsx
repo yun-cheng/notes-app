@@ -27,6 +27,7 @@ import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
 import { AddToStack, FeedMedia, FeedSourceHead } from './bubbles';
+import { isPttArticleCard, PttComments } from './PttComments';
 import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
@@ -290,6 +291,9 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
       {placing && <PlacePicker initial={card.location} onSave={(location) => void repo.update(card.id, { location })} onClose={() => setPlacing(false)} />}
       <ReactionsRow card={card} look="sheet" />
       {isStack(card) && !onBack && <StackList stack={card} />}
+      {isPttArticleCard(card) && !onBack && !card.deleted && card.seq > 0 && (
+        <PttComments card={card} defaultCollapsed={comments} />
+      )}
       <Comments card={card} focus={comments} />
       <Backlinks cardId={card.id} />
       <div className="note-sheet__bar">

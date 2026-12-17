@@ -49,7 +49,7 @@ export function useViewOnly(): boolean {
   return useSyncExternalStore(subscribe, () => current, () => false);
 }
 
-const READ_ONLY = { edit: false, comment: false, manage: false, share: false, protect: false } as const;
+const READ_ONLY = { edit: false, comment: false, manage: false, share: false, pin: false, protect: false } as const;
 
 /**
  * Around the Trash's entries: there they can be read, copied and picked, and only restored (`useCanRestore`), so

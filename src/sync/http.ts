@@ -10,7 +10,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -1175,8 +1175,8 @@ export async function sendTelemetryEvents(payload: {
   }).catch(() => undefined);
 }
 
-/** Telegram-style per-entry reminders & scheduled messages API (surfaces server error copy verbatim). */
-async function reminderRequest<T>(path: string, init?: RequestInit): Promise<T> {
+/** JSON API request helper that surfaces server `{ error }` copy verbatim. */
+async function jsonApiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await rawRequest(path, {
     ...init,
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
@@ -1187,7 +1187,7 @@ async function reminderRequest<T>(path: string, init?: RequestInit): Promise<T> 
 }
 
 export const fetchEntryReminders = (vaultId?: string) =>
-  reminderRequest<EntryRemindersResponse>(vaultId ? `/entry-reminders?vaultId=${encodeURIComponent(vaultId)}` : '/entry-reminders');
+  jsonApiRequest<EntryRemindersResponse>(vaultId ? `/entry-reminders?vaultId=${encodeURIComponent(vaultId)}` : '/entry-reminders');
 
 export const createEntryReminder = (body: {
   cardId: string;
@@ -1195,13 +1195,13 @@ export const createEntryReminder = (body: {
   remindAt: number;
   scope?: EntryReminderScope;
   title?: string;
-}) => reminderRequest<{ reminder: EntryReminderItem }>('/entry-reminders', { method: 'POST', body: JSON.stringify(body) });
+}) => jsonApiRequest<{ reminder: EntryReminderItem }>('/entry-reminders', { method: 'POST', body: JSON.stringify(body) });
 
 export const updateEntryReminder = (id: string, patch: { remindAt?: number; scope?: EntryReminderScope }) =>
-  reminderRequest<{ reminder: EntryReminderItem }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  jsonApiRequest<{ reminder: EntryReminderItem }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
 
 export const removeEntryReminder = (id: string) =>
-  reminderRequest<{ ok: true }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  jsonApiRequest<{ ok: true }>(`/entry-reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export const scheduleCard = (body: {
   id?: string;
@@ -1210,24 +1210,24 @@ export const scheduleCard = (body: {
   payload: string;
   remind?: boolean;
   remindScope?: EntryReminderScope;
-}) => reminderRequest<{ scheduled: ScheduledCardItem }>('/scheduled-cards', { method: 'POST', body: JSON.stringify(body) });
+}) => jsonApiRequest<{ scheduled: ScheduledCardItem }>('/scheduled-cards', { method: 'POST', body: JSON.stringify(body) });
 
 export const updateScheduledCard = (
   id: string,
   patch: { sendAt?: number; payload?: string; remind?: boolean; remindScope?: EntryReminderScope },
-) => reminderRequest<{ scheduled: ScheduledCardItem }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+) => jsonApiRequest<{ scheduled: ScheduledCardItem }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
 
 export const publishScheduledCardNow = (id: string) =>
-  reminderRequest<{ ok: true; cardId: string }>(`/scheduled-cards/${encodeURIComponent(id)}/send-now`, { method: 'POST' });
+  jsonApiRequest<{ ok: true; cardId: string }>(`/scheduled-cards/${encodeURIComponent(id)}/send-now`, { method: 'POST' });
 
 export const cancelScheduledCard = (id: string) =>
-  reminderRequest<{ ok: true }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  jsonApiRequest<{ ok: true }>(`/scheduled-cards/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export const deliverDueEntryReminders = () =>
-  reminderRequest<{ published: number; reminded: number }>('/entry-reminders/deliver-due', { method: 'POST' });
+  jsonApiRequest<{ published: number; reminded: number }>('/entry-reminders/deliver-due', { method: 'POST' });
 
 export const listSpaceFeeds = (vaultId: string) =>
-  reminderRequest<SpaceFeedListResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds`).then((r) => r.feeds);
+  jsonApiRequest<SpaceFeedListResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds`).then((r) => r.feeds);
 
 export const createSpaceFeed = (
   vaultId: string,
@@ -1240,7 +1240,7 @@ export const createSpaceFeed = (
     syncNow?: boolean;
   },
 ) =>
-  reminderRequest<CreateSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds`, {
+  jsonApiRequest<CreateSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds`, {
     method: 'POST',
     body: JSON.stringify(body),
   });
@@ -1256,19 +1256,73 @@ export const updateSpaceFeed = (
     rotateToken?: boolean;
   },
 ) =>
-  reminderRequest<CreateSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}`, {
+  jsonApiRequest<CreateSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
   });
 
 export const deleteSpaceFeed = (vaultId: string, feedId: string) =>
-  reminderRequest<{ ok: true }>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}`, {
+  jsonApiRequest<{ ok: true }>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}`, {
     method: 'DELETE',
   });
 
 export const syncSpaceFeedNow = (vaultId: string, feedId: string) =>
-  reminderRequest<SyncSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}/sync`, {
+  jsonApiRequest<SyncSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}/sync`, {
     method: 'POST',
+  });
+
+export const fetchFeedDigestState = (opts: { vaultId?: string; limit?: number } = {}) => {
+  const qs = new URLSearchParams();
+  if (opts.vaultId) qs.set('vaultId', opts.vaultId);
+  if (opts.limit) qs.set('limit', String(opts.limit));
+  const suffix = qs.toString() ? `?${qs}` : '';
+  return jsonApiRequest<FeedDigestStateResponse>(`/feeds/digest${suffix}`);
+};
+
+export const enrichFeedDigest = (body: { cardIds?: string[]; vaultId?: string; lang?: string; maxItems?: number } = {}) =>
+  jsonApiRequest<EnrichFeedDigestResponse>('/feeds/digest/enrich', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+export const saveFeedTasteProfile = (
+  patch: Partial<Pick<FeedTasteProfile, 'lang' | 'interestPrompt' | 'labelWeights' | 'authorWeights' | 'kindWeights' | 'serendipity'>> & {
+    resetLearned?: boolean;
+  },
+) =>
+  jsonApiRequest<FeedTasteResponse>('/feeds/taste', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+
+export const sendFeedFeedback = (cardId: string, signal: FeedFeedbackSignal) =>
+  jsonApiRequest<FeedFeedbackResponse>('/feeds/feedback', {
+    method: 'POST',
+    body: JSON.stringify({ cardId, signal }),
+  });
+
+export const fetchFeedBriefing = (body: {
+  windowKey?: FeedBriefingWindow;
+  label?: string;
+  vaultId?: string;
+  lang?: string;
+  force?: boolean;
+} = {}) =>
+  jsonApiRequest<FeedBriefingResponse>('/feeds/briefing', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+export const askMyFeed = (body: {
+  question: string;
+  windowKey?: FeedBriefingWindow;
+  label?: string;
+  vaultId?: string;
+  lang?: string;
+}) =>
+  jsonApiRequest<FeedAskResponse>('/feeds/ask', {
+    method: 'POST',
+    body: JSON.stringify(body),
   });
 
 export type { SpaceFeedItem };

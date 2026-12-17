@@ -65,6 +65,9 @@ import {
 } from '../../telegram/presence';
 import { isEventLine, withEvents } from '../../domain/spaceEvents';
 import { useSpaceEvents } from '../useSpaceEvents';
+import type { NewsroomMode } from '../FeedNewsroom';
+
+const FeedNewsroom = lazy(() => import('../FeedNewsroom'));
 
 
 /**
@@ -344,8 +347,13 @@ function JournalStream() {
   // In the list, a stack's entries are in it; the board shows each on its own.
   const items = useMemo(() => (filter.board ? all : foldStacks(all, stacksOf(index))), [all, filter.board, index]);
   const order = useMemo(() => (board ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : items.flatMap((i) => (isEventLine(i.card.id) ? [] : [i.card.id]))), [board, items]);
+  const [newsroomMode, setNewsroomMode] = useState<NewsroomMode>('for-you');
+  const inNewsroomPanel = !!filter.feeds && newsroomMode !== 'stream';
   const selection = useSelectionState(order);
-  useEntryShortcuts(selection, filter, !vaultLocked);
+  useEffect(() => {
+    if (inNewsroomPanel && selection.selecting) selection.clear();
+  }, [inNewsroomPanel, selection]);
+  useEntryShortcuts(selection, filter, !vaultLocked && !inNewsroomPanel);
   const navigate = useNavigate();
   const location = useLocation();
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
@@ -558,7 +566,7 @@ function JournalStream() {
 
   const selecting = selection.selecting;
   // The list of entries, which keeps its own place once it has any, rather than the board or a vault's lock.
-  const streamShown = !(vault && vaultLocked) && !vault?.withheld && !filter.board && (items.length > 0 || visibleScheduled.length > 0);
+  const streamShown = !(vault && vaultLocked) && !vault?.withheld && !filter.board && !inNewsroomPanel && (items.length > 0 || visibleScheduled.length > 0);
   // How many entries are on screen, beside the title; while picking, the title says how many are picked.
   const shown = vaultLocked ? 0 : selecting ? order.length : order.length + visibleScheduled.length;
   const count = shown > 0 && (
@@ -732,7 +740,7 @@ function JournalStream() {
                 filter={filter}
                 end={
                   <>
-                    {filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />}
+                    {filter.board ? <BoardMenu filter={filter} /> : !inNewsroomPanel ? <SortMenu filter={filter} /> : null}
                     {!scheduleView && <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />}
                   </>
                 }
@@ -783,6 +791,48 @@ function JournalStream() {
               <BatchBar selection={selection} />
             </FloatDock>
           </>
+        ) : filter.feeds ? (
+          <StreamChatProvider value={chatActions}>
+            <SpaceMembersProvider members={spaceMembers}>
+            <SpacePresenceProvider value={spacePresence}>
+            <OneOnOneProvider value={effectiveOneOnOne}>
+              <Suspense fallback={null}>
+                <FeedNewsroom
+                  cards={translatableCards}
+                  vaultId={filter.vaultId}
+                  mode={newsroomMode}
+                  onModeChange={setNewsroomMode}
+                  filtered={filtered || !!filter.feedPlatform || !!filter.vaultIds?.length}
+                  searchWords={words}
+                  chronologicalView={
+                    <>
+                      <Stream
+                        key={`stream:${journalPath(filter)}`}
+                        place={`stream:${journalPath(filter)}`}
+                        items={items}
+                        sort={filter.sort ?? 'written'}
+                        chatRoom={chatRoom}
+                        vaultAliasId={vault?.my_alias_id}
+                        jumpTo={pendingJump}
+                        unreadDivider={activeUnreadDivider}
+                        empty={
+                          words
+                            ? `Nothing here has “${words}” in it.`
+                            : 'No feed posts yet. Open any space’s Settings → Feed sources to subscribe to RSS / RSSHub feeds or create a Push bridge.'
+                        }
+                      />
+                      <FloatDock open={selecting || viewOnly}>
+                        {viewOnly && !selecting ? <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} /> : <BatchBar selection={selection} />}
+                      </FloatDock>
+                      {!selecting && !viewOnly && <ScrollJump to="both" floating />}
+                    </>
+                  }
+                />
+              </Suspense>
+            </OneOnOneProvider>
+            </SpacePresenceProvider>
+            </SpaceMembersProvider>
+          </StreamChatProvider>
         ) : (
           <StreamChatProvider value={chatActions}>
             <SpaceMembersProvider members={spaceMembers}>
@@ -815,8 +865,6 @@ function JournalStream() {
                     ? filter.has || filter.when || filter.tagId
                       ? 'No scheduled messages or reminders match these filters.'
                       : 'No scheduled messages or reminders here yet. Right-click any entry to set a reminder, or right-click Send below to schedule a message.'
-                  : filter.feeds
-                    ? 'No feed posts yet. Open any space’s Settings → Feed sources to subscribe to RSS / RSSHub feeds or create a Push bridge.'
                   : filter.type === 'stack'
                     ? 'No stacks here yet. Pick two or more entries and press Stack in the bar at the bottom to make one.'
                   : filter.template

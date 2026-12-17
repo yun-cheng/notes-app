@@ -70,6 +70,10 @@ object VaultOps {
             photo_ocr = encryption == null && changes.photo_ocr != false,
             members_need_pin = pin != null && encryption == null && (changes.members_need_pin == true),
             ai_access_override = override,
+            notify = if (changes.clearNotify) null else changes.notify,
+            chat = if (changes.clearChat) null else changes.chat,
+            pinned_at = if (changes.clearPinnedAt) null else changes.pinned_at,
+            archived_at = if (changes.clearArchivedAt) null else changes.archived_at,
         )
     }
 
@@ -114,13 +118,18 @@ object VaultOps {
             changes.pinned_at != null -> changes.pinned_at
             else -> vault.pinned_at
         }
+        val archivedAt = when {
+            changes.clearArchivedAt -> null
+            changes.archived_at != null -> changes.archived_at
+            else -> vault.archived_at
+        }
         val name = if (isAdmin) changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name else vault.name
         if (!vault.isOwner) {
             val withheld = if (isEmptyMemberEnc) true else vault.withheld
             val memberGrant = encryption?.obj?.get("member")?.obj?.get("grant")
             val memberHasGrant = memberGrant != null && !memberGrant.isNull
             val effectiveLock = if (withheld == true && !memberHasGrant) "none" else if (hasLock) "pin" else "none"
-            return vault.copy(name = name, lock = effectiveLock, pin = pin, hidden = hidden, locked_display = lockedDisplay, encryption = encryption, withheld = withheld, notify = notify, chat = chat, pinned_at = pinnedAt)
+            return vault.copy(name = name, lock = effectiveLock, pin = pin, hidden = hidden, locked_display = lockedDisplay, encryption = encryption, withheld = withheld, notify = notify, chat = chat, pinned_at = pinnedAt, archived_at = archivedAt)
         }
         val membersNeedPin = when {
             changes.members_need_pin != null -> pin != null && !hasActiveEncryption && changes.members_need_pin
@@ -171,6 +180,7 @@ object VaultOps {
             notify = notify,
             chat = chat,
             pinned_at = pinnedAt,
+            archived_at = archivedAt,
         )
     }
 

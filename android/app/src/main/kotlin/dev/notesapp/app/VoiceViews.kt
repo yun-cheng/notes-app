@@ -577,8 +577,17 @@ private fun Waveform(peaks: List<Double>, progress: Double, modifier: Modifier =
  * Done, or stopping by itself after 15 minutes, hands what was recorded on.
  */
 class VoiceRecording {
-    /** When it started, or 0 when it isn't recording. */
+    /** When it started (non-zero while a recording session is active, even when paused). */
     var started by mutableLongStateOf(0L)
+        private set
+    /** Whether recording is currently paused. */
+    var paused by mutableStateOf(false)
+        private set
+    /** Accumulated recorded milliseconds from completed active segments before the current segment. */
+    var accumulatedMs by mutableLongStateOf(0L)
+        private set
+    /** Timestamp when the current active recording segment began (0 when paused or stopped). */
+    var segmentStart by mutableLongStateOf(0L)
         private set
     /** How loud it was over the last few seconds, oldest first, each from 0 to 100. */
     var levels by mutableStateOf(List(LEVELS) { 0f })
@@ -586,6 +595,11 @@ class VoiceRecording {
     val isRecording get() = started != 0L
     private var recorder: Recorder? = null
     private var done: ((Recorder) -> Unit)? = null
+
+    fun elapsedMs(now: Long = System.currentTimeMillis()): Long {
+        if (started == 0L) return 0L
+        return if (paused || segmentStart == 0L) accumulatedMs else accumulatedMs + (now - segmentStart).coerceAtLeast(0L)
+    }
 
     /** Starts, unless it's recording already; `done` gets the recorder once it's stopped and kept. */
     fun start(done: (Recorder) -> Unit): Boolean {
@@ -595,15 +609,36 @@ class VoiceRecording {
         recorder = r
         this.done = done
         levels = List(LEVELS) { 0f }
-        started = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        accumulatedMs = 0L
+        paused = false
+        segmentStart = now
+        started = now
         return true
+    }
+
+    /** Pauses or resumes the active voice recording, stopping AudioRecord hardware while paused. */
+    fun togglePause() {
+        val r = recorder ?: return
+        val now = System.currentTimeMillis()
+        if (!paused) {
+            accumulatedMs += (now - segmentStart).coerceAtLeast(0L)
+            segmentStart = 0L
+            r.setPaused(true)
+            paused = true
+        } else {
+            r.setPaused(false)
+            segmentStart = now
+            paused = false
+        }
     }
 
     /** Takes how loud it is now, and stops it once it's run as long as one can. */
     fun sample() {
         val r = recorder ?: return
+        if (paused) return
         levels = levels.drop(1) + minOf(100f, round(r.level * 400f))
-        if (System.currentTimeMillis() - started >= MAX_SECONDS * 1000) finish(true)
+        if (elapsedMs() >= MAX_SECONDS * 1000L) finish(true)
     }
 
     /** Stops, keeping what was recorded or throwing it away. */
@@ -611,6 +646,9 @@ class VoiceRecording {
         val r = recorder ?: return
         recorder = null
         started = 0L
+        paused = false
+        accumulatedMs = 0L
+        segmentStart = 0L
         val d = done
         done = null
         if (keep && d != null) d(r) else r.discard()
@@ -622,7 +660,7 @@ class VoiceRecording {
     }
 }
 
-/** The bar over the box while a voice message records, as the web's: a dot, the time, how loud it is now, Discard and Done. */
+/** The bar over the box while a voice message records, as the web's: a dot, the time, how loud it is now, Pause/Resume, Discard and Done. */
 @Composable
 fun VoiceRecordingBar(recording: VoiceRecording) {
     val started = recording.started
@@ -637,34 +675,41 @@ fun VoiceRecordingBar(recording: VoiceRecording) {
         1f, 0.3f, infiniteRepeatable(tween(600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "dot",
     )
     val accent = Theme.accent
+    val isPaused = recording.paused
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Row(
-            Modifier.semantics(mergeDescendants = false) { contentDescription = "Recording a voice message" }
+            Modifier.semantics(mergeDescendants = false) { contentDescription = if (isPaused) "Voice recording paused" else "Recording a voice message" }
                 .shadow(6.dp, CircleShape).clip(CircleShape).background(Theme.raised).border(1.dp, Theme.line, CircleShape)
                 .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(10.dp).graphicsLayer { alpha = dim }.clip(CircleShape).background(Theme.alert))
+            Box(Modifier.size(10.dp).graphicsLayer { alpha = if (isPaused) 0.4f else dim }.clip(CircleShape).background(if (isPaused) Theme.muted else Theme.alert))
             Text(
-                Doc.clipLength(((now - started).coerceAtLeast(0) / 1000).toDouble()), Modifier.widthIn(min = 38.dp),
+                Doc.clipLength((recording.elapsedMs(now) / 1000L).toDouble()), Modifier.widthIn(min = 38.dp),
                 fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text, style = TextStyle(fontFeatureSettings = "tnum"),
             )
-            Canvas(Modifier.size(112.dp, 26.dp).clearAndSetSemantics {}) {
+            Canvas(Modifier.size(88.dp, 26.dp).clearAndSetSemantics {}) {
                 val bars = recording.levels
                 val gap = 2.dp.toPx()
                 val w = (size.width - gap * (bars.size - 1)) / bars.size
                 bars.forEachIndexed { i, level ->
                     val h = size.height * maxOf(8f, level) / 100f
-                    drawRoundRect(accent, Offset(i * (w + gap), (size.height - h) / 2), Size(w, h), CornerRadius(2.dp.toPx()))
+                    drawRoundRect(if (isPaused) accent.copy(alpha = 0.45f) else accent, Offset(i * (w + gap), (size.height - h) / 2), Size(w, h), CornerRadius(2.dp.toPx()))
                 }
             }
             Icon(
+                if (isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                if (isPaused) "Resume recording" else "Pause recording",
+                Modifier.size(34.dp).clip(CircleShape).background(if (isPaused) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent).clickable { recording.togglePause() }.padding(6.dp),
+                tint = if (isPaused) Theme.accent else Theme.text,
+            )
+            Icon(
                 Icons.Outlined.Delete, "Discard the recording",
-                Modifier.size(36.dp).clip(CircleShape).clickable { recording.finish(false) }.padding(7.dp), tint = Theme.muted,
+                Modifier.size(34.dp).clip(CircleShape).clickable { recording.finish(false) }.padding(6.dp), tint = Theme.muted,
             )
             Row(
-                Modifier.clip(CircleShape).background(Theme.accent).clickable { recording.finish(true) }.padding(start = 12.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                Modifier.clip(CircleShape).background(Theme.accent).clickable { recording.finish(true) }.padding(start = 11.dp, end = 13.dp, top = 7.dp, bottom = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Filled.Stop, null, Modifier.size(16.dp), tint = Theme.onAccent)
                 Text("Done", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.onAccent)
@@ -732,10 +777,28 @@ class Recorder {
     private var record: AudioRecord? = null
     private val out = ByteArrayOutputStream()
     @Volatile private var running = false
+    @Volatile var paused = false
+        private set
     private var thread: Thread? = null
     /** How loud the last tenth of a second was: the root of its mean square, from 0 to 1. */
     @Volatile var level = 0f
         private set
+
+    private val recordLock = Any()
+
+    fun setPaused(next: Boolean) {
+        synchronized(recordLock) {
+            if (paused == next) return
+            paused = next
+            val r = record ?: return
+            if (next) {
+                level = 0f
+                runCatching { if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() }
+            } else if (running) {
+                runCatching { if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) r.startRecording() }
+            }
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
@@ -744,13 +807,23 @@ class Recorder {
         if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); return false }
         record = r
         running = true
+        paused = false
         r.startRecording()
         thread = Thread {
             // A tenth of a second at a time, so how loud it is now keeps up.
             val buf = ByteArray(Voice.RATE / 10 * 2)
             while (running) {
+                if (paused) {
+                    level = 0f
+                    try { Thread.sleep(50) } catch (_: InterruptedException) {}
+                    continue
+                }
                 val n = r.read(buf, 0, buf.size)
                 if (n <= 0) continue
+                if (paused) {
+                    level = 0f
+                    continue
+                }
                 synchronized(out) { out.write(buf, 0, n) }
                 var sum = 0.0
                 for (i in 0 until n / 2) {
@@ -767,15 +840,25 @@ class Recorder {
     fun discard() {
         running = false
         val t = thread
-        Thread { t?.join(); record?.stop(); record?.release() }.start()
+        Thread {
+            t?.join()
+            synchronized(recordLock) {
+                runCatching { if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) record?.stop() }
+                runCatching { record?.release() }
+                record = null
+            }
+        }.start()
     }
 
     /** Stops, and the sound as samples from -1 to 1. */
     suspend fun stop(): FloatArray = withContext(Dispatchers.IO) {
         running = false
         thread?.join()
-        record?.stop()
-        record?.release()
+        synchronized(recordLock) {
+            runCatching { if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) record?.stop() }
+            runCatching { record?.release() }
+            record = null
+        }
         val bytes = synchronized(out) { out.toByteArray() }
         FloatArray(bytes.size / 2) { i -> ((bytes[2 * i].toInt() and 0xff) or (bytes[2 * i + 1].toInt() shl 8)).toShort() / 32768f }
     }

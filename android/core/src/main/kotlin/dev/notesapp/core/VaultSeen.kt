@@ -62,7 +62,7 @@ object VaultSeen {
         val eligibleIds = HashSet<String>()
         val lockedEligibleIds = HashSet<String>()
         for (v in vaults) {
-            if (v.isWithheld) continue
+            if (v.isWithheld || v.isArchived) continue
             // Hidden spaces that are locked must never inflate app-wide unread totals or badges.
             if (v.hidden && v.id in locked) continue
             eligibleIds.add(v.id)

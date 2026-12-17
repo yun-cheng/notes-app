@@ -32,6 +32,7 @@ class NotesApplication : Application() {
         PhotoPeopleStore.init(this)
         TelegramLiveService.init(this)
         LinkPreviews.init(this)
+        ViewOnceState.init(this)
         model = AppModel(this, BuildConfig.SERVER)
         model.syncPeriodically()
         // Defer WorkManager, notification channel, and link-preview cache decoding off the main thread at cold launch.
@@ -235,11 +236,21 @@ class MainActivity : FragmentActivity() {
             intent.data = null
         } else if (data != null) {
             val path = data.path.orEmpty()
-            val joinToken = when {
-                data.scheme == BuildConfig.APP_SCHEME && data.host == "join" -> path.trimStart('/').takeIf { it.isNotEmpty() }
-                else -> dev.notesapp.core.Aliases.parseJoinToken(data.toString())
+            val folderToken = when {
+                data.scheme == BuildConfig.APP_SCHEME && data.host == "join-folder" -> path.trimStart('/').takeIf { it.isNotEmpty() }
+                path.startsWith("/join-folder/") -> path.removePrefix("/join-folder/").substringBefore('/').takeIf { it.isNotEmpty() }
+                else -> null
             }
-            if (joinToken != null) {
+            val joinToken = if (folderToken == null) {
+                when {
+                    data.scheme == BuildConfig.APP_SCHEME && data.host == "join" -> path.trimStart('/').takeIf { it.isNotEmpty() }
+                    else -> dev.notesapp.core.Aliases.parseJoinToken(data.toString())
+                }
+            } else null
+            if (folderToken != null) {
+                model.pendingJoinFolderToken = folderToken
+                intent.data = null
+            } else if (joinToken != null) {
                 model.pendingJoinToken = joinToken
                 intent.data = null
             } else {

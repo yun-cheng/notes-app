@@ -91,7 +91,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     val items = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, q) {
         val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
         model.index.trash.filter { c ->
-            c.isEntry && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || Doc.plainText(c.content).lowercase().contains(q))
+            c.isEntry && !c.isBlank && !c.viewOnce && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || Doc.plainText(c.content).lowercase().contains(q))
         }.sortedByDescending { it.updatedAt }
     }
     val tags = remember(model.index, filter, q) {

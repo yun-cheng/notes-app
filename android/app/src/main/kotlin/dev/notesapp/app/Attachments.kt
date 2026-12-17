@@ -225,7 +225,8 @@ object Attachments {
         val mime = bounds.outMimeType ?: return null
         val w = bounds.outWidth.toDouble()
         val h = bounds.outHeight.toDouble()
-        if (mime in setOf("image/png", "image/gif", "image/webp") && raw.size < 2_000_000 && maxOf(w, h) <= 2048) return Prepared(raw, mime, w, h)
+        val maxKeepBytes = if (mime == "image/gif") 12_000_000 else 2_000_000
+        if (mime in setOf("image/png", "image/gif", "image/webp") && raw.size < maxKeepBytes && maxOf(w, h) <= 2048) return Prepared(raw, mime, w, h)
         val bitmap = decodeScaled(raw, 2048, software = true) ?: return null
         return Prepared(bitmap.jpeg(85), "image/jpeg", bitmap.width.toDouble(), bitmap.height.toDouble())
     }
@@ -491,6 +492,7 @@ object Attachments {
         seal: Boolean? = null,
         fileName: String? = null,
         keepOriginal: Boolean = true,
+        skipVision: Boolean = false,
         motionVideo: Pair<ByteArray, String>? = null,
         onPatch: (dev.notesapp.core.PlacePatch) -> Unit = {},
     ): JsonElement {
@@ -529,7 +531,7 @@ object Attachments {
         }
         meta.taken?.let { attrs["taken"] = j(it) }
         meta.camera?.let { attrs["camera"] = cameraJson(it) }
-        if (!isCompanion) model.enqueuePhotoVision(id, vaultId, photo.data)
+        if (!isCompanion && !skipVision) model.enqueuePhotoVision(id, vaultId, photo.data)
 
         // One whose place can't be taken out isn't kept: the photo shown is.
         val original = when {
@@ -596,7 +598,7 @@ object Attachments {
                 patches[motionId] = clip.patch
             }
         }
-        if (!isCompanion) model.putPhotoPlace(id, vaultId, meta.place, patches)
+        if (!isCompanion && !skipVision) model.putPhotoPlace(id, vaultId, meta.place, patches)
         return jobj("type" to j("photo"), "attrs" to JsonObject(attrs))
     }
 
@@ -680,17 +682,19 @@ object Attachments {
     }
 
     /** Keeps a video with its still beside it, as a photo under the video's ID plus `-poster`. */
-    suspend fun addVideo(data: ByteArray, name: String, mime: String, vaultId: String, model: AppModel, given: String? = null): JsonElement {
+    suspend fun addVideo(data: ByteArray, name: String, mime: String, vaultId: String, model: AppModel, given: String? = null, skipVision: Boolean = false): JsonElement {
         val facts = videoFacts(data)
         val id = given ?: newId()
         var extra = jobj()
-        facts.poster?.let { p -> runCatching { addPhoto(p, vaultId, model, Doc.posterId(id), keepOriginal = false) }.getOrNull()?.let { extra = extra.with("poster", it["attrs"]["id"]) } }
+        facts.poster?.let { p -> runCatching { addPhoto(p, vaultId, model, Doc.posterId(id), keepOriginal = false, skipVision = skipVision) }.getOrNull()?.let { extra = extra.with("poster", it["attrs"]["id"]) } }
         facts.width?.let { extra = extra.with("width", j(it)) }
         facts.height?.let { extra = extra.with("height", j(it)) }
         facts.taken?.let { extra = extra.with("taken", j(it)) }
         val video = withoutPlace(data, hidesPlaces(vaultId, model))
-        model.putPhotoPlace(id, vaultId, facts.place, mapOf(id to video.patch))
-        facts.poster?.let { model.enqueuePhotoVision(id, vaultId, it) }
+        if (!skipVision) {
+            model.putPhotoPlace(id, vaultId, facts.place, mapOf(id to video.patch))
+            facts.poster?.let { model.enqueuePhotoVision(id, vaultId, it) }
+        }
         return addFile(video.data, name, mime, vaultId, model, facts.duration, extra, id)
     }
 

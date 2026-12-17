@@ -18,7 +18,7 @@ import dev.notesapp.core.json
 class SqliteStore(context: Context, name: String) : CardStore {
     private val helper = object : SQLiteOpenHelper(context, name, null, 1) {
         override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE cards (id TEXT PRIMARY KEY, vault_id TEXT NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE cards (id TEXT PRIMARY KEY, vault_id TEXT NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL, expires_at INTEGER, silent INTEGER)")
             db.execSQL("CREATE TABLE dirty (id TEXT PRIMARY KEY)")
             db.execSQL("CREATE TABLE vaults (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
             db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -34,6 +34,8 @@ class SqliteStore(context: Context, name: String) : CardStore {
         override fun onOpen(db: SQLiteDatabase) {
             db.execSQL("CREATE INDEX IF NOT EXISTS cards_by_change ON cards (updated_at)")
             db.execSQL("CREATE TABLE IF NOT EXISTS translations (card_id TEXT PRIMARY KEY, json TEXT NOT NULL)")
+            runCatching { db.execSQL("ALTER TABLE cards ADD COLUMN expires_at INTEGER") }
+            runCatching { db.execSQL("ALTER TABLE cards ADD COLUMN silent INTEGER") }
         }
     }
     private val db get() = helper.writableDatabase
@@ -62,20 +64,29 @@ class SqliteStore(context: Context, name: String) : CardStore {
         rows
     }
 
-    private val columns = "id, vault_id, updated_at, deleted, seq, payload"
+    private val columns = "id, vault_id, updated_at, deleted, seq, payload, expires_at, silent"
 
     /** Reads cards straight from the cursor into `CardRecord` without intermediate row lists or type boxing. */
     private fun readCards(sql: String, vararg args: String): List<CardRecord> = db.rawQuery(sql, args).use { c ->
         val out = ArrayList<CardRecord>(c.count.coerceAtLeast(0))
         while (c.moveToNext()) {
-            out.add(CardRecord(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3) != 0, c.getLong(4), c.getString(5)))
+            val expiresAt = if (c.columnCount > 6 && !c.isNull(6)) c.getLong(6) else null
+            val silent = if (c.columnCount > 7 && !c.isNull(7)) c.getInt(7) != 0 else null
+            out.add(CardRecord(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3) != 0, c.getLong(4), c.getString(5), expiresAt, silent))
         }
         out
     }
 
     private fun SQLiteDatabase.put(r: CardRecord) {
         insertWithOnConflict("cards", null, ContentValues().apply {
-            put("id", r.id); put("vault_id", r.vault_id); put("updated_at", r.updated_at); put("deleted", if (r.deleted) 1 else 0); put("seq", r.seq); put("payload", r.payload)
+            put("id", r.id)
+            put("vault_id", r.vault_id)
+            put("updated_at", r.updated_at)
+            put("deleted", if (r.deleted) 1 else 0)
+            put("seq", r.seq)
+            put("payload", r.payload)
+            if (r.expires_at != null) put("expires_at", r.expires_at) else putNull("expires_at")
+            if (r.silent != null) put("silent", if (r.silent == true) 1 else 0) else putNull("silent")
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -105,7 +116,7 @@ class SqliteStore(context: Context, name: String) : CardStore {
         }
     }
 
-    override fun listDirty() = readCards("SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload FROM cards c JOIN dirty d ON d.id = c.id")
+    override fun listDirty() = readCards("SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, c.silent FROM cards c JOIN dirty d ON d.id = c.id")
 
     override fun applyRemote(records: List<CardRecord>): Int = tx {
         if (records.isEmpty()) return@tx 0

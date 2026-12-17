@@ -100,6 +100,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.ui.unit.dp
@@ -186,6 +188,9 @@ fun Root() {
             }
             model.pendingJoinToken?.let { tok ->
                 JoinInviteDialog(initialToken = tok, onDismiss = { model.pendingJoinToken = null })
+            }
+            model.pendingJoinFolderToken?.let { tok ->
+                JoinFolderDialog(token = tok, onDismiss = { model.pendingJoinFolderToken = null })
             }
         }
     }
@@ -425,12 +430,16 @@ private fun Sidebar(
     val rawVaults = model.shownVaults
     val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
     val sortedVaults = remember(rawVaults, previews) {
-        rawVaults.sortedWith(
+        rawVaults.filterNot { it.isArchived }.sortedWith(
             compareByDescending<Vault> { (it.pinned_at ?: 0L) > 0L }
                 .thenByDescending { it.pinned_at ?: 0L }
                 .thenByDescending { previews[it.id]?.lastAt ?: 0L }
         )
     }
+    val archivedVaults = remember(rawVaults, previews) {
+        rawVaults.filter { it.isArchived }.sortedByDescending { previews[it.id]?.lastAt ?: 0L }
+    }
+    var archivedExpanded by remember { mutableStateOf(false) }
     // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
     val validFolder = model.pickedFolder.id
     val activeTab = shownTab(Settings.sidebarTab, rawVaults.size, home)
@@ -546,11 +555,77 @@ private fun Sidebar(
                 onLock = if (vault.isPrivate && vault.id !in model.lockedVaults) {
                     { model.lockNow(vault.id) }
                 } else null,
+                onArchiveToggle = {
+                    val arch = vault.isArchived
+                    model.scope.launch {
+                        runCatching {
+                            VaultEncryption(model).save(
+                                vault,
+                                if (arch) dev.notesapp.core.VaultChanges(clearArchivedAt = true)
+                                else dev.notesapp.core.VaultChanges(archived_at = System.currentTimeMillis()),
+                            )
+                            model.say(if (arch) "Unarchived “${vault.name}”" else "Archived “${vault.name}”")
+                        }
+                    }
+                },
             ) {
                 go(Page.forSpace(vault, vault.id in model.lockedVaults))
             }
         }
-        if (spacesIn(folderId).isEmpty()) {
+        if (folderId == dev.notesapp.core.FolderTab.ALL && archivedVaults.isNotEmpty()) {
+            item(key = "archived-spaces-hdr") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 2.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { archivedExpanded = !archivedExpanded }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Archive, null, Modifier.size(16.dp), tint = Theme.muted)
+                    Text("Archived (${archivedVaults.size})", Modifier.weight(1f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                    Icon(
+                        if (archivedExpanded) androidx.compose.material.icons.Icons.Outlined.KeyboardArrowUp else androidx.compose.material.icons.Icons.Outlined.KeyboardArrowDown,
+                        if (archivedExpanded) "Collapse archived spaces" else "Expand archived spaces",
+                        Modifier.size(16.dp),
+                        tint = Theme.muted,
+                    )
+                }
+            }
+            if (archivedExpanded) {
+                items(archivedVaults, key = { "av:${it.id}" }) { vault ->
+                    val selected = model.page.place == "space:${vault.id}"
+                    ChatVaultRow(
+                        vault,
+                        previews[vault.id],
+                        selected,
+                        badge = 0,
+                        locked = vault.id in model.lockedVaults,
+                        online = false,
+                        telegramAvatar = TelegramLiveService.presenceByVault[vault.id]?.avatarUrl,
+                        onPinToggle = {},
+                        onMarkRead = {},
+                        onMarkUnread = null,
+                        onLock = if (vault.isPrivate && vault.id !in model.lockedVaults) {
+                            { model.lockNow(vault.id) }
+                        } else null,
+                        onArchiveToggle = {
+                            model.scope.launch {
+                                runCatching {
+                                    VaultEncryption(model).save(vault, dev.notesapp.core.VaultChanges(clearArchivedAt = true))
+                                    model.say("Unarchived “${vault.name}”")
+                                }
+                            }
+                        },
+                    ) {
+                        go(Page.forSpace(vault, vault.id in model.lockedVaults))
+                    }
+                }
+            }
+        }
+        if (spacesIn(folderId).isEmpty() && !(folderId == dev.notesapp.core.FolderTab.ALL && archivedVaults.isNotEmpty())) {
             item(key = "folder-empty") {
                 Text("No spaces in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
             }
@@ -745,6 +820,7 @@ private fun ChatVaultRow(
     onMarkRead: () -> Unit,
     onMarkUnread: (() -> Unit)?,
     onLock: (() -> Unit)? = null,
+    onArchiveToggle: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val shared = (vault.members ?: 1) > 1
@@ -829,11 +905,20 @@ private fun ChatVaultRow(
             }
         }
         DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
-            DropdownMenuItem(
-                text = { Text(if (pinned) "Unpin space" else "Pin space") },
-                leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
-                onClick = { menuOpen = false; onPinToggle() },
-            )
+            if (!vault.isArchived) {
+                DropdownMenuItem(
+                    text = { Text(if (pinned) "Unpin space" else "Pin space") },
+                    leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                    onClick = { menuOpen = false; onPinToggle() },
+                )
+            }
+            if (onArchiveToggle != null) {
+                DropdownMenuItem(
+                    text = { Text(if (vault.isArchived) "Unarchive space" else "Archive space") },
+                    leadingIcon = { Icon(Icons.Outlined.Archive, null) },
+                    onClick = { menuOpen = false; onArchiveToggle() },
+                )
+            }
             if (badge > 0) {
                 DropdownMenuItem(
                     text = { Text("Mark as read") },
@@ -1260,6 +1345,7 @@ fun TopBar(
     search: TopBarSearch? = null,
     leading: (@Composable () -> Unit)? = null,
     subtitleColor: Color? = null,
+    onTitleClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
     val model = LocalModel.current
@@ -1292,7 +1378,12 @@ fun TopBar(
             }
             return@Row
         }
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .weight(1f)
+                .then(if (onTitleClick != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onTitleClick).padding(horizontal = 4.dp, vertical = 4.dp) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             if (leading != null) {
                 Box(Modifier.padding(end = 8.dp)) { leading() }
             }

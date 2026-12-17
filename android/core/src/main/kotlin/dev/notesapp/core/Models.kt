@@ -13,6 +13,8 @@ data class CardRecord(
     val deleted: Boolean,
     val seq: Long,
     val payload: String,
+    val expires_at: Long? = null,
+    val silent: Boolean? = null,
 )
 
 /** Link from a space to a Telegram chat (imported or live). */
@@ -43,6 +45,8 @@ data class VaultChatSettings(
     val onlyAdminsPost: Boolean? = null,
     val onlyAdminsPin: Boolean? = null,
     val slowModeSeconds: Int? = null,
+    /** Auto-delete new unpinned entries in this space after N seconds (0 = off). */
+    val autoDeleteSeconds: Int? = null,
     /** Days a done todo is left unchanged before it moves to the Archive. */
     val archiveDoneDays: Int? = null,
     /** Whether everyone in a shared space sees where photos were taken. */
@@ -63,12 +67,13 @@ data class VaultChatSettings(
         val post = onlyAdminsPost?.takeIf { it }
         val pin = onlyAdminsPin?.takeIf { it }
         val slow = slowModeSeconds?.takeIf { it > 0 }
+        val autoDel = autoDeleteSeconds?.takeIf { it > 0 }
         val archive = archiveDoneDays?.takeIf { it > 0 }
         val places = sharePlaces?.takeIf { it }
         val tg = telegram?.takeIf { it.chat.isNotBlank() }
         val wa = whatsapp?.takeIf { it.chat.isNotBlank() }
-        return if (desc == null && ic == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null && tg == null && wa == null) null
-        else VaultChatSettings(desc, ic, layout, post, pin, slow, archive, places, tg, wa)
+        return if (desc == null && ic == null && layout == null && post == null && pin == null && slow == null && autoDel == null && archive == null && places == null && tg == null && wa == null) null
+        else VaultChatSettings(desc, ic, layout, post, pin, slow, autoDel, archive, places, tg, wa)
     }
 
     companion object {
@@ -99,8 +104,51 @@ data class VaultChatSettings(
             30 to "After 30 days",
         )
 
+        val AUTO_DELETE_OPTIONS = listOf(
+            0 to "Off",
+            86_400 to "24 hours",
+            604_800 to "7 days",
+            2_592_000 to "30 days",
+        )
+
+        val DISAPPEAR_OPTIONS = listOf(
+            0 to "Off",
+            60 to "1 minute",
+            300 to "5 minutes",
+            3_600 to "1 hour",
+            86_400 to "24 hours",
+            604_800 to "7 days",
+        )
+
+        val LIVE_LOCATION_OPTIONS = listOf(
+            15 to "15 minutes",
+            60 to "1 hour",
+            480 to "8 hours",
+        )
+
         fun archiveDoneLabel(days: Int): String =
             ARCHIVE_DONE_OPTIONS.firstOrNull { it.first == days }?.second ?: "After $days days"
+
+        fun autoDeleteLabel(seconds: Int): String =
+            AUTO_DELETE_OPTIONS.firstOrNull { it.first == seconds }?.second ?: formatDuration(seconds)
+
+        fun formatDuration(seconds: Int): String = when {
+            seconds >= 86_400 -> "${(seconds + 43_200) / 86_400}d"
+            seconds >= 3_600 -> "${(seconds + 1_800) / 3_600}h"
+            seconds >= 60 -> "${(seconds + 30) / 60}m"
+            else -> "${seconds}s"
+        }
+
+        fun formatCountdown(remainingMs: Long): String {
+            if (remainingMs <= 0L) return "0s"
+            val totalSec = (remainingMs + 999L) / 1000L
+            if (totalSec < 60L) return "${totalSec}s"
+            val totalMin = (totalSec + 59L) / 60L
+            if (totalMin < 60L) return "${totalMin}m"
+            val totalHr = (totalMin + 59L) / 60L
+            if (totalHr < 48L) return "${totalHr}h"
+            return "${(totalHr + 23L) / 24L}d"
+        }
     }
 }
 
@@ -202,6 +250,8 @@ data class Vault(
     val chat: VaultChatSettings? = null,
     /** Epoch ms when this account pinned this vault to the top of its vault list, or null if unpinned. */
     val pinned_at: Long? = null,
+    /** Epoch ms when this account archived this whole space out of the main list, or null if active. */
+    val archived_at: Long? = null,
     /** When this account joined the space anonymously, the random alias shown to other members. */
     val my_alias: String? = null,
     /** Space-scoped pseudonymous author ID (`anon:<uuid>`) paired with `my_alias`. */
@@ -210,6 +260,7 @@ data class Vault(
     val peer: VaultPeer? = null,
 ) {
     val isPrivate get() = lock == "pin"
+    val isArchived get() = (archived_at ?: 0L) > 0L
     val isEncrypted get() = !encryption.isNull
     val isOwner get() = (role ?: "owner") == "owner"
     val isAdmin get() = (role ?: "owner").let { it == "owner" || it == "admin" }

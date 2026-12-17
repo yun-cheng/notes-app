@@ -19,6 +19,7 @@ data class MapPoint(
     val thumb: String?,
     val vaultId: String,
     val isVideo: Boolean,
+    val isLive: Boolean = false,
 )
 
 /** Which points the Map shows: both, or entries alone, or photos alone (its Show chip). */
@@ -47,16 +48,16 @@ object MapPoints {
      * copy) is one point, with the newer entry. With `range`, an entry goes by its day written and a photo by its day
      * taken.
      */
-    fun of(cards: List<Card>, show: MapShown = MapShown.All, places: Map<String, KnownPhotoPlace> = emptyMap(), range: ClosedRange<String>? = null): List<MapPoint> {
+    fun of(cards: List<Card>, show: MapShown = MapShown.All, places: Map<String, KnownPhotoPlace> = emptyMap(), range: ClosedRange<String>? = null, now: Long = System.currentTimeMillis(), vaultChats: Map<String, VaultChatSettings?> = emptyMap()): List<MapPoint> {
         val points = ArrayList<MapPoint>()
         val seen = HashSet<String>()
         for (card in cards.sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })) {
-            if (card.type == CardType.tag) continue
+            if (card.type == CardType.tag || card.viewOnce || card.isExpired(vaultChats[card.vaultId], now)) continue
             if (show != MapShown.Photos) card.location?.let { loc ->
                 val place = PhotoPlace(loc.lat, loc.lng)
                 val day = Stream.entryDay(card)
                 if (real(place) && (range == null || day in range)) {
-                    points.add(MapPoint(card.id, isPhoto = false, card.id, place, card.createdAt, day, thumb = null, card.vaultId, isVideo = false))
+                    points.add(MapPoint(card.id, isPhoto = false, card.id, place, card.createdAt, day, thumb = null, card.vaultId, isVideo = false, isLive = card.isActiveLiveLocation(now)))
                 }
             }
             if (show == MapShown.Entries) continue

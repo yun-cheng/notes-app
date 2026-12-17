@@ -634,6 +634,7 @@ object Translations {
 
     /** Enqueues a visible/incoming entry for whole-space auto-translation. */
     fun requestAutoTranslate(card: Card, pieces: List<String>, model: AppModel, upgradeDevice: Boolean = false) {
+        if (card.viewOnce) return
         val vaultId = card.vaultId
         val cfg = configFor(vaultId)
         if (!cfg.enabled || vaultId in haltedVaults) return
@@ -660,6 +661,7 @@ object Translations {
         failedByVault.remove(vaultId)
         var added = 0
         for (card in cards) {
+            if (card.viewOnce) continue
             val pieces = TranslationCore.extractCardTranslationPieces(card, model.index.titleOf) ?: continue
             requestAutoTranslate(card, pieces, model)
             added++
@@ -683,6 +685,7 @@ object Translations {
         failedByVault.remove(vaultId)
         spaceStatus[vaultId] = SpaceStatus.Idle
         for (card in cards.takeLast(40)) {
+            if (card.viewOnce) continue
             val pieces = TranslationCore.extractCardTranslationPieces(card, model.index.titleOf) ?: continue
             requestAutoTranslate(card, pieces, model)
         }
@@ -941,6 +944,7 @@ object Translations {
 
     /** Returns a translated 1-line snippet for `card` (used by sidebar previews, reply quotes, and pinned banner). */
     fun translatedSnippetForCard(card: Card, model: AppModel, maxLen: Int = 140): String? {
+        if (card.viewOnce) return null
         val cfg = configFor(card.vaultId)
         if (!cfg.enabled) return null
         val pieces = TranslationCore.extractCardTranslationPieces(card, model.index.titleOf) ?: return null
@@ -959,6 +963,7 @@ object Translations {
 
     /** Returns a translated snippet for a reply quote header or composer reply bar when space translation is enabled. */
     fun translatedSnippetForReply(reply: CardReply, live: Card?, model: AppModel): String {
+        if (live?.viewOnce == true) return live.displayTitle
         val raw = reply.quote?.let { "“$it”" } ?: live?.displayTitle ?: reply.preview ?: "Original message"
         if (reply.quote != null) return raw
         if (live != null) {

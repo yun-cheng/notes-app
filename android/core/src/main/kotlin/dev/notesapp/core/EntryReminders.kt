@@ -92,6 +92,9 @@ object EntryReminders {
         "stack",
         "call",
         "batch",
+        "expiresAt",
+        "viewOnce",
+        "liveLocation",
     )
 
     private fun clockFormatter(locale: Locale) = DateTimeFormatter.ofPattern("h:mm a", locale)
@@ -265,7 +268,7 @@ object EntryReminders {
         canManage: Boolean,
         viewOnly: Boolean,
     ): Boolean {
-        if (viewOnly || !canManage || !card.isEntry || card.deleted || card.archived || card.template) return false
+        if (viewOnly || !canManage || !card.isEntry || card.deleted || card.archived || card.template || card.viewOnce) return false
         if (card.isService || card.call != null || card.telegram?.coming != null) return false
         if (card.isStack) return false
         if (vault == null || vault.id in lockedVaults || vault.isWithheld) return false

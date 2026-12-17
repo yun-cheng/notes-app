@@ -160,6 +160,14 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
         }
         return
     }
+    if (card.viewOnce) {
+        FullScreen("View once", dismiss) {
+            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("View-once entries can only be opened once from the chat stream.", color = Theme.muted, textAlign = TextAlign.Center)
+            }
+        }
+        return
+    }
     val edit = model.canEdit(card)
     var page by remember(id) { mutableIntStateOf(0) }
     var title by remember(id) { mutableStateOf(card.title) }
@@ -555,6 +563,12 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             item("Copy") { copyEntry(context, model, card) }()
             return@DropdownMenu
         }
+        if (card.viewOnce) {
+            if (model.canManage(card) && !card.deleted) {
+                item("Delete", color = Theme.alert) { model.scrubAndDeleteCard(card.id) }()
+            }
+            return@DropdownMenu
+        }
         if (card.isService) {
             item("Copy") { copyEntry(context, model, card) }()
             if (model.canWrite(card) && !model.viewOnly) {
@@ -924,7 +938,8 @@ private fun copyEntryLink(context: Context, model: AppModel, card: Card) {
 }
 
 /** Several entries at once, oldest first, as the device's copy style says, offering a format-switch chip when formatted. */
-fun copyEntries(context: Context, model: AppModel, cards: List<Card>) {
+fun copyEntries(context: Context, model: AppModel, rawCards: List<Card>) {
+    val cards = rawCards.filterNot { it.viewOnce }
     if (cards.isEmpty()) return
     val label = if (cards.size == 1) "Entry" else "Entries"
     val markdown = Markdown.entries(cards, model.index)

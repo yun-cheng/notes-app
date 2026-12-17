@@ -266,6 +266,7 @@ data class VaultChanges(
     val notify: VaultNotify? = null, val clearNotify: Boolean = false,
     val chat: VaultChatSettings? = null, val clearChat: Boolean = false,
     val pinned_at: Long? = null, val clearPinnedAt: Boolean = false,
+    val archived_at: Long? = null, val clearArchivedAt: Boolean = false,
 ) {
     val json: JsonObject get() = jobj(
         "id" to id?.let(::j), "name" to name?.let(::j), "pin" to (if (clearPin) JsonNull else pin), "hidden" to hidden?.let(::j),
@@ -277,6 +278,7 @@ data class VaultChanges(
         "notify" to (if (clearNotify) JsonNull else notify?.let { dev.notesapp.core.json.encodeToJsonElement(VaultNotify.serializer(), it) }),
         "chat" to (if (clearChat) JsonNull else chat?.let { dev.notesapp.core.json.encodeToJsonElement(VaultChatSettings.serializer(), it) }),
         "pinned_at" to (if (clearPinnedAt) JsonNull else pinned_at?.let(::j)),
+        "archived_at" to (if (clearArchivedAt) JsonNull else archived_at?.let(::j)),
     )
 
     private fun <T> mergeClearable(cur: T?, curClear: Boolean, next: T?, nextClear: Boolean): Pair<T?, Boolean> {
@@ -296,6 +298,7 @@ data class VaultChanges(
         val (nextNotify, nextClearNotify) = mergeClearable(notify, clearNotify, other.notify, other.clearNotify)
         val (nextChat, nextClearChat) = mergeClearable(chat, clearChat, other.chat, other.clearChat)
         val (nextPinned, nextClearPinned) = mergeClearable(pinned_at, clearPinnedAt, other.pinned_at, other.clearPinnedAt)
+        val (nextArchived, nextClearArchived) = mergeClearable(archived_at, clearArchivedAt, other.archived_at, other.clearArchivedAt)
         return VaultChanges(
             id = other.id ?: id,
             name = other.name ?: name,
@@ -310,6 +313,7 @@ data class VaultChanges(
             notify = nextNotify, clearNotify = nextClearNotify,
             chat = nextChat, clearChat = nextClearChat,
             pinned_at = nextPinned, clearPinnedAt = nextClearPinned,
+            archived_at = nextArchived, clearArchivedAt = nextClearArchived,
         )
     }
 }
@@ -1604,6 +1608,86 @@ class ServerApi(
             json.decodeFromString(DriveBackupUploadResult.serializer(), r.body.decodeToString())
         }
     }
+
+    // ── Chat Wave: GIFs, View-Once, and Shareable Space Folders ─────────────
+
+    suspend fun trendingGifs(pos: String? = null, limit: Int = 24): GifSearchResponse {
+        val params = buildList {
+            add("limit" to limit.toString())
+            if (!pos.isNullOrBlank()) add("pos" to pos)
+        }
+        return json(GifSearchResponse.serializer(), "/gifs/trending${query(params)}")
+    }
+
+    suspend fun searchGifs(q: String, pos: String? = null, limit: Int = 24): GifSearchResponse {
+        val params = buildList {
+            add("q" to q)
+            add("limit" to limit.toString())
+            if (!pos.isNullOrBlank()) add("pos" to pos)
+        }
+        return json(GifSearchResponse.serializer(), "/gifs/search${query(params)}")
+    }
+
+    suspend fun fetchGifBytes(url: String): Pair<ByteArray, String> {
+        val r = send("/gifs/fetch", "POST", jobj("url" to j(url)))
+        if (r.status !in 200..299 || r.body.isEmpty()) throw Exception(errorOf(r) ?: "Could not download GIF.")
+        val b = r.body
+        val ct = when {
+            b.size >= 6 && b[0] == 'G'.code.toByte() && b[1] == 'I'.code.toByte() && b[2] == 'F'.code.toByte() && b[3] == '8'.code.toByte() -> "image/gif"
+            b.size >= 12 && b[0] == 'R'.code.toByte() && b[1] == 'I'.code.toByte() && b[2] == 'F'.code.toByte() && b[3] == 'F'.code.toByte() &&
+                b[8] == 'W'.code.toByte() && b[9] == 'E'.code.toByte() && b[10] == 'B'.code.toByte() && b[11] == 'P'.code.toByte() -> "image/webp"
+            b.size >= 8 && b[4] == 'f'.code.toByte() && b[5] == 't'.code.toByte() && b[6] == 'y'.code.toByte() && b[7] == 'p'.code.toByte() -> "video/mp4"
+            b.size >= 4 && b[0] == 0x1a.toByte() && b[1] == 0x45.toByte() && b[2] == 0xdf.toByte() && b[3] == 0xa3.toByte() -> "video/webm"
+            url.lowercase().contains(".mp4") -> "video/mp4"
+            url.lowercase().contains(".webp") -> "image/webp"
+            else -> "image/gif"
+        }
+        return b to ct
+    }
+
+    suspend fun viewOnceState(): ViewOnceResponse = json(ViewOnceResponse.serializer(), "/view-once")
+
+    suspend fun markCardViewedOnce(cardId: String): Long {
+        val r = send("${card(cardId)}/view-once", "POST", jobj())
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not mark view-once.")
+        return parseJson(r.body.decodeToString())["viewedAt"].long ?: System.currentTimeMillis()
+    }
+
+    suspend fun folderInviteLinks(): List<FolderInviteLink> =
+        json(FolderInviteLinksResponse.serializer(), "/folder-invites").links
+
+    suspend fun createFolderInviteLink(
+        name: String,
+        vaultIds: List<String>,
+        role: String = "editor",
+        expiresInDays: Int? = null,
+        maxUses: Int? = null,
+    ): CreateFolderInviteResponse {
+        var body = jobj("name" to j(name), "vaultIds" to jstrings(vaultIds), "role" to j(role))
+        if (expiresInDays != null) body = body.with("expiresInDays", j(expiresInDays))
+        if (maxUses != null) body = body.with("maxUses", j(maxUses))
+        val r = send("/folder-invites", "POST", body)
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not create folder invite link.")
+        return json.decodeFromString(CreateFolderInviteResponse.serializer(), r.body.decodeToString())
+    }
+
+    suspend fun revokeFolderInviteLink(token: String): List<FolderInviteLink> {
+        val r = send("/folder-invites/${part(token)}", "DELETE")
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not revoke folder invite link.")
+        return json.decodeFromString(FolderInviteLinksResponse.serializer(), r.body.decodeToString()).links
+    }
+
+    suspend fun previewFolderInvite(token: String): FolderInvitePreview {
+        val r = send("/join-folder/${part(token)}")
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "This folder link could not be opened.")
+        return json.decodeFromString(FolderInvitePreview.serializer(), r.body.decodeToString())
+    }
+
+    suspend fun acceptFolderInvite(token: String): JoinFolderResult {
+        val r = send("/join-folder/${part(token)}", "POST", jobj())
+        if (r.status !in 200..299) throw Exception(errorOf(r) ?: "Could not join this folder.")
+        return json.decodeFromString(JoinFolderResult.serializer(), r.body.decodeToString())
+    }
 }
 
 @Serializable
@@ -1756,4 +1840,80 @@ data class DriveBackupUploadResult(
     val filename: String = "",
     val bytes: Long = 0L,
     val lastBackupAt: Long = 0L,
+)
+
+@Serializable
+data class GifItem(
+    val id: String,
+    val title: String = "GIF",
+    val previewUrl: String,
+    val url: String,
+    val mime: String = "image/gif",
+    val width: Int = 320,
+    val height: Int = 240,
+)
+
+@Serializable
+data class GifSearchResponse(
+    val configured: Boolean = false,
+    val provider: String? = null,
+    val next: String? = null,
+    val items: List<GifItem> = emptyList(),
+)
+
+@Serializable
+data class ViewOnceRecord(
+    val viewedAt: Long? = null,
+    val viewedByOther: Boolean = false,
+)
+
+@Serializable
+data class ViewOnceResponse(
+    val viewed: Map<String, ViewOnceRecord> = emptyMap(),
+)
+
+@Serializable
+data class FolderInviteLink(
+    val token: String,
+    val name: String,
+    val vaultIds: List<String> = emptyList(),
+    val role: String = "editor",
+    val createdAt: Long = 0L,
+    val expiresAt: Long? = null,
+    val maxUses: Int? = null,
+    val uses: Int = 0,
+)
+
+@Serializable
+data class FolderInviteLinksResponse(val links: List<FolderInviteLink> = emptyList())
+
+@Serializable
+data class CreateFolderInviteResponse(
+    val link: FolderInviteLink,
+    val links: List<FolderInviteLink> = emptyList(),
+)
+
+@Serializable
+data class FolderInviteSpace(
+    val id: String,
+    val name: String,
+    val membersCount: Int = 1,
+)
+
+@Serializable
+data class FolderInvitePreview(
+    val name: String,
+    val inviterName: String = "Someone",
+    val role: String = "editor",
+    val spaces: List<FolderInviteSpace> = emptyList(),
+    val expiresAt: Long? = null,
+    val remainingUses: Int? = null,
+)
+
+@Serializable
+data class JoinFolderResult(
+    val folder: ChatFolder,
+    val joinedVaultIds: List<String> = emptyList(),
+    val alreadyMemberVaultIds: List<String> = emptyList(),
+    val skippedVaultIds: List<String> = emptyList(),
 )

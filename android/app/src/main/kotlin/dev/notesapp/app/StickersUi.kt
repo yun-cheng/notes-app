@@ -57,6 +57,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Gif
 import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
@@ -125,7 +126,7 @@ enum class StickerCutoutMode(val label: String) {
     Original("Original"),
 }
 
-private enum class TrayTab(val title: String) { Emoji("Emoji"), Stickers("Stickers") }
+private enum class TrayTab(val title: String) { Emoji("Emoji"), Stickers("Stickers"), Gifs("GIFs") }
 
 /** Which sticker list the tray shows: Favorites (including merged Telegram faves), Recent, a custom collection, or a Telegram pack. */
 private sealed interface StickerTab {
@@ -824,6 +825,7 @@ fun EmojiStickerTray(
     onPickEmoji: (String) -> Unit,
     onPickSticker: (FavoriteSticker) -> Unit,
     onPickTelegramSticker: (TelegramMtProtoClient.TelegramStickerDoc) -> Unit = {},
+    onPickGif: (dev.notesapp.core.GifItem) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val model = LocalModel.current
@@ -832,7 +834,11 @@ fun EmojiStickerTray(
     val prefs = remember { context.getSharedPreferences("reactions", android.content.Context.MODE_PRIVATE) }
     var trayTab by remember {
         mutableStateOf(
-            if (prefs.getString(PICKER_MODE_KEY, "stickers") == "emoji") TrayTab.Emoji else TrayTab.Stickers,
+            when (prefs.getString(PICKER_MODE_KEY, "stickers")) {
+                "emoji" -> TrayTab.Emoji
+                "gifs" -> TrayTab.Gifs
+                else -> TrayTab.Stickers
+            },
         )
     }
     var emojiSearchOpen by remember { mutableStateOf(false) }
@@ -895,7 +901,12 @@ fun EmojiStickerTray(
 
     fun selectTrayTab(next: TrayTab) {
         trayTab = next
-        prefs.edit().putString(PICKER_MODE_KEY, if (next == TrayTab.Emoji) "emoji" else "stickers").apply()
+        val key = when (next) {
+            TrayTab.Emoji -> "emoji"
+            TrayTab.Gifs -> "gifs"
+            TrayTab.Stickers -> "stickers"
+        }
+        prefs.edit().putString(PICKER_MODE_KEY, key).apply()
     }
 
     fun selectStickerTab(next: StickerTab) {
@@ -998,7 +1009,12 @@ fun EmojiStickerTray(
             .background(Theme.raised)
             .border(1.dp, Theme.line, RoundedCornerShape(16.dp)),
     ) {
-        if (trayTab == TrayTab.Emoji) {
+        if (trayTab == TrayTab.Gifs) {
+            GifPickerPane(
+                onPickGif = onPickGif,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else if (trayTab == TrayTab.Emoji) {
             val groups = remember(recentEmoji) {
                 (if (recentEmoji.isNotEmpty()) listOf("Recent" to recentEmoji) else emptyList()) +
                     EmojiData.groups.map { g -> g.name to g.emoji.map { it.char }.distinct() }
@@ -1475,7 +1491,11 @@ fun EmojiStickerTray(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        if (tab == TrayTab.Emoji) Icons.Outlined.SentimentSatisfied else Icons.Outlined.Style,
+                        when (tab) {
+                            TrayTab.Emoji -> Icons.Outlined.SentimentSatisfied
+                            TrayTab.Gifs -> Icons.Outlined.Gif
+                            TrayTab.Stickers -> Icons.Outlined.Style
+                        },
                         null,
                         Modifier.size(15.dp),
                         tint = if (active) Theme.accent else Theme.muted,

@@ -574,6 +574,8 @@ class AppModel(private val context: Context, val site: String) {
         // The newest entry in each vault, its own or shared into it, plus non-self author counts in one pass.
         val latestByVault = mutableMapOf<String, Card>()
         val authorSets = HashMap<String, HashSet<String>>()
+        val vaultById = vaults.associateBy { it.id }
+        val nowCheck = System.currentTimeMillis()
         for (card in index.live) {
             val aid = card.author?.id
             if (aid != null && aid != accountId) {
@@ -581,10 +583,12 @@ class AppModel(private val context: Context, val site: String) {
                 if (s.size < 2) s.add(aid)
             }
             if (!card.isEntry || card.archived || card.template) continue
+            if (card.isExpired(vaultById[card.vaultId]?.chat, nowCheck)) continue
             if (card.createdAt > (latestByVault[card.vaultId]?.createdAt ?: Long.MIN_VALUE)) latestByVault[card.vaultId] = card
             val extra = sharedInto[card.id]
             if (extra != null) {
                 for (vid in extra) {
+                    if (card.isExpired(vaultById[vid]?.chat, nowCheck)) continue
                     if (card.createdAt > (latestByVault[vid]?.createdAt ?: Long.MIN_VALUE)) latestByVault[vid] = card
                 }
             }
@@ -628,7 +632,7 @@ class AppModel(private val context: Context, val site: String) {
                     val last = latestByVault[v.id]
                     if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
                     else {
-                        val text = Translations.translatedSnippetForCard(last, this) ?: last.displayTitle
+                        val text = if (last.viewOnce) last.displayTitle else (Translations.translatedSnippetForCard(last, this) ?: last.displayTitle)
                         val showAuthorPrefix = v.isChatSpace && !v.isSavedMessages && !isOneOnOne(v)
                         val author = last.author
                         val preview = if (showAuthorPrefix && !last.isService && author != null) {
@@ -703,11 +707,12 @@ class AppModel(private val context: Context, val site: String) {
 
     /** All unlocked, non-sticker photos eligible for local on-device People scanning (works in unlocked encrypted spaces too). */
     fun scannablePeoplePhotos(): List<PhotoPeopleStore.ScannablePhoto> {
+        val now = System.currentTimeMillis()
         val unlocked = vaults.filter { it.id !in lockedVaults && !it.isWithheld }.map { it.id }.toSet()
         val seen = HashSet<String>()
         val out = mutableListOf<PhotoPeopleStore.ScannablePhoto>()
         for (card in index.live) {
-            if (!card.isEntry || card.archived || card.vaultId !in unlocked) continue
+            if (!card.isEntry || card.archived || card.viewOnce || card.isExpired(vault(card.vaultId)?.chat, now) || card.vaultId !in unlocked) continue
             for (page in listOf(card.content) + card.morePages) {
                 for (m in Doc.media(page)) {
                     if (m !is Doc.Media.Photo || m.look == "sticker" || !seen.add(m.id)) continue
@@ -723,14 +728,15 @@ class AppModel(private val context: Context, val site: String) {
         vaults.filter { it.id !in lockedVaults && !it.isWithheld }.map { it.id }.toSet()
 
     fun searchFor(query: String): List<CardSearch.Hit> {
+        val now = System.currentTimeMillis()
         if (query.isNotBlank()) {
-            val now = System.currentTimeMillis()
             if (now - lastSearchTrackedAt >= 5_000L) {
                 lastSearchTrackedAt = now
                 trackEvent("search_used")
             }
         }
-        val base = textSearchFor(query)
+        fun allowed(c: Card) = !c.viewOnce && !c.isExpired(vault(c.vaultId)?.chat, now)
+        val base = textSearchFor(query).filter { allowed(it.card) }
         val photos = photoTextMatches(query)
         val personPhotos = dev.notesapp.core.PhotoPeople.photosMatchingPersonQuery(PhotoPeopleStore.data, unlockedVaultIds(), query)
         if (photos.isEmpty() && personPhotos.isEmpty()) return base
@@ -738,7 +744,7 @@ class AppModel(private val context: Context, val site: String) {
         val extra = mutableListOf<CardSearch.Hit>()
         if (photos.isNotEmpty()) {
             for ((card, ids) in readyPhotoText?.holders.orEmpty()) {
-                if (card.id in seen) continue
+                if (card.id in seen || !allowed(card)) continue
                 val row = ids.firstOrNull { it in photos }?.let { photoVision[it] } ?: continue
                 seen.add(card.id)
                 extra.add(CardSearch.Hit(card, dev.notesapp.core.PhotoVision.snippet(row)))
@@ -746,7 +752,7 @@ class AppModel(private val context: Context, val site: String) {
         }
         if (personPhotos.isNotEmpty()) {
             for (card in index.live) {
-                if (!card.isEntry || card.id in seen) continue
+                if (!card.isEntry || card.id in seen || !allowed(card)) continue
                 val hasMatch = (listOf(card.content) + card.morePages).any { p -> Doc.media(p).any { it.id in personPhotos } }
                 if (hasMatch) {
                     seen.add(card.id)
@@ -911,6 +917,8 @@ class AppModel(private val context: Context, val site: String) {
     var sharedUris by mutableStateOf<List<android.net.Uri>>(emptyList())
     /** Invite link token opened via deep link or "Join via invite link", showing the join preview dialog. */
     var pendingJoinToken by mutableStateOf<String?>(null)
+    /** Folder invite link token opened via `/join-folder/:token` deep link. */
+    var pendingJoinFolderToken by mutableStateOf<String?>(null)
     /** Goes up when the browser comes back from connecting Google Drive, so Settings asks again. */
     var driveReturned by mutableIntStateOf(0)
 
@@ -1368,6 +1376,8 @@ class AppModel(private val context: Context, val site: String) {
         trail = emptyList()
         Drafts.onRemoteChange = null
         Translations.detachAccount()
+        ViewOnceState.clear()
+        LiveLocationManager.stopAll(this)
         entryReminders.reset()
         vaultSeen = emptyMap()
         favoriteStickers = emptyList()
@@ -1426,6 +1436,7 @@ class AppModel(private val context: Context, val site: String) {
     private suspend fun begin(account: Account, token: String) {
         this.account = account
         PhotoPeopleStore.switchAccount(account.id)
+        ViewOnceState.switchAccount(account.id)
         TelegramLiveService.bindAccount(this)
         askedQuickNotes = false
         autoArchiving = false
@@ -1483,7 +1494,9 @@ class AppModel(private val context: Context, val site: String) {
         syncStatus = engine.status.value
         ensureQuickNotes()
         autoArchiveIfDue()
+        pruneExpiredDisappearingIfDue()
         scope.launch {
+            ViewOnceState.refresh(api)
             syncPhotoPlaces()
             syncPhotoVision()
             Translations.syncFromServer(this@AppModel)
@@ -1549,6 +1562,8 @@ class AppModel(private val context: Context, val site: String) {
 
     private fun leave(keepingUnsent: Boolean) {
         val leaving = account ?: return
+        LiveLocationManager.stopAll(this)
+        ViewOnceState.clear()
         val token = tokens.token(leaving.id)
         tokens.clear(leaving.id)
         tokenVersion++
@@ -1715,6 +1730,7 @@ class AppModel(private val context: Context, val site: String) {
         entryReminders.pruneDeletedCards(next.byId)
         Transcriber.apply(this)
         autoArchiveIfDue()
+        pruneExpiredDisappearingIfDue()
     }
 
     private var knownCardIds = mutableSetOf<String>()
@@ -1746,16 +1762,19 @@ class AppModel(private val context: Context, val site: String) {
         for (card in arrived) {
             if (card.deleted || card.id in unsyncedIds) continue
             val vault = vaultById[card.vaultId] ?: continue
+            if (vault.isArchived) continue
             if ((vault.members ?: 1) <= 1) continue
             if (vault.id == activeVaultId) continue
             if (card.sealed) {
-                if (nowMs - card.updatedAt <= 10 * 60_000L) {
+                if (!card.silent && nowMs - card.updatedAt <= 10 * 60_000L) {
                     // Replies/mentions live inside ciphertext, so mark isReplyToMe=true to avoid dropping under "replies" mode.
                     byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, privateMessageBody(vault), true))
                 }
                 continue
             }
+            if (card.silent) continue
             if (!card.isEntry || card.archived || card.template) continue
+            if (card.isExpired(vault.chat, nowMs)) continue
             if (nowMs - card.createdAt > 10 * 60_000L) continue
             val author = card.author ?: continue
             if (dev.notesapp.core.SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue
@@ -1767,13 +1786,17 @@ class AppModel(private val context: Context, val site: String) {
                 byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, privateMessageBody(vault), isReplyToMe))
                 continue
             }
-            val trimmedTitle = card.title.trim()
-            val plain = Doc.plainText(card.content).trim()
-            val snippet = when {
-                trimmedTitle.isNotEmpty() -> trimmedTitle
-                plain.isNotEmpty() -> plain
-                card.type == dev.notesapp.core.CardType.todo -> "New todo"
-                else -> "New message"
+            val snippet = if (card.viewOnce) {
+                card.displayTitle
+            } else {
+                val trimmedTitle = card.title.trim()
+                val plain = Doc.plainText(card.content).trim()
+                when {
+                    trimmedTitle.isNotEmpty() -> trimmedTitle
+                    plain.isNotEmpty() -> plain
+                    card.type == dev.notesapp.core.CardType.todo -> "New todo"
+                    else -> "New message"
+                }
             }
             val body = if (snippet.length > 120) snippet.take(120) + "…" else snippet
             byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(author.name, body, isReplyToMe))
@@ -1820,6 +1843,7 @@ class AppModel(private val context: Context, val site: String) {
 
     private fun clearPrivateUiState(lockedIds: Set<String>) {
         if (lockedIds.isEmpty()) return
+        LiveLocationManager.stopForVaults(lockedIds, this)
         searchJob?.cancel()
         searchedIndex = null
         readySearch = null
@@ -1960,7 +1984,7 @@ class AppModel(private val context: Context, val site: String) {
         focusBox++
     }
 
-    val folderTabs get() = dev.notesapp.core.FolderTab.tabs(shownVaults, chatFolders)
+    val folderTabs get() = dev.notesapp.core.FolderTab.tabs(shownVaults.filterNot { it.isArchived }, chatFolders)
     /** The folder picked, while it's still one there is (another device may have deleted it), else All. */
     val pickedFolder: dev.notesapp.core.FolderTab get() = folderTabs.let { tabs -> tabs.firstOrNull { it.id == Settings.chatFolder } ?: tabs[0] }
     /** The folder picked and its spaces, or null for All: what a view across spaces keeps to. */
@@ -2000,6 +2024,84 @@ class AppModel(private val context: Context, val site: String) {
      * Archives done todos left unchanged as long as their space's `archiveDoneDays` setting says, as one undoable
      * action marked "Archived automatically" in History. Runs only after the first sync so remote edits arrive first.
      */
+    private var pruningExpired = false
+    private val inFlightExpired = mutableSetOf<String>()
+
+    /** Scrubs plaintext/attachments/location on a disappearing or view-once card before deleting so it cannot be restored from Trash or History. */
+    fun scrubAndDeleteCard(cardId: String) {
+        LiveLocationManager.stop(cardId, this)
+        scope.launch {
+            runCatching {
+                repo.update(cardId, auto = true, undoable = false) { c ->
+                    c.withTitle("")
+                        .withContent(Doc.empty)
+                        .with("pages", null)
+                        .with("location", null)
+                        .with("liveLocation", null)
+                        .with("preview", null)
+                        .with("media", null)
+                        .with("replyTo", null)
+                        .with("sentTranslation", null)
+                        .with("back", null)
+                        .with("stack", null)
+                        .copy(deleted = true)
+                }
+                repo.purgeChanges(setOf(cardId))
+                refresh()
+                sync?.schedule(scope, 200)
+            }
+        }
+    }
+
+    /** Scrubs and soft-deletes expired disappearing entries (both per-entry `expiresAt` and vault `autoDeleteSeconds`). */
+    fun pruneExpiredDisappearingIfDue() {
+        if (pruningExpired || !loaded) return
+        val now = System.currentTimeMillis()
+        val locked = lockedVaults
+        val vaultById = vaults.associateBy { it.id }
+        val due = index.live.filter { c ->
+            c.id !in inFlightExpired &&
+                c.vaultId !in locked &&
+                c.isEntry &&
+                !c.deleted &&
+                c.isExpired(vaultById[c.vaultId]?.chat, now) &&
+                canManage(c)
+        }
+        if (due.isEmpty()) return
+        pruningExpired = true
+        val ids = due.map { it.id }
+        inFlightExpired.addAll(ids)
+        val r = repo
+        scope.launch {
+            try {
+                for (id in ids) {
+                    runCatching {
+                        r.update(id, auto = true, undoable = false) { c ->
+                            c.withTitle("")
+                                .withContent(Doc.empty)
+                                .with("pages", null)
+                                .with("location", null)
+                                .with("liveLocation", null)
+                                .with("preview", null)
+                                .with("media", null)
+                                .with("replyTo", null)
+                                .with("sentTranslation", null)
+                                .with("back", null)
+                                .with("stack", null)
+                                .copy(deleted = true)
+                        }
+                    }
+                }
+                runCatching { r.purgeChanges(ids.toSet()) }
+                refresh()
+                sync?.schedule(scope, 400)
+            } finally {
+                inFlightExpired.removeAll(ids.toSet())
+                pruningExpired = false
+            }
+        }
+    }
+
     private fun autoArchiveIfDue() {
         if (autoArchiving || !loaded || syncStatus.lastSyncedAt == null) return
         val due = dev.notesapp.core.AutoArchive.doneTodosToArchive(index.todos, vaults, lockedVaults, System.currentTimeMillis())
@@ -2141,11 +2243,38 @@ class AppModel(private val context: Context, val site: String) {
     fun trash(ids: List<String>, keepInTelegram: Boolean = false) {
         if (ids.isEmpty()) return
         val targets = ids.mapNotNull { card(it) }
+        val ephemeralIds = targets.filter { it.viewOnce || it.effectiveExpiresAt(vault(it.vaultId)?.chat) != null }.map { it.id }.toSet()
+        val allEphemeral = ephemeralIds.size == ids.size
+        for (id in ids) LiveLocationManager.stop(id, this)
         val group = repo.action()
         val base = if (ids.size == 1) "Moved to Trash" else "Moved ${ids.size} entries to Trash"
         scope.launch {
             try {
-                for (id in ids) repo.setDeleted(id, true, group)
+                for (id in ids) {
+                    if (id in ephemeralIds) {
+                        repo.update(id, auto = true, undoable = false) { c ->
+                            c.withTitle("")
+                                .withContent(Doc.empty)
+                                .with("pages", null)
+                                .with("location", null)
+                                .with("liveLocation", null)
+                                .with("preview", null)
+                                .with("media", null)
+                                .with("replyTo", null)
+                                .with("sentTranslation", null)
+                                .with("back", null)
+                                .with("stack", null)
+                                .copy(deleted = true)
+                        }
+                    } else {
+                        repo.setDeleted(id, true, group)
+                    }
+                }
+                if (ephemeralIds.isNotEmpty()) repo.purgeChanges(ephemeralIds)
+                if (allEphemeral) {
+                    say("Deleted")
+                    return@launch
+                }
                 val tgItems = if (!keepInTelegram && TelegramLiveService.currentUser != null) {
                     targets.mapNotNull { c ->
                         val tg = c.telegram ?: return@mapNotNull null
@@ -2450,6 +2579,9 @@ class AppModel(private val context: Context, val site: String) {
         replyTo: dev.notesapp.core.CardReply? = null,
         location: dev.notesapp.core.CardLocation? = null,
         toastPrefix: String = "Added",
+        silent: Boolean = false,
+        expiresAt: Long? = null,
+        viewOnce: Boolean = false,
     ): List<String> {
         if (viewOnly) {
             say("View only is on. Turn it off to change anything.")
@@ -2457,8 +2589,15 @@ class AppModel(private val context: Context, val site: String) {
         }
         if (items.isEmpty()) return emptyList()
         val targetVaultId = vaultId ?: quickNotesVault?.id
+        val vault = targetVaultId?.let(::vault)
+        val autoDel = vault?.chat?.autoDeleteSeconds?.takeIf { it > 0 }?.let { System.currentTimeMillis() + it * 1000L }
+        val finalExp = when {
+            expiresAt != null && autoDel != null -> minOf(expiresAt, autoDel)
+            expiresAt != null -> expiresAt
+            else -> autoDel
+        }
         val visualCount = items.count { it.first == "photo" || it.first == "video" }
-        val batchId = if (visualCount > 1) UUID.randomUUID().toString().lowercase() else null
+        val batchId = if (visualCount > 1 && !viewOnce) UUID.randomUUID().toString().lowercase() else null
         val group = repo.action()
         val ids = mutableListOf<String>()
         var photos = 0
@@ -2472,6 +2611,9 @@ class AppModel(private val context: Context, val site: String) {
                 authorFor(targetVaultId)?.let { a -> extra["author"] = a.json }
                 if (index == 0 && replyTo != null) extra["replyTo"] = replyTo.json
                 if (location != null) extra["location"] = location.json
+                if (silent) extra["silent"] = j(true)
+                if (finalExp != null) extra["expiresAt"] = j(finalExp)
+                if (viewOnce) extra["viewOnce"] = j(true)
                 val card = repo.createNote(
                     title = "",
                     content = Doc.of(blocks),
@@ -2479,6 +2621,7 @@ class AppModel(private val context: Context, val site: String) {
                     vaultId = targetVaultId,
                     extra = kotlinx.serialization.json.JsonObject(extra),
                     group = group,
+                    undoable = !viewOnce,
                 )
                 ids.add(card.id)
                 when (kind) {
@@ -2491,16 +2634,89 @@ class AppModel(private val context: Context, val site: String) {
         }
         if (ids.isNotEmpty()) {
             val label = when {
+                viewOnce -> "$toastPrefix view-once media"
                 photos == ids.size -> "$toastPrefix ${if (ids.size == 1) "1 photo" else "${ids.size} photos"}"
                 videos == ids.size -> "$toastPrefix ${if (ids.size == 1) "1 video" else "${ids.size} videos"}"
                 photos + videos == ids.size -> "$toastPrefix ${if (ids.size == 1) "1 item" else "${ids.size} items"}"
                 else -> "$toastPrefix ${if (ids.size == 1) "1 file" else "${ids.size} files"}"
             }
-            say(label, undoable = true)
+            say(label, undoable = !viewOnce)
             caughtUp()
             lastSaved = ids.last()
         }
         return ids
+    }
+
+    /** Downloads a GIF via the server proxy, attaches it with `look = "gif"`, and saves it as a media entry. */
+    fun sendGif(
+        gif: dev.notesapp.core.GifItem,
+        filter: StreamFilter,
+        replyTo: dev.notesapp.core.CardReply? = null,
+        silent: Boolean = false,
+        expiresAt: Long? = null,
+        viewOnce: Boolean = false,
+        onDone: () -> Unit = {},
+    ) {
+        if (viewOnly) {
+            say("View only is on.")
+            return
+        }
+        val targetVaultId = filter.vaultId ?: quickNotesVault?.id ?: return
+        if (targetVaultId in lockedVaults) {
+            say("Unlock the space first.")
+            return
+        }
+        scope.launch {
+            try {
+                val (bytes, mime) = withContext(Dispatchers.IO) { api.fetchGifBytes(gif.url) }
+                val isVideo = mime.startsWith("video/")
+                val ext = when {
+                    mime == "video/mp4" -> "mp4"
+                    mime == "video/webm" -> "webm"
+                    mime == "image/webp" -> "webp"
+                    else -> "gif"
+                }
+                val rawNode = if (isVideo) {
+                    Attachments.addVideo(
+                        data = bytes,
+                        name = "${gif.title.ifBlank { "gif" }}.$ext",
+                        mime = mime,
+                        vaultId = targetVaultId,
+                        model = this@AppModel,
+                        skipVision = viewOnce,
+                    )
+                } else {
+                    Attachments.addPhoto(
+                        raw = bytes,
+                        vaultId = targetVaultId,
+                        model = this@AppModel,
+                        fileName = "${gif.title.ifBlank { "gif" }}.$ext",
+                        skipVision = viewOnce,
+                    )
+                }
+                val nodeObj = rawNode as? kotlinx.serialization.json.JsonObject
+                val node: kotlinx.serialization.json.JsonElement = if (nodeObj != null) {
+                    val attrs = (nodeObj["attrs"] as? kotlinx.serialization.json.JsonObject ?: dev.notesapp.core.jobj()).with("look", j("gif"))
+                    nodeObj.with("attrs", attrs)
+                } else rawNode
+                val ids = savePureMedia(
+                    items = listOf(Triple(if (isVideo) "video" else "photo", node, "")),
+                    vaultId = targetVaultId,
+                    tags = listOfNotNull(filter.tagId),
+                    replyTo = replyTo,
+                    toastPrefix = "Sent",
+                    silent = silent,
+                    expiresAt = expiresAt,
+                    viewOnce = viewOnce,
+                )
+                if (ids.isNotEmpty()) {
+                    Attachments.tellKept(listOf(node), targetVaultId, this@AppModel, sent = true)
+                    onDone()
+                }
+            } catch (e: Exception) {
+                say(e.message ?: "Could not send GIF.")
+            }
+        }
     }
 
     /** Saves typed text as entries. Answers Unlock when a vault they need is locked, leaving the text to keep. */
@@ -2913,6 +3129,8 @@ class AppModel(private val context: Context, val site: String) {
             if (account != null) {
                 sync?.sync()
                 autoArchiveIfDue()
+                pruneExpiredDisappearingIfDue()
+                runCatching { ViewOnceState.refresh(api) }
             }
         }
     }

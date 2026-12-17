@@ -47,8 +47,15 @@ class Repository(
 
     fun decode(r: CardRecord): Card {
         keyring.decode(r.payload, r.id, r.vault_id)?.let { return Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, modernPayload(it)) }
-        val placeholder = jobj("type" to j("note"), "title" to j(""), "tags" to jarr(emptyList()), "content" to Doc.empty)
-        return Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, placeholder, sealed = true)
+        val fields = mutableMapOf<String, JsonElement>(
+            "type" to j("note"),
+            "title" to j(""),
+            "tags" to jarr(emptyList()),
+            "content" to Doc.empty,
+        )
+        if (r.silent == true) fields["silent"] = j(true)
+        r.expires_at?.let { fields["expiresAt"] = j(it) }
+        return Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, JsonObject(fields), sealed = true)
     }
 
     /**
@@ -135,7 +142,16 @@ class Repository(
 
     private fun encode(c: Card): CardRecord {
         check(!c.sealed) { "A locked card can't be saved" }
-        return CardRecord(c.id, c.vaultId, c.updatedAt, c.deleted, c.seq, keyring.encode(c.payload, c.id, c.vaultId))
+        return CardRecord(
+            id = c.id,
+            vault_id = c.vaultId,
+            updated_at = c.updatedAt,
+            deleted = c.deleted,
+            seq = c.seq,
+            payload = keyring.encode(c.payload, c.id, c.vaultId),
+            expires_at = c.expiresAt,
+            silent = if (c.silent) true else null,
+        )
     }
 
     // The change log
@@ -200,20 +216,20 @@ class Repository(
         todo: Boolean, id: String? = null, title: String, content: JsonElement = Doc.empty, pages: List<JsonElement> = emptyList(),
         tags: List<String> = emptyList(), vaultId: String? = null, due: String? = null, dueTime: String? = null, start: String? = null,
         repeat: Repeat? = null, done: Boolean = false, waiting: Boolean = false, createdAt: Long? = null, extra: JsonObject = JsonObject(emptyMap()),
-        group: String? = null,
+        group: String? = null, undoable: Boolean = true,
     ): Card =
-        if (todo) createTodo(id, title, due, dueTime, start, repeat, content, pages, tags, vaultId, done, waiting, createdAt, extra, group)
-        else createNote(id, title, content, pages, null, tags, vaultId, createdAt, extra, group)
+        if (todo) createTodo(id, title, due, dueTime, start, repeat, content, pages, tags, vaultId, done, waiting, createdAt, extra, group, undoable = undoable)
+        else createNote(id, title, content, pages, null, tags, vaultId, createdAt, extra, group, undoable = undoable)
 
     suspend fun createNote(
         id: String? = null, title: String = "", content: JsonElement = Doc.empty, pages: List<JsonElement> = emptyList(), stack: List<String>? = null,
         tags: List<String> = emptyList(), vaultId: String? = null, createdAt: Long? = null, extra: JsonObject = JsonObject(emptyMap()), group: String? = null,
-        auto: Boolean = false,
+        auto: Boolean = false, undoable: Boolean = true,
     ): Card = locked {
         var f = jobj("type" to j("note"), "title" to j(title), "content" to content, "tags" to jstrings(tags))
         if (pages.isNotEmpty()) f = f.with("pages", jarr(pages))
         stack?.let { f = f.with("stack", jstrings(it)) }
-        write(newCard(id, vaultId, createdAt, JsonObject(f + extra)), group ?: action(), auto = auto)
+        write(newCard(id, vaultId, createdAt, JsonObject(f + extra)), if (undoable) (group ?: action()) else null, auto = auto)
     }
 
     suspend fun createTodo(
@@ -264,7 +280,15 @@ class Repository(
     }
 
     suspend fun retype(id: String, to: CardType, group: String? = null) = update(id, group) { it.retype(to) }
-    suspend fun setDeleted(id: String, deleted: Boolean, group: String? = null) = update(id, group) { it.copy(deleted = deleted) }
+    suspend fun setDeleted(id: String, deleted: Boolean, group: String? = null, undoable: Boolean = true) =
+        update(id, group = group, undoable = undoable) { it.copy(deleted = deleted) }
+
+    /** Removes all local Undo/History change rows referencing `cardIds` (used when scrubbing view-once or expired entries). */
+    suspend fun purgeChanges(cardIds: Set<String>) = locked {
+        if (cardIds.isEmpty()) return@locked
+        val doomed = store.listChanges().filter { it.cardId in cardIds }.mapNotNull { it.n }
+        if (doomed.isNotEmpty()) store.deleteChanges(doomed)
+    }
     suspend fun move(id: String, vaultId: String, group: String? = null) = update(id, group) { it.copy(vaultId = vaultId) }
 
     suspend fun setTagScope(id: String, vaultId: String?, group: String? = null) {

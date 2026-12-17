@@ -366,7 +366,7 @@ object MediaEntry {
     }
 
     fun mediaKind(card: Card): String? {
-        if (card.type != CardType.note || card.stack != null || card.template) return null
+        if (card.type != CardType.note || card.stack != null || card.template || card.viewOnce) return null
         val kind = detectPureMediaKind(card.content, card.title, card.morePages)
         if (card.media in VALID_KINDS) return kind
         // One saved before entries said what they were (2026-12-06), or edited back down to it, is one too when it's
@@ -1125,8 +1125,9 @@ class PhotoWords(vision: Map<String, PhotoVisionRow>) {
 
 /** `PhotoWords`, with the entries that hold those photos, in the index's order. */
 class PhotoTextSearch(index: CardIndex, vision: Map<String, PhotoVisionRow>, val words: PhotoWords) {
+    private val builtAt = System.currentTimeMillis()
     val holders: List<Pair<Card, List<String>>> = if (vision.isEmpty()) emptyList() else index.live.mapNotNull { card ->
-        if (card.type == CardType.tag) return@mapNotNull null
+        if (card.type == CardType.tag || card.viewOnce || card.isExpired(null, builtAt)) return@mapNotNull null
         val ids = (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.map { it.id }.filter { it in vision }
         if (ids.isEmpty()) null else card to ids
     }

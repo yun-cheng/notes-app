@@ -207,7 +207,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             if (filter.sort == StreamFilter.Sort.Newest) out.reversed() else out
         }
     }
-    val baseAll = remember(model.shown, filter, folderScope, model.today, model.sharedInto, model.entryReminders.reminders, model.lockedVaults) {
+    var expiryTick by remember(filter.vaultId) { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+    val rawBaseAll = remember(model.shown, filter, folderScope, model.today, model.sharedInto, model.entryReminders.reminders, model.lockedVaults) {
         if (filter.reminder) {
             val scoped = model.scoped(filter)
             val allowed = if (scoped.vaultId == null) scoped.vaultIds else null
@@ -224,6 +225,22 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         } else {
             Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto)
         }
+    }
+    val nextExpiryAt = remember(rawBaseAll, model.vaults, expiryTick) {
+        rawBaseAll.mapNotNull { it.card.effectiveExpiresAt(model.vault(it.card.vaultId)?.chat) }
+            .filter { it > expiryTick }
+            .minOrNull()
+    }
+    LaunchedEffect(nextExpiryAt) {
+        val target = nextExpiryAt ?: return@LaunchedEffect
+        val waitMs = (target - System.currentTimeMillis()).coerceAtLeast(50L)
+        kotlinx.coroutines.delay(waitMs)
+        expiryTick = System.currentTimeMillis()
+        model.pruneExpiredDisappearingIfDue()
+    }
+    val baseAll = remember(rawBaseAll, model.vaults, expiryTick) {
+        val now = System.currentTimeMillis()
+        rawBaseAll.filterNot { it.card.isExpired(model.vault(it.card.vaultId)?.chat, now) }
     }
     val searchHits = if (searching && query.isNotBlank()) remember(model.index, model.readySearch, model.photoVision, model.readyPhotoText, query) {
         model.searchFor(query).map { it.card.id }.toSet()
@@ -250,13 +267,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var highlightedEntry by remember { mutableStateOf<String?>(null) }
     var showNotify by remember { mutableStateOf(false) }
     var showRoomInfo by remember { mutableStateOf(false) }
+    var showRoomSettings by remember { mutableStateOf(false) }
     var pinnedIndex by remember(filter.vaultId) { mutableIntStateOf(0) }
     var showAllPinned by remember { mutableStateOf(false) }
-    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto) {
+    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto, expiryTick) {
         val vid = filter.vaultId
+        val now = System.currentTimeMillis()
         if (vid == null || vid in model.lockedVaults || filter.archived || filter.template || filter.board != null) emptyList()
         else model.shown.live
-            .filter { it.isEntry && !it.archived && !it.template && it.pinnedAt != null && (it.vaultId == vid || model.sharedInto[it.id]?.contains(vid) == true) }
+            .filter { it.isEntry && !it.archived && !it.template && !it.viewOnce && !it.isExpired(model.vault(it.vaultId)?.chat, now) && it.pinnedAt != null && (it.vaultId == vid || model.sharedInto[it.id]?.contains(vid) == true) }
             .sortedByDescending { it.pinnedAt ?: 0L }
     }
     LaunchedEffect(filter) { model.replyingTo = null }
@@ -434,6 +453,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             search = if (searching && locked == null) TopBarSearch(query, "Search $title", { query = it }) { searching = false; query = "" } else null,
             leading = headerAvatar,
             subtitleColor = if (presenceOnline && picked.isEmpty()) OnlineGreen else null,
+            onTitleClick = if (liveSharedVault != null && picked.isEmpty()) ({ showRoomInfo = true }) else null,
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             if (picked.isNotEmpty()) {
@@ -499,6 +519,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
         if (openReadableVault != null && !filter.archived && !filter.template && !filter.reminder) {
             SpaceCallBanner(openReadableVault.id)
+            LiveLocationBanner(openReadableVault.id, all.map { it.card })
             SpaceTranslateBar(openReadableVault, all.map { it.card })
         }
         if (pinnedEntries.isNotEmpty()) {
@@ -990,14 +1011,24 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     pickDates?.let { start -> DatesDialog(filter, start.ifEmpty { null }, setFilter) { pickDates = null } }
     if (showNotify && liveSharedVault != null) VaultNotifyDialog(liveSharedVault.id) { showNotify = false }
     if (showRoomInfo && liveSharedVault != null) {
+        RoomInfoSheet(
+            vault = liveSharedVault,
+            presence = spacePresence,
+            members = spaceMembers,
+            onDismiss = { showRoomInfo = false },
+            onOpenNotify = { showNotify = true },
+            onOpenSettings = { showRoomSettings = true },
+        )
+    }
+    if (showRoomSettings && liveSharedVault != null) {
         androidx.compose.ui.window.Dialog(
-            onDismissRequest = { showRoomInfo = false },
+            onDismissRequest = { showRoomSettings = false },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             SyncDialogSystemBars()
             // Dialog draws edge-to-edge without the main window's top banner, so TopBar needs full status-bar padding.
             androidx.compose.runtime.CompositionLocalProvider(LocalUnderBanner provides false) {
-                VaultDetail(liveSharedVault.id) { showRoomInfo = false }
+                VaultDetail(liveSharedVault.id) { showRoomSettings = false }
             }
         }
     }

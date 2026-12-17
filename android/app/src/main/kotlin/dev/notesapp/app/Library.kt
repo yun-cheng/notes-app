@@ -89,7 +89,9 @@ private data class HeldDay<T>(val day: String, val items: List<Pair<T, Card>>)
  * the newer.
  */
 private fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -> String, take: (Card) -> List<T>): List<HeldDay<T>> {
+    val now = System.currentTimeMillis()
     val cards = Stream.items(model.index, model.scoped(filter).copy(sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
+        .filterNot { it.viewOnce || it.isExpired(model.vault(it.vaultId)?.chat, now) }
         .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
     val seen = mutableSetOf<String>()
     val days = mutableListOf<Pair<String, MutableList<Pair<T, Card>>>>()
@@ -114,8 +116,10 @@ private fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, i
 private fun photoDays(
     model: AppModel, filter: StreamFilter, take: (Card, Doc.Media) -> Boolean, favoritesOnly: Boolean,
 ): Pair<List<HeldDay<Doc.Media>>, Map<String, PhotoFacts>> {
+    val now = System.currentTimeMillis()
     val range = filter.`when`?.let { Stream.whenRange(it, model.today) }
     val cards = Stream.items(model.index, filter.copy(`when` = null, sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
+        .filterNot { it.viewOnce || it.isExpired(model.vault(it.vaultId)?.chat, now) }
         .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
     val seen = HashSet<String>()
     val facts = HashMap<String, PhotoFacts>()

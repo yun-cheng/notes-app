@@ -979,6 +979,9 @@ private fun FolderPage(id: String?, back: () -> Unit) {
                     SwitchRow(label + if (!isLocked && (v.members ?: 1) > 1) " (${v.members} members)" else "", v.id in picked) { on -> picked = if (on) picked + v.id else picked - v.id }
                 }
             }
+            if (folder != null) {
+                ShareFolderSection(folder)
+            }
             FormSection {
                 FormButton(if (folder != null) "Save" else "Add folder", enabled = name.isNotBlank() && picked.isNotEmpty(), onClick = ::save)
                 if (folder != null) {
@@ -1095,6 +1098,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                     if (chat.onlyAdminsPost == true) "Only admins can post" else null,
                     if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
                     chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
+                    chat.autoDeleteSeconds?.takeIf { it > 0 }?.let { "Auto-delete: ${VaultChatSettings.formatDuration(it)}" },
                 )
                 if (admin || (isRoom && (chat.description != null || nonAdminRules.isNotEmpty())) || archiveDays > 0 || chat.defaultLayout != null) {
                     FormSection("This space") {
@@ -1174,6 +1178,20 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                                         MenuCheck(label, slowSec == sec) {
                                             close()
                                             saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
+                                        }
+                                    }
+                                }
+                                val autoDelSec = chat.autoDeleteSeconds ?: 0
+                                val autoDelLabel = VaultChatSettings.AUTO_DELETE_OPTIONS.firstOrNull { it.first == autoDelSec }?.second
+                                    ?: if (autoDelSec > 0) VaultChatSettings.formatDuration(autoDelSec) else "Off"
+                                ChoiceRow("Auto-delete messages", autoDelLabel) { close ->
+                                    for ((sec, label) in VaultChatSettings.AUTO_DELETE_OPTIONS) {
+                                        MenuCheck(label, autoDelSec == sec) {
+                                            close()
+                                            saveChat(
+                                                chat.copy(autoDeleteSeconds = sec.takeIf { it > 0 }),
+                                                if (sec > 0) "Auto-delete messages after $label" else "Auto-delete turned off",
+                                            )
                                         }
                                     }
                                 }
@@ -1626,6 +1644,7 @@ private fun DeleteSpaceSection(vault: Vault, onDeleted: () -> Unit) {
                 )
                 return@launch
             }
+            LiveLocationManager.stopForVaults(setOf(vault.id), model)
             model.repo.dropPendingVaultOps(vault.id)
             if (telegram != null) TelegramLocalLinks.unlink(model, telegram)
             DeviceUnlock.turnOff(context, model.accountId, vault.id)

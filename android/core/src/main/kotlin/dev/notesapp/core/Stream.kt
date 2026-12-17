@@ -194,6 +194,7 @@ object Stream {
 
     /** Whether an entry holds what a Contains filter asks for. */
     fun contains(card: Card, has: StreamFilter.Contains): Boolean {
+        if (card.viewOnce) return false
         val c = card.content
         return when (has) {
             StreamFilter.Contains.link -> Doc.linkUrls(c).isNotEmpty()
@@ -410,8 +411,9 @@ class CardSearch private constructor(
 
         /** Builds `CardSearch` across cores when there are many cards, avoiding long stalls on large accounts. */
         suspend fun build(index: CardIndex): CardSearch {
-            val live = index.live
-            val docs = if (live.size < 500) buildDocs(index) else coroutineScope {
+            val now = System.currentTimeMillis()
+            val live = index.live.filterNot { it.viewOnce || it.isExpired(null, now) }
+            val docs = if (live.size < 500) buildDocs(index, live) else coroutineScope {
                 val step = (live.size + CORES - 1) / CORES
                 val parts = (0 until live.size step step).map { start ->
                     val end = minOf(start + step, live.size)
@@ -424,7 +426,10 @@ class CardSearch private constructor(
             return CardSearch(docs)
         }
 
-        private fun buildDocs(index: CardIndex): List<SearchDoc> = index.live.map { docOf(index, it) }
+        private fun buildDocs(
+            index: CardIndex,
+            cards: List<Card> = index.live.filterNot { it.viewOnce || it.isExpired(null, System.currentTimeMillis()) },
+        ): List<SearchDoc> = cards.map { docOf(index, it) }
 
         private fun docOf(index: CardIndex, card: Card): SearchDoc {
             val body0 = index.text(card)

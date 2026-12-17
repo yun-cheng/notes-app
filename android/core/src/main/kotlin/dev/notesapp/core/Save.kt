@@ -28,6 +28,14 @@ data class SaveOptions(
     val author: CardAuthor? = null,
     /** Entry the first created entry replies to. */
     val replyTo: CardReply? = null,
+    /** Send without notification sound / push alert. */
+    val silent: Boolean = false,
+    /** Epoch ms when this disappearing entry expires. */
+    val expiresAt: Long? = null,
+    /** View-once flag. */
+    val viewOnce: Boolean = false,
+    /** Live location sharing state paired with `location`. */
+    val liveLocation: LiveLocation? = null,
 ) {
     companion object {
         /** What the journal is narrowed to, as defaults for what is written into it. */
@@ -101,6 +109,10 @@ suspend fun Repository.save(entries: List<Entry>, opts: SaveOptions = SaveOption
         if (opts.template || entry.template) extraFields.add("template" to j(true))
         entry.sentTranslation?.let { extraFields.add("sentTranslation" to it.json) }
         opts.location?.let { extraFields.add("location" to it.json) }
+        opts.liveLocation?.let { extraFields.add("liveLocation" to it.json) }
+        if (opts.silent) extraFields.add("silent" to j(true))
+        opts.expiresAt?.let { extraFields.add("expiresAt" to j(it)) }
+        if (opts.viewOnce) extraFields.add("viewOnce" to j(true))
         val targetVaultObj = context.vaults.firstOrNull { it.id == (vault ?: main) }
         Aliases.authorForVault(opts.author, targetVaultObj)?.let { extraFields.add("author" to it.json) }
         if (i == 0) opts.replyTo?.let { extraFields.add("replyTo" to it.json) }
@@ -108,7 +120,7 @@ suspend fun Repository.save(entries: List<Entry>, opts: SaveOptions = SaveOption
         val card = createEntry(
             entry.kind == Entry.Kind.todo, id = entry.id, title = entry.title, content = entry.content, pages = entry.pages, tags = tags, vaultId = vault,
             due = entry.due ?: opts.due, dueTime = entry.dueTime, start = entry.start, repeat = entry.repeat, done = entry.done, waiting = opts.waiting,
-            createdAt = createdAt, extra = extra, group = group,
+            createdAt = createdAt, extra = extra, group = group, undoable = !opts.viewOnce,
         )
         ids.add(card.id)
     }

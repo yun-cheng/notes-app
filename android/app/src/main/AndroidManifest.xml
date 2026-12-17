@@ -49,6 +49,7 @@
                 <!-- And back here once Google Drive is connected. -->
                 <data android:scheme="${appScheme}" android:host="drive" />
                 <data android:scheme="${appScheme}" android:host="join" />
+                <data android:scheme="${appScheme}" android:host="join-folder" />
                 <data android:scheme="${appScheme}" android:host="journal" />
                 <data android:scheme="${appScheme}" android:host="call" />
                 <data android:scheme="${appScheme}" android:host="capture" />

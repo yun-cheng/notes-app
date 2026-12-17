@@ -27,6 +27,37 @@ data class CardLocation(val lat: Double, val lng: Double, val label: String? = n
     }
 }
 
+/** Live location sharing state attached alongside `location`: updates periodically until `expiresAt` or stopped. */
+data class LiveLocation(
+    val expiresAt: Long,
+    val active: Boolean,
+    val updatedAt: Long,
+    val heading: Int? = null,
+    val speed: Double? = null,
+) {
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>(
+                "expiresAt" to j(expiresAt),
+                "active" to j(active),
+                "updatedAt" to j(updatedAt),
+            )
+            heading?.let { fields["heading"] = j(it) }
+            speed?.let { fields["speed"] = j(it) }
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): LiveLocation? {
+            val o = e as? JsonObject ?: return null
+            val exp = o["expiresAt"].long ?: return null
+            val active = o["active"].bool ?: return null
+            val upd = o["updatedAt"].long ?: exp
+            return LiveLocation(exp, active, upd, o["heading"].long?.toInt(), o["speed"].double)
+        }
+    }
+}
+
 /** Who wrote an entry, stored in the payload so shared vaults work like chat rooms, even offline or encrypted. */
 data class CardAuthor(val id: String, val name: String, val picture: String? = null) {
     val json: JsonElement
@@ -63,6 +94,13 @@ data class CardReply(val id: String, val authorName: String? = null, val preview
 
         /** Builds a reply payload from a target card and an optional quoted excerpt. */
         fun of(card: Card, quote: String? = null): CardReply {
+            if (card.viewOnce) {
+                return CardReply(
+                    id = card.id,
+                    authorName = card.author?.name?.trim()?.takeIf { it.isNotEmpty() },
+                    preview = "View-once message",
+                )
+            }
             val cleanQuote = normalizeQuote(quote)
             return CardReply(
                 id = card.id,
@@ -287,6 +325,43 @@ data class Card(
     val location: CardLocation? get() = CardLocation.from(payload["location"])
     fun withLocation(loc: CardLocation?) = with("location", loc?.json ?: JsonNull)
 
+    /** Live location sharing state paired with `location`. */
+    val liveLocation: LiveLocation? get() = LiveLocation.from(payload["liveLocation"])
+    fun withLiveLocation(live: LiveLocation?) = with("liveLocation", live?.json ?: JsonNull)
+
+    /** Sent without notification sound / push alert ("Send without sound"). */
+    val silent: Boolean get() = flag("silent")
+    fun withSilent(on: Boolean) = withFlag("silent", on)
+
+    /** Epoch ms when this disappearing entry automatically deletes itself. */
+    val expiresAt: Long? get() = payload["expiresAt"].long?.takeIf { it > 0L }
+    fun withExpiresAt(at: Long?) = with("expiresAt", at?.let(::j) ?: JsonNull)
+
+    /** View-once entry: sealed until opened, hidden from Photos/search/notifications. */
+    val viewOnce: Boolean get() = flag("viewOnce")
+    fun withViewOnce(on: Boolean) = withFlag("viewOnce", on)
+
+    fun isActiveLiveLocation(now: Long = System.currentTimeMillis()): Boolean =
+        location != null && liveLocation?.let { it.active && it.expiresAt > now } == true
+
+    /** Earliest expiry deadline between per-entry `expiresAt` and space-level `autoDeleteSeconds`. */
+    fun effectiveExpiresAt(chat: VaultChatSettings? = null): Long? {
+        val cardExp = expiresAt
+        val autoSec = chat?.autoDeleteSeconds ?: 0
+        val spaceExp = if (autoSec > 0 && type != CardType.tag && pinnedAt == null && !archived && !template && !isService) {
+            createdAt + autoSec * 1000L
+        } else null
+        return when {
+            cardExp != null && spaceExp != null -> minOf(cardExp, spaceExp)
+            else -> cardExp ?: spaceExp
+        }
+    }
+
+    fun isExpired(chat: VaultChatSettings? = null, now: Long = System.currentTimeMillis()): Boolean {
+        val exp = effectiveExpiresAt(chat) ?: return false
+        return exp <= now
+    }
+
     /** Who wrote the entry, for shared vaults acting as chat rooms. */
     val author: CardAuthor? get() = CardAuthor.from(payload["author"])
 
@@ -355,6 +430,13 @@ data class Card(
     /** The title, or for a card without one, its first line of text; a pure media entry names itself; a stack is Stack. */
     val displayTitle: String
         get() {
+            if (viewOnce) {
+                return when (media) {
+                    "photo" -> "View-once photo"
+                    "video" -> "View-once video"
+                    else -> "View-once message"
+                }
+            }
             if (type == CardType.note && service == "pinned") {
                 return SpaceEvents.pinLine(author?.name ?: "Someone", replyTo?.preview)
             }

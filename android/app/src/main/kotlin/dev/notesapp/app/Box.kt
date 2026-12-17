@@ -52,13 +52,17 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.HourglassBottom
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Mood
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -192,6 +196,12 @@ fun JournalBox(
     var sendMenuOpen by remember(targetVault, draftKey) { mutableStateOf(false) }
     var sendDialogMode by remember(targetVault, draftKey) { mutableStateOf<String?>(null) } // "schedule" | "send-remind"
     var pendingReminderAfterUnlock by remember(draftKey) { mutableStateOf<ReminderPickResult?>(null) }
+    var pendingSilentAfterUnlock by remember(draftKey) { mutableStateOf(false) }
+    var disappearSeconds by remember(draftKey) { mutableStateOf(0) }
+    var viewOnce by remember(draftKey) { mutableStateOf(false) }
+    var disappearDialogOpen by remember(draftKey) { mutableStateOf(false) }
+    var liveLocDialogOpen by remember(draftKey) { mutableStateOf(false) }
+    var pendingLiveMinutes by remember(draftKey) { mutableStateOf<Int?>(null) }
     var pickerOpen by remember(draftKey) { mutableStateOf(false) }
     var sendingStaged by remember { mutableStateOf(false) }
     var sendProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -199,6 +209,45 @@ fun JournalBox(
     val recording = remember { VoiceRecording() }
     var location by remember(draftKey) { mutableStateOf<CardLocation?>(null) }
     val locator = rememberLocationRequester { location = it }
+    val liveLocator = rememberLocationRequester(named = true) { loc ->
+        val mins = pendingLiveMinutes
+        pendingLiveMinutes = null
+        if (mins == null || mins <= 0) return@rememberLocationRequester
+        val vid = (filter.vaultId ?: targetVault).trim()
+        if (vid.isEmpty()) return@rememberLocationRequester
+        if (vid in model.lockedVaults) {
+            model.say("Unlock the space first.")
+            return@rememberLocationRequester
+        }
+        val now = System.currentTimeMillis()
+        val expiresAt = now + mins * 60_000L
+        val live = dev.notesapp.core.LiveLocation(expiresAt = expiresAt, active = true, updatedAt = now)
+        val reply = model.replyingTo?.let { CardReply.of(it.card, it.quote) }
+        val vaultAutoDel = model.vault(vid)?.chat?.autoDeleteSeconds?.takeIf { it > 0 }?.let { now + it * 1000L }
+        val perEntryExp = disappearSeconds.takeIf { it > 0 }?.let { now + it * 1000L }
+        val finalExp = listOfNotNull(vaultAutoDel, perEntryExp).minOrNull()
+        val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply).copy(
+            expiresAt = finalExp,
+            liveLocation = live,
+        )
+        val liveEntry = Entry(Entry.Kind.note, title = "", content = Doc.empty, tags = emptyList())
+        model.scope.launch {
+            when (val r = model.save(listOf(liveEntry), opts)) {
+                is SaveResult.Saved -> {
+                    val cardId = r.ids.lastOrNull()
+                    if (cardId != null) {
+                        LiveLocationManager.start(cardId, vid, expiresAt, context, model)
+                        model.lastSaved = cardId
+                    }
+                    model.caughtUp()
+                    model.say("Sharing live location for ${dev.notesapp.core.VaultChatSettings.formatDuration(mins * 60)}")
+                    onSent()
+                }
+                is SaveResult.Unlock -> unlock = model.vault(r.vaultId)
+                SaveResult.Nothing -> {}
+            }
+        }
+    }
     // Picking where it's written on a map, instead of where the device is.
     var placing by remember { mutableStateOf(false) }
     if (placing) PlacePicker("written", location?.place, { placing = false }) { p -> location = p?.let { CardLocation(it.lat, it.lng) } }
@@ -297,22 +346,25 @@ fun JournalBox(
         if (sentAttachmentIds.isNotEmpty()) {
             attached.removeAll { it["attrs"]["id"].str in sentAttachmentIds }
         }
+        disappearSeconds = 0
+        viewOnce = false
         stopTyping()
         onSent()
     }
 
-    fun sendStagedMedia(drafts: List<StagedMediaDraft>) {
+    fun sendStagedMedia(drafts: List<StagedMediaDraft>, mediaOpts: MediaSendOptions = MediaSendOptions()) {
         if (drafts.isEmpty() || sendingStaged) return
         sendingStaged = true
         sendProgress = 0 to drafts.size
         val (target, reply) = currentReply()
         val loc = location
+        val exp = mediaOpts.disappearSeconds.takeIf { it > 0 }?.let { System.currentTimeMillis() + it * 1000L }
         model.scope.launch {
             try {
                 val ready = mutableListOf<Triple<String, JsonElement, String>>()
                 drafts.forEachIndexed { i, d ->
                     runCatching {
-                        ready.add(Triple(if (d.isVideo) "video" else "photo", addStaged(context, d, targetVault, model), d.caption))
+                        ready.add(Triple(if (d.isVideo) "video" else "photo", addStaged(context, d, targetVault, model, skipVision = mediaOpts.viewOnce), d.caption))
                     }.onFailure { model.say(it.message ?: "That couldn't be added.") }
                     sendProgress = (i + 1) to drafts.size
                 }
@@ -324,6 +376,9 @@ fun JournalBox(
                         replyTo = reply,
                         location = loc,
                         toastPrefix = "Sent",
+                        silent = mediaOpts.silent,
+                        expiresAt = exp,
+                        viewOnce = mediaOpts.viewOnce,
                     )
                     if (ids.isNotEmpty()) {
                         clearDraftAfterSend(expectedText = null, sentLocation = loc, replyTarget = target)
@@ -515,13 +570,18 @@ fun JournalBox(
         }.onFailure { model.say(it.message ?: "Sent, but couldn’t set reminder.") }
     }
 
-    fun send(skipTranslate: Boolean = false, afterSavedReminder: ReminderPickResult? = null) {
+    fun send(skipTranslate: Boolean = false, afterSavedReminder: ReminderPickResult? = null, silent: Boolean = false) {
         if (sending) return
         val typed = text
         val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
         val added = Transcriber.fill(attached.toList())
         val loc = location
         if (TodoLines.isBlank(typed) && added.isEmpty() && loc == null) return
+        val nowMs = System.currentTimeMillis()
+        val vaultAutoDel = targetVaultObj?.chat?.autoDeleteSeconds?.takeIf { it > 0 }?.let { nowMs + it * 1000L }
+        val perEntryExp = disappearSeconds.takeIf { it > 0 }?.let { nowMs + it * 1000L }
+        val effectiveExp = listOfNotNull(vaultAutoDel, perEntryExp).minOrNull()
+        val isViewOnce = viewOnce
         val wordsTrim = typed.trim()
         // An empty checkbox: what's added with it is a todo.
         val boxAlone = TodoLines.isBlank(typed) && TodoLines.startsTodo(wordsTrim)
@@ -541,6 +601,9 @@ fun JournalBox(
                             replyTo = reply,
                             location = loc,
                             toastPrefix = "Sent",
+                            silent = silent,
+                            expiresAt = effectiveExp,
+                            viewOnce = isViewOnce,
                         )
                         if (ids.isNotEmpty()) {
                             clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
@@ -560,8 +623,12 @@ fun JournalBox(
         // they're a note of their own, or a todo named Photo.
         val entries = parseComposerEntries(typed, pasteChoice, added, loc, boxAlone)
         val (target, reply) = currentReply()
-        val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply)
-        val shouldTranslateSend = spaceTrCfg.sendEnabled && !skipTranslate && targetVault.isNotEmpty()
+        val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply).copy(
+            silent = silent,
+            expiresAt = effectiveExp,
+            viewOnce = isViewOnce,
+        )
+        val shouldTranslateSend = spaceTrCfg.sendEnabled && !skipTranslate && targetVault.isNotEmpty() && !isViewOnce
         val sendToLang = effectiveSendTarget.code
         sending = true
         model.scope.launch {
@@ -601,7 +668,7 @@ fun JournalBox(
                                 model.toast = Toast(
                                     message = msg,
                                     undo = false,
-                                    action = "Send as written" to { send(skipTranslate = true, afterSavedReminder = afterSavedReminder) },
+                                    action = "Send as written" to { send(skipTranslate = true, afterSavedReminder = afterSavedReminder, silent = silent) },
                                 )
                                 return@launch
                             }
@@ -622,6 +689,7 @@ fun JournalBox(
                     }
                     is SaveResult.Unlock -> {
                         pendingReminderAfterUnlock = afterSavedReminder
+                        pendingSilentAfterUnlock = silent
                         unlock = model.vault(r.vaultId)
                     }
                     SaveResult.Nothing -> {}
@@ -637,8 +705,10 @@ fun JournalBox(
         if (v != null && v.id !in model.lockedVaults) {
             unlock = null
             val rem = pendingReminderAfterUnlock
+            val sil = pendingSilentAfterUnlock
             pendingReminderAfterUnlock = null
-            send(afterSavedReminder = rem)
+            pendingSilentAfterUnlock = false
+            send(afterSavedReminder = rem, silent = sil)
         }
     }
 
@@ -760,6 +830,36 @@ fun JournalBox(
             pastedBox?.takeIf { it.styles.size > 1 }?.let { offer ->
                 PasteChoiceChip(offer.style, offer.styles, { pastedBox = offer.copy(style = it) }) { pastedBox = null }
             }
+            if (disappearSeconds > 0 || viewOnce) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (viewOnce) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50)).background(Theme.accentSoft).padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Outlined.Visibility, null, Modifier.size(13.dp), tint = Theme.accent)
+                            Text("View once", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.accent)
+                            Icon(Icons.Outlined.Close, "Turn off view once", Modifier.size(14.dp).clickable { viewOnce = false }, tint = Theme.accent)
+                        }
+                    }
+                    if (disappearSeconds > 0) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50)).background(Theme.accentSoft).padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Outlined.HourglassBottom, null, Modifier.size(13.dp), tint = Theme.accent)
+                            Text("Disappears in ${dev.notesapp.core.VaultChatSettings.formatDuration(disappearSeconds)}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.accent)
+                            Icon(Icons.Outlined.Close, "Clear disappearing timer", Modifier.size(14.dp).clickable { disappearSeconds = 0 }, tint = Theme.accent)
+                        }
+                    }
+                }
+            }
             if (pickerOpen) {
                 EmojiStickerTray(
                     filter = filter,
@@ -780,6 +880,19 @@ fun JournalBox(
                         pickerOpen = false
                         model.sendTelegramSticker(doc, filter, replyTo = reply) {
                             if (model.replyingTo?.card?.id == target?.card?.id) model.replyingTo = null
+                            stopTyping()
+                            onSent()
+                        }
+                    },
+                    onPickGif = { gif ->
+                        val (target, reply) = currentReply()
+                        val exp = disappearSeconds.takeIf { it > 0 }?.let { System.currentTimeMillis() + it * 1000L }
+                        val vo = viewOnce
+                        pickerOpen = false
+                        model.sendGif(gif, filter, replyTo = reply, expiresAt = exp, viewOnce = vo) {
+                            if (model.replyingTo?.card?.id == target?.card?.id) model.replyingTo = null
+                            disappearSeconds = 0
+                            viewOnce = false
                             stopTyping()
                             onSent()
                         }
@@ -874,6 +987,26 @@ fun JournalBox(
                             text = { Text("Choose on map") },
                             leadingIcon = { Icon(Icons.Outlined.Map, null, tint = Theme.muted) },
                             onClick = { plusOpen = false; placing = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share live location…") },
+                            leadingIcon = { Icon(Icons.Outlined.MyLocation, null, tint = OnlineGreen) },
+                            onClick = { plusOpen = false; liveLocDialogOpen = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("View once", color = if (viewOnce) Theme.accent else Theme.text) },
+                            leadingIcon = { Icon(Icons.Outlined.Visibility, null, tint = if (viewOnce) Theme.accent else Theme.muted) },
+                            onClick = { plusOpen = false; viewOnce = !viewOnce },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (disappearSeconds > 0) "Disappearing (${dev.notesapp.core.VaultChatSettings.formatDuration(disappearSeconds)})…" else "Disappearing timer…",
+                                    color = if (disappearSeconds > 0) Theme.accent else Theme.text,
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Outlined.HourglassBottom, null, tint = if (disappearSeconds > 0) Theme.accent else Theme.muted) },
+                            onClick = { plusOpen = false; disappearDialogOpen = true },
                         )
                         if (targetVault.isNotEmpty()) {
                             DropdownMenuItem(
@@ -974,17 +1107,52 @@ fun JournalBox(
                         ) { Icon(Icons.Outlined.ArrowUpward, "Save", tint = Theme.onAccent) }
                         DropdownMenu(expanded = sendMenuOpen, onDismissRequest = { sendMenuOpen = false }, containerColor = Theme.raised) {
                             DropdownMenuItem(
-                                text = { Text("Schedule message…") },
+                                text = { Text("Send without sound") },
+                                leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null, tint = Theme.muted) },
                                 onClick = {
                                     sendMenuOpen = false
-                                    sendDialogMode = "schedule"
+                                    send(silent = true)
+                                },
+                            )
+                            if (!viewOnce && disappearSeconds <= 0) {
+                                DropdownMenuItem(
+                                    text = { Text("Schedule message…") },
+                                    leadingIcon = { Icon(Icons.Outlined.Schedule, null, tint = Theme.muted) },
+                                    onClick = {
+                                        sendMenuOpen = false
+                                        sendDialogMode = "schedule"
+                                    },
+                                )
+                            }
+                            if (!viewOnce) {
+                                DropdownMenuItem(
+                                    text = { Text("Send & set reminder…") },
+                                    onClick = {
+                                        sendMenuOpen = false
+                                        sendDialogMode = "send-remind"
+                                    },
+                                )
+                            }
+                            HorizontalDivider(color = Theme.line)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (disappearSeconds > 0) "Disappearing (${dev.notesapp.core.VaultChatSettings.formatDuration(disappearSeconds)})…" else "Disappearing timer…",
+                                        color = if (disappearSeconds > 0) Theme.accent else Theme.text,
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.HourglassBottom, null, tint = if (disappearSeconds > 0) Theme.accent else Theme.muted) },
+                                onClick = {
+                                    sendMenuOpen = false
+                                    disappearDialogOpen = true
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Send & set reminder…") },
+                                text = { Text(if (viewOnce) "Turn off view once" else "Send as view once", color = if (viewOnce) Theme.accent else Theme.text) },
+                                leadingIcon = { Icon(Icons.Outlined.Visibility, null, tint = if (viewOnce) Theme.accent else Theme.muted) },
                                 onClick = {
                                     sendMenuOpen = false
-                                    sendDialogMode = "send-remind"
+                                    viewOnce = !viewOnce
                                 },
                             )
                         }
@@ -1096,13 +1264,75 @@ fun JournalBox(
                     },
                 )
             }
+            if (disappearDialogOpen) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { disappearDialogOpen = false },
+                    containerColor = Theme.raised,
+                    title = { Text("Disappearing message") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            for ((sec, label) in dev.notesapp.core.VaultChatSettings.DISAPPEAR_OPTIONS) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            disappearSeconds = sec
+                                            disappearDialogOpen = false
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(label, Modifier.weight(1f), color = if (disappearSeconds == sec) Theme.accent else Theme.text, fontWeight = if (disappearSeconds == sec) FontWeight.SemiBold else FontWeight.Normal)
+                                    if (disappearSeconds == sec) Icon(Icons.Outlined.CheckCircle, null, Modifier.size(18.dp), tint = Theme.accent)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { disappearDialogOpen = false }) { Text("Close") } },
+                )
+            }
+            if (liveLocDialogOpen) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { liveLocDialogOpen = false },
+                    containerColor = Theme.raised,
+                    title = { Text("Share live location") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Your coordinates update periodically while the app is open. You can stop sharing anytime.", fontSize = 13.sp, color = Theme.muted)
+                            androidx.compose.foundation.layout.Spacer(Modifier.heightIn(min = 6.dp))
+                            for ((mins, label) in dev.notesapp.core.VaultChatSettings.LIVE_LOCATION_OPTIONS) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Theme.sunken)
+                                        .clickable {
+                                            liveLocDialogOpen = false
+                                            pendingLiveMinutes = mins
+                                            liveLocator.request()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Outlined.MyLocation, null, Modifier.size(16.dp), tint = OnlineGreen)
+                                    Text("For $label", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { liveLocDialogOpen = false }) { Text("Cancel") } },
+                )
+            }
             if (stagedMedia.isNotEmpty()) {
                 MediaSendSheet(
                     items = stagedMedia,
                     sending = sendingStaged,
                     progress = sendProgress,
+                    initialOptions = MediaSendOptions(viewOnce = viewOnce, disappearSeconds = disappearSeconds),
                     onUpdate = { stagedMedia = it },
-                    onSend = { sendStagedMedia(it) },
+                    onSend = { drafts, mediaOpts -> sendStagedMedia(drafts, mediaOpts) },
                     onCancel = { if (!sendingStaged) stagedMedia = emptyList() },
                 )
             }
@@ -1122,17 +1352,19 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
     val model = LocalModel.current
     val context = LocalContext.current
     val cards = picked.mapNotNull { model.card(it) }.sortedBy { it.createdAt }
-    val editable = cards.filter { model.canEdit(it) }
+    val editable = cards.filter { !it.viewOnce && model.canEdit(it) }
     val manageable = cards.filter { model.canManage(it) }
-    val pinnable = cards.filter { !it.archived && !it.template && model.canPin(it) }
+    val movable = manageable.filter { !it.viewOnce }
+    val copyable = cards.filter { !it.viewOnce }
+    val pinnable = cards.filter { !it.archived && !it.template && !it.viewOnce && model.canPin(it) }
     val allPinned = pinnable.isNotEmpty() && pinnable.all { it.pinnedAt != null }
     val todos = editable.filter { it.type == CardType.todo }
     val open = todos.filter { !it.isDone }
     val waiting = open.isNotEmpty() && open.all { it.waiting }
-    val archiving = manageable.any { !it.archived }
+    val archiving = movable.any { !it.archived }
     val targets = model.vaults.filter { it.id !in model.lockedVaults && !it.isWithheld && it.role != "viewer" }
     val forwardTargets = remember(model.vaults, model.lockedVaults) { dev.notesapp.core.ForwardEntry.destinations(model.vaults, model.lockedVaults) }
-    val forwardable = cards.filter { !it.deleted && !it.isService }
+    val forwardable = cards.filter { !it.deleted && !it.isService && !it.viewOnce }
     var panel by remember { mutableStateOf<String?>(null) }
     var moving by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf(false) }
@@ -1201,13 +1433,13 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
                 if (todos.isNotEmpty()) tool(Icons.Outlined.Description, "Make them notes") {
                     model.performEach(todos.map { it.id }, "Made ${todos.size} into ${if (todos.size == 1) "a note" else "notes"}") { repo, id, group -> repo.retype(id, CardType.note, group) }
                 }
-                if (targets.size > 1 && manageable.isNotEmpty()) Box {
+                if (targets.size > 1 && movable.isNotEmpty()) Box {
                     TextButton(onClick = { moving = true }) { Text("Move to…") }
                     DropdownMenu(moving, { moving = false }, containerColor = Theme.raised) {
                         for (v in targets) DropdownMenuItem(text = { Text(v.name) }, onClick = {
                             moving = false
-                            val ids = manageable.map { it.id }
-                            val needsReseal = manageable.any { model.vault(it.vaultId)?.isEncrypted != v.isEncrypted }
+                            val ids = movable.map { it.id }
+                            val needsReseal = movable.any { model.vault(it.vaultId)?.isEncrypted != v.isEncrypted }
                             model.perform { repo ->
                                 val group = "batch-${java.util.UUID.randomUUID()}"
                                 for (id in ids) repo.move(id, v.id, group)
@@ -1220,7 +1452,7 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
                         })
                     }
                 }
-                if (editable.size > 1) tool(Icons.Outlined.Layers, "Stack") { stack(model, cards); set(emptySet()) }
+                if (editable.size > 1) tool(Icons.Outlined.Layers, "Stack") { stack(model, editable); set(emptySet()) }
                 if (pinnable.isNotEmpty()) tool(Icons.Outlined.PushPin, if (allPinned) "Unpin" else "Pin", active = allPinned) {
                     val pinning = !allPinned
                     val toChange = pinnable.filter { (it.pinnedAt != null) != pinning }
@@ -1229,12 +1461,12 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
                         repo.update(id, group) { it.withPinnedAt(now) }
                     }
                 }
-                tool(Icons.Outlined.ContentCopy, "Copy", enabled = cards.isNotEmpty()) { copyEntries(context, model, cards) }
+                tool(Icons.Outlined.ContentCopy, "Copy", enabled = copyable.isNotEmpty()) { copyEntries(context, model, copyable) }
                 if (!model.viewOnly && forwardable.isNotEmpty() && forwardTargets.isNotEmpty()) {
                     tool(Icons.AutoMirrored.Outlined.Forward, "Forward to…") { forwarding = true }
                 }
             }
-            tool(Icons.Outlined.Archive, if (archiving) "Archive" else "Unarchive", enabled = manageable.isNotEmpty()) { model.archive(manageable.map { it.id }, archiving); set(emptySet()) }
+            tool(Icons.Outlined.Archive, if (archiving) "Archive" else "Unarchive", enabled = movable.isNotEmpty()) { model.archive(movable.map { it.id }, archiving); set(emptySet()) }
             tool(Icons.Outlined.Delete, "Move to Trash", enabled = manageable.isNotEmpty()) { model.trash(manageable.map { it.id }); set(emptySet()) }
             tool(Icons.Outlined.Close, "Stop selecting") { set(emptySet()) }
         }

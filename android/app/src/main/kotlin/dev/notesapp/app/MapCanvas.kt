@@ -417,6 +417,9 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         scaleHeat()
     }
 
+    private fun pinKey(c: MapCluster): String =
+        if (c.count == 1 && !c.points[0].isPhoto && c.points[0].isLive) "${c.id}:live" else c.id
+
     /** The pins for the stretch in view and half a screen around it, again only once the map is past that or zoomed. */
     private fun drawPins() {
         val m = map ?: return
@@ -431,23 +434,27 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         covered = wide to z
         val next = if (pins) clusters.at(zoom).filter { it.place in wide } else emptyList()
         drawn = next.associateBy { it.id }
-        for (c in next) if (c.id !in pictured) {
-            pictured[c.id] = picture(s, faces.pin(c, null))
-            val thumb = c.face?.thumb ?: continue
-            scope.launch {
-                val photo = Attachments.bitmap(thumb, model, 200) ?: return@launch
-                view.post {
-                    val was = pictured[c.id]
-                    if (style !== s || was == null) return@post
-                    stale += was
-                    pictured[c.id] = picture(s, faces.pin(c, photo))
-                    // Photos come in together, so their pins are placed together.
-                    if (!placing) { placing = true; view.postDelayed({ placing = false; placePins() }, 60) }
+        val drawnKeys = next.mapTo(HashSet()) { pinKey(it) }
+        for (c in next) {
+            val key = pinKey(c)
+            if (key !in pictured) {
+                pictured[key] = picture(s, faces.pin(c, null))
+                val thumb = c.face?.thumb ?: continue
+                scope.launch {
+                    val photo = Attachments.bitmap(thumb, model, 200) ?: return@launch
+                    view.post {
+                        val was = pictured[key]
+                        if (style !== s || was == null) return@post
+                        stale += was
+                        pictured[key] = picture(s, faces.pin(c, photo))
+                        // Photos come in together, so their pins are placed together.
+                        if (!placing) { placing = true; view.postDelayed({ placing = false; placePins() }, 60) }
+                    }
                 }
             }
         }
         // Pictures of pins long gone are let go, as each takes room on the graphics chip.
-        if (pictured.size > 400) for (id in pictured.keys.filter { it !in drawn }) pictured.remove(id)?.let { stale += it }
+        if (pictured.size > 400) for (key in pictured.keys.filter { it !in drawnKeys }) pictured.remove(key)?.let { stale += it }
         placePins()
     }
 
@@ -457,7 +464,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
     private fun placePins() {
         val s = style ?: return
         source(PINS)?.setGeoJson(FeatureCollection.fromFeatures(drawn.values.mapNotNull { c ->
-            val icon = pictured[c.id] ?: return@mapNotNull null
+            val icon = pictured[pinKey(c)] ?: return@mapNotNull null
             Feature.fromGeometry(c.place.point(), null, c.id).apply {
                 addStringProperty("cluster", c.id)
                 addStringProperty("icon", icon)
@@ -539,6 +546,7 @@ private class PinFaces(context: Context) {
     fun pin(c: MapCluster, photo: Bitmap?): Bitmap {
         val size = min(64f, 34f + log2(c.count.toFloat()) * 4)
         return when {
+            c.count == 1 && !c.points[0].isPhoto && c.points[0].isLive -> livePin()
             c.count == 1 && !c.points[0].isPhoto -> entry(ringed = false)
             c.count == 1 -> square(52f, photo, null, ringed = false)
             c.hasPhotos -> square(size + 16, photo, count(c), ringed = false)
@@ -559,6 +567,27 @@ private class PinFaces(context: Context) {
     private fun Canvas.words(text: String, x: Float, y: Float, size: Float) {
         val p = paint(palette.onAccent.toArgb()).apply { textSize = size * d; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
         drawText(text, x, y - (p.ascent() + p.descent()) / 2, p)
+    }
+
+    /** A green pulsing-halo pin for an active live location share. */
+    fun livePin(): Bitmap {
+        val w = 34f
+        val h = w * 34 / 26
+        val green = 0xFF22C55E.toInt()
+        return picture(w + 2 * EDGE, h + EDGE) {
+            val cx = (w / 2 + EDGE) * d
+            val cy = (w / 2 + EDGE) * d
+            drawCircle(cx, cy, (w / 2 + 5f) * d, paint(0x4422C55E))
+            fun shape(inset: Float) = android.graphics.Path().apply {
+                val r = (w / 2 - inset) * d
+                arcTo(RectF(cx - r, cy - r, cx + r, cy + r), 140f, 260f)
+                lineTo(cx, (h + EDGE - inset * 1.4f) * d)
+                close()
+            }
+            drawPath(shape(0f), shaded(AndroidColor.WHITE))
+            drawPath(shape(3f), paint(green))
+            drawCircle(cx, cy, 4.5f * d, paint(AndroidColor.WHITE))
+        }
     }
 
     /** A map pin: round, coming to a point at its foot, which is the picture's. */

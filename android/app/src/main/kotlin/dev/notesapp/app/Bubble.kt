@@ -1,6 +1,7 @@
 package dev.notesapp.app
 
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -257,6 +258,18 @@ fun BubbleView(
         CallBubble(card = card, maxWidth = maxWidth, picked = picked, picking = picking, mine = mine, onPick = onPick)
         return
     }
+    if (card.viewOnce) {
+        ViewOnceBubbleView(
+            card = card,
+            maxWidth = maxWidth,
+            mine = mine,
+            picked = picked,
+            picking = picking,
+            highlighted = highlighted,
+            onPick = onPick,
+        )
+        return
+    }
     val model = LocalModel.current
     val sched = LocalScheduledBubble.current
     var page by remember(card.id) { mutableIntStateOf(0) }
@@ -444,6 +457,9 @@ fun BubbleView(
                 }
                 if (shown == 0) AttachedFiles(card)
                 if (shown == 0 && card.feed?.isPttArticle == true) PttBubbleCommentsToggle(card)
+                if (shown == 0 && card.liveLocation != null && card.location != null) {
+                    LiveLocationBubbleView(card = card, loc = card.location!!, live = card.liveLocation!!)
+                }
                 BubbleTags(card)
                 BubbleMeta(
                     card = card,
@@ -1791,7 +1807,7 @@ private fun BubbleMeta(
                 )
             }
             // Where it was written, shown on the Map when pressed, as the web's.
-            card.location?.let { loc ->
+            card.location?.takeIf { card.liveLocation == null }?.let { loc ->
                 Icon(
                     Icons.Outlined.LocationOn, "Written at ${loc.displayName}: show on map",
                     Modifier.size(22.dp).clip(CircleShape).clickable { model.showOnMap(loc.place, card.id) }.padding(4.dp), tint = Theme.muted,
@@ -1799,6 +1815,16 @@ private fun BubbleMeta(
             }
             translateMark?.invoke()
             BubbleReminderBadge(card)
+            val expAt = card.effectiveExpiresAt(model.vault(card.vaultId)?.chat)
+            if (expAt != null) DisappearingMark(expAt)
+            if (card.silent) {
+                Icon(
+                    Icons.Outlined.NotificationsOff,
+                    "Sent silently",
+                    Modifier.padding(start = 2.dp).size(12.dp),
+                    tint = Theme.muted,
+                )
+            }
             card.editedAt?.let { Text("edited", Modifier.padding(start = 4.dp), fontSize = 11.sp, color = Theme.muted) }
             val timeMod = if (timePill) {
                 Modifier.padding(start = 4.dp).clip(RoundedCornerShape(999.dp)).background(Theme.text.copy(alpha = 0.08f)).padding(horizontal = 6.dp)

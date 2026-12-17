@@ -1651,15 +1651,15 @@ private suspend fun decodeUriBitmap(context: android.content.Context, uri: andro
 }
 
 /** Adds a staged photo or video to a space, reading it now; one too big is refused before it's read. */
-suspend fun addStaged(context: android.content.Context, draft: StagedMediaDraft, vaultId: String, model: AppModel): kotlinx.serialization.json.JsonElement {
+suspend fun addStaged(context: android.content.Context, draft: StagedMediaDraft, vaultId: String, model: AppModel, skipVision: Boolean = false): kotlinx.serialization.json.JsonElement {
     suspend fun read(uri: android.net.Uri) = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
     if (draft.isVideo && draft.size > Attachments.MAX_VIDEO_BYTES) {
         error("${draft.name} is ${Attachments.size(draft.size)}. Videos can be up to ${Attachments.size(Attachments.MAX_VIDEO_BYTES.toLong())}.")
     }
     val data = read(draft.uri) ?: error("${draft.name} couldn't be read.")
-    if (draft.isVideo) return Attachments.addVideo(data, draft.name, draft.mime, vaultId, model)
+    if (draft.isVideo) return Attachments.addVideo(data, draft.name, draft.mime, vaultId, model, skipVision = skipVision)
     val motion = draft.motionVideo?.let { (uri, mime) -> (read(uri) ?: error("${draft.name} couldn't be read.")) to mime }
-    return Attachments.addPhoto(data, vaultId, model, fileName = draft.name, motionVideo = motion)
+    return Attachments.addPhoto(data, vaultId, model, fileName = draft.name, skipVision = skipVision, motionVideo = motion)
 }
 
 /** Resolves a content URI's MIME type, falling back to the filename/URI extension when ContentResolver returns null or octet-stream. */
@@ -1718,18 +1718,29 @@ suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri
  * Telegram/WhatsApp-style Send Media dialog on Android: previews picked/pasted photos and videos with swipeable pager,
  * thumbnail filmstrip, add/remove controls, and individual per-photo captions before sending as pure media entries.
  */
+data class MediaSendOptions(
+    val viewOnce: Boolean = false,
+    val silent: Boolean = false,
+    val disappearSeconds: Int = 0,
+)
+
 @Composable
 fun MediaSendSheet(
     items: List<StagedMediaDraft>,
     sending: Boolean,
     progress: Pair<Int, Int>?,
+    initialOptions: MediaSendOptions = MediaSendOptions(),
     onUpdate: (List<StagedMediaDraft>) -> Unit,
-    onSend: (List<StagedMediaDraft>) -> Unit,
+    onSend: (List<StagedMediaDraft>, MediaSendOptions) -> Unit,
     onCancel: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var active by remember { mutableStateOf(0) }
+    var viewOnce by remember { mutableStateOf(initialOptions.viewOnce) }
+    var silent by remember { mutableStateOf(initialOptions.silent) }
+    var disappearSeconds by remember { mutableStateOf(initialOptions.disappearSeconds) }
+    var timerMenuOpen by remember { mutableStateOf(false) }
     val idx = active.coerceIn(0, maxOf(0, items.size - 1))
     val addMore = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(),
@@ -1867,7 +1878,60 @@ fun MediaSendSheet(
                     HorizontalDivider(color = Theme.line)
 
                     Row(
-                        Modifier.fillMaxWidth().padding(12.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (viewOnce) Theme.accentSoft else Theme.sunken)
+                                .border(1.dp, if (viewOnce) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                                .clickable(enabled = !sending) { viewOnce = !viewOnce }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text("1× View once", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (viewOnce) Theme.accent else Theme.muted)
+                        }
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (silent) Theme.accentSoft else Theme.sunken)
+                                .border(1.dp, if (silent) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                                .clickable(enabled = !sending) { silent = !silent }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text("Silent", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (silent) Theme.accent else Theme.muted)
+                        }
+                        Box {
+                            val timerLabel = if (disappearSeconds > 0) "⏱ ${dev.notesapp.core.VaultChatSettings.formatDuration(disappearSeconds)}" else "Timer"
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (disappearSeconds > 0) Theme.accentSoft else Theme.sunken)
+                                    .border(1.dp, if (disappearSeconds > 0) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !sending) { timerMenuOpen = true }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(timerLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (disappearSeconds > 0) Theme.accent else Theme.muted)
+                            }
+                            androidx.compose.material3.DropdownMenu(expanded = timerMenuOpen, onDismissRequest = { timerMenuOpen = false }, containerColor = Theme.raised) {
+                                for ((sec, label) in dev.notesapp.core.VaultChatSettings.DISAPPEAR_OPTIONS) {
+                                    MenuCheck(label, disappearSeconds == sec) {
+                                        disappearSeconds = sec
+                                        timerMenuOpen = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = 4.dp),
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1883,7 +1947,11 @@ fun MediaSendSheet(
                             modifier = Modifier.weight(1f),
                         )
                         Button(
-                            onClick = { if (!sending && items.isNotEmpty()) onSend(items) },
+                            onClick = {
+                                if (!sending && items.isNotEmpty()) {
+                                    onSend(items, MediaSendOptions(viewOnce = viewOnce, silent = silent, disappearSeconds = disappearSeconds))
+                                }
+                            },
                             enabled = !sending && items.isNotEmpty(),
                         ) {
                             Text(progress?.let { "${it.first}/${it.second}" } ?: if (sending) "Sending…" else "Send")

@@ -742,26 +742,68 @@ struct ScheduledBubbleItem: View {
         }
     }
 
-    var body: some View {
-        let decoded = card
-        let actions = ScheduledBubbleActions(
+    private func makeActions(decoded: Card?) -> ScheduledBubbleActions {
+        let toggleTodo: (@MainActor () -> Void)?
+        if let decoded, decoded.type == .todo, !locked, !readOnly {
+            toggleTodo = {
+                let next = toggleScheduledTodoDone(decoded)
+                Task { @MainActor in
+                    _ = try? await saveCard(next)
+                }
+            }
+        } else {
+            toggleTodo = nil
+        }
+        return ScheduledBubbleActions(
             item: item,
             locked: locked,
             readOnly: readOnly,
             spaceName: spaceName,
             busy: busy,
-            onEdit: { if !locked && !readOnly && decoded != nil { editing = true } },
-            onReschedule: { if !locked && !readOnly { rescheduling = true } },
-            onSendNow: { Task { @MainActor in _ = await sendNow() } },
-            onToggleTodo: (decoded?.type == .todo && !locked && !readOnly) ? {
-                guard let decoded else { return }
-                let next = toggleScheduledTodoDone(decoded)
+            onEdit: {
+                if !locked && !readOnly && decoded != nil { editing = true }
+            },
+            onReschedule: {
+                if !locked && !readOnly { rescheduling = true }
+            },
+            onSendNow: {
+                Task { @MainActor in _ = await sendNow() }
+            },
+            onToggleTodo: toggleTodo,
+            onSaveCard: { next in
                 Task { @MainActor in _ = try? await saveCard(next) }
-            } : nil,
-            onSaveCard: { next in Task { @MainActor in _ = try? await saveCard(next) } },
-            onCancel: { Task { @MainActor in _ = await cancelScheduled() } }
+            },
+            onCancel: {
+                Task { @MainActor in _ = await cancelScheduled() }
+            }
         )
+    }
 
+    @ViewBuilder
+    private var lockedFallback: some View {
+        HStack {
+            if mine { Spacer(minLength: 40) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(preview).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                HStack(spacing: 6) {
+                    if let spaceName { Text(spaceName).font(.caption2).foregroundStyle(Theme.muted) }
+                    Image(systemName: "clock").font(.system(size: 10)).foregroundStyle(Theme.accent)
+                    Text("Sends \(EntryReminders.formatReminderTime(item.sendAt))")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.accent.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4])))
+            if !mine { Spacer(minLength: 40) }
+        }
+    }
+
+    var body: some View {
+        let decoded = card
+        let actions = makeActions(decoded: decoded)
         Group {
             if let decoded, !locked {
                 Group {
@@ -773,24 +815,7 @@ struct ScheduledBubbleItem: View {
                 }
                 .environment(\.scheduledBubble, actions)
             } else {
-                HStack {
-                    if mine { Spacer(minLength: 40) }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(preview).font(Theme.bodyFont).foregroundStyle(Theme.text)
-                        HStack(spacing: 6) {
-                            if let spaceName { Text(spaceName).font(.caption2).foregroundStyle(Theme.muted) }
-                            Image(systemName: "clock").font(.system(size: 10)).foregroundStyle(Theme.accent)
-                            Text("Sends \(EntryReminders.formatReminderTime(item.sendAt))")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Theme.accent)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 16).fill(Theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.accent.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4])))
-                    if !mine { Spacer(minLength: 40) }
-                }
+                lockedFallback
             }
         }
         .onChange(of: locked) { _, isLocked in
@@ -806,10 +831,10 @@ struct ScheduledBubbleItem: View {
                     card: decoded,
                     busy: busy,
                     canRemindEveryone: canRemindEveryone,
-                    onSaveCard: saveCard,
-                    onReschedulePick: reschedulePick,
-                    onSendNow: sendNow,
-                    onCancel: cancelScheduled,
+                    onSaveCard: { next in try await saveCard(next) },
+                    onReschedulePick: { pick in try await reschedulePick(pick) },
+                    onSendNow: { await sendNow() },
+                    onCancel: { await cancelScheduled() },
                     onDismiss: { editing = false }
                 )
             }

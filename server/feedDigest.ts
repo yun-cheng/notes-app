@@ -3,15 +3,19 @@ import { plainText } from '../src/domain/content';
 import {
   applyTasteDelta,
   applyTasteSignal,
+  clampBriefingHour,
   clampSerendipity,
+  clampTzOffsetMinutes,
   compileInterestPromptTerms,
   DEFAULT_FEED_TASTE_PROFILE,
   FEED_CONTENT_KINDS,
   feedAuthorKey,
   feedLabelKey,
   isFeedContentKind,
+  localDateAndHour,
   normalizeClusterKey,
   normalizeFeedLabel,
+  sanitizeTimeZone,
   sanitizeWeightMap,
   scoreFeedCard,
   VOTE_WEIGHT,
@@ -35,8 +39,10 @@ import type {
   FeedFeedbackResponse,
   FeedTasteResponse,
 } from '../src/sync/protocol';
-import type { AppEnv, Database } from './db';
+import type { AppEnv, Bindings, Database } from './db';
+import { pushSubject, vapidKeys } from './reminders';
 import { answerOf, dbLang, languageName, TRANSLATE_MODEL, utcDay, type AiBinding } from './translate';
+import { webPushSender, type PushTarget, type SendPush } from './webpush';
 
 /**
  * AI Personal Newsroom server routes:
@@ -51,7 +57,12 @@ import { answerOf, dbLang, languageName, TRANSLATE_MODEL, utcDay, type AiBinding
  */
 
 export const DAILY_FEED_AI_CALLS = 100;
+/** Background auto-digest & scheduled briefings stop at 80/100 so 20 daily calls stay reserved for interactive actions. */
+export const AUTO_DIGEST_DAILY_CAP = DAILY_FEED_AI_CALLS - 20;
 const MAX_ENRICH_BATCH = 10;
+const MAX_CRON_AUTO_DIGEST_USERS = 3;
+const MAX_CRON_BRIEFINGS_PER_TICK = 3;
+const MAX_PUSH_AUTO_DIGEST_LANGS = 3;
 const MAX_BRIEFING_CARDS = 40;
 const MAX_ASK_CARDS = 35;
 const MAX_INTEREST_PROMPT_CHARS = 800;
@@ -118,8 +129,13 @@ async function readFeedAiUsage(db: Database, userId: string, day: string): Promi
   return usagePayload(row?.used ?? 0, day);
 }
 
-/** Atomically consumes 1 daily AI unit if under `DAILY_FEED_AI_CALLS`; returns new count or null when exhausted. */
-async function consumeFeedAiUnit(db: Database, userId: string, day: string): Promise<number | null> {
+/** Atomically consumes 1 daily AI unit if under `maxLimit`; returns new count or null when exhausted. */
+async function consumeFeedAiUnit(
+  db: Database,
+  userId: string,
+  day: string,
+  maxLimit = DAILY_FEED_AI_CALLS,
+): Promise<number | null> {
   const row = await db
     .prepare(
       `INSERT INTO feed_ai_counts (user_id, day, used) VALUES (?, ?, 1)
@@ -127,7 +143,7 @@ async function consumeFeedAiUnit(db: Database, userId: string, day: string): Pro
        WHERE feed_ai_counts.used < ?
        RETURNING used`,
     )
-    .bind(userId, day, DAILY_FEED_AI_CALLS)
+    .bind(userId, day, maxLimit)
     .first<{ used: number }>();
   return row ? row.used : null;
 }
@@ -250,6 +266,13 @@ interface StoredTasteRow {
   learned_authors: string;
   learned_kinds: string;
   serendipity: number;
+  auto_digest?: number | null;
+  morning_briefing_hour?: number | null;
+  tz_offset_minutes?: number | null;
+  time_zone?: string | null;
+  morning_briefing_push?: number | null;
+  last_morning_briefing_day?: string | null;
+  checkin_dismissed_at?: number | null;
   updated_at: number;
 }
 
@@ -269,17 +292,26 @@ async function loadTasteProfile(db: Database, userId: string): Promise<FeedTaste
     learnedAuthors: parseJsonWeightMap(row.learned_authors, -2, 2, feedAuthorKey),
     learnedKinds: parseJsonWeightMap(row.learned_kinds, -2, 2, (k) => (isFeedContentKind(k) ? k : '')),
     serendipity: clampSerendipity(row.serendipity),
+    autoDigest: !!row.auto_digest,
+    morningBriefingHour: clampBriefingHour(row.morning_briefing_hour),
+    tzOffsetMinutes: clampTzOffsetMinutes(row.tz_offset_minutes),
+    timeZone: sanitizeTimeZone(row.time_zone),
+    morningBriefingPush: !!row.morning_briefing_push,
+    lastMorningBriefingDay: typeof row.last_morning_briefing_day === 'string' ? row.last_morning_briefing_day : '',
+    checkinDismissedAt: typeof row.checkin_dismissed_at === 'number' && Number.isFinite(row.checkin_dismissed_at) ? row.checkin_dismissed_at : 0,
     updatedAt: row.updated_at || 0,
   };
 }
 
 async function persistTasteProfile(db: Database, userId: string, profile: FeedTasteProfile, at: number): Promise<FeedTasteProfile> {
   const clean: FeedTasteProfile = { ...profile, updatedAt: at };
-  await db
+  // Never overwrite `last_morning_briefing_day` on conflict — `runScheduledFeedAi` is its sole writer so rollbacks are never clobbered.
+  const persisted = await db
     .prepare(
       `INSERT INTO feed_taste_profiles
-       (user_id, lang, interest_prompt, label_weights, author_weights, kind_weights, learned_labels, learned_authors, learned_kinds, serendipity, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (user_id, lang, interest_prompt, label_weights, author_weights, kind_weights, learned_labels, learned_authors, learned_kinds, serendipity,
+        auto_digest, morning_briefing_hour, tz_offset_minutes, time_zone, morning_briefing_push, last_morning_briefing_day, checkin_dismissed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
        ON CONFLICT (user_id) DO UPDATE SET
          lang = excluded.lang,
          interest_prompt = excluded.interest_prompt,
@@ -290,7 +322,14 @@ async function persistTasteProfile(db: Database, userId: string, profile: FeedTa
          learned_authors = excluded.learned_authors,
          learned_kinds = excluded.learned_kinds,
          serendipity = excluded.serendipity,
-         updated_at = excluded.updated_at`,
+         auto_digest = excluded.auto_digest,
+         morning_briefing_hour = excluded.morning_briefing_hour,
+         tz_offset_minutes = excluded.tz_offset_minutes,
+         time_zone = excluded.time_zone,
+         morning_briefing_push = excluded.morning_briefing_push,
+         checkin_dismissed_at = MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at),
+         updated_at = excluded.updated_at
+       RETURNING last_morning_briefing_day, checkin_dismissed_at`,
     )
     .bind(
       userId,
@@ -303,10 +342,20 @@ async function persistTasteProfile(db: Database, userId: string, profile: FeedTa
       JSON.stringify(clean.learnedAuthors),
       JSON.stringify(clean.learnedKinds),
       clean.serendipity,
+      clean.autoDigest ? 1 : 0,
+      clean.morningBriefingHour,
+      clean.tzOffsetMinutes,
+      clean.timeZone,
+      clean.morningBriefingPush ? 1 : 0,
+      clean.checkinDismissedAt,
       at,
     )
-    .run();
-  return clean;
+    .first<{ last_morning_briefing_day: string; checkin_dismissed_at: number }>();
+  return {
+    ...clean,
+    lastMorningBriefingDay: persisted?.last_morning_briefing_day ?? clean.lastMorningBriefingDay,
+    checkinDismissedAt: persisted?.checkin_dismissed_at ?? clean.checkinDismissedAt,
+  };
 }
 
 interface ReadableFeedCardRow {
@@ -850,6 +899,738 @@ function extractAskTerms(question: string): { latin: RegExp[]; cjk: string[] } {
   return { latin, cjk };
 }
 
+interface StoredBriefingRow {
+  scope_key: string;
+  window_key: string;
+  label: string;
+  lang: string;
+  fingerprint: string;
+  headline: string;
+  summary: string;
+  highlights: string;
+  contrarian: string;
+  card_count: number;
+  generated_at: number;
+}
+
+function toFeedBriefing(row: StoredBriefingRow, fallbackWindow: FeedBriefingWindow, cached = true): FeedBriefing {
+  let highlights: FeedBriefingHighlight[] = [];
+  try {
+    const parsed = JSON.parse(row.highlights);
+    if (Array.isArray(parsed)) highlights = parsed as FeedBriefingHighlight[];
+  } catch {
+    highlights = [];
+  }
+  return {
+    scopeKey: row.scope_key,
+    windowKey: (row.window_key as FeedBriefingWindow) || fallbackWindow,
+    label: row.label,
+    lang: row.lang,
+    headline: row.headline,
+    summary: row.summary,
+    highlights,
+    contrarian: row.contrarian,
+    cardCount: row.card_count,
+    generatedAt: row.generated_at,
+    cached,
+  };
+}
+
+function tasteFingerprintPart(profile: FeedTasteProfile): string {
+  return JSON.stringify([
+    profile.lang,
+    profile.interestPrompt,
+    profile.labelWeights,
+    profile.authorWeights,
+    profile.kindWeights,
+    profile.learnedLabels,
+    profile.learnedAuthors,
+    profile.learnedKinds,
+    profile.serendipity,
+  ]);
+}
+
+type EnrichOutcome =
+  | { ok: true; enriched: FeedCardAi[]; remainingUnenriched: number; usage: FeedAiUsage }
+  | { ok: false; status: 429 | 502; error: string; usage?: FeedAiUsage };
+
+/**
+ * Shared enrichment pipeline used by both `POST /api/feeds/digest/enrich` and hands-free background auto-digest.
+ * Enforces `vault_access`, unencrypted + `cloud_translate = 1`, daily quota caps, source-hash dedupe, and refunds on AI failure.
+ */
+async function enrichFeedCardsForUser(
+  db: Database,
+  ai: AiBinding,
+  userId: string,
+  opts: {
+    vaultId?: string;
+    cardIds?: string[];
+    lang?: string;
+    maxItems?: number;
+    sinceMs?: number;
+    maxDailyLimit?: number;
+    at: number;
+  },
+): Promise<EnrichOutcome> {
+  const day = utcDay(opts.at);
+  if (opts.cardIds && opts.cardIds.length === 0) {
+    const usage = await readFeedAiUsage(db, userId, day);
+    return { ok: true, enriched: [], remainingUnenriched: 0, usage };
+  }
+  const maxItems = Math.max(1, Math.min(MAX_ENRICH_BATCH, Math.round(opts.maxItems ?? MAX_ENRICH_BATCH)));
+  const maxDailyLimit = opts.maxDailyLimit ?? DAILY_FEED_AI_CALLS;
+  const profile = await loadTasteProfile(db, userId);
+  const lang = normalizeLang(opts.lang || profile.lang, 'en');
+
+  const cards = await loadUserFeedCards(db, userId, {
+    vaultId: opts.vaultId,
+    cardIds: opts.cardIds,
+    sinceMs: opts.sinceMs,
+    onlyUnenrichedForLang: opts.cardIds ? undefined : lang,
+    limit: opts.cardIds ? opts.cardIds.length : 250,
+  });
+  if (!cards.length) {
+    const usage = await readFeedAiUsage(db, userId, day);
+    return { ok: true, enriched: [], remainingUnenriched: 0, usage };
+  }
+
+  const existingByCard = new Map<string, StoredAiRow>();
+  if (opts.cardIds) {
+    const { results } = await db
+      .prepare(`SELECT * FROM feed_card_ai WHERE lang = ? AND card_id IN (SELECT value FROM json_each(?))`)
+      .bind(lang, JSON.stringify(cards.map((x) => x.id)))
+      .all<StoredAiRow>();
+    for (const r of results) existingByCard.set(r.card_id, r);
+  }
+
+  const needEnrich: { card: NoteCard | TodoCard; body: string; hash: string }[] = [];
+  for (const card of cards) {
+    const text = plainText(card.content);
+    const hash = hashSource(card.title, text);
+    const prev = existingByCard.get(card.id);
+    if (prev && prev.source_hash === hash) continue;
+    needEnrich.push({ card, body: text, hash });
+  }
+
+  if (!needEnrich.length) {
+    const usage = await readFeedAiUsage(db, userId, day);
+    return { ok: true, enriched: [], remainingUnenriched: 0, usage };
+  }
+
+  // Scope preferred taxonomy to the target vault when set (so personal/private-space labels never leak into shared spaces),
+  // and for global enrichment exclude encrypted, cloud_translate=0, hidden, and PIN-locked spaces.
+  const { results: taxRows } = opts.vaultId
+    ? await db
+        .prepare(
+          `SELECT fa.labels
+           FROM feed_card_ai fa
+           JOIN vault_access va ON va.vault_id = fa.vault_id AND va.user_id = ?
+           JOIN vaults v ON v.id = fa.vault_id
+           WHERE fa.vault_id = ? AND fa.lang = ? AND v.encryption IS NULL AND v.cloud_translate = 1
+           ORDER BY fa.updated_at DESC
+           LIMIT 80`,
+        )
+        .bind(userId, opts.vaultId, lang)
+        .all<{ labels: string }>()
+    : await db
+        .prepare(
+          `SELECT fa.labels
+           FROM feed_card_ai fa
+           JOIN vault_access va ON va.vault_id = fa.vault_id AND va.user_id = ?
+           JOIN vaults v ON v.id = fa.vault_id
+           LEFT JOIN vault_members vm ON vm.vault_id = fa.vault_id AND vm.user_id = ?
+           WHERE fa.lang = ? AND v.encryption IS NULL AND v.cloud_translate = 1
+             AND (CASE WHEN v.owner_id = ? THEN v.lock = 'none' AND v.hidden = 0 ELSE vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0 END)
+           ORDER BY fa.updated_at DESC
+           LIMIT 80`,
+        )
+        .bind(userId, userId, lang, userId)
+        .all<{ labels: string }>();
+  const existingLabelCounts = new Map<string, { display: string; count: number }>();
+  for (const r of taxRows) {
+    for (const lbl of parseJsonStringArray(r.labels, 4)) {
+      const k = feedLabelKey(lbl);
+      if (!k) continue;
+      const prev = existingLabelCounts.get(k);
+      if (prev) prev.count++;
+      else existingLabelCounts.set(k, { display: lbl, count: 1 });
+    }
+  }
+
+  const used = await consumeFeedAiUnit(db, userId, day, maxDailyLimit);
+  if (used === null) {
+    const usage = await readFeedAiUsage(db, userId, day);
+    return {
+      ok: false,
+      status: 429,
+      error: `Daily AI digest limit reached (${DAILY_FEED_AI_CALLS}/day)`,
+      usage,
+    };
+  }
+
+  const batch = needEnrich.slice(0, maxItems);
+  const topExistingLabels = [...existingLabelCounts.values()]
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 25)
+    .map((x) => x.display);
+
+  const modelItems = await runBatchEnrichModel(
+    ai,
+    batch.map((b, idx) => ({ idx, card: b.card, body: b.body })),
+    lang,
+    topExistingLabels,
+  );
+  if (!modelItems) {
+    await refundFeedAiUnit(db, userId, day);
+    return { ok: false, status: 502, error: 'AI returned an invalid enrichment response; try again.' };
+  }
+
+  const byIdx = new Map(modelItems.map((m) => [m.id, m]));
+  const stmts = [];
+  const saved: FeedCardAi[] = [];
+
+  for (let i = 0; i < batch.length; i++) {
+    const { card, hash } = batch[i];
+    const item = byIdx.get(i);
+    if (!item) continue;
+    const aiObj: FeedCardAi = {
+      cardId: card.id,
+      vaultId: card.vaultId,
+      lang,
+      labels: item.labels,
+      summary: item.summary,
+      clusterKey: item.clusterKey,
+      clusterTitle: item.clusterTitle,
+      kind: item.kind,
+      quality: item.quality,
+      entities: item.entities,
+      updatedAt: opts.at,
+    };
+    saved.push(aiObj);
+    // Select live `c.vault_id` & re-verify unencrypted + cloud_translate = 1 to defeat TOCTOU move/encrypt races.
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO feed_card_ai
+           (card_id, lang, vault_id, source_hash, labels, summary, cluster_key, cluster_title, kind, quality, entities, updated_at)
+           SELECT c.id, ?2, c.vault_id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+           FROM cards c
+           JOIN vaults v ON v.id = c.vault_id
+           WHERE c.id = ?1 AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1
+           ON CONFLICT (card_id, lang) DO UPDATE SET
+             vault_id = excluded.vault_id,
+             source_hash = excluded.source_hash,
+             labels = excluded.labels,
+             summary = excluded.summary,
+             cluster_key = excluded.cluster_key,
+             cluster_title = excluded.cluster_title,
+             kind = excluded.kind,
+             quality = excluded.quality,
+             entities = excluded.entities,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(
+          aiObj.cardId,
+          aiObj.lang,
+          hash,
+          JSON.stringify(aiObj.labels),
+          aiObj.summary,
+          aiObj.clusterKey,
+          aiObj.clusterTitle,
+          aiObj.kind,
+          aiObj.quality,
+          JSON.stringify(aiObj.entities),
+          opts.at,
+        ),
+    );
+  }
+
+  if (!saved.length) {
+    await refundFeedAiUnit(db, userId, day);
+    return { ok: false, status: 502, error: 'AI returned no matching enrichment items; try again.' };
+  }
+
+  await db.batch(stmts);
+  return {
+    ok: true,
+    enriched: saved,
+    remainingUnenriched: Math.max(0, needEnrich.length - saved.length),
+    usage: usagePayload(used, day),
+  };
+}
+
+type BriefingOutcome =
+  | { ok: true; briefing: FeedBriefing; usage: FeedAiUsage; empty?: boolean }
+  | { ok: false; status: 404 | 429 | 501 | 502; error: string; usage?: FeedAiUsage };
+
+/**
+ * Shared briefing pipeline used by both `POST /api/feeds/briefing` and the scheduled Morning Briefing cron.
+ */
+async function generateOrGetBriefingForUser(
+  db: Database,
+  ai: AiBinding | undefined,
+  userId: string,
+  opts: {
+    windowKey: FeedBriefingWindow;
+    rawLabel?: string;
+    vaultId?: string;
+    lang?: string;
+    force?: boolean;
+    maxDailyLimit?: number;
+    skipEmpty?: boolean;
+    at: number;
+  },
+): Promise<BriefingOutcome> {
+  const windowKey = opts.windowKey;
+  const rawLabel = opts.rawLabel ?? '';
+  const labelKey = rawLabel ? feedLabelKey(rawLabel) : '';
+  const vaultId = opts.vaultId;
+  const force = opts.force === true;
+  const at = opts.at;
+  const day = utcDay(at);
+
+  // Authorize scoped vault BEFORE reading any cached briefing (prevents removed/encrypted/withheld leaks).
+  if (vaultId && !(await canUseCloudFeedAiInVault(db, userId, vaultId))) {
+    return { ok: false, status: 404, error: 'Space not found or cloud AI is disabled for this space' };
+  }
+
+  const profile = await loadTasteProfile(db, userId);
+  const lang = normalizeLang(opts.lang || profile.lang, 'en');
+  const scopeKey = JSON.stringify([windowKey, vaultId || 'all', labelKey || 'all', lang]);
+
+  const sinceMs = at - WINDOW_MS[windowKey];
+  const cards = await loadUserFeedCards(db, userId, {
+    vaultId,
+    sinceMs,
+    limit: 250,
+    requireLabelKey: labelKey || undefined,
+    labelLang: labelKey ? lang : undefined,
+  });
+
+  const cardIds = cards.map((x) => x.id);
+  const [aiByCard, voteByCard] = await Promise.all([
+    loadEnrichmentsForCards(db, cardIds, lang),
+    loadVotesForCards(db, userId, cardIds),
+  ]);
+
+  const compiledTerms = compileInterestPromptTerms(profile.interestPrompt);
+  const scoped = cards
+    .map((card) => scoreFeedCard(card, aiByCard.get(card.id), profile, voteByCard.get(card.id) ?? 0, at, compiledTerms))
+    .sort((a, b) => b.score - a.score || b.card.createdAt - a.card.createdAt || a.card.id.localeCompare(b.card.id))
+    .slice(0, MAX_BRIEFING_CARDS);
+
+  if (!scoped.length) {
+    const usage = opts.skipEmpty ? usagePayload(0, day) : await readFeedAiUsage(db, userId, day);
+    return {
+      ok: true,
+      empty: true,
+      briefing: {
+        scopeKey,
+        windowKey,
+        label: rawLabel,
+        lang,
+        headline: rawLabel ? `No recent posts for #${rawLabel}` : `Quiet ${windowKey} across your feeds`,
+        summary: rawLabel
+          ? `No posts labeled #${rawLabel} arrived in the last ${windowKey}. Try a wider time window or run AI Digest on new posts.`
+          : `No feed posts arrived in the last ${windowKey}. Sync a feed or switch to a wider window.`,
+        highlights: [],
+        contrarian: '',
+        cardCount: 0,
+        generatedAt: at,
+      },
+      usage,
+    };
+  }
+
+  // Content fingerprint busts cache automatically when top posts change, are deleted/enriched, or taste changes.
+  const fingerprint = hashString(
+    `${tasteFingerprintPart(profile)}|${scoped.map((s) => `${s.card.id}:${s.card.updatedAt}:${s.ai?.updatedAt ?? 0}`).join(',')}`,
+  );
+
+  if (!force) {
+    const cached = await db
+      .prepare(`SELECT * FROM feed_briefings WHERE user_id = ? AND scope_key = ?`)
+      .bind(userId, scopeKey)
+      .first<StoredBriefingRow>();
+    if (cached && cached.fingerprint === fingerprint && at - cached.generated_at < BRIEFING_TTL_MS[windowKey]) {
+      const usage = await readFeedAiUsage(db, userId, day);
+      return { ok: true, briefing: toFeedBriefing(cached, windowKey, true), usage };
+    }
+  }
+
+  if (!ai) return { ok: false, status: 501, error: 'Workers AI is not configured on this server' };
+
+  const used = await consumeFeedAiUnit(db, userId, day, opts.maxDailyLimit ?? DAILY_FEED_AI_CALLS);
+  if (used === null) {
+    const usage = await readFeedAiUsage(db, userId, day);
+    return {
+      ok: false,
+      status: 429,
+      error: `Daily AI digest limit reached (${DAILY_FEED_AI_CALLS}/day)`,
+      usage,
+    };
+  }
+
+  const modelPosts = scoped.map(({ card, ai: cardAi }) => ({
+    id: card.id,
+    platform: card.feed?.platform ?? 'web',
+    author: card.feed?.author || card.feed?.source || '',
+    title: card.title.slice(0, 140),
+    summary: cardAi?.summary || plainText(card.content).slice(0, 260),
+    labels: cardAi?.labels ?? [],
+    kind: cardAi?.kind ?? 'news',
+  }));
+
+  const result = await runBriefingModel(ai, modelPosts, {
+    windowKey,
+    label: rawLabel,
+    lang,
+    interestPrompt: profile.interestPrompt,
+  });
+  if (!result) {
+    await refundFeedAiUnit(db, userId, day);
+    return { ok: false, status: 502, error: 'Could not generate trend briefing; try again.' };
+  }
+
+  // Re-verify all contributing vaults are still readable, unencrypted, cloud-AI-allowed, and (for global briefings) unlocked/unhidden to defeat TOCTOU races.
+  const usedVaultIds = [...new Set(scoped.map((s) => s.card.vaultId))];
+  const { results: liveVaultRows } = await db
+    .prepare(
+      `SELECT v.id
+       FROM vaults v
+       JOIN vault_access va ON va.vault_id = v.id AND va.user_id = ?
+       LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
+       WHERE v.id IN (SELECT value FROM json_each(?))
+         AND v.encryption IS NULL AND v.cloud_translate = 1
+         ${vaultId ? '' : "AND (CASE WHEN v.owner_id = ? THEN v.lock = 'none' AND v.hidden = 0 ELSE vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0 END)"}`,
+    )
+    .bind(...(vaultId ? [userId, userId, JSON.stringify(usedVaultIds)] : [userId, userId, JSON.stringify(usedVaultIds), userId]))
+    .all<{ id: string }>();
+  if (liveVaultRows.length !== usedVaultIds.length) {
+    return { ok: false, status: 404, error: 'Space visibility or privacy settings changed while generating briefing.' };
+  }
+
+  const briefing: FeedBriefing = {
+    scopeKey,
+    windowKey,
+    label: rawLabel,
+    lang,
+    headline: result.headline,
+    summary: result.summary,
+    highlights: result.highlights,
+    contrarian: result.contrarian,
+    cardCount: scoped.length,
+    generatedAt: at,
+    cached: false,
+  };
+
+  await db
+    .prepare(
+      `INSERT INTO feed_briefings
+       (user_id, scope_key, window_key, label, lang, fingerprint, headline, summary, highlights, contrarian, card_count, generated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, scope_key) DO UPDATE SET
+         window_key = excluded.window_key,
+         label = excluded.label,
+         lang = excluded.lang,
+         fingerprint = excluded.fingerprint,
+         headline = excluded.headline,
+         summary = excluded.summary,
+         highlights = excluded.highlights,
+         contrarian = excluded.contrarian,
+         card_count = excluded.card_count,
+         generated_at = excluded.generated_at`,
+    )
+    .bind(
+      userId,
+      briefing.scopeKey,
+      briefing.windowKey,
+      briefing.label,
+      briefing.lang,
+      fingerprint,
+      briefing.headline,
+      briefing.summary,
+      JSON.stringify(briefing.highlights),
+      briefing.contrarian,
+      briefing.cardCount,
+      briefing.generatedAt,
+    )
+    .run();
+
+  return { ok: true, briefing, usage: usagePayload(used, day) };
+}
+
+/**
+ * Hands-free background enrichment invoked (non-blocking) right after `POST /api/feeds/push` imports new cards.
+ * Deduplicates by target language so shared Feed Spaces call Gemma 4 at most once per distinct language,
+ * and stops at `AUTO_DIGEST_DAILY_CAP` so interactive AI calls always keep a daily reserve.
+ */
+export async function autoDigestVaultCards(
+  db: Database,
+  ai: AiBinding | undefined,
+  vaultId: string,
+  cardIds: readonly string[],
+  at: number,
+): Promise<{ enrichedCount: number; languages: number }> {
+  if (!ai || !cardIds.length) return { enrichedCount: 0, languages: 0 };
+
+  // Never auto-digest encrypted, cloud-AI-disabled, PIN-locked, or hidden spaces in the background.
+  const vault = await db
+    .prepare(`SELECT encryption, cloud_translate, lock, hidden FROM vaults WHERE id = ?`)
+    .bind(vaultId)
+    .first<{ encryption: string | null; cloud_translate: number; lock: string; hidden: number }>();
+  if (!vault || vault.encryption !== null || vault.cloud_translate !== 1 || vault.lock !== 'none' || vault.hidden !== 0) {
+    return { enrichedCount: 0, languages: 0 };
+  }
+
+  const day = utcDay(at);
+  const { results: optedIn } = await db
+    .prepare(
+      `SELECT va.user_id, tp.lang
+       FROM vault_access va
+       JOIN vaults v ON v.id = va.vault_id
+       LEFT JOIN vault_members vm ON vm.vault_id = va.vault_id AND vm.user_id = va.user_id
+       JOIN feed_taste_profiles tp ON tp.user_id = va.user_id
+       LEFT JOIN feed_ai_counts c ON c.user_id = va.user_id AND c.day = ?
+       WHERE va.vault_id = ? AND tp.auto_digest = 1 AND COALESCE(c.used, 0) < ?
+         AND (CASE WHEN v.owner_id = va.user_id THEN v.lock = 'none' AND v.hidden = 0 ELSE vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0 END)
+       ORDER BY tp.updated_at DESC
+       LIMIT 20`,
+    )
+    .bind(day, vaultId, AUTO_DIGEST_DAILY_CAP)
+    .all<{ user_id: string; lang: string }>();
+  if (!optedIn.length) return { enrichedCount: 0, languages: 0 };
+
+  // Group opted-in members by normalized target language so each language is enriched once and shared.
+  const byLang = new Map<string, string[]>();
+  for (const row of optedIn) {
+    const lang = normalizeLang(row.lang, 'en');
+    const list = byLang.get(lang);
+    if (list) list.push(row.user_id);
+    else if (byLang.size < MAX_PUSH_AUTO_DIGEST_LANGS) byLang.set(lang, [row.user_id]);
+  }
+
+  // `ingestFeedItems` inserts oldest-first, so slice from the end to prioritize the newest posts at the top of the feed.
+  const batchIds = cardIds.slice(-MAX_ENRICH_BATCH);
+  let enrichedCount = 0;
+  let languages = 0;
+  for (const [lang, userIds] of byLang) {
+    for (const userId of userIds) {
+      const outcome = await enrichFeedCardsForUser(db, ai, userId, {
+        vaultId,
+        cardIds: batchIds,
+        lang,
+        maxItems: MAX_ENRICH_BATCH,
+        maxDailyLimit: AUTO_DIGEST_DAILY_CAP,
+        at,
+      });
+      if (outcome.ok) {
+        enrichedCount += outcome.enriched.length;
+        if (outcome.enriched.length > 0) languages++;
+        break; // Done for this language across all members of `vaultId`.
+      }
+      if (outcome.status === 502) break; // Don't hammer a failing AI endpoint with retries in the same push.
+      // If `429` (this member hit their background cap), try the next opted-in member for this language.
+    }
+  }
+  return { enrichedCount, languages };
+}
+
+/** Sends a Morning Briefing Web Push notification to all of a user's registered devices and cleans up expired 404/410 subs. */
+async function sendMorningBriefingPush(
+  env: Pick<Bindings, 'DB' | 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>,
+  userId: string,
+  briefing: FeedBriefing,
+  localDay: string,
+  at: number,
+  injectedSend?: SendPush,
+): Promise<number> {
+  const keys = injectedSend ? null : vapidKeys(env);
+  const send: SendPush | null = injectedSend ?? (keys ? webPushSender(keys, pushSubject(env), () => at) : null);
+  if (!send) return 0;
+
+  const { results: subs } = await env.DB.prepare(
+    `SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ? LIMIT 20`,
+  )
+    .bind(userId)
+    .all<PushTarget & { id: string }>();
+  if (!subs.length) return 0;
+
+  const payload = {
+    title: 'Morning Feed Briefing',
+    body: briefing.headline.slice(0, 140) || 'Your daily AI feed briefing is ready.',
+    url: '/journal?feeds=1&mode=briefing&window=24h',
+    tag: `feed-briefing:${localDay}`,
+  };
+  const settled = await Promise.allSettled(subs.map(async (sub) => ({ id: sub.id, outcome: await send(sub, payload) })));
+  let sent = 0;
+  const gone = new Set<string>();
+  for (const res of settled) {
+    if (res.status !== 'fulfilled') continue;
+    if (res.value.outcome === 'gone') gone.add(res.value.id);
+    else if (res.value.outcome === 'sent') sent++;
+  }
+  if (gone.size) {
+    await env.DB.batch([...gone].map((id) => env.DB.prepare(`DELETE FROM push_subscriptions WHERE id = ?`).bind(id))).catch(
+      () => undefined,
+    );
+  }
+  return sent;
+}
+
+/**
+ * 5-minute Worker cron job for AI Personal Newsroom Phase 3:
+ * 1. Background Auto-Digest sweep for opted-in users with unenriched recent feed posts (covers RSS polls & large pushes).
+ * 2. Scheduled Morning Briefing generation (+ optional Web Push) at the user's chosen local hour, at most once per local day.
+ */
+export async function runScheduledFeedAi(
+  env: Pick<Bindings, 'DB' | 'AI' | 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>,
+  at: number,
+  sendPush?: SendPush,
+): Promise<{ autoDigestedUsers: number; autoDigestedCards: number; briefingsGenerated: number; briefingsPushed: number }> {
+  if (!env.AI) {
+    return { autoDigestedUsers: 0, autoDigestedCards: 0, briefingsGenerated: 0, briefingsPushed: 0 };
+  }
+
+  const day = utcDay(at);
+  const autoSinceMs = at - 7 * 86_400_000;
+  let autoDigestedUsers = 0;
+  let autoDigestedCards = 0;
+
+  // Step 1: Background Auto-Digest sweep — filter in SQL to users who actually have eligible unenriched recent feed cards so idle users never starve active ones.
+  const { results: autoUsers } = await env.DB.prepare(
+    `SELECT tp.user_id, tp.lang
+     FROM feed_taste_profiles tp
+     LEFT JOIN feed_ai_counts cnt ON cnt.user_id = tp.user_id AND cnt.day = ?
+     WHERE tp.auto_digest = 1 AND COALESCE(cnt.used, 0) < ?
+       AND EXISTS (
+         SELECT 1
+         FROM cards cd
+         JOIN vault_access va ON va.vault_id = cd.vault_id AND va.user_id = tp.user_id
+         JOIN vaults v ON v.id = cd.vault_id
+         LEFT JOIN vault_members vm ON vm.vault_id = cd.vault_id AND vm.user_id = tp.user_id
+         LEFT JOIN feed_card_ai fa ON fa.card_id = cd.id AND fa.lang = CASE WHEN tp.lang != '' THEN tp.lang ELSE 'en' END
+         WHERE cd.deleted = 0
+           AND substr(cd.payload, 1, 1) = '{'
+           AND json_type(cd.payload, '$.feed') = 'object'
+           AND coalesce(json_extract(cd.payload, '$.archived'), 0) = 0
+           AND coalesce(json_extract(cd.payload, '$.template'), 0) = 0
+           AND coalesce(json_extract(cd.payload, '$.createdAt'), cd.updated_at) >= ?
+           AND v.encryption IS NULL AND v.cloud_translate = 1
+           AND (CASE WHEN v.owner_id = tp.user_id THEN v.lock = 'none' AND v.hidden = 0 ELSE vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0 END)
+           AND fa.card_id IS NULL
+       )
+     ORDER BY tp.updated_at DESC
+     LIMIT ?`,
+  )
+    .bind(day, AUTO_DIGEST_DAILY_CAP, autoSinceMs, MAX_CRON_AUTO_DIGEST_USERS)
+    .all<{ user_id: string; lang: string }>();
+
+  for (const row of autoUsers) {
+    if (autoDigestedUsers >= MAX_CRON_AUTO_DIGEST_USERS) break;
+    const outcome = await enrichFeedCardsForUser(env.DB, env.AI, row.user_id, {
+      lang: normalizeLang(row.lang, 'en'),
+      sinceMs: autoSinceMs,
+      maxItems: MAX_ENRICH_BATCH,
+      maxDailyLimit: AUTO_DIGEST_DAILY_CAP,
+      at,
+    }).catch(() => null);
+    if (outcome?.ok && outcome.enriched.length > 0) {
+      autoDigestedUsers++;
+      autoDigestedCards += outcome.enriched.length;
+    }
+  }
+
+  // Step 2: Scheduled Morning Briefing generation (+ optional Web Push).
+  // Pre-filter due users in SQL with a ±1h DST tolerance window around `tz_offset_minutes`, then confirm exact local hour/day via IANA `time_zone` in JS.
+  let briefingsGenerated = 0;
+  let briefingsPushed = 0;
+
+  const { results: morningCandidates } = await env.DB.prepare(
+    `SELECT tp.user_id, tp.lang, tp.morning_briefing_hour, tp.tz_offset_minutes, tp.time_zone,
+            tp.morning_briefing_push, tp.last_morning_briefing_day
+     FROM feed_taste_profiles tp
+     LEFT JOIN feed_ai_counts c ON c.user_id = tp.user_id AND c.day = ?
+     WHERE tp.morning_briefing_hour IS NOT NULL
+       AND COALESCE(c.used, 0) < ?
+       AND (
+         tp.morning_briefing_hour = CAST(strftime('%H', (? + MAX(-720, MIN(840, tp.tz_offset_minutes)) * 60000) / 1000, 'unixepoch') AS INTEGER)
+         OR tp.morning_briefing_hour = CAST(strftime('%H', (? + (MAX(-720, MIN(840, tp.tz_offset_minutes)) + 60) * 60000) / 1000, 'unixepoch') AS INTEGER)
+         OR tp.morning_briefing_hour = CAST(strftime('%H', (? + (MAX(-720, MIN(840, tp.tz_offset_minutes)) - 60) * 60000) / 1000, 'unixepoch') AS INTEGER)
+       )
+       AND tp.last_morning_briefing_day < strftime('%Y-%m-%d', (? + (MAX(-720, MIN(840, tp.tz_offset_minutes)) + 60) * 60000) / 1000, 'unixepoch')
+     ORDER BY tp.last_morning_briefing_day ASC, tp.updated_at DESC
+     LIMIT 40`,
+  )
+    .bind(day, AUTO_DIGEST_DAILY_CAP, at, at, at, at)
+    .all<{
+      user_id: string;
+      lang: string;
+      morning_briefing_hour: number;
+      tz_offset_minutes: number;
+      time_zone: string;
+      morning_briefing_push: number;
+      last_morning_briefing_day: string;
+    }>();
+
+  const rollbackClaim = (userId: string, prevDay: string, claimedDay: string) =>
+    env.DB.prepare(
+      `UPDATE feed_taste_profiles SET last_morning_briefing_day = ? WHERE user_id = ? AND last_morning_briefing_day = ?`,
+    )
+      .bind(prevDay, userId, claimedDay)
+      .run()
+      .catch(() => undefined);
+
+  for (const row of morningCandidates) {
+    if (briefingsGenerated >= MAX_CRON_BRIEFINGS_PER_TICK) break;
+    const { localDay, localHour } = localDateAndHour(at, row.tz_offset_minutes, row.time_zone);
+    if (localHour !== row.morning_briefing_hour) continue;
+    if ((row.last_morning_briefing_day || '') >= localDay) continue;
+
+    // Atomically claim today's morning briefing before invoking AI so concurrent ticks can never duplicate work or push twice.
+    const claimed = await env.DB.prepare(
+      `UPDATE feed_taste_profiles
+       SET last_morning_briefing_day = ?
+       WHERE user_id = ? AND last_morning_briefing_day < ?
+       RETURNING user_id`,
+    )
+      .bind(localDay, row.user_id, localDay)
+      .first<{ user_id: string }>();
+    if (!claimed) continue;
+
+    const outcome = await generateOrGetBriefingForUser(env.DB, env.AI, row.user_id, {
+      windowKey: '24h',
+      lang: normalizeLang(row.lang, 'en'),
+      maxDailyLimit: AUTO_DIGEST_DAILY_CAP,
+      skipEmpty: true,
+      at,
+    }).catch(() => ({ ok: false as const, status: 502 as const, error: 'Briefing failed' }));
+
+    if (!outcome.ok) {
+      // Roll back the daily claim on transient AI failure or background quota cap so a later tick can retry cleanly.
+      if (outcome.status === 502 || outcome.status === 429) {
+        await rollbackClaim(row.user_id, row.last_morning_briefing_day || '', localDay);
+      }
+      continue;
+    }
+
+    if (outcome.empty) {
+      // No posts arrived yet at the start of the hour — release the claim so posts arriving later in the same hour can still trigger today's briefing.
+      await rollbackClaim(row.user_id, row.last_morning_briefing_day || '', localDay);
+      continue;
+    }
+
+    if (outcome.briefing.cached) continue; // User already generated/viewed this exact 24h briefing recently — avoid redundant push.
+
+    briefingsGenerated++;
+    if (row.morning_briefing_push) {
+      briefingsPushed += await sendMorningBriefingPush(env, row.user_id, outcome.briefing, localDay, at, sendPush);
+    }
+  }
+
+  return { autoDigestedUsers, autoDigestedCards, briefingsGenerated, briefingsPushed };
+}
+
 /** Session-authenticated routes for the AI Personal Newsroom. */
 export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/feeds/digest', async (c) => {
@@ -874,15 +1655,34 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         unenrichedCount: 0,
         usage,
         aiAvailable: !!c.env.AI,
+        latestMorningBriefing: null,
       });
     }
 
     const preferredLang = normalizeLang(profile.lang, 'en');
     const cardIds = cards.map((card) => card.id);
-    const [aiMap, voteMap] = await Promise.all([
+    const readableSet = new Set(cardIds);
+    const morningScopeKey = JSON.stringify(['24h', 'all', 'all', preferredLang]);
+
+    const [aiMap, voteMap, latestMorningRow] = await Promise.all([
       loadEnrichmentsForCards(c.env.DB, cardIds, preferredLang),
       loadVotesForCards(c.env.DB, userId, cardIds),
+      !vaultId
+        ? c.env.DB.prepare(
+            `SELECT * FROM feed_briefings WHERE user_id = ? AND scope_key = ? AND card_count > 0 AND generated_at > ?`,
+          )
+            .bind(userId, morningScopeKey, at - 86_400_000)
+            .first<StoredBriefingRow>()
+        : Promise.resolve(null),
     ]);
+
+    // Validate that every card referenced by the cached morning briefing is still currently readable (guards against hidden/locked/deleted leaks).
+    let latestMorningBriefing: FeedBriefing | null = null;
+    if (latestMorningRow) {
+      const candidate = toFeedBriefing(latestMorningRow, '24h', true);
+      const allCitedReadable = candidate.highlights.every((h) => h.cardIds.every((id) => readableSet.has(id)));
+      if (allCitedReadable) latestMorningBriefing = candidate;
+    }
 
     const enrichments = [...aiMap.values()];
     const votes: Record<string, -1 | 0 | 1> = {};
@@ -895,6 +1695,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       unenrichedCount: cards.filter((card) => !aiMap.has(card.id)).length,
       usage,
       aiAvailable: !!c.env.AI,
+      latestMorningBriefing,
     });
   });
 
@@ -924,161 +1725,20 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       return c.json<EnrichFeedDigestResponse>({ enriched: [], remainingUnenriched: 0, usage });
     }
 
-    const profile = await loadTasteProfile(c.env.DB, userId);
-    const lang = normalizeLang(body.lang || profile.lang, 'en');
-
-    // Load either the explicitly requested cards OR up to 250 unenriched cards for `lang` directly in SQL.
-    const cards = await loadUserFeedCards(c.env.DB, userId, {
+    const outcome = await enrichFeedCardsForUser(c.env.DB, ai, userId, {
       vaultId,
       cardIds: requestedIds,
-      onlyUnenrichedForLang: requestedIds ? undefined : lang,
-      limit: requestedIds ? requestedIds.length : 250,
+      lang: typeof body.lang === 'string' ? body.lang : undefined,
+      maxItems,
+      at,
     });
-    if (!cards.length) {
-      const usage = await readFeedAiUsage(c.env.DB, userId, day);
-      return c.json<EnrichFeedDigestResponse>({ enriched: [], remainingUnenriched: 0, usage });
+    if (!outcome.ok) {
+      return c.json({ error: outcome.error, ...(outcome.usage ? { usage: outcome.usage } : {}) }, outcome.status);
     }
-
-    // Check existing enrichments for `(card_id, lang)` to skip unchanged `source_hash` when explicit IDs were passed.
-    const existingByCard = new Map<string, StoredAiRow>();
-    if (requestedIds) {
-      const { results } = await c.env.DB.prepare(
-        `SELECT * FROM feed_card_ai WHERE lang = ? AND card_id IN (SELECT value FROM json_each(?))`,
-      )
-        .bind(lang, JSON.stringify(cards.map((x) => x.id)))
-        .all<StoredAiRow>();
-      for (const r of results) existingByCard.set(r.card_id, r);
-    }
-
-    const needEnrich: { card: NoteCard | TodoCard; body: string; hash: string }[] = [];
-    for (const card of cards) {
-      const text = plainText(card.content);
-      const hash = hashSource(card.title, text);
-      const prev = existingByCard.get(card.id);
-      if (prev && prev.source_hash === hash) continue;
-      needEnrich.push({ card, body: text, hash });
-    }
-
-    if (!needEnrich.length) {
-      const usage = await readFeedAiUsage(c.env.DB, userId, day);
-      return c.json<EnrichFeedDigestResponse>({ enriched: [], remainingUnenriched: 0, usage });
-    }
-
-    // Gather the user's top existing labels in `lang` so Gemma 4 keeps taxonomy consistent.
-    const { results: taxRows } = await c.env.DB.prepare(
-      `SELECT fa.labels
-       FROM feed_card_ai fa
-       JOIN vault_access va ON va.vault_id = fa.vault_id AND va.user_id = ?
-       WHERE fa.lang = ?
-       ORDER BY fa.updated_at DESC
-       LIMIT 80`,
-    )
-      .bind(userId, lang)
-      .all<{ labels: string }>();
-    const existingLabelCounts = new Map<string, { display: string; count: number }>();
-    for (const r of taxRows) {
-      for (const lbl of parseJsonStringArray(r.labels, 4)) {
-        const k = feedLabelKey(lbl);
-        if (!k) continue;
-        const prev = existingLabelCounts.get(k);
-        if (prev) prev.count++;
-        else existingLabelCounts.set(k, { display: lbl, count: 1 });
-      }
-    }
-
-    const used = await consumeFeedAiUnit(c.env.DB, userId, day);
-    if (used === null) {
-      return c.json(
-        { error: `Daily AI digest limit reached (${DAILY_FEED_AI_CALLS}/day)`, usage: usagePayload(DAILY_FEED_AI_CALLS, day) },
-        429,
-      );
-    }
-
-    const batch = needEnrich.slice(0, maxItems);
-    const topExistingLabels = [...existingLabelCounts.values()]
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 25)
-      .map((x) => x.display);
-
-    const modelItems = await runBatchEnrichModel(
-      ai,
-      batch.map((b, idx) => ({ idx, card: b.card, body: b.body })),
-      lang,
-      topExistingLabels,
-    );
-    if (!modelItems) {
-      await refundFeedAiUnit(c.env.DB, userId, day);
-      return c.json({ error: 'AI returned an invalid enrichment response; try again.' }, 502);
-    }
-
-    const byIdx = new Map(modelItems.map((m) => [m.id, m]));
-    const stmts = [];
-    const saved: FeedCardAi[] = [];
-
-    for (let i = 0; i < batch.length; i++) {
-      const { card, hash } = batch[i];
-      const item = byIdx.get(i);
-      if (!item) continue;
-      const aiObj: FeedCardAi = {
-        cardId: card.id,
-        vaultId: card.vaultId,
-        lang,
-        labels: item.labels,
-        summary: item.summary,
-        clusterKey: item.clusterKey,
-        clusterTitle: item.clusterTitle,
-        kind: item.kind,
-        quality: item.quality,
-        entities: item.entities,
-        updatedAt: at,
-      };
-      saved.push(aiObj);
-      // Select live `c.vault_id` & re-verify unencrypted + cloud_translate = 1 to defeat TOCTOU move/encrypt races.
-      stmts.push(
-        c.env.DB.prepare(
-          `INSERT INTO feed_card_ai
-           (card_id, lang, vault_id, source_hash, labels, summary, cluster_key, cluster_title, kind, quality, entities, updated_at)
-           SELECT c.id, ?2, c.vault_id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
-           FROM cards c
-           JOIN vaults v ON v.id = c.vault_id
-           WHERE c.id = ?1 AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1
-           ON CONFLICT (card_id, lang) DO UPDATE SET
-             vault_id = excluded.vault_id,
-             source_hash = excluded.source_hash,
-             labels = excluded.labels,
-             summary = excluded.summary,
-             cluster_key = excluded.cluster_key,
-             cluster_title = excluded.cluster_title,
-             kind = excluded.kind,
-             quality = excluded.quality,
-             entities = excluded.entities,
-             updated_at = excluded.updated_at`,
-        ).bind(
-          aiObj.cardId,
-          aiObj.lang,
-          hash,
-          JSON.stringify(aiObj.labels),
-          aiObj.summary,
-          aiObj.clusterKey,
-          aiObj.clusterTitle,
-          aiObj.kind,
-          aiObj.quality,
-          JSON.stringify(aiObj.entities),
-          at,
-        ),
-      );
-    }
-
-    if (!saved.length) {
-      await refundFeedAiUnit(c.env.DB, userId, day);
-      return c.json({ error: 'AI returned no matching enrichment items; try again.' }, 502);
-    }
-
-    await c.env.DB.batch(stmts);
     return c.json<EnrichFeedDigestResponse>({
-      enriched: saved,
-      remainingUnenriched: Math.max(0, needEnrich.length - saved.length),
-      usage: usagePayload(used, day),
+      enriched: outcome.enriched,
+      remainingUnenriched: outcome.remainingUnenriched,
+      usage: outcome.usage,
     });
   });
 
@@ -1093,51 +1753,88 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         kindWeights?: unknown;
         serendipity?: unknown;
         resetLearned?: unknown;
+        autoDigest?: unknown;
+        morningBriefingHour?: unknown;
+        tzOffsetMinutes?: unknown;
+        timeZone?: unknown;
+        morningBriefingPush?: unknown;
+        dismissCheckIn?: unknown;
       }>()
       .catch(() => null);
     if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
 
     const current = await loadTasteProfile(c.env.DB, userId);
     const next: FeedTasteProfile = { ...current };
-    let changed = false;
+    let tasteChanged = false;
+    const at = now();
 
     if (body.lang !== undefined) {
       const nextLang = typeof body.lang === 'string' && body.lang.trim() ? normalizeLang(body.lang, '') : '';
-      if (nextLang !== current.lang) changed = true;
+      if (nextLang !== current.lang) tasteChanged = true;
       next.lang = nextLang;
     }
     if (body.interestPrompt !== undefined) {
       if (typeof body.interestPrompt !== 'string') return c.json({ error: 'interestPrompt must be a string' }, 400);
       const trimmed = body.interestPrompt.trim().slice(0, MAX_INTEREST_PROMPT_CHARS);
-      if (trimmed !== current.interestPrompt) changed = true;
+      if (trimmed !== current.interestPrompt) tasteChanged = true;
       next.interestPrompt = trimmed;
     }
     if (body.labelWeights !== undefined) {
       next.labelWeights = sanitizeWeightMap(body.labelWeights, -3, 3, feedLabelKey);
-      changed = true;
+      tasteChanged = true;
     }
     if (body.authorWeights !== undefined) {
       next.authorWeights = sanitizeWeightMap(body.authorWeights, -3, 3, feedAuthorKey);
-      changed = true;
+      tasteChanged = true;
     }
     if (body.kindWeights !== undefined) {
       next.kindWeights = sanitizeWeightMap(body.kindWeights, -3, 3, (k) => (isFeedContentKind(k) ? k : ''));
-      changed = true;
+      tasteChanged = true;
     }
     if (body.serendipity !== undefined) {
       next.serendipity = clampSerendipity(body.serendipity);
-      changed = true;
+      tasteChanged = true;
     }
     if (body.resetLearned === true) {
       next.learnedLabels = {};
       next.learnedAuthors = {};
       next.learnedKinds = {};
-      changed = true;
+      tasteChanged = true;
+    }
+    if (body.autoDigest !== undefined) {
+      if (typeof body.autoDigest !== 'boolean') return c.json({ error: 'autoDigest must be a boolean' }, 400);
+      next.autoDigest = body.autoDigest;
+    }
+    if (body.morningBriefingHour !== undefined) {
+      if (body.morningBriefingHour === null || body.morningBriefingHour === '') {
+        next.morningBriefingHour = null;
+        next.morningBriefingPush = false;
+      } else {
+        const parsedHour = clampBriefingHour(body.morningBriefingHour);
+        if (parsedHour === null) return c.json({ error: 'morningBriefingHour must be null or 0..23' }, 400);
+        next.morningBriefingHour = parsedHour;
+      }
+    }
+    if (body.tzOffsetMinutes !== undefined) {
+      if (typeof body.tzOffsetMinutes !== 'number' || !Number.isFinite(body.tzOffsetMinutes)) {
+        return c.json({ error: 'tzOffsetMinutes must be a number' }, 400);
+      }
+      next.tzOffsetMinutes = clampTzOffsetMinutes(body.tzOffsetMinutes);
+    }
+    if (body.timeZone !== undefined) {
+      if (typeof body.timeZone !== 'string') return c.json({ error: 'timeZone must be a string' }, 400);
+      next.timeZone = sanitizeTimeZone(body.timeZone);
+    }
+    if (body.morningBriefingPush !== undefined) {
+      if (typeof body.morningBriefingPush !== 'boolean') return c.json({ error: 'morningBriefingPush must be a boolean' }, 400);
+      next.morningBriefingPush = next.morningBriefingHour !== null ? body.morningBriefingPush : false;
+    }
+    if (body.dismissCheckIn === true) {
+      next.checkinDismissedAt = at;
     }
 
-    const at = now();
     const saved = await persistTasteProfile(c.env.DB, userId, next, at);
-    if (changed) {
+    if (tasteChanged) {
       await c.env.DB.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId).run();
     }
     return c.json<FeedTasteResponse>({ profile: saved });
@@ -1221,191 +1918,21 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const windowKey: FeedBriefingWindow =
       body.windowKey === '24h' || body.windowKey === '7d' || body.windowKey === '30d' ? body.windowKey : '7d';
     const rawLabel = typeof body.label === 'string' ? normalizeFeedLabel(body.label) : '';
-    const labelKey = rawLabel ? feedLabelKey(rawLabel) : '';
     const vaultId = typeof body.vaultId === 'string' && body.vaultId.trim() ? body.vaultId.trim() : undefined;
     const force = body.force === true;
 
-    // Authorize scoped vault BEFORE reading any cached briefing (prevents removed/encrypted/withheld leaks).
-    if (vaultId && !(await canUseCloudFeedAiInVault(c.env.DB, userId, vaultId))) {
-      return c.json({ error: 'Space not found or cloud AI is disabled for this space' }, 404);
-    }
-
-    const at = now();
-    const day = utcDay(at);
-    const profile = await loadTasteProfile(c.env.DB, userId);
-    const lang = normalizeLang(body.lang || profile.lang, 'en');
-    const scopeKey = JSON.stringify([windowKey, vaultId || 'all', labelKey || 'all', lang]);
-
-    const sinceMs = at - WINDOW_MS[windowKey];
-    const cards = await loadUserFeedCards(c.env.DB, userId, {
+    const outcome = await generateOrGetBriefingForUser(c.env.DB, c.env.AI, userId, {
+      windowKey,
+      rawLabel,
       vaultId,
-      sinceMs,
-      limit: 250,
-      requireLabelKey: labelKey || undefined,
-      labelLang: labelKey ? lang : undefined,
+      lang: typeof body.lang === 'string' ? body.lang : undefined,
+      force,
+      at: now(),
     });
-
-    const cardIds = cards.map((x) => x.id);
-    const [aiByCard, voteByCard] = await Promise.all([
-      loadEnrichmentsForCards(c.env.DB, cardIds, lang),
-      loadVotesForCards(c.env.DB, userId, cardIds),
-    ]);
-
-    const compiledTerms = compileInterestPromptTerms(profile.interestPrompt);
-    const scoped = cards
-      .map((card) => scoreFeedCard(card, aiByCard.get(card.id), profile, voteByCard.get(card.id) ?? 0, at, compiledTerms))
-      .sort((a, b) => b.score - a.score || b.card.createdAt - a.card.createdAt || a.card.id.localeCompare(b.card.id))
-      .slice(0, MAX_BRIEFING_CARDS);
-
-    if (!scoped.length) {
-      const usage = await readFeedAiUsage(c.env.DB, userId, day);
-      return c.json<FeedBriefingResponse>({
-        briefing: {
-          scopeKey,
-          windowKey,
-          label: rawLabel,
-          lang,
-          headline: rawLabel ? `No recent posts for #${rawLabel}` : `Quiet ${windowKey} across your feeds`,
-          summary: rawLabel
-            ? `No posts labeled #${rawLabel} arrived in the last ${windowKey}. Try a wider time window or run AI Digest on new posts.`
-            : `No feed posts arrived in the last ${windowKey}. Sync a feed or switch to a wider window.`,
-          highlights: [],
-          contrarian: '',
-          cardCount: 0,
-          generatedAt: at,
-        },
-        usage,
-      });
+    if (!outcome.ok) {
+      return c.json({ error: outcome.error, ...(outcome.usage ? { usage: outcome.usage } : {}) }, outcome.status);
     }
-
-    // Content fingerprint busts cache automatically when top posts change, are deleted/enriched, or taste changes.
-    const fingerprint = hashString(
-      `${profile.updatedAt}|${scoped.map((s) => `${s.card.id}:${s.card.updatedAt}:${s.ai?.updatedAt ?? 0}`).join(',')}`,
-    );
-
-    if (!force) {
-      const cached = await c.env.DB.prepare(`SELECT * FROM feed_briefings WHERE user_id = ? AND scope_key = ?`)
-        .bind(userId, scopeKey)
-        .first<{
-          scope_key: string;
-          window_key: string;
-          label: string;
-          lang: string;
-          fingerprint: string;
-          headline: string;
-          summary: string;
-          highlights: string;
-          contrarian: string;
-          card_count: number;
-          generated_at: number;
-        }>();
-      if (cached && cached.fingerprint === fingerprint && at - cached.generated_at < BRIEFING_TTL_MS[windowKey]) {
-        const usage = await readFeedAiUsage(c.env.DB, userId, day);
-        let highlights: FeedBriefingHighlight[] = [];
-        try {
-          const parsed = JSON.parse(cached.highlights);
-          if (Array.isArray(parsed)) highlights = parsed as FeedBriefingHighlight[];
-        } catch {
-          highlights = [];
-        }
-        return c.json<FeedBriefingResponse>({
-          briefing: {
-            scopeKey: cached.scope_key,
-            windowKey: (cached.window_key as FeedBriefingWindow) || windowKey,
-            label: cached.label,
-            lang: cached.lang,
-            headline: cached.headline,
-            summary: cached.summary,
-            highlights,
-            contrarian: cached.contrarian,
-            cardCount: cached.card_count,
-            generatedAt: cached.generated_at,
-            cached: true,
-          },
-          usage,
-        });
-      }
-    }
-
-    const ai = c.env.AI;
-    if (!ai) return c.json({ error: 'Workers AI is not configured on this server' }, 501);
-
-    const used = await consumeFeedAiUnit(c.env.DB, userId, day);
-    if (used === null) {
-      return c.json(
-        { error: `Daily AI digest limit reached (${DAILY_FEED_AI_CALLS}/day)`, usage: usagePayload(DAILY_FEED_AI_CALLS, day) },
-        429,
-      );
-    }
-
-    const modelPosts = scoped.map(({ card, ai: cardAi }) => ({
-      id: card.id,
-      platform: card.feed?.platform ?? 'web',
-      author: card.feed?.author || card.feed?.source || '',
-      title: card.title.slice(0, 140),
-      summary: cardAi?.summary || plainText(card.content).slice(0, 260),
-      labels: cardAi?.labels ?? [],
-      kind: cardAi?.kind ?? 'news',
-    }));
-
-    const result = await runBriefingModel(ai, modelPosts, {
-      windowKey,
-      label: rawLabel,
-      lang,
-      interestPrompt: profile.interestPrompt,
-    });
-    if (!result) {
-      await refundFeedAiUnit(c.env.DB, userId, day);
-      return c.json({ error: 'Could not generate trend briefing; try again.' }, 502);
-    }
-
-    const briefing: FeedBriefing = {
-      scopeKey,
-      windowKey,
-      label: rawLabel,
-      lang,
-      headline: result.headline,
-      summary: result.summary,
-      highlights: result.highlights,
-      contrarian: result.contrarian,
-      cardCount: scoped.length,
-      generatedAt: at,
-      cached: false,
-    };
-
-    await c.env.DB.prepare(
-      `INSERT INTO feed_briefings
-       (user_id, scope_key, window_key, label, lang, fingerprint, headline, summary, highlights, contrarian, card_count, generated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (user_id, scope_key) DO UPDATE SET
-         window_key = excluded.window_key,
-         label = excluded.label,
-         lang = excluded.lang,
-         fingerprint = excluded.fingerprint,
-         headline = excluded.headline,
-         summary = excluded.summary,
-         highlights = excluded.highlights,
-         contrarian = excluded.contrarian,
-         card_count = excluded.card_count,
-         generated_at = excluded.generated_at`,
-    )
-      .bind(
-        userId,
-        briefing.scopeKey,
-        briefing.windowKey,
-        briefing.label,
-        briefing.lang,
-        fingerprint,
-        briefing.headline,
-        briefing.summary,
-        JSON.stringify(briefing.highlights),
-        briefing.contrarian,
-        briefing.cardCount,
-        briefing.generatedAt,
-      )
-      .run();
-
-    return c.json<FeedBriefingResponse>({ briefing, usage: usagePayload(used, day) });
+    return c.json<FeedBriefingResponse>({ briefing: outcome.briefing, usage: outcome.usage });
   });
 
   app.post('/feeds/ask', async (c) => {

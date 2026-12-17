@@ -9,9 +9,10 @@ import type {
   FeedTasteResponse,
   PullResponse,
 } from '../src/sync/protocol';
-import { DAILY_FEED_AI_CALLS } from './feedDigest';
+import { AUTO_DIGEST_DAILY_CAP, DAILY_FEED_AI_CALLS, runScheduledFeedAi } from './feedDigest';
 import { setup } from './testHarness';
 import { TRANSLATE_MODEL, type AiBinding } from './translate';
+import type { PushTarget, SendPush } from './webpush';
 
 const encryption = {
   version: 1,
@@ -400,5 +401,139 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(offRes.status).toBe(200);
     const aiCount = await db.prepare(`SELECT COUNT(*) AS n FROM feed_card_ai WHERE vault_id = ?`).bind(pubSpace.id).first<{ n: number }>();
     expect(aiCount?.n).toBe(0);
+  });
+
+  it('auto-digests pushed posts when opted in, respects background quota reserve, and runs scheduled Morning Briefing + Web Push idempotently', async () => {
+    const { ai, calls } = mockFeedAi();
+    // 2026-12-17T00:10:00Z -> UTC+8 (480 min) is 08:10 local time on 2026-12-17!
+    const morningUtc = Date.parse('2026-12-17T00:10:00Z');
+    const { db, signIn, call } = setup({ startAt: morningUtc, ai });
+    const ann = await signIn('ann');
+
+    const space = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'AutoNews' }) }, ann.cookie)).json()) as { id: string };
+    const bridge = (await (
+      await call(`/api/vaults/${space.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'x', title: 'X' }) }, ann.cookie)
+    ).json()) as CreateSpaceFeedResponse;
+
+    // 1. Default `autoDigest: false`: pushing a post does NOT call Gemma 4.
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ items: [{ externalId: 'p0', platform: 'x', author: '@a', text: 'Pre opt-in post' }] }),
+    });
+    expect(calls).toHaveLength(0);
+
+    // 2. Opt in to `autoDigest` + schedule Morning Briefing at 08:00 Asia/Taipei with push enabled; invalid boolean hour returns 400.
+    const badHour = await call(
+      '/api/feeds/taste',
+      { method: 'PUT', body: JSON.stringify({ morningBriefingHour: false }) },
+      ann.cookie,
+    );
+    expect(badHour.status).toBe(400);
+
+    const tasteSave = (await (
+      await call(
+        '/api/feeds/taste',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            autoDigest: true,
+            morningBriefingHour: 8,
+            tzOffsetMinutes: 480,
+            timeZone: 'Asia/Taipei',
+            morningBriefingPush: true,
+          }),
+        },
+        ann.cookie,
+      )
+    ).json()) as FeedTasteResponse;
+    expect(tasteSave.profile.autoDigest).toBe(true);
+    expect(tasteSave.profile.morningBriefingHour).toBe(8);
+    expect(tasteSave.profile.tzOffsetMinutes).toBe(480);
+    expect(tasteSave.profile.timeZone).toBe('Asia/Taipei');
+    expect(tasteSave.profile.morningBriefingPush).toBe(true);
+
+    // Hidden + PIN-locked spaces are NEVER auto-digested in the background even when `autoDigest: true`!
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const secretSpace = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PrivateAuto', pin, hidden: true }) }, ann.cookie)
+    ).json()) as { id: string };
+    const secretBridge = (await (
+      await call(`/api/vaults/${secretSpace.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'x', title: 'PrivX' }) }, ann.cookie)
+    ).json()) as CreateSpaceFeedResponse;
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secretBridge.token}` },
+      body: JSON.stringify({ items: [{ externalId: 'priv-1', platform: 'x', author: '@sec', text: 'Private hidden feed post' }] }),
+    });
+    expect(calls).toHaveLength(0);
+
+    // 3. Pushing a new post into the normal unencrypted space automatically enriches it in the background!
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ items: [{ externalId: 'p1', platform: 'x', author: '@dev', text: 'Gemma 4 auto-digest test' }] }),
+    });
+    expect(calls.some((c) => c.schema === 'feed_enrichment_batch')).toBe(true);
+
+    // 4. Register 2 Web Push subscriptions (1 active, 1 expired -> 410 'gone').
+    await db
+      .prepare(`INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, time_zone, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind('sub-ok', ann.user.id, 'https://push.test/ok', 'k1', 'a1', 'Asia/Taipei', morningUtc)
+      .run();
+    await db
+      .prepare(`INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, time_zone, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind('sub-gone', ann.user.id, 'https://push.test/gone', 'k2', 'a2', 'Asia/Taipei', morningUtc)
+      .run();
+
+    const pushedPayloads: { target: PushTarget; payload: { title?: string; body?: string; url?: string; tag?: string } }[] = [];
+    const mockSend: SendPush = async (target, payload) => {
+      pushedPayloads.push({ target, payload: (payload ?? {}) as { title?: string; body?: string; url?: string; tag?: string } });
+      return target.endpoint.endsWith('/gone') ? 'gone' : 'sent';
+    };
+
+    // 5. Cron tick at 08:10 local time: enriches leftover `p0` AND generates + pushes Morning Briefing once.
+    const tick1 = await runScheduledFeedAi({ DB: db, AI: ai }, morningUtc, mockSend);
+    expect(tick1.autoDigestedUsers).toBe(1);
+    expect(tick1.autoDigestedCards).toBe(1);
+    expect(tick1.briefingsGenerated).toBe(1);
+    expect(tick1.briefingsPushed).toBe(1);
+    expect(pushedPayloads.some((p) => p.payload.url === '/journal?feeds=1&mode=briefing&window=24h')).toBe(true);
+    // Expired 410 subscription was cleaned up automatically!
+    const subRows = await db.prepare(`SELECT id FROM push_subscriptions WHERE user_id = ?`).bind(ann.user.id).all<{ id: string }>();
+    expect(subRows.results.map((r) => r.id)).toEqual(['sub-ok']);
+
+    // 6. Second cron tick 5 minutes later on the same local day is strictly idempotent (0 briefings generated/pushed).
+    const tick2 = await runScheduledFeedAi({ DB: db, AI: ai }, morningUtc + 5 * 60_000, mockSend);
+    expect(tick2.briefingsGenerated).toBe(0);
+    expect(tick2.briefingsPushed).toBe(0);
+
+    // 7. `GET /api/feeds/digest` returns the fresh `latestMorningBriefing` with zero AI calls,
+    //    and dismissing Taste Check-In does NOT wipe the cached Morning Briefing!
+    const dismissRes = (await (
+      await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ dismissCheckIn: true }) }, ann.cookie)
+    ).json()) as FeedTasteResponse;
+    expect(dismissRes.profile.checkinDismissedAt).toBeGreaterThan(0);
+
+    const state = (await (await call('/api/feeds/digest', {}, ann.cookie)).json()) as FeedDigestStateResponse;
+    expect(state.latestMorningBriefing?.headline).toContain('Gemma 4');
+    expect(state.unenrichedCount).toBe(0);
+
+    // 8. Background quota reserve: at `AUTO_DIGEST_DAILY_CAP`, background push auto-digest pauses while interactive enrich still works.
+    await db
+      .prepare(`UPDATE feed_ai_counts SET used = ? WHERE user_id = ?`)
+      .bind(AUTO_DIGEST_DAILY_CAP, ann.user.id)
+      .run();
+    const callsBeforeCap = calls.length;
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ items: [{ externalId: 'p2', platform: 'x', author: '@dev', text: 'Should wait for interactive reserve' }] }),
+    });
+    expect(calls.length).toBe(callsBeforeCap); // Background paused at 80/100!
+    // Interactive enrich still succeeds because 20 units remain reserved!
+    const manualEnrich = await call('/api/feeds/digest/enrich', { method: 'POST', body: JSON.stringify({ lang: 'en' }) }, ann.cookie);
+    expect(manualEnrich.status).toBe(200);
+    expect(calls.length).toBe(callsBeforeCap + 1);
   });
 });

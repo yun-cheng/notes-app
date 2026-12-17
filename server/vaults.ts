@@ -340,6 +340,10 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
       .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, locked_display = ?, encryption = ?, key_grant = ?, notify = ?, pinned_at = ? WHERE vault_id = ? AND user_id = ?`)
       .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, lockedDisplay, copy, grant, notifyJson, pinnedAt, current.id, userId),
   ];
+  const newlyRestricted = (hasLock && !current.pin && !had) || (hidden && !current.hidden);
+  if (newlyRestricted) {
+    stmts.push(db.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId));
+  }
   if (isAdmin && (newName !== undefined || newChat !== undefined)) {
     const chat = newChat === undefined ? (current.chat ?? null) : keepTelegram(newChat, current.chat);
     stmts.push(
@@ -457,11 +461,21 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
   // Drop server-stored translations & feed AI enrichments/briefings once encryption or cloud_translate turns off.
   const dropTranslations = (encryption && !current.encryption) || (!cloudTranslate && current.cloud_translate !== false);
+  const newlyPrivateBriefings =
+    becamePrivate ||
+    (hidden && !current.hidden) ||
+    (needPin && !current.members_need_pin);
   if (dropTranslations) {
     ending.push(
       db.prepare(`DELETE FROM card_translations WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
       db.prepare(`DELETE FROM feed_card_ai WHERE vault_id = ? OR card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id, id),
-      db.prepare(`DELETE FROM feed_briefings WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)`).bind(id, id),
+    );
+  }
+  if (dropTranslations || newlyPrivateBriefings) {
+    ending.push(
+      db
+        .prepare(`DELETE FROM feed_briefings WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)`)
+        .bind(id, id),
     );
   }
   if (encryption && !current.encryption) {

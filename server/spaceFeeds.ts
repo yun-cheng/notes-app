@@ -21,6 +21,7 @@ import {
 } from '../src/sync/protocol';
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
+import { autoDigestVaultCards } from './feedDigest';
 import { notifyVaultMembers } from './live';
 import { pushRecords } from './sync';
 import { isPublicWebUrl, type WebFetch } from './unfurl';
@@ -811,10 +812,21 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
 
   if (prunedCardIds.length > 0) {
     const idsJson = JSON.stringify(prunedCardIds);
+    const vaultsJson = JSON.stringify(touchedVaults);
     await db
       .batch([
         db.prepare(`DELETE FROM feed_card_ai WHERE card_id IN (SELECT value FROM json_each(?))`).bind(idsJson),
         db.prepare(`DELETE FROM feed_feedback WHERE card_id IN (SELECT value FROM json_each(?))`).bind(idsJson),
+        db
+          .prepare(
+            `DELETE FROM feed_briefings
+             WHERE user_id IN (
+               SELECT user_id FROM vault_members WHERE vault_id IN (SELECT value FROM json_each(?))
+               UNION
+               SELECT owner_id FROM vaults WHERE id IN (SELECT value FROM json_each(?))
+             )`,
+          )
+          .bind(vaultsJson, vaultsJson),
       ])
       .catch(() => undefined);
   }
@@ -945,6 +957,17 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
         feed.id,
       )
       .run();
+
+    if (result.imported > 0 && c.env.AI) {
+      const work = autoDigestVaultCards(c.env.DB, c.env.AI, feed.vault_id, result.cardIds, at).catch((err) =>
+        console.error('Background feed auto-digest failed', err),
+      );
+      try {
+        c.executionCtx.waitUntil(work);
+      } catch {
+        await work;
+      }
+    }
 
     return c.json({
       imported: result.imported,

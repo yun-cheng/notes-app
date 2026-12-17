@@ -251,6 +251,13 @@ export async function pushRecords(
         db
           .prepare(`DELETE FROM feed_card_ai WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
           .bind(r.id, r.id),
+        db
+          .prepare(
+            `DELETE FROM feed_briefings
+             WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)
+               AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq} AND CASE WHEN substr(payload, 1, 1) = '{' AND json_valid(payload) THEN json_type(payload, '$.feed') = 'object' ELSE 0 END)`,
+          )
+          .bind(r.vault_id, r.vault_id, r.id),
       );
     });
     const photosMoved = new Set<string>();
@@ -288,6 +295,16 @@ export async function pushRecords(
             .bind(r.vault_id, r.id, r.id),
         );
       }
+      // Purge briefings for the source space when a feed card moves out (e.g. into a private, hidden, or encrypted space).
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM feed_briefings
+             WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)
+               AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq} AND CASE WHEN substr(payload, 1, 1) = '{' AND json_valid(payload) THEN json_type(payload, '$.feed') = 'object' ELSE 1 END)`,
+          )
+          .bind(from, from, r.id),
+      );
       // What AI read in its photos goes with it, so the vault it left no longer sees it; into one with photo OCR off, it's deleted.
       // Also re-home unshared attachments and photo_places so old members don't retain access or delete moved media.
       const media = mediaIdsIn(existing.get(r.id)!.payload);

@@ -60,6 +60,16 @@ data class CallCaptionEntry(
     val at: Long = System.currentTimeMillis(),
 )
 
+data class CallReactionBurst(
+    val id: String,
+    val peerId: String,
+    val speaker: String,
+    val emoji: String,
+    val at: Long = System.currentTimeMillis(),
+)
+
+val CALL_REACTION_EMOJIS = listOf("👍", "❤️", "👏", "😂", "🎉", "😮")
+
 /**
  * Coordinates voice, video, and group calls across shared spaces, Telegram invite-to-call chats,
  * and public `/call/:token` guest links — mirroring Web's `CallContext.tsx` and `guestCall.tsx`.
@@ -76,6 +86,10 @@ class CallController(private val model: AppModel, private val context: Context) 
     var captionTranslateTo by mutableStateOf(loadCaptionTranslateTo(context)); private set
     var captions by mutableStateOf<List<CallCaptionEntry>>(emptyList()); private set
     var captionNotice by mutableStateOf<String?>(null); private set
+    var reactions by mutableStateOf<List<CallReactionBurst>>(emptyList()); private set
+    /** Map of `peerId -> raisedAtMs` for participants with a raised hand. */
+    var raisedHands by mutableStateOf<Map<String, Long>>(emptyMap()); private set
+    val isHandRaised: Boolean get() = peerId in raisedHands
     var busy by mutableStateOf(false); private set
 
     /** Pending or joined guest invite call opened via `/call/:token` deep link. */
@@ -102,6 +116,7 @@ class CallController(private val model: AppModel, private val context: Context) 
     private var captionStream: CallCaptionStreamClient? = null
     @Volatile private var lastInterimBroadcastMs: Long = 0L
     @Volatile private var lastInterimBroadcastId: String = ""
+    @Volatile private var lastReactionSentMs: Long = 0L
 
     val myPeerId: String get() = peerId
 
@@ -335,6 +350,8 @@ class CallController(private val model: AppModel, private val context: Context) 
         captionsEnabled = false
         captions = emptyList()
         captionNotice = null
+        reactions = emptyList()
+        raisedHands = emptyMap()
         media = CallMediaSnapshot()
         minimized = false
     }
@@ -514,7 +531,15 @@ class CallController(private val model: AppModel, private val context: Context) 
         rtc.setCaptionReceiveListener { fromPeer, rawJson ->
             val el = parseJson(rawJson) ?: return@setCaptionReceiveListener
             model.scope.launch(Dispatchers.Main) {
-                if (gen == sessionGen) handleIncomingCaption(fromPeer, el)
+                if (gen == sessionGen) handleIncomingDataMessage(fromPeer, el)
+            }
+        }
+        rtc.setDataChannelOpenListener { remotePeer ->
+            model.scope.launch(Dispatchers.Main) {
+                if (gen != sessionGen) return@launch
+                val raisedAt = raisedHands[myPeer] ?: return@launch
+                val payload = jobj("kind" to j("hand"), "raised" to j(true), "at" to j(raisedAt))
+                rtc.sendCaptionToPeer(remotePeer, payload.toString())
             }
         }
 
@@ -563,11 +588,13 @@ class CallController(private val model: AppModel, private val context: Context) 
                         else if (prevRemotePeers.any { it !in nextRemotes }) playCue(ToneGenerator.TONE_PROP_BEEP2, 80, 30)
                     }
                     prevRemotePeers = nextRemotes
+                    pruneRaisedHands(nextRemotes + myPeer)
                     for (p in next.participants) {
                         if (p.peerId != myPeer) {
                             peerVolumes[p.userId]?.let { rtc.setPeerVolume(p.peerId, it.toDouble()) }
                         }
                     }
+                    pruneRaisedHands(next.joinedPeerIds.toSet() + myPeer)
                     rtc.syncParticipants(next.joinedPeerIds)
                 }
             },
@@ -692,7 +719,15 @@ class CallController(private val model: AppModel, private val context: Context) 
         rtc.setCaptionReceiveListener { fromPeer, rawJson ->
             val el = parseJson(rawJson) ?: return@setCaptionReceiveListener
             model.scope.launch(Dispatchers.Main) {
-                if (gen == sessionGen) handleIncomingCaption(fromPeer, el)
+                if (gen == sessionGen) handleIncomingDataMessage(fromPeer, el)
+            }
+        }
+        rtc.setDataChannelOpenListener { remotePeer ->
+            model.scope.launch(Dispatchers.Main) {
+                if (gen != sessionGen) return@launch
+                val raisedAt = raisedHands[myPeer] ?: return@launch
+                val payload = jobj("kind" to j("hand"), "raised" to j(true), "at" to j(raisedAt))
+                rtc.sendCaptionToPeer(remotePeer, payload.toString())
             }
         }
 
@@ -723,6 +758,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                         model.say(if (next.state == "ended") "The call ended." else "You were removed from the call.")
                         return@launch
                     }
+                    pruneRaisedHands(next.joinedPeerIds.toSet() + myPeer)
                     rtc.syncParticipants(next.joinedPeerIds)
                 }
             },
@@ -789,6 +825,73 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun persistPeerVolumes() {
         savePeerVolumes(context, peerVolumes)
+    }
+
+    // --- Floating Reactions & Raise Hand (P2P DataChannel) ---
+
+    fun sendReaction(emoji: String) {
+        val clean = emoji.trim().take(8)
+        if (clean.isEmpty() || (currentCall == null && guestCall == null)) return
+        val now = System.currentTimeMillis()
+        if (now - lastReactionSentMs < 150L) return
+        lastReactionSentMs = now
+        val rid = "r-$now-${UUID.randomUUID().toString().take(4)}"
+        appendReactionBurst(rid, peerId, "You", clean, now)
+        val payload = jobj("kind" to j("reaction"), "id" to j(rid), "emoji" to j(clean), "at" to j(now))
+        engine?.broadcastCaption(payload.toString())
+    }
+
+    fun toggleRaiseHand() {
+        if (currentCall == null && guestCall == null) return
+        val now = System.currentTimeMillis()
+        val nextRaised = peerId !in raisedHands
+        raisedHands = if (nextRaised) raisedHands + (peerId to now) else raisedHands - peerId
+        val payload = jobj("kind" to j("hand"), "raised" to j(nextRaised), "at" to j(now))
+        engine?.broadcastCaption(payload.toString())
+    }
+
+    private fun pruneRaisedHands(activePeers: Set<String>) {
+        if (raisedHands.isEmpty()) return
+        val kept = raisedHands.filterKeys { it in activePeers }
+        if (kept.size != raisedHands.size) raisedHands = kept
+    }
+
+    private fun appendReactionBurst(id: String, fromPeer: String, speaker: String, emoji: String, at: Long) {
+        if (reactions.any { it.id == id }) return
+        reactions = (reactions + CallReactionBurst(id, fromPeer, speaker, emoji, at)).takeLast(16)
+        val gen = sessionGen
+        model.scope.launch(Dispatchers.Main) {
+            delay(2_800L)
+            if (gen == sessionGen) {
+                reactions = reactions.filterNot { it.id == id }
+            }
+        }
+    }
+
+    private fun handleIncomingDataMessage(fromPeer: String, payload: JsonElement) {
+        val obj = payload.obj ?: return
+        when (obj["kind"].str) {
+            "reaction" -> {
+                val emoji = obj["emoji"].str?.trim()?.take(8).orEmpty()
+                if (emoji.isEmpty()) return
+                val rawId = obj["id"].str?.takeIf { it.isNotBlank() } ?: "${System.currentTimeMillis()}"
+                val at = obj["at"].long ?: System.currentTimeMillis()
+                val speaker = currentCall?.participants?.firstOrNull { it.peerId == fromPeer }?.name
+                    ?: guestCall?.participants?.firstOrNull { it.peerId == fromPeer }?.name
+                    ?: "Participant"
+                appendReactionBurst("$fromPeer:$rawId", fromPeer, speaker, emoji, at)
+            }
+            "hand" -> {
+                val raised = obj["raised"].bool == true
+                val wasRaised = fromPeer in raisedHands
+                val at = obj["at"].long ?: System.currentTimeMillis()
+                raisedHands = if (raised) raisedHands + (fromPeer to at) else raisedHands - fromPeer
+                if (raised && !wasRaised && !deafened) {
+                    playCue(ToneGenerator.TONE_PROP_BEEP, 70, 30)
+                }
+            }
+            else -> handleIncomingCaption(fromPeer, payload)
+        }
     }
 
     private fun isCurrentCallPrivate(): Boolean =

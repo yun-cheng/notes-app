@@ -226,6 +226,7 @@ class WebRtcCallEngine(
     @Volatile private var captionChunkListener: (suspend (ByteArray) -> Unit)? = null
     @Volatile private var captionPcmListener: ((ByteArray) -> Unit)? = null
     @Volatile private var captionReceiveListener: ((String, String) -> Unit)? = null
+    @Volatile private var dataChannelOpenListener: ((String) -> Unit)? = null
     private val captionPcmBuf = ByteArrayOutputStream(3200)
     private val captionSamples = ArrayList<Float>(Voice.RATE * 5)
     private var captionHasSpeech = false
@@ -350,9 +351,23 @@ class WebRtcCallEngine(
         }
     }
 
-    /** Registers a callback invoked when a remote peer sends a caption JSON payload over the `"captions"` DataChannel. */
+    /** Registers a callback invoked when a remote peer sends a JSON payload (`caption`, `reaction`, or `hand`) over the `"captions"` DataChannel. */
     fun setCaptionReceiveListener(listener: ((peerId: String, payloadJson: String) -> Unit)?) {
         captionReceiveListener = listener
+    }
+
+    /** Registers a callback invoked when a peer's `"captions"` DataChannel transitions to OPEN (for late-joiner state sync). */
+    fun setDataChannelOpenListener(listener: ((peerId: String) -> Unit)?) {
+        dataChannelOpenListener = listener
+    }
+
+    /** Sends a JSON payload directly to a single peer over its open `"captions"` DataChannel. */
+    fun sendCaptionToPeer(peerId: String, payloadJson: String): Boolean {
+        if (destroyed) return false
+        val dc = peers[peerId]?.captionChannel ?: return false
+        if (dc.state() != DataChannel.State.OPEN || dc.bufferedAmount() >= 262_144L) return false
+        val bytes = payloadJson.toByteArray(StandardCharsets.UTF_8)
+        return runCatching { dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false)) }.getOrDefault(false)
     }
 
     /**
@@ -387,7 +402,11 @@ class WebRtcCallEngine(
         slot.captionChannel = dc
         dc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) {}
-            override fun onStateChange() {}
+            override fun onStateChange() {
+                if (!destroyed && dc.state() == DataChannel.State.OPEN) {
+                    dataChannelOpenListener?.invoke(slot.peerId)
+                }
+            }
             override fun onMessage(buffer: DataChannel.Buffer?) {
                 if (destroyed || buffer == null || buffer.binary) return
                 val data = buffer.data ?: return
@@ -1860,6 +1879,7 @@ class WebRtcCallEngine(
         setCaptionChunkListener(null)
         setCaptionPcmListener(null)
         setCaptionReceiveListener(null)
+        setDataChannelOpenListener(null)
         stopSoloMicMonitor()
         runCatching {
             proximityLock?.let { lock ->

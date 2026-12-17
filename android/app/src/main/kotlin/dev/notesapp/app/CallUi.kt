@@ -14,6 +14,9 @@ import android.util.Log
 import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,6 +79,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -83,6 +88,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -99,6 +105,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -633,6 +640,46 @@ fun CallOverlayHost() {
                     textAlign = TextAlign.Center,
                 )
             }
+            if (calls.raisedHands.isNotEmpty()) {
+                val orderedHands = calls.raisedHands.entries.sortedBy { it.value }.map { (pid, _) ->
+                    if (pid == myPeer) "You" else stagePeers.firstOrNull { it.peerId == pid }?.name ?: "Participant"
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFFF59E0B).copy(alpha = 0.22f))
+                        .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("✋", fontSize = 13.sp)
+                    Text(
+                        orderedHands.joinToString(", "),
+                        Modifier.weight(1f),
+                        color = Color(0xFFFDE68A),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (calls.isHandRaised) {
+                        Text(
+                            "Lower",
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.3f))
+                                .clickable { calls.toggleRaiseHand() }
+                                .padding(horizontal = 9.dp, vertical = 2.dp),
+                            color = Color(0xFFFEF3C7),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
 
             // Video / participant grid (with auto-spotlight for shared screens & tap-to-pin)
             val remotes = stagePeers.filterNot { it.isMe }
@@ -735,6 +782,19 @@ fun CallOverlayHost() {
                             mirror = calls.media.frontCamera && !calls.media.screen,
                             fit = calls.media.screen,
                         )
+                        if (calls.isHandRaised) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFF59E0B)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("✋", fontSize = 11.sp)
+                            }
+                        }
                         if (calls.media.video && !calls.media.screen) {
                             IconButton(
                                 onClick = { calls.switchCamera() },
@@ -749,6 +809,14 @@ fun CallOverlayHost() {
                             }
                         }
                     }
+                }
+
+                // Animated floating emoji reactions rising from the bottom of the stage
+                if (calls.reactions.isNotEmpty()) {
+                    CallReactionsOverlay(
+                        reactions = calls.reactions,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
 
@@ -820,7 +888,7 @@ fun CallOverlayHost() {
                 else -> if (calls.media.speakerOn) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff
             }
             val meetingsEnabled = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)
-            val moreHasActive = (meetingsEnabled && (calls.captionsEnabled || calls.media.screen)) || calls.deafened
+            val moreHasActive = (meetingsEnabled && (calls.captionsEnabled || calls.media.screen)) || calls.deafened || calls.isHandRaised
 
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
@@ -896,6 +964,36 @@ fun CallOverlayHost() {
                         }
                     }
                     DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                        // Quick P2P emoji reaction strip (keeps the 5-button mobile bar uncluttered)
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CALL_REACTION_EMOJIS.forEach { emoji ->
+                                Box(
+                                    Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.06f))
+                                        .clickable {
+                                            showMoreMenu = false
+                                            calls.sendReaction(emoji)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(emoji, fontSize = 18.sp)
+                                }
+                            }
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (calls.isHandRaised) "✋ Lower Hand" else "✋ Raise Hand") },
+                            onClick = {
+                                showMoreMenu = false
+                                calls.toggleRaiseHand()
+                            },
+                        )
+                        HorizontalDivider()
                         if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)) {
                             DropdownMenuItem(
                                 text = { Text(if (calls.captionsEnabled) "✓ Live Captions (CC)" else "Live Captions (CC)") },
@@ -1242,6 +1340,7 @@ private fun CallPeerTile(
     val track = if (p.isMe) calls.media.localVideoTrack else calls.media.remoteVideoTracks[p.peerId]
     val egl = calls.media.eglContext
     val speaking = p.peerId in calls.media.speakingPeers
+    val handRaised = p.peerId in calls.raisedHands
     val showVideo = track != null && egl != null && (p.video || p.screen)
 
     Box(
@@ -1285,6 +1384,19 @@ private fun CallPeerTile(
                         Text(stateText, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
                     }
                 }
+            }
+        }
+        if (handRaised) {
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(if (compact) 6.dp else 10.dp)
+                    .size(if (compact) 22.dp else 28.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFF59E0B)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("✋", fontSize = if (compact) 11.sp else 14.sp)
             }
         }
         Row(
@@ -1396,6 +1508,54 @@ private fun CallPeerTile(
                     }
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun CallReactionsOverlay(
+    reactions: List<CallReactionBurst>,
+    modifier: Modifier = Modifier,
+) {
+    val risePx = with(LocalDensity.current) { 210.dp.toPx() }
+    BoxWithConstraints(modifier) {
+        val maxW = maxWidth
+        reactions.forEach { burst ->
+            key(burst.id) {
+                val progress = remember(burst.id) { Animatable(0f) }
+                LaunchedEffect(burst.id) {
+                    progress.animateTo(1f, animationSpec = tween(durationMillis = 2_700, easing = FastOutSlowInEasing))
+                }
+                val p = progress.value
+                val alpha = when {
+                    p < 0.12f -> p / 0.12f
+                    p > 0.75f -> ((1f - p) / 0.25f).coerceIn(0f, 1f)
+                    else -> 1f
+                }
+                val laneFrac = 0.12f + ((kotlin.math.abs(burst.id.hashCode()) % 64) / 100f)
+                val xPad = (maxW * laneFrac).coerceIn(12.dp, (maxW - 110.dp).coerceAtLeast(12.dp))
+                Row(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = xPad, bottom = 16.dp)
+                        .graphicsLayer {
+                            translationY = -p * risePx
+                            this.alpha = alpha
+                            val s = if (p < 0.12f) 0.78f + (p / 0.12f) * 0.28f else 1f
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xCC12161C))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(burst.emoji, fontSize = 20.sp)
+                    Text(burst.speaker, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
         }
     }
 }

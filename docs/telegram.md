@@ -31,7 +31,8 @@ _Last updated 2026-12-12._
 | Unread messages divider line & jump to first unread | ✅ | Opening an unfiltered shared or visited Telegram chat space inserts an `"N unread messages"` separator above the first unread message from others, scrolls to it on open, and clears it once you reply or revisit (web). |
 | Mark chat as unread manually | ✅ | Right-click (or hold on touch) any unlocked space in the sidebar and choose **Mark as unread** / **Mark as read**; synced privately across your own devices via `drafts` (`kind: 'seen'`, never shared with other members). |
 | Copy direct link to a specific message | ✅ | **Copy link** in every entry's right-click menu and open sheet toolbar copies its direct `/journal/<id>` link for people who have access to that space, alongside `Share…` for public read-only links and `[[card]]` internal links. |
-| Scheduled messages & "Send silently" | ❌ | Not supported (entries can be written onto another date filter, but not scheduled for future delivery). |
+| Scheduled messages & entry reminders | ✅ | Right-click / long-press Send to **Schedule message…** or **Send & set reminder…**, set personal or space-wide reminders on any entry, turn sent entries into scheduled entries (**Schedule for later…**), and manage both in unified **Type → Reminders** (with full filters) or global **More → Reminders** across Web, Android, macOS, and iOS. |
+| "Send silently" (without notification sound) | ❌ | Not supported yet (planned in `docs/chat.md`). |
 | Disappearing / self-destructing messages | ❌ | Not supported (Trash auto-purges after 30 days, not timed expiry on live messages). |
 
 ---

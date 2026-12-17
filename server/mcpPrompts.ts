@@ -43,6 +43,15 @@ export const PROMPTS: readonly PromptDef[] = [
       { name: 'vault', description: 'Optional space name or ID to check.', required: false },
     ],
   },
+  {
+    name: 'feed_digest',
+    title: 'AI Newsroom feed digest',
+    description: 'Summarize top ranked stories, clusters, and topic trends from Feed-Linked Spaces, and suggest action items or taste adjustments.',
+    arguments: [
+      { name: 'vault', description: 'Optional feed space name or ID to focus on.', required: false },
+      { name: 'window', description: 'Optional time window: 24h, 7d (default), or 30d.', required: false },
+    ],
+  },
 ];
 
 function parseDays(raw: string | undefined, fallback = 7): number {
@@ -83,8 +92,8 @@ export async function getPrompt(name: string, args: Record<string, string>): Pro
               type: 'text',
               text: [
                 `Prepare my daily briefing${vaultClause}.`,
-                `1. Call get_daily_briefing(${toolArgs}). If any overdue or due-today item needs detail, call get_card on it.`,
-                `2. Present a crisp plan grouped into: Urgent / Overdue, Today’s focus, Upcoming (${days} days), Pinned / Active context, and Open comments needing attention.`,
+                `1. Call get_daily_briefing(${toolArgs}). If any overdue, due-today, or reminded item needs detail, call get_card on it.`,
+                `2. Present a crisp plan grouped into: Urgent / Overdue, Today’s focus, Upcoming reminders & scheduled entries, Upcoming (${days} days), Pinned / Active context, and Open comments needing attention.`,
                 `3. Highlight the top 3 things I should do first and any waiting/on-hold items worth nudging.`,
                 SAFETY_REMINDER,
               ].join('\n'),
@@ -174,6 +183,32 @@ export async function getPrompt(name: string, args: Record<string, string>): Pro
                 `1. Call get_daily_briefing(${quotedVault ? `vault: ${quotedVault}` : ''}) to locate cards with open comments.`,
                 `2. For each card with open comments, call get_card to read the full card context and comment thread.`,
                 `3. Summarize each open thread clearly, suggest a concise reply or action (or whether it can be resolved), and wait for my approval before calling add_comment, resolve_comment, or edit_card.`,
+                SAFETY_REMINDER,
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    }
+
+    case 'feed_digest': {
+      const rawWindow = args.window?.trim() || '7d';
+      if (rawWindow !== '24h' && rawWindow !== '7d' && rawWindow !== '30d') {
+        throw new ToolError('"window" must be one of 24h, 7d, or 30d.');
+      }
+      const digestArgs = quotedVault ? `vault: ${quotedVault}, window: ${JSON.stringify(rawWindow)}` : `window: ${JSON.stringify(rawWindow)}`;
+      return {
+        description: `AI Newsroom feed digest${vault ? ` for ${vault}` : ''} (${rawWindow})`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Prepare my AI Newsroom feed digest${vaultClause} (${rawWindow}).`,
+                `1. Call get_feed_digest(${digestArgs}) and get_feed_taste(). If any top story needs deeper detail, call get_card on its ID.`,
+                `2. Summarize the highest-signal stories and multi-source clusters, highlight trending topics, and note any standout Explore picks.`,
+                `3. Suggest optional follow-ups (saving a key item as a todo/reminder, voting with rate_feed_item, or tuning topics with update_feed_taste) and wait for my approval before making changes.`,
                 SAFETY_REMINDER,
               ].join('\n'),
             },

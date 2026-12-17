@@ -1008,7 +1008,18 @@ describe('MCP server', () => {
 
     const list = await rpc('prompts/list');
     const prompts = list.result!.prompts as { name: string }[];
-    expect(prompts.map((p) => p.name)).toEqual(['daily_briefing', 'triage_overdue', 'weekly_review', 'organize_space', 'review_open_comments']);
+    expect(prompts.map((p) => p.name)).toEqual([
+      'daily_briefing',
+      'triage_overdue',
+      'weekly_review',
+      'organize_space',
+      'review_open_comments',
+      'feed_digest',
+    ]);
+
+    const feedPrompt = await rpc('prompts/get', { name: 'feed_digest', arguments: { vault: 'News', window: '24h' } });
+    expect((feedPrompt.result!.messages as { content: { text: string } }[])[0].content.text).toContain('get_feed_digest(vault: "News", window: "24h")');
+    expect((await rpc('prompts/get', { name: 'feed_digest', arguments: { window: '90d' } })).error?.code).toBe(-32602);
 
     const brief = await rpc('prompts/get', { name: 'daily_briefing', arguments: { vault: 'Personal', days: '3' } });
     const briefMessages = brief.result!.messages as { role: string; content: { type: string; text: string } }[];
@@ -1037,6 +1048,8 @@ describe('MCP server', () => {
     expect(uris).toContain('notes://briefing');
     expect(uris).toContain('notes://vaults');
     expect(uris).toContain('notes://todos/open');
+    expect(uris).toContain('notes://reminders');
+    expect(uris).toContain('notes://feeds/digest');
     expect(uris).toContain(`notes://vault/${encodeURIComponent(ann.vault)}`);
     expect(uris).not.toContain(`notes://vault/${encodeURIComponent(secret.id)}`);
     expect(uris).not.toContain(`notes://vault/${encodeURIComponent(sealed.id)}`);
@@ -1561,5 +1574,260 @@ describe('MCP server', () => {
     // Turning encryption off keeps both cloud features off unless the same change turns one on (D4).
     expect((await post(`/api/vaults/${locked.id}`, { encryption: null, pin, photo_ocr: true }, ann.cookie, 'PATCH')).status).toBe(200);
     expect(await mine(locked.id)).toMatchObject({ cloud_translate: false, photo_ocr: true });
+  });
+
+  it('lists, sets, reschedules, and cancels per-entry reminders and scheduled entries with strict AI access boundaries', async () => {
+    const start = Date.parse('2026-12-17T10:00:00Z');
+    const { tool, rpc, db, ann, secret, call, patch } = await world('write', start);
+    const tomorrow = '2026-12-18T09:00:00Z';
+    const nextDay = '2026-12-19T14:30:00Z';
+
+    // Seed a reminder and scheduled card inside the closed Secret space — AI must never see or touch them.
+    await db
+      .prepare(
+        `INSERT INTO entry_reminders (id, card_id, vault_id, user_id, scope, remind_at, title, sent_at, created_at, updated_at)
+         VALUES ('rem-secret', 'secret-1', ?, ?, 'me', ?, 'Secret Dentist', NULL, ?, ?)`,
+      )
+      .bind(secret.id, ann.user.id, Date.parse(tomorrow), start, start)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO scheduled_cards (id, vault_id, user_id, send_at, payload, remind, remind_scope, sent_at, created_at, updated_at)
+         VALUES ('sched-secret', ?, ?, ?, ?, 0, 'me', NULL, ?, ?)`,
+      )
+      .bind(secret.id, ann.user.id, Date.parse(tomorrow), payload({ type: 'note', title: 'Secret Launch' }), start, start)
+      .run();
+
+    // Past time and invalid formats are rejected.
+    expect((await tool('set_reminder', { card_id: 'note-1', remind_at: '2026-12-17T09:00:00Z' })).error).toBe(true);
+    expect((await tool('set_reminder', { card_id: 'note-1', remind_at: 'tomorrow at 9' })).error).toBe(true);
+    // Closed space cards are invisible.
+    expect((await tool('set_reminder', { card_id: 'secret-1', remind_at: tomorrow })).error).toBe(true);
+
+    // Set reminder on a regular note (solo space auto-downgrades scope 'everyone' to 'me').
+    const setRes = await tool('set_reminder', { card_id: 'note-1', remind_at: tomorrow, scope: 'everyone' });
+    expect(setRes.error).toBe(false);
+    expect(setRes.text).toContain('Tokyo plan');
+    expect(setRes.text).toContain('scope: me');
+    const remId = setRes.text.match(/id: ([a-f0-9-]+)/)?.[1];
+    expect(remId).toBeTruthy();
+
+    // Reschedule (upsert) with custom title.
+    const updRes = await tool('set_reminder', { card_id: 'note-1', remind_at: nextDay, title: 'Pack passport' });
+    expect(updRes.error).toBe(false);
+    expect(updRes.text).toContain('Updated reminder');
+    expect(updRes.text).toContain('Pack passport');
+
+    // list_reminders, get_card, get_daily_briefing, and notes://reminders show open reminders and hide Secret ones.
+    const listedRem = await tool('list_reminders');
+    expect(listedRem.text).toContain('Pack passport');
+    expect(listedRem.text).not.toContain('Secret Dentist');
+
+    const cardView = await tool('get_card', { id: 'note-1' });
+    expect(cardView.text).toContain('## Active reminders');
+    expect(cardView.text).toContain('Pack passport');
+
+    // Schedule a note and a todo, then reschedule the note.
+    const schedNote = await tool('schedule_card', {
+      title: 'Monday standup',
+      markdown: 'Review [[Tokyo plan]]',
+      tags: ['Travel'],
+      send_at: tomorrow,
+      remind: true,
+    });
+    expect(schedNote.error).toBe(false);
+    const schedId = schedNote.text.match(/id: ([a-f0-9-]+)/)?.[1];
+    expect(schedId).toBeTruthy();
+
+    const schedTodo = await tool('schedule_card', {
+      type: 'todo',
+      title: 'Submit receipts',
+      due: '2026-12-20',
+      send_at: nextDay,
+    });
+    expect(schedTodo.error).toBe(false);
+
+    const resched = await tool('schedule_card', { id: schedId, send_at: nextDay, title: 'Tuesday standup' });
+    expect(resched.error).toBe(false);
+    expect(resched.text).toContain('Tuesday standup');
+
+    const listedSched = await tool('list_scheduled');
+    expect(listedSched.text).toContain('Tuesday standup');
+    expect(listedSched.text).toContain('Submit receipts');
+    expect(listedSched.text).not.toContain('Secret Launch');
+
+    // Briefing & notes://reminders resource surface both without leaking Secret items.
+    const brief = await tool('get_daily_briefing', { days: 7 });
+    expect(brief.text).toContain('Upcoming entry reminders (1)');
+    expect(brief.text).toContain('Pack passport');
+    expect(brief.text).toContain('Scheduled entries (2)');
+    expect(brief.text).toContain('Tuesday standup');
+    expect(brief.text).not.toContain('Secret Dentist');
+    expect(brief.text).not.toContain('Secret Launch');
+
+    const remRes = await rpc('resources/read', { uri: 'notes://reminders' });
+    const remText = (remRes.result?.contents as { text: string }[])[0].text;
+    expect(remText).toContain('Pack passport');
+    expect(remText).toContain('Tuesday standup');
+    expect(remText).not.toContain('Secret');
+
+    // Refuses cancelling closed-space reminders or scheduled entries.
+    expect((await tool('cancel_reminder', { id: 'rem-secret' })).error).toBe(true);
+    expect((await tool('cancel_scheduled', { id: 'sched-secret' })).error).toBe(true);
+
+    // Read-only space blocks mutations.
+    await patch(ann.vault, { ai_access: 'read' });
+    expect((await tool('set_reminder', { card_id: 'note-1', remind_at: nextDay })).text).toContain('read only');
+    expect((await tool('cancel_reminder', { id: remId })).text).toContain('read only');
+    expect((await tool('cancel_scheduled', { id: schedId })).text).toContain('read only');
+    await patch(ann.vault, { ai_access: 'write' });
+
+    // Cancel reminder by card_id and cancel scheduled entry by id.
+    const cancelRem = await tool('cancel_reminder', { card_id: 'note-1' });
+    expect(cancelRem.error).toBe(false);
+    expect((await tool('list_reminders')).text).toContain('no active entry reminders');
+
+    const cancelSched = await tool('cancel_scheduled', { id: schedId });
+    expect(cancelSched.error).toBe(false);
+    expect((await tool('list_scheduled')).text).not.toContain('Tuesday standup');
+
+    // Verify list_vaults shows timed temporary session expiry.
+    await call(`/api/vaults/${secret.id}/ai-session`, { method: 'POST', body: JSON.stringify({ access: 'read', minutes: 30 }) }, ann.cookie);
+    const vaultsText = (await tool('list_vaults')).text;
+    expect(vaultsText).toContain('Secret diary');
+    expect(vaultsText).toContain('temporary until 2026-12-17 10:30 UTC');
+  });
+
+  it('supports Feed-Linked Spaces and AI Personal Newsroom tools while enforcing AI access and settings guards', async () => {
+    const start = Date.parse('2026-12-17T10:00:00Z');
+    const { tool, rpc, db, ann, secret, call, push } = await world('write', start);
+
+    // Seed feeds in both open and closed spaces (including a push bridge whose token_hash must never leak).
+    await db
+      .prepare(
+        `INSERT INTO space_feeds (id, vault_id, user_id, kind, platform, url, title, token_hash, interval_minutes, next_poll_at, last_polled_at, last_item_count, error_streak, paused, created_at, updated_at)
+         VALUES
+           ('feed-open', ?, ?, 'push', 'x', NULL, 'X Tech Bridge', 'super-secret-token-hash', 30, ?, ?, 12, 0, 0, ?, ?),
+           ('feed-closed', ?, ?, 'rss', 'rss', 'https://private.example.com/feed.xml', 'Private Diary Feed', NULL, 30, ?, ?, 5, 0, 0, ?, ?)`,
+      )
+      .bind(ann.vault, ann.user.id, start, start - 60_000, start, start, secret.id, ann.user.id, start, start - 60_000, start, start)
+      .run();
+
+    // Seed feed cards (one in open space with location/feed metadata, one in closed space).
+    await push(ann.cookie, [
+      rec(ann.vault, 'feed-card-1', {
+        payload: payload({
+          type: 'note',
+          title: 'WebGPU compute breakthroughs',
+          content: doc(para('New benchmarks for browser shaders.')),
+          createdAt: start - 2 * 3_600_000,
+          feed: { platform: 'rss', source: 'Graphics Weekly', author: '@linus', url: 'https://graphics.example.com/webgpu' },
+          location: { lat: 35.6895, lng: 139.6917, label: 'Tokyo' },
+        }),
+      }),
+      rec(secret.id, 'feed-card-secret', {
+        payload: payload({
+          type: 'note',
+          title: 'Secret internal memo',
+          content: doc(para('Must stay hidden from AI.')),
+          createdAt: start - 3_600_000,
+          feed: { platform: 'rss', source: 'Private Feed', url: 'https://private.example.com/1' },
+        }),
+      }),
+    ]);
+
+    await db
+      .prepare(
+        `INSERT INTO feed_card_ai (card_id, lang, vault_id, source_hash, labels, summary, cluster_key, cluster_title, kind, quality, entities, updated_at)
+         VALUES
+           ('feed-card-1', 'en', ?, 'h1', '["WebGPU","Graphics"]', 'Browser compute shaders hit native speed.', 'webgpu-speed', 'WebGPU hits native speed', 'deep-dive', 5, '["WebGPU"]', ?),
+           ('feed-card-secret', 'en', ?, 'h2', '["Secret"]', 'Hidden summary.', 'secret-cluster', 'Secret cluster', 'news', 5, '[]', ?)`,
+      )
+      .bind(ann.vault, start, secret.id, start)
+      .run();
+
+    // Seed a cross-space ('all') cached briefing that could include closed spaces — must NOT leak when a closed space exists!
+    await db
+      .prepare(
+        `INSERT INTO feed_briefings (user_id, scope_key, window_key, label, lang, fingerprint, headline, summary, highlights, contrarian, card_count, generated_at)
+         VALUES (?, ?, '7d', '', 'en', 'fp1', 'CROSS-SPACE LEAK HEADLINE', 'Contains secret space info', '[]', '', 2, ?)`,
+      )
+      .bind(ann.user.id, JSON.stringify(['7d', 'all', 'all', 'en']), start)
+      .run();
+
+    // list_feeds shows open push bridge without token_hash and hides closed-space feeds.
+    const feedsList = await tool('list_feeds');
+    expect(feedsList.text).toContain('X Tech Bridge');
+    expect(feedsList.text).not.toContain('super-secret-token-hash');
+    expect(feedsList.text).not.toContain('Private Diary Feed');
+
+    // get_card displays Feed and Location metadata.
+    const feedCardView = await tool('get_card', { id: 'feed-card-1' });
+    expect(feedCardView.text).toContain('Feed: rss · Graphics Weekly · by @linus · https://graphics.example.com/webgpu');
+    expect(feedCardView.text).toContain('Location: Tokyo (35.68950, 139.69170)');
+
+    // get_feed_digest shows AI-open enriched story, hides closed-space story AND suppresses cross-space briefing while a closed space exists.
+    const digest = await tool('get_feed_digest', { window: '7d' });
+    expect(digest.error).toBe(false);
+    expect(digest.text).toContain('WebGPU hits native speed');
+    expect(digest.text).toContain('Browser compute shaders hit native speed.');
+    expect(digest.text).toContain('quality 5/5');
+    expect(digest.text).not.toContain('Secret internal memo');
+    expect(digest.text).not.toContain('CROSS-SPACE LEAK HEADLINE');
+
+    // notes://feeds/digest resource matches.
+    const digestRes = await rpc('resources/read', { uri: 'notes://feeds/digest' });
+    const digestResText = (digestRes.result?.contents as { text: string }[])[0].text;
+    expect(digestResText).toContain('WebGPU hits native speed');
+    expect(digestResText).not.toContain('Secret internal memo');
+
+    // rate_feed_item upvotes open feed card, teaches taste profile, and refuses non-feed or closed cards.
+    expect((await tool('rate_feed_item', { card_id: 'note-1', vote: 'up' })).error).toBe(true);
+    expect((await tool('rate_feed_item', { card_id: 'feed-card-secret', vote: 'up' })).error).toBe(true);
+    const rated = await tool('rate_feed_item', { card_id: 'feed-card-1', vote: 'up' });
+    expect(rated.error).toBe(false);
+    expect(rated.text).toContain('Upvoted');
+    expect((await tool('get_feed_taste')).text).toContain('webgpu');
+
+    // manage_feed and update_feed_taste require "Let AI apps change settings".
+    expect((await tool('manage_feed', { action: 'add', vault: ann.vault, url: 'https://blog.example.com/rss.xml' })).text).toContain('Let AI apps change settings');
+    expect((await tool('update_feed_taste', { interest_prompt: 'More WebGPU' })).text).toContain('Let AI apps change settings');
+
+    await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: true }) }, ann.cookie);
+
+    // SSRF check rejects private/localhost URLs.
+    expect((await tool('manage_feed', { action: 'add', vault: ann.vault, url: 'http://127.0.0.1/feed.xml' })).error).toBe(true);
+
+    // Add, pause, and remove an RSS feed.
+    const addedFeed = await tool('manage_feed', { action: 'add', vault: ann.vault, url: 'https://blog.example.com/rss.xml', title: 'Eng Blog', interval_minutes: 60 });
+    expect(addedFeed.error).toBe(false);
+    const newFeedId = addedFeed.text.match(/id: ([a-f0-9-]+)/)?.[1];
+    expect(newFeedId).toBeTruthy();
+
+    const pausedFeed = await tool('manage_feed', { action: 'update', id: newFeedId, paused: true, title: 'Eng Blog (Paused)' });
+    expect(pausedFeed.error).toBe(false);
+    expect((await tool('list_feeds')).text).toContain('Eng Blog (Paused)');
+
+    expect((await tool('manage_feed', { action: 'remove', id: newFeedId })).error).toBe(false);
+    expect((await tool('list_feeds')).text).not.toContain('Eng Blog (Paused)');
+
+    // Tune taste profile.
+    const tuned = await tool('update_feed_taste', {
+      interest_prompt: 'Deep graphics & compilers; less crypto hype',
+      serendipity: 0.25,
+      boost_labels: ['WebGPU'],
+      mute_labels: ['Crypto'],
+      kind_weights: { 'deep-dive': 2, promo: -3 },
+      auto_digest: true,
+      morning_briefing_hour: 8,
+      time_zone: 'America/Los_Angeles',
+    });
+    expect(tuned.error).toBe(false);
+    const tasteText = (await tool('get_feed_taste')).text;
+    expect(tasteText).toContain('Deep graphics & compilers');
+    expect(tasteText).toContain('Serendipity: 25%');
+    expect(tasteText).toContain('webgpu (+2)');
+    expect(tasteText).toContain('crypto (-2)');
+    expect(tasteText).toContain('08:00 (America/Los_Angeles)');
   });
 });

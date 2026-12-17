@@ -50,6 +50,7 @@ export const SETTINGS_TOOLS: Tool[] = [
         `Default layout: ${chat.defaultLayout ?? 'list'}`,
         `Only admins can post: ${chat.onlyAdminsPost ? 'on' : 'off'}; only admins can pin: ${chat.onlyAdminsPin ? 'on' : 'off'}; slow mode: ${chat.slowModeSeconds ? `${chat.slowModeSeconds}s` : 'off'}`,
         `Archive done todos: ${chat.archiveDoneDays ? `after ${chat.archiveDoneDays} days` : 'never'}`,
+        `Cloud AI features (read-only): translation ${vault.cloud_translate === false ? 'off' : 'on'}; photo OCR ${vault.photo_ocr === false ? 'off' : 'on'}`,
         `Your notifications: ${notify}; pinned: ${vault.pinned_at ? 'yes' : 'no'}`,
         allowed ? 'AI apps may change these settings.' : 'AI apps may not change settings: the user can allow it in the app, Settings → Privacy and security → AI apps.',
       ].join('\n');

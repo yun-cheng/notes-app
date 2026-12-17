@@ -24,6 +24,8 @@ export interface ScopeVault {
   name: string;
   write: boolean;
   shared: boolean;
+  /** Epoch ms when an active temporary AI session expires, when it is currently granting or elevating access. */
+  tempUntil?: number | null;
 }
 
 export interface Scope {
@@ -75,6 +77,23 @@ export interface Tool {
 export function rowToCard(row: RawCardRow): { record: CardRecord; card: Card } {
   const record: CardRecord = { ...row, deleted: !!row.deleted };
   const payload = parsePayload(row.payload);
+  // View-once and already-expired disappearing entries must never be exposed to MCP/AI callers.
+  const expired = typeof payload.expiresAt === 'number' && payload.expiresAt <= Date.now();
+  if (payload.viewOnce || expired) {
+    const redacted: Card = {
+      id: row.id,
+      vaultId: row.vault_id,
+      updatedAt: row.updated_at,
+      deleted: true,
+      seq: row.seq,
+      createdAt: payload.createdAt,
+      type: 'note',
+      title: '',
+      content: EMPTY_DOC,
+      tags: [],
+    };
+    return { record: { ...record, deleted: true }, card: redacted };
+  }
   const card = { ...payload, id: row.id, vaultId: row.vault_id, updatedAt: row.updated_at, deleted: record.deleted, seq: row.seq } as Card;
   return { record, card };
 }
@@ -153,7 +172,27 @@ export async function loadCardComments(db: Database, cardId: string): Promise<Ca
   return results;
 }
 
-export function renderCard(scope: Scope, card: Card, comments: CardCommentRow[] = []): string {
+export interface CardReminderRow {
+  id: string;
+  scope: 'me' | 'everyone';
+  remind_at: number;
+  title: string;
+}
+
+export async function loadCardReminders(db: Database, userId: string, cardId: string): Promise<CardReminderRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, scope, remind_at, title
+       FROM entry_reminders
+       WHERE card_id = ? AND sent_at IS NULL AND (user_id = ? OR scope = 'everyone')
+       ORDER BY remind_at, id`,
+    )
+    .bind(cardId, userId)
+    .all<CardReminderRow>();
+  return results;
+}
+
+export function renderCard(scope: Scope, card: Card, comments: CardCommentRow[] = [], reminders: CardReminderRow[] = []): string {
   const lines = [`# ${displayTitle(card)}`, ''];
   const vault = scope.vaults.get(card.vaultId);
   const extras = (scope.sharedInto.get(card.id) ?? []).map((id) => scope.vaults.get(id)?.name).filter((n): n is string => !!n && n !== vault?.name);
@@ -173,6 +212,24 @@ export function renderCard(scope: Scope, card: Card, comments: CardCommentRow[] 
   if (card.tags.length) lines.push(`Tags: ${tagNames(scope, card).join(', ')}`);
   if (card.color) lines.push(`Color: ${card.color}`);
   if (card.pinnedAt) lines.push(`Pinned: yes (${when(card.pinnedAt)})`);
+  if (card.location) {
+    const coords = `${card.location.lat.toFixed(5)}, ${card.location.lng.toFixed(5)}`;
+    lines.push(`Location: ${card.location.label ? `${card.location.label} (${coords})` : coords}`);
+  }
+  if (card.feed) {
+    const feedParts = [
+      card.feed.platform,
+      card.feed.source,
+      card.feed.author && `by ${card.feed.author}`,
+      card.feed.url,
+    ].filter(Boolean);
+    if (feedParts.length) lines.push(`Feed: ${feedParts.join(' · ')}`);
+  }
+  if (card.replyTo) {
+    const excerpt = card.replyTo.quote || card.replyTo.preview || '';
+    const who = card.replyTo.authorName ? `${card.replyTo.authorName}: ` : '';
+    lines.push(`Replying to: ${who}${excerpt || card.replyTo.id} (id: ${card.replyTo.id})`);
+  }
   const parentStackId = stacksOf(scope.index).get(card.id);
   if (parentStackId) lines.push(`In stack: ${titleOf(scope)(parentStackId)} (id: ${parentStackId})`);
   const reactions = card.reactions
@@ -202,6 +259,13 @@ export function renderCard(scope: Scope, card: Card, comments: CardCommentRow[] 
     lines.push('', '## In this stack, in order');
     lines.push(...(entries.length ? entries.map((entry) => summary(scope, entry)) : ['(empty)']));
   }
+  if (reminders.length) {
+    lines.push('', '## Active reminders');
+    for (const r of reminders) {
+      const label = r.title ? ` — ${r.title}` : '';
+      lines.push(`- ${when(r.remind_at)} (${r.scope}, id: ${r.id})${label}`);
+    }
+  }
   if (comments.length) {
     lines.push('', '## Comments');
     for (const c of comments) {
@@ -227,6 +291,37 @@ export function str(args: Json, key: string, opts: { optional?: boolean; max?: n
   if (typeof v !== 'string') throw new ToolError(`"${key}" must be a string.`);
   if (opts.max && v.length > opts.max) throw new ToolError(`"${key}" is longer than ${opts.max} characters.`);
   return v;
+}
+
+const MAX_FUTURE_MS = 10 * 365 * 86_400_000;
+const PAST_GRACE_MS = 60_000;
+const ISO_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** Parses a future timestamp given as an ISO-8601 string with timezone (e.g. 2026-12-18T09:00:00Z) or epoch ms. */
+export function futureTimeMs(args: Json, key: string, nowMs: number, optional = false): number | undefined {
+  const v = args[key];
+  if (v === undefined || v === null) {
+    if (optional) return undefined;
+    throw new ToolError(`"${key}" is required.`);
+  }
+  let ms: number;
+  if (typeof v === 'number') {
+    if (!Number.isSafeInteger(v)) throw new ToolError(`"${key}" must be an ISO-8601 timestamp with timezone (e.g. 2026-12-18T09:00:00Z) or epoch milliseconds.`);
+    ms = v;
+  } else if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!ISO_TZ_RE.test(trimmed)) {
+      throw new ToolError(`"${key}" must be an ISO-8601 timestamp with timezone (like 2026-12-18T09:00:00Z or 2026-12-18T17:00:00+08:00) or epoch ms.`);
+    }
+    ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms)) throw new ToolError(`"${key}" is not a valid timestamp.`);
+  } else {
+    throw new ToolError(`"${key}" must be an ISO-8601 timestamp string or epoch milliseconds.`);
+  }
+  if (ms < nowMs - PAST_GRACE_MS || ms > nowMs + MAX_FUTURE_MS) {
+    throw new ToolError(`"${key}" must be a time in the future (up to 10 years ahead).`);
+  }
+  return ms;
 }
 
 export function date(args: Json, key: string, optional = false): string | undefined {

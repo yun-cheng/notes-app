@@ -6,6 +6,7 @@ import { isStack } from '../src/domain/stacks';
 import { offeredIn } from '../src/domain/tagScope';
 import type { Card, TagCard, TodoCard } from '../src/domain/types';
 import { downloadFile, DriveFailed, DriveNotConnected } from './drive';
+import { formatReminderLine, formatScheduledLine, loadOpenReminders, loadOpenScheduled } from './mcpRemindersTools';
 import { ToolError } from './mcpRpc';
 import { embedSearchQuery } from './photoVision';
 import {
@@ -23,6 +24,7 @@ import {
   intArg,
   limit,
   loadCardComments,
+  loadCardReminders,
   renderCard,
   rowToCard,
   searchFor,
@@ -129,7 +131,8 @@ export const READ_TOOLS: Tool[] = [
     cards: false,
     run: async (_args, { scope }) => {
       const lines = [...scope.vaults.values()].map(
-        (v) => `- ${v.name} (id: ${v.id}, ${v.write ? 'read and write' : 'read only'}${v.shared ? ', shared' : ''})`,
+        (v) =>
+          `- ${v.name} (id: ${v.id}, ${v.write ? 'read and write' : 'read only'}${v.shared ? ', shared' : ''}${v.tempUntil ? `, temporary until ${when(v.tempUntil)}` : ''})`,
       );
       const closed = scope.all.length - scope.vaults.size;
       if (closed) lines.push(`${closed} other ${closed === 1 ? 'space is' : 'spaces are'} closed to AI.`);
@@ -258,10 +261,13 @@ export const READ_TOOLS: Tool[] = [
     title: 'Read a card',
     description: 'Reads one card as Markdown, with its fields, tags, pages, stack info, comments, reactions and backlinks.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-    run: async (args, { scope, db }) => {
+    run: async (args, { scope, db, caller }) => {
       const card = visibleCard(scope, str(args, 'id'));
-      const comments = await loadCardComments(db, card.id);
-      return renderCard(scope, card, comments);
+      const [comments, reminders] = await Promise.all([
+        loadCardComments(db, card.id),
+        loadCardReminders(db, caller.user.id, card.id),
+      ]);
+      return renderCard(scope, card, comments, reminders);
     },
   },
   {
@@ -668,7 +674,7 @@ export const READ_TOOLS: Tool[] = [
     name: 'get_daily_briefing',
     title: 'Daily briefing and space digest',
     description:
-      'Returns a structured digest across spaces open to AI (or one space): overdue todos, todos due today and upcoming, waiting count, pinned entries, recently updated entries, and cards with unresolved comments.',
+      'Returns a structured digest across spaces open to AI (or one space): overdue todos, todos due today and upcoming, upcoming entry reminders, scheduled entries, waiting count, pinned entries, recently updated entries, and cards with unresolved comments.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -684,6 +690,8 @@ export const READ_TOOLS: Tool[] = [
       const today = serverToday(w);
       const horizon = addDays(today, days);
       const sinceMs = w.now() - days * 86_400_000;
+      const horizonMs = w.now() + days * 86_400_000;
+      const openVaultIds = vault ? [vault.id] : [...scope.vaults.keys()];
 
       const todos = scope.index.todos.filter((t) => cardInVault(scope, t, vault));
       const openTodos = todos.filter((t) => t.status === 'open' && !t.waiting);
@@ -696,24 +704,27 @@ export const READ_TOOLS: Tool[] = [
       const pinned = entries.filter((c) => !!c.pinnedAt).sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
       const recent = entries.filter((c) => c.updatedAt >= sinceMs).slice(0, 10);
 
-      // Unresolved comments on visible cards only (including cards shared into an open space).
+      // Unresolved comments on visible cards only (including cards shared into an open space), plus upcoming entry reminders & scheduled entries.
       const visibleIds = new Set(entries.map((c) => c.id));
-      const openComments: { card_id: string; open: number }[] = [];
-      if (visibleIds.size) {
-        const openVaultIds = vault ? [vault.id] : [...scope.vaults.keys()];
-        const sharedVisibleIds = entries.filter((c) => !scope.vaults.has(c.vaultId)).map((c) => c.id);
-        const { results } = await db
-          .prepare(
-            `SELECT k.card_id, COUNT(*) AS open
-             FROM comments k JOIN cards c ON c.id = k.card_id
-             WHERE k.resolved_at IS NULL AND k.body NOT LIKE 'e1:%' AND c.deleted = 0
-               AND (c.vault_id IN ${IN_JSON} OR c.id IN ${IN_JSON})
-             GROUP BY k.card_id ORDER BY open DESC LIMIT 20`,
-          )
-          .bind(JSON.stringify(openVaultIds), JSON.stringify(sharedVisibleIds))
-          .all<{ card_id: string; open: number }>();
-        for (const r of results) if (visibleIds.has(r.card_id)) openComments.push(r);
-      }
+      const sharedVisibleIds = entries.filter((c) => !scope.vaults.has(c.vaultId)).map((c) => c.id);
+      const [commentResults, reminders, scheduled] = await Promise.all([
+        visibleIds.size
+          ? db
+              .prepare(
+                `SELECT k.card_id, COUNT(*) AS open
+                 FROM comments k JOIN cards c ON c.id = k.card_id
+                 WHERE k.resolved_at IS NULL AND k.body NOT LIKE 'e1:%' AND c.deleted = 0
+                   AND (c.vault_id IN ${IN_JSON} OR c.id IN ${IN_JSON})
+                 GROUP BY k.card_id ORDER BY open DESC LIMIT 20`,
+              )
+              .bind(JSON.stringify(openVaultIds), JSON.stringify(sharedVisibleIds))
+              .all<{ card_id: string; open: number }>()
+              .then((r) => r.results)
+          : Promise.resolve([] as { card_id: string; open: number }[]),
+        loadOpenReminders(db, w.caller.user.id, openVaultIds, { beforeMs: horizonMs, max: 20 }),
+        loadOpenScheduled(db, w.caller.user.id, openVaultIds, { beforeMs: horizonMs, max: 15 }),
+      ]);
+      const openComments = commentResults.filter((r) => visibleIds.has(r.card_id));
 
       const lines = [`# Briefing for ${today}${vault ? ` — ${vault.name}` : ' — All open spaces'} (${days}-day window)`, ''];
       const section = (heading: string, list: string[], empty: string) => {
@@ -724,6 +735,8 @@ export const READ_TOOLS: Tool[] = [
       section(`Overdue todos (${overdue.length})`, overdue.slice(0, 20).map((t) => summary(scope, t)), '(none)');
       section(`Due today (${dueToday.length})`, dueToday.slice(0, 20).map((t) => summary(scope, t)), '(none)');
       section(`Upcoming in next ${days} days (${upcoming.length})`, upcoming.slice(0, 20).map((t) => summary(scope, t)), '(none)');
+      if (reminders.length) section(`Upcoming entry reminders (${reminders.length})`, reminders.map((r) => formatReminderLine(scope, r)), '(none)');
+      if (scheduled.length) section(`Scheduled entries (${scheduled.length})`, scheduled.map((sc) => formatScheduledLine(scope, sc)), '(none)');
       if (waitingCount) lines.push(`Waiting todos on hold: ${waitingCount}`, '');
       if (pinned.length) section(`Pinned (${pinned.length})`, pinned.slice(0, 10).map((c) => summary(scope, c)), '(none)');
       section(`Recently updated (${recent.length})`, recent.map((c) => summary(scope, c)), '(none)');

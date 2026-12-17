@@ -1,15 +1,19 @@
 import { offeredIn } from '../src/domain/tagScope';
 import type { Database } from './db';
+import { FEED_TOOLS } from './mcpFeedTools';
 import {
   cardInVault,
   loadCardComments,
+  loadCardReminders,
   renderCard,
   summary,
   tagUseCount,
   type Scope,
   type ScopeVault,
+  type Tool,
 } from './mcpHelpers';
 import { READ_TOOLS } from './mcpReadTools';
+import { formatReminderLine, formatScheduledLine, loadOpenReminders, loadOpenScheduled } from './mcpRemindersTools';
 import { ResourceNotFoundError, type ResourceContent, type ResourceDef, type ResourceTemplateDef } from './mcpRpc';
 import { loadScope, loadScopeForTool } from './mcpScope';
 import type { AiCaller } from './oauth';
@@ -61,6 +65,20 @@ export async function listResources(db: Database, caller: AiCaller, now: () => n
       description: 'Actionable open todos across spaces open to AI, soonest due first.',
       mimeType: 'text/markdown',
     },
+    {
+      uri: 'notes://reminders',
+      name: 'reminders',
+      title: 'Upcoming reminders & scheduled entries',
+      description: 'Active per-entry reminders and pending scheduled entries across spaces open to AI.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uri: 'notes://feeds/digest',
+      name: 'feed-digest',
+      title: 'AI Personal Newsroom digest',
+      description: 'AI-ranked feed stories, clusters, and trending topics from Feed-Linked Spaces open to AI.',
+      mimeType: 'text/markdown',
+    },
   ];
   for (const vault of scope.vaults.values()) {
     resources.push({
@@ -74,11 +92,12 @@ export async function listResources(db: Database, caller: AiCaller, now: () => n
   return resources;
 }
 
-const readTool = (name: string) => {
-  const tool = READ_TOOLS.find((t) => t.name === name);
-  if (!tool) throw new Error(`Missing read tool: ${name}`);
+const findTool = (pool: readonly Tool[], name: string) => {
+  const tool = pool.find((t) => t.name === name);
+  if (!tool) throw new Error(`Missing tool: ${name}`);
   return tool;
 };
+const readTool = (name: string) => findTool(READ_TOOLS, name);
 
 function renderVaultOverview(scope: Scope, vault: ScopeVault): string {
   const entries = scope.index.live.filter((c) => !c.archived && !c.template && c.type !== 'tag' && cardInVault(scope, c, vault));
@@ -153,6 +172,32 @@ export async function readResource(db: Database, caller: AiCaller, uri: string, 
     return [{ uri, mimeType: 'text/markdown', text }];
   }
 
+  if (uri === 'notes://reminders') {
+    const scope = await loadScope(db, caller.user.id, false, now);
+    const openVaultIds = [...scope.vaults.keys()];
+    const [reminders, scheduled] = await Promise.all([
+      loadOpenReminders(db, caller.user.id, openVaultIds, { max: 50 }),
+      loadOpenScheduled(db, caller.user.id, openVaultIds, { max: 50 }),
+    ]);
+    const lines = [
+      '# Upcoming reminders & scheduled entries',
+      '',
+      `## Entry reminders (${reminders.length})`,
+      ...(reminders.length ? reminders.map((r) => formatReminderLine(scope, r)) : ['(none)']),
+      '',
+      `## Scheduled entries (${scheduled.length})`,
+      ...(scheduled.length ? scheduled.map((sc) => formatScheduledLine(scope, sc)) : ['(none)']),
+    ];
+    return [{ uri, mimeType: 'text/markdown', text: lines.join('\n') }];
+  }
+
+  if (uri === 'notes://feeds/digest') {
+    const tool = findTool(FEED_TOOLS, 'get_feed_digest');
+    const scope = await loadScope(db, caller.user.id, false, now);
+    const text = await tool.run({}, { scope, db, caller, now });
+    return [{ uri, mimeType: 'text/markdown', text }];
+  }
+
   if (uri.startsWith('notes://vault/')) {
     const id = decodeSegment(uri.slice('notes://vault/'.length));
     if (!id || id.includes('/')) throw new ResourceNotFoundError('Resource not found.');
@@ -172,8 +217,11 @@ export async function readResource(db: Database, caller: AiCaller, uri: string, 
     const scope = await loadScopeForTool(db, caller.user.id, tool, { id }, now);
     const card = scope.index.byId.get(id);
     if (!card) throw new ResourceNotFoundError('Resource not found.');
-    const comments = await loadCardComments(db, card.id);
-    return [{ uri, mimeType: 'text/markdown', text: renderCard(scope, card, comments) }];
+    const [comments, reminders] = await Promise.all([
+      loadCardComments(db, card.id),
+      loadCardReminders(db, caller.user.id, card.id),
+    ]);
+    return [{ uri, mimeType: 'text/markdown', text: renderCard(scope, card, comments, reminders) }];
   }
 
   throw new ResourceNotFoundError(`Resource not found: ${uri}`);

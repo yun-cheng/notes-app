@@ -38,21 +38,30 @@ async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promi
               WHEN v.lock != 'none' THEN COALESCE(v.ai_access_override, 'off')
               ELSE COALESCE(v.ai_access_override, o.ai_default_access) END AS ai_access,
          CASE WHEN m.role = 'owner' AND v.encryption IS NULL AND v.ai_access_until > ? THEN v.ai_temp_access END AS temp_access,
+         CASE WHEN m.role = 'owner' AND v.encryption IS NULL AND v.ai_access_until > ? THEN v.ai_access_until END AS temp_until,
          v.owner_id, m.role
        FROM vaults v
        JOIN vault_members m ON m.vault_id = v.id
        JOIN users o ON o.id = v.owner_id
        WHERE m.user_id = ? ORDER BY v.created_at, v.id`,
     )
-    .bind(nowMs, userId)
-    .all<Pick<Vault, 'id' | 'name' | 'lock' | 'ai_access' | 'owner_id'> & { role: string; temp_access: AiAccess | null }>();
+    .bind(nowMs, nowMs, userId)
+    .all<Pick<Vault, 'id' | 'name' | 'lock' | 'ai_access' | 'owner_id'> & { role: string; temp_access: AiAccess | null; temp_until: number | null }>();
   // The higher of the vault's permanent access and its owner's timed session, if one is running.
-  const all = rows.map(({ temp_access, ...v }) => (temp_access && AI_RANK[temp_access] > AI_RANK[v.ai_access] ? { ...v, ai_access: temp_access } : v));
+  const tempUntilById = new Map<string, number>();
+  const all = rows.map(({ temp_access, temp_until, ...v }) => {
+    if (temp_access && temp_until && AI_RANK[temp_access] > AI_RANK[v.ai_access]) {
+      tempUntilById.set(v.id, temp_until);
+      return { ...v, ai_access: temp_access };
+    }
+    return v;
+  });
   const vaults = new Map<string, ScopeVault>();
   for (const v of all) {
     if (v.lock !== 'none' || v.ai_access === 'off') continue;
     // Shared vaults stay read-only to AI: their text may be written by someone trying to steer it.
-    vaults.set(v.id, { id: v.id, name: v.name, write: v.ai_access === 'write' && v.role === 'owner', shared: v.role !== 'owner' });
+    const tempUntil = tempUntilById.get(v.id);
+    vaults.set(v.id, { id: v.id, name: v.name, write: v.ai_access === 'write' && v.role === 'owner', shared: v.role !== 'owner', ...(tempUntil ? { tempUntil } : {}) });
   }
   const open = [...vaults.keys()];
   const closed = all.map((v) => v.id).filter((id) => !vaults.has(id));
@@ -484,7 +493,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
     return buildTargetedScope(meta, sharedInto, tags);
   }
 
-  if (tool.name === 'create_note' || tool.name === 'add_todo') {
+  if (tool.name === 'create_note' || tool.name === 'add_todo' || tool.name === 'schedule_card') {
     const needTags = Array.isArray(args.tags) && args.tags.length > 0;
     const tplId = typeof args.from_template === 'string' ? args.from_template : '';
     const mdTexts = [

@@ -1112,7 +1112,7 @@ final class CallController {
     }
 
     private func buildCaptionStreamTarget(model: AppModel) -> (url: URL, bearer: String?)? {
-        guard var comps = URLComponents(string: model.api.site) else { return nil }
+        guard var comps = URLComponents(url: model.api.site, resolvingAgainstBaseURL: false) else { return nil }
         if comps.scheme == "https" {
             comps.scheme = "wss"
         } else if comps.scheme == "http" {
